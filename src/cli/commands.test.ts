@@ -2,6 +2,17 @@ import { it, expect } from 'vitest'
 import { runCommand, commandExitCode } from './commands'
 import type { RpcCall } from '../hooks/dispatch'
 const credentials={pipe:'pipe',sessionId:'session',generation:1,token:'secret'}
+it('passes names with spaces intact to server-side resolution, including ask',async()=>{
+  const calls:{m:string;p:unknown}[]=[]
+  const call:RpcCall=async<T>(_c:unknown,m:string,p:unknown)=>{calls.push({m,p});return {outcome:'replied'} as T}
+  const io={readStdin:async()=>''}
+  await runCommand(['ask','Revisor diário','oi'],credentials,call,io)
+  await runCommand(['check','Revisor diário'],credentials,call,io)
+  await runCommand(['note','read','Plano diário'],credentials,call,io)
+  expect(calls[0].p).toMatchObject({target:'Revisor diário',body:'oi'})
+  expect(calls[1]).toEqual({m:'check',p:{target:'Revisor diário'}})
+  expect(calls[2]).toEqual({m:'note.read',p:{noteId:'Plano diário'}})
+})
 it('ask succeeds only with an explicit reply, including a queued client deadline',()=>{
   for(const outcome of ['pending','unknown','failed','cancelled'])expect(commandExitCode('ask',{outcome})).toBe(2)
   expect(commandExitCode('ask',{outcome:'replied'})).toBe(0)

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { renderEnvelope, type Requests } from './requests'
 import type { ManagedSession, SessionRegistry } from './session-registry'
+export type WorkspaceName = { nodeId: string; title: string; type: 'terminal'|'note'; sessionId?: string }
 export type DeliveryResult = { state: 'not_ready'|'attempted'|'unknown'|'failed'; reason?: string }
 export type Deliver = (input: { sessionId: string; generation: number; envelope: string; signal: AbortSignal; onAttempt: () => void }) => Promise<DeliveryResult>
 const HookSchema = z.object({ event: z.enum(['SessionStart','UserPromptSubmit','Stop']), payload: z.record(z.string(), z.unknown()) })
@@ -9,7 +10,40 @@ export class Dispatcher {
   private timer?: ReturnType<typeof setInterval>
   private abort = new AbortController()
   private tasks = new Set<Promise<void>>()
-  constructor(readonly registry: SessionRegistry, readonly requests: Requests, private delivery: Partial<Record<'claude'|'codex', Deliver>> = {}, private services?: (session: ManagedSession, method: string, params: unknown) => unknown|Promise<unknown>) {}
+  constructor(readonly registry: SessionRegistry, readonly requests: Requests, private delivery: Partial<Record<'claude'|'codex', Deliver>> = {}, private services?: (session: ManagedSession, method: string, params: unknown) => unknown|Promise<unknown>, private names?: (workspaceId: string) => WorkspaceName[]) {}
+  private resolve(session: ManagedSession, value: string, type: WorkspaceName['type']): string {
+    const nodes = this.names?.(session.workspaceId) ?? []
+    const byId = nodes.filter(n => n.nodeId === value || n.sessionId === value)
+    const matches = byId.length ? byId : nodes.filter(n => n.title === value)
+    if (matches.length > 1) throw new Error('Ambiguous name; use an id')
+    if (matches.length === 1) {
+      const node = matches[0]
+      if (node.type !== type) throw new Error('Wrong target type')
+      if (type === 'note') return node.nodeId
+      if (!node.sessionId) throw new Error('Target unavailable')
+      const peer = this.registry.get(node.sessionId)
+      if (peer.workspaceId !== session.workspaceId) throw new Error('Target unavailable')
+      return peer.id
+    }
+    // Preserve direct session IDs even before a newly launched card is saved.
+    if (type === 'terminal') {
+      const peer = this.registry.list(session.workspaceId).find(s => s.id === value)
+      if (peer) return peer.id
+    }
+    if (!this.names && type === 'note') return z.string().uuid().parse(value)
+    throw new Error('Unknown target in workspace')
+  }
+  private listing(session: ManagedSession) {
+    const nodes = this.names?.(session.workspaceId) ?? []
+    const sessions = this.registry.list(session.workspaceId)
+    return [
+      ...sessions.map(s => ({ ...s, title: nodes.find(n=>n.type==='terminal' && n.sessionId===s.id)?.title ?? s.id, type: 'terminal', state: !s.active?'exited':s.paused?'paused':s.bootstrapped?'ready':'starting', capabilities: this.requests.permits(session.id,s.id,'ask')?['ask']:[] })),
+      ...nodes.filter(n=>n.type==='note').flatMap(n=>{
+        const capabilities = ['read-note','edit-note'].filter(c=>this.requests.permits(session.id,n.nodeId,c as 'read-note'|'edit-note'))
+        return capabilities.length ? [{id:n.nodeId,nodeId:n.nodeId,title:n.title,type:'note',state:'available',capabilities}] : []
+      })
+    ]
+  }
   start() { if (!this.timer) { this.timer = setInterval(() => { for (const s of this.registry.list()) if (s.active) void this.pump(s.id) }, 500); this.timer.unref() } }
   async close() { this.abort.abort(); clearInterval(this.timer); this.timer = undefined; await Promise.allSettled([...this.tasks]) }
   pause(id: string, paused: boolean) { this.registry.get(id).paused = paused; if (!paused) void this.pump(id) }
@@ -55,6 +89,7 @@ export class Dispatcher {
       if (session.provider === 'claude') session.bootstrapped = true
     } else {
       if (session.providerId !== providerId) {session.bootstrapped=false;session.providerChanged=true;session.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')}
+      if (!session.providerConfirmed) throw new Error('SessionStart confirmation required')
       const turn = session.provider === 'claude' ? payload.prompt_id : payload.turn_id
       if (event === 'UserPromptSubmit') {
         const prompt = z.string().max(196608).parse(payload.prompt)
@@ -70,9 +105,10 @@ export class Dispatcher {
   }
   async rpc(session: ManagedSession, method: string, input: unknown): Promise<unknown> {
     if (method === 'hook.event') return this.hook(session, input)
-    if (method === 'list') return this.registry.list(session.workspaceId)
+    if (method === 'list') return this.listing(session)
     if (method === 'send') {
-      const p = z.object({ target: z.string().uuid(), body: z.string(), requestId: z.string() }).parse(input)
+      const p = z.object({ target: z.string().min(1).max(200), body: z.string(), requestId: z.string() }).parse(input)
+      p.target = this.resolve(session,p.target,'terminal')
       const target = this.registry.get(p.target)
       if (!target.active || target.workspaceId !== session.workspaceId) throw new Error('Target unavailable')
       const row = this.requests.send(session.id, p.target, p.body, p.requestId); void this.pump(p.target); return row
@@ -81,7 +117,7 @@ export class Dispatcher {
       const p = z.object({ requestId: z.string() }).parse(input); return this.requests.authorize(session.id, p.requestId)
     }
     if(method==='check') {
-      const {target}=z.object({target:z.string().uuid()}).parse(input),peer=this.registry.get(target)
+      const p=z.object({target:z.string().min(1).max(200)}).parse(input),target=this.resolve(session,p.target,'terminal'),peer=this.registry.get(target)
       if(peer.workspaceId!==session.workspaceId || (peer.id!==session.id && !this.requests.permits(session.id,target,'ask'))) throw new Error('Peer capability required')
       if(!this.services) throw new Error('Terminal diagnostics unavailable')
       return this.services(session,method,{target})
@@ -92,6 +128,10 @@ export class Dispatcher {
     if (method === 'expire') { const p = z.object({ requestId: z.string() }).parse(input); const row = this.requests.authorize(session.id, p.requestId); if (row.origin !== session.id) throw new Error('Only origin expires'); return this.requests.expire(row.id) }
     if (method === 'pause') { const p = z.object({ paused: z.boolean() }).parse(input); this.pause(session.id, p.paused); return { paused: p.paused } }
     if (method === 'cancel') { const p = z.object({ requestId: z.string() }).parse(input); const row = this.requests.authorize(session.id, p.requestId); if (row.delivery_state !== 'queued' || row.outcome !== 'pending') throw new Error('Request already attempted'); return this.requests.cancel(session.id, row.id) }
+    if (method==='note.read' || method==='note.write') {
+      const p=z.object({noteId:z.string().min(1).max(200)}).passthrough().parse(input)
+      input={...p,noteId:this.resolve(session,p.noteId,'note')}
+    }
     if (['note.read','note.write','role.show','role.set'].includes(method) && this.services) return this.services(session,method,input)
     throw new Error('Unknown RPC method')
   }

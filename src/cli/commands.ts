@@ -42,5 +42,5 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
   }
   if (command === 'role' && args[0] === 'show') return invoke('role.show',{})
   if (command === 'role' && args[0] === 'set') return invoke('role.set',{name:required(args[1],'role name')})
-  throw new Error('Usage: stcore list|send|ask|reply|status|check|cancel|pause|resume|note|role|hook; use - for stdin body')
+  throw new Error('Usage: stcore list|send|ask|reply|status|check|cancel|pause|resume|note|role|hook; target/note: workspace id or unique exact name (quote names with spaces); use - for stdin body')
 }
