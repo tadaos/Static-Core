@@ -1,0 +1,122 @@
+import * as pty from 'node-pty'
+import headless from '@xterm/headless'
+import serializer from '@xterm/addon-serialize'
+import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { delimiter, join } from 'node:path'
+import { performance } from 'node:perf_hooks'
+import type { Snapshot, TerminalEvent } from '../../packages/protocol'
+
+// User configuration that selects the TUI's own login/config; everything else under these prefixes is a parent identity.
+const PRESERVED = new Set(['CODEX_HOME', 'CLAUDE_CONFIG_DIR'])
+export function agentEnvironment(source: NodeJS.ProcessEnv): Record<string, string> {
+  return Object.fromEntries(Object.entries(source).filter(([key, value]) => value !== undefined && (PRESERVED.has(key.toUpperCase()) || !/^(CLAUDE|MAESTRI_|CODEX_|STCORE_|ELECTRON_|NODE_OPTIONS$)/i.test(key)))) as Record<string, string>
+}
+export function resolveCommand(program: 'pwsh' | 'claude' | 'codex', source = process.env, extra: string[] = []): { file: string; args: string[] } {
+  const paths = (source.Path || source.PATH || '').split(delimiter)
+  for (const extension of ['.exe', '.cmd']) for (const directory of paths) {
+    const file = join(directory.replace(/^"|"$/g, ''), program + extension)
+    if (!existsSync(file)) continue
+    if (extension === '.exe') return { file, args: [...(program === 'pwsh' ? ['-NoLogo'] : []), ...extra] }
+    if (program === 'codex') {
+      const script = join(directory, 'node_modules', '@openai', 'codex', 'bin', 'codex.js')
+      const node = paths.map(directory => join(directory.replace(/^"|"$/g, ''), 'node.exe')).find(file => existsSync(file))
+      if (node && existsSync(script)) return { file: node, args: [script, ...extra] }
+    }
+    // A .cmd wrapper re-parses its arguments through cmd.exe, so no quoting is safe for them.
+    if (extra.length) throw new Error(`${program} só disponível via wrapper .cmd: argumentos extras (role, hooks) recusados`)
+    return { file: 'pwsh.exe', args: ['-NoLogo', '-NoProfile', '-Command', `& '${file.replaceAll("'", "''")}'`] }
+  }
+  throw new Error(`${program} não encontrado no PATH`)
+}
+export type LaunchOptions = { args?: string[]; env?: Record<string, string>; id?: string; generation?: number }
+export type Inspection = {
+  sessionId: string; generation: number; seq: number; exited: boolean
+  lines: string[]; cursor: { x: number; y: number }; cols: number; rows: number
+  bracketedPaste: boolean; altScreen: boolean
+  lastOutputAt: number | null; lastHumanInputAt: number | null
+}
+type Session = { id: string; workspaceId: string; generation: number; pty: pty.IPty; terminal: InstanceType<typeof headless.Terminal>; serialize: InstanceType<typeof serializer.SerializeAddon>; seq: number; parsed: number; pending: Promise<void>; exited: boolean; queuedBytes: number; paused: boolean; lastOutputAt: number | null; lastHumanInputAt: number | null }
+export class Terminals {
+  private sessions = new Map<string, Session>()
+  private retained: string[] = []
+  constructor(private emit: (event: TerminalEvent) => void, private exited: (id: string) => void = () => {}, private limits = { live: 12, retainedExited: 20 }) {}
+  launch(workspaceId: string, program: 'pwsh' | 'claude' | 'codex', cwd: string, options: string[] | LaunchOptions = {}) {
+    const { args = [], env = {}, id = randomUUID(), generation = 1 } = Array.isArray(options) ? { args: options } : options
+    if (!/^[0-9a-f-]{36}$/i.test(id) || this.sessions.has(id)) throw new Error('Id de terminal inválido ou repetido')
+    if (!Number.isSafeInteger(generation) || generation < 0) throw new Error('Geração inválida')
+    for (const [key, value] of Object.entries(env)) if (!/^STCORE_[A-Z0-9_]{1,64}$/.test(key) || typeof value !== 'string' || value.includes('\0') || value.length > 4096) throw new Error(`Variável interna recusada: ${key}`)
+    if ([...this.sessions.values()].filter(s => !s.exited).length >= this.limits.live) throw new Error('Limite de terminais por instância atingido')
+    const terminal = new headless.Terminal({ cols: 90, rows: 24, scrollback: 2000, allowProposedApi: true })
+    const serialize = new serializer.SerializeAddon(); terminal.loadAddon(serialize)
+    let child: pty.IPty
+    try {
+      const command = resolveCommand(program, process.env, args)
+      child = pty.spawn(command.file, command.args, {
+        name: 'xterm-256color', cwd, cols: 90, rows: 24, env: { ...agentEnvironment(process.env), ...env }
+      })
+    } catch (error) { terminal.dispose(); throw error }
+    const s: Session = { id, workspaceId, generation, pty: child, terminal, serialize, seq: 0, parsed: 0, pending: Promise.resolve(), exited: false, queuedBytes: 0, paused: false, lastOutputAt: null, lastHumanInputAt: null }
+    this.sessions.set(s.id, s)
+    // The headless emulator is the single responder to terminal queries; the renderer forwards only human input.
+    terminal.onData(data => { if (!s.exited) { try { child.write(data) } catch {} } })
+    child.onData(data => {
+      const seq = ++s.seq
+      const size = Buffer.byteLength(data)
+      s.queuedBytes += size
+      if (s.queuedBytes > 1048576 && !s.paused) { child.pause(); s.paused = true }
+      s.pending = s.pending.then(() => new Promise<void>(resolve => terminal.write(data, resolve))).then(() => {
+        s.parsed = seq; s.lastOutputAt = performance.now(); this.emit({ sessionId: s.id, seq, data })
+        s.queuedBytes -= size
+        if (s.paused && s.queuedBytes < 262144 && !s.exited) { child.resume(); s.paused = false }
+      })
+    })
+    child.onExit(({ exitCode }) => {
+      s.exited = true
+      this.exited(s.id)
+      void s.pending.then(() => { this.emit({ sessionId: s.id, exited: true, exitCode }); this.retain(s.id) })
+    })
+    return { id: s.id, generation }
+  }
+  // Exited sessions keep their final screen for reattach, up to a bounded count.
+  private retain(id: string) {
+    this.retained.push(id)
+    while (this.retained.length > this.limits.retainedExited) this.release(this.retained.shift()!)
+  }
+  private release(id: string) {
+    const s = this.sessions.get(id); if (!s) return
+    s.terminal.dispose(); this.sessions.delete(id)
+    this.retained = this.retained.filter(other => other !== id)
+  }
+  dispose(id: string) { const s = this.get(id); if (!s.exited) throw new Error('Terminal ainda ativo'); this.release(id) }
+  private get(id: string) { const s = this.sessions.get(id); if (!s) throw new Error('Terminal não existe nesta execução'); return s }
+  async snapshot(id: string): Promise<Snapshot> {
+    const s = this.get(id); await s.pending
+    return { sessionId: id, data: s.serialize.serialize({ scrollback: 2000 }), seq: s.parsed, cols: s.terminal.cols, rows: s.terminal.rows, exited: s.exited }
+  }
+  async inspect(id: string): Promise<Inspection> {
+    const s = this.get(id); await s.pending
+    const buffer = s.terminal.buffer.active
+    const lines = Array.from({ length: s.terminal.rows }, (_, row) => buffer.getLine(buffer.baseY + row)?.translateToString(true) ?? '')
+    return {
+      sessionId: id, generation: s.generation, seq: s.parsed, exited: s.exited,
+      lines, cursor: { x: buffer.cursorX, y: buffer.cursorY }, cols: s.terminal.cols, rows: s.terminal.rows,
+      bracketedPaste: s.terminal.modes.bracketedPasteMode, altScreen: buffer.type === 'alternate',
+      lastOutputAt: s.lastOutputAt, lastHumanInputAt: s.lastHumanInputAt
+    }
+  }
+  // Human keystrokes from the renderer; they hand control of the session to the human.
+  input(id: string, data: string) { const s = this.get(id); if (s.exited) throw new Error('Terminal encerrado'); s.lastHumanInputAt = performance.now(); s.pty.write(data) }
+  // Supervisor-originated writes (delivery); never counted as human input.
+  write(id: string, data: string) { const s = this.get(id); if (s.exited) throw new Error('Terminal encerrado'); s.pty.write(data) }
+  async resize(id: string, cols: number, rows: number) {
+    const s = this.get(id)
+    s.pending = s.pending.then(() => {
+      if (s.exited) return
+      s.pty.resize(cols, rows); s.terminal.resize(cols, rows)
+    })
+    await s.pending
+  }
+  stop(id: string) { const s = this.get(id); if (!s.exited) s.pty.kill() }
+  close() { for (const s of this.sessions.values()) { if (!s.exited) { try { s.pty.kill() } catch {} } } }
+}

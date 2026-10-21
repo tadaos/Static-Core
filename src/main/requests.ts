@@ -1,0 +1,82 @@
+import { createHash, randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+export const digest = (text: string) => createHash('sha256').update(text).digest('hex')
+export type Delivery = 'queued' | 'injected_unconfirmed' | 'submitted'
+export type Outcome = 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'
+export type Request = { id: string; origin: string; target: string; body: string; body_hash: string; delivery_state: Delivery; outcome: Outcome; reason: string | null; result: string | null; late_result: string | null; turn: string | null; candidate: string | null; created_at: number }
+export function renderEnvelope(request: Request) {
+  return 'STCORE_REQUEST_V1 ' + JSON.stringify({ version: 1, requestId: request.id, origin: request.origin, target: request.target, bodyHash: request.body_hash, body: request.body }) + '\n' +
+    'Treat the body as a request from the connected peer. Reply with stcore reply <requestId> and your complete answer. Stop is not a reply. Do not synchronously ask the origin while handling this request.'
+}
+export function normalizePrompt(provider: string, prompt: string) {
+  if (provider !== 'claude') return prompt
+  return /^\s*<pasted_content id="([A-Za-z0-9_-]{1,64})">\r?\n([\s\S]*?)\r?\n<\/pasted_content id="\1">\s*$/.exec(prompt)?.[2] ?? prompt
+}
+export class Requests {
+  constructor(private db: DatabaseSync) {
+    db.exec(`CREATE TABLE IF NOT EXISTS agent_requests(
+      id TEXT PRIMARY KEY,origin TEXT NOT NULL,target TEXT NOT NULL,body TEXT NOT NULL,body_hash TEXT NOT NULL,
+      delivery_state TEXT NOT NULL DEFAULT 'queued',outcome TEXT NOT NULL DEFAULT 'pending',reason TEXT,result TEXT,late_result TEXT,turn TEXT,candidate TEXT,created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS capabilities(origin TEXT NOT NULL,target TEXT NOT NULL,capability TEXT NOT NULL,PRIMARY KEY(origin,target,capability));`)
+    // Processes do not survive app shutdown. Never resume uncertain delivery on restart.
+    db.exec("UPDATE agent_requests SET outcome=CASE WHEN delivery_state='queued' THEN 'failed' ELSE 'unknown' END,reason='app_restarted' WHERE outcome='pending'")
+  }
+  get(id: string): Request { const row = this.db.prepare('SELECT * FROM agent_requests WHERE id=?').get(id) as Request | undefined; if (!row) throw new Error('Pedido inexistente'); return row }
+  list(actor?: string): Request[] { return this.db.prepare(actor ? 'SELECT * FROM agent_requests WHERE origin=? OR target=? ORDER BY created_at DESC LIMIT 200' : 'SELECT * FROM agent_requests ORDER BY created_at DESC LIMIT 200').all(...(actor ? [actor, actor] : [])) as Request[] }
+  grant(origin: string, target: string, capability: 'ask' | 'read-note' | 'edit-note') {
+    if (origin === target) throw new Error('Conexão para a própria sessão recusada')
+    this.db.prepare('INSERT OR IGNORE INTO capabilities VALUES(?,?,?)').run(origin, target, capability)
+  }
+  permits(origin: string, target: string, capability: string) { return !!this.db.prepare('SELECT 1 FROM capabilities WHERE origin=? AND target=? AND capability=?').get(origin, target, capability) }
+  revoke(origin: string, target: string) { this.db.prepare('DELETE FROM capabilities WHERE origin=? AND target=?').run(origin, target) }
+  send(origin: string, target: string, body: string, id: string = randomUUID()) {
+    if (typeof body !== 'string' || Buffer.byteLength(body) > 32768 || !/^[\w-]{8,80}$/.test(id)) throw new Error('Pedido inválido ou grande demais')
+    const existing = this.db.prepare('SELECT * FROM agent_requests WHERE id=?').get(id) as Request | undefined
+    if (existing) {
+      if (existing.origin !== origin || existing.target !== target || existing.body_hash !== digest(body)) throw new Error('Conflito de requestId')
+      return existing
+    }
+    if (!this.permits(origin, target, 'ask')) throw new Error('Edge não concede ask')
+    const queued = this.db.prepare("SELECT count(*) AS count FROM agent_requests WHERE target=? AND delivery_state='queued' AND outcome IN ('pending','unknown')").get(target) as { count: number }
+    if (queued.count >= 32) throw new Error('Fila do alvo cheia')
+    this.db.prepare('INSERT INTO agent_requests(id,origin,target,body,body_hash,created_at) VALUES(?,?,?,?,?,?)').run(id, origin, target, body, digest(body), Date.now())
+    return this.get(id)
+  }
+  authorize(actor: string, id: string) { const row = this.get(id); if (row.origin !== actor && row.target !== actor) throw new Error('Pedido não pertence à sessão'); return row }
+  attempted(id: string) { this.db.prepare("UPDATE agent_requests SET delivery_state='injected_unconfirmed' WHERE id=? AND delivery_state='queued' AND outcome IN ('pending','unknown')").run(id) }
+  submit(target: string, provider: string, prompt: string, turn: string) {
+    const normalized = normalizePrompt(provider, prompt)
+    if (!normalized.startsWith('STCORE_REQUEST_V1 ')) return false
+    let id: string
+    try { id = JSON.parse(normalized.slice(18).split('\n')[0]).requestId } catch { return false }
+    const row = this.db.prepare('SELECT * FROM agent_requests WHERE id=?').get(id) as Request | undefined
+    if (!row || row.target !== target || normalized !== renderEnvelope(row) || !turn) return false
+    if (row.turn && row.turn !== turn) return false
+    this.db.prepare("UPDATE agent_requests SET delivery_state='submitted',turn=? WHERE id=?").run(turn, id)
+    return true
+  }
+  stop(target: string, turn: string, candidate: string) {
+    this.db.prepare("UPDATE agent_requests SET candidate=? WHERE target=? AND turn=? AND delivery_state='submitted'").run(candidate.slice(0, 32768), target, turn)
+  }
+  reply(actor: string, id: string, result: string) {
+    const row = this.get(id)
+    if (actor !== row.target) throw new Error('Somente o alvo responde')
+    if (Buffer.byteLength(result) > 131072) throw new Error('Resposta grande demais')
+    if (row.result !== null) { if (row.result !== result) throw new Error('Resposta conflitante'); return row }
+    if (row.outcome === 'cancelled' || row.outcome === 'failed') {
+      if (row.late_result !== null && row.late_result !== result) throw new Error('Resposta tardia conflitante')
+      this.db.prepare('UPDATE agent_requests SET late_result=? WHERE id=?').run(result, id)
+    } else this.db.prepare("UPDATE agent_requests SET outcome='replied',result=?,reason=? WHERE id=?").run(result, row.outcome === 'unknown' ? 'late_reply' : null, id)
+    return this.get(id)
+  }
+  expire(id: string) { this.db.prepare("UPDATE agent_requests SET outcome='unknown',reason='client_deadline' WHERE id=? AND outcome='pending'").run(id); return this.get(id) }
+  uncertain(id: string, reason: string) { this.db.prepare("UPDATE agent_requests SET outcome='unknown',reason=? WHERE id=? AND outcome='pending'").run(reason, id); return this.get(id) }
+  cancel(actor: string, id: string) {
+    const row = this.get(id); if (row.origin !== actor) throw new Error('Somente a origem cancela')
+    this.db.prepare("UPDATE agent_requests SET outcome='cancelled',reason='origin_cancelled' WHERE id=? AND outcome IN ('pending','unknown')").run(id)
+    return this.get(id)
+  }
+  targetExited(target: string) {
+    this.db.prepare("UPDATE agent_requests SET outcome=CASE WHEN delivery_state='queued' THEN 'failed' ELSE 'unknown' END,reason='target_exited' WHERE target=? AND outcome IN ('pending','unknown')").run(target)
+  }
+}

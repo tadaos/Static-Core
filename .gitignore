@@ -8,3 +8,6 @@ dist/
 runtime/
 *.sqlite
 *.db
+.cache/
+out/
+release/

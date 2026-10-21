@@ -1,0 +1,64 @@
+// Prepares a Claude Code launch for a staticCore session (M0 T5/T6): the provider id is fixed with --session-id,
+// hooks come from a per-session --settings file (merged with user/project hooks; no trust prompt), and the role from
+// --append-system-prompt-file. The cwd is never changed and no global or repository settings are written; no
+// permission is granted. Files live only under runtimeDir/claude/<sessionId>.
+// Not yet verified inside the app: the merge of --settings hooks and the combination with --session-id (M0 used the harness).
+import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, isAbsolute, join, relative, resolve } from 'node:path'
+import { claudeHookSettings } from '../hooks/settings'
+import { agentEnvironment, resolveCommand } from './terminals'
+
+export type ClaudeLaunchInput = { sessionId: string; cwd: string; roleText?: string; dispatcherCommand: string; runtimeDir: string }
+export type ClaudeLaunch = { args: string[]; version: string | null; providerId: string; directory: string }
+const MAX_ROLE_BYTES = 65536
+
+// Runs the resolved binary directly (no shell) with a short deadline and bounded output.
+// Any failure yields null, which keeps automatic delivery off for the session.
+export function detectClaudeVersion(command: { file: string; args: string[] }, options: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}): Promise<string | null> {
+  // The .cmd fallback goes through pwsh/cmd.exe; never run it to probe a version.
+  if (basename(command.file).toLowerCase() === 'pwsh.exe') return Promise.resolve(null)
+  return new Promise(done => {
+    try {
+      execFile(command.file, [...command.args, '--version'], { timeout: options.timeoutMs ?? 5000, maxBuffer: 4096, windowsHide: true, shell: false, env: options.env ?? agentEnvironment(process.env) }, (error, stdout) => {
+        done(error ? null : /^(\d+\.\d+\.\d+) \(Claude Code\)\s*$/.exec(String(stdout))?.[1] ?? null)
+      })
+    } catch { done(null) }
+  })
+}
+
+function sessionDirectory(runtimeDir: string, sessionId: string) {
+  if (!isAbsolute(runtimeDir)) throw new Error('runtimeDir precisa ser absoluto')
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId)) throw new Error('sessionId inválido')
+  const directory = resolve(runtimeDir, 'claude', sessionId)
+  const inside = relative(resolve(runtimeDir), directory)
+  if (!inside || inside.startsWith('..') || isAbsolute(inside)) throw new Error('Diretório fora do runtimeDir')
+  return directory
+}
+
+export async function prepareClaudeLaunch(input: ClaudeLaunchInput, detectVersion: () => Promise<string | null> = () => detectClaudeVersion(resolveCommand('claude'))): Promise<ClaudeLaunch> {
+  const directory = sessionDirectory(input.runtimeDir, input.sessionId)
+  if (!isAbsolute(input.cwd)) throw new Error('cwd precisa ser absoluto')
+  if (input.roleText !== undefined && (!input.roleText.trim() || Buffer.byteLength(input.roleText) > MAX_ROLE_BYTES)) throw new Error('Role vazia ou grande demais')
+  const settings = JSON.stringify(claudeHookSettings(input.dispatcherCommand), null, 2)
+  const version = await detectVersion().catch(() => null)
+  // A session directory is never reused: a repeated id fails instead of overwriting another session's files.
+  mkdirSync(join(directory, '..'), { recursive: true })
+  mkdirSync(directory)
+  const providerId = randomUUID()
+  const settingsFile = join(directory, 'settings.json')
+  writeFileSync(settingsFile, settings, { flag: 'wx' })
+  const args = ['--session-id', providerId, '--settings', settingsFile]
+  if (input.roleText !== undefined) {
+    const roleFile = join(directory, 'role.md')
+    writeFileSync(roleFile, input.roleText, { flag: 'wx' })
+    args.push('--append-system-prompt-file', roleFile)
+  }
+  return { args, version, providerId, directory }
+}
+
+// Removes a session's launch files once its process has exited.
+export function releaseClaudeLaunch(runtimeDir: string, sessionId: string) {
+  rmSync(sessionDirectory(runtimeDir, sessionId), { recursive: true, force: true })
+}

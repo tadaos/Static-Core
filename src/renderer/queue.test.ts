@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describeRequest, QueuePanel, type QueueRequest, type QueueState } from './queue'
+
+const SESSION = '7d1c5a52-3f0e-4a8e-9a0c-2b3c4d5e6f70'
+const request = (over: Partial<QueueRequest> = {}): QueueRequest => ({ id: 'a1b2c3d4-0000-4000-8000-000000000001', origin: 'origin-0000-4000', target: SESSION, deliveryState: 'queued', outcome: 'pending', reason: null, createdAt: Date.UTC(2026, 9, 21, 14), result: null, lateResult: null, candidate: null, ...over })
+const noop = async () => {}
+const render = (state: Partial<QueueState>) => renderToStaticMarkup(createElement(QueuePanel, { sessionId: SESSION, state: { paused: false, requests: [], loading: false, ...state }, onPause: noop, onCancel: noop, onRefresh: noop }))
+
+describe('request presentation', () => {
+  it('allows cancel only for queued and pending', () => {
+    expect(describeRequest(request()).canCancel).toBe(true)
+    for (const over of [{ deliveryState: 'injected_unconfirmed' }, { deliveryState: 'submitted' }, { outcome: 'unknown' }, { outcome: 'cancelled' }, { outcome: 'failed' }, { outcome: 'replied' }] as Partial<QueueRequest>[])
+      expect(describeRequest(request(over)).canCancel).toBe(false)
+  })
+  it('never presents unknown as success, even with a candidate', () => {
+    const view = describeRequest(request({ deliveryState: 'injected_unconfirmed', outcome: 'unknown', reason: 'client_deadline', candidate: 'Feito!' }))
+    expect(view).toMatchObject({ status: 'Incerto', tone: 'warn', answer: null, diagnostic: 'Feito!', reason: 'o prazo de espera do cliente acabou' })
+    expect(view.notes.join(' ')).toMatch(/Não é sucesso.*Não reenvie/)
+  })
+  it('shows the answer only for replied, and flags late replies', () => {
+    expect(describeRequest(request({ outcome: 'replied', deliveryState: 'submitted', result: '391' }))).toMatchObject({ status: 'Respondido', tone: 'ok', answer: '391' })
+    expect(describeRequest(request({ outcome: 'replied', reason: 'late_reply', result: 'x' })).notes[0]).toMatch(/tardia/)
+  })
+  it('keeps a late result after cancellation apart from success', () => {
+    expect(describeRequest(request({ outcome: 'cancelled', reason: 'origin_cancelled', lateResult: 'tarde', result: null }))).toMatchObject({ status: 'Cancelado', answer: null, late: 'tarde', reason: 'cancelado pela origem' })
+  })
+  it('distinguishes the delivery states of a pending request', () => {
+    expect(describeRequest(request()).status).toBe('Na fila')
+    expect(describeRequest(request({ deliveryState: 'injected_unconfirmed' })).status).toBe('Enviado, sem confirmação')
+    expect(describeRequest(request({ deliveryState: 'submitted' })).notes[0]).toMatch(/não prova que o modelo executou/)
+    expect(describeRequest(request({ outcome: 'failed', reason: 'target_exited' }))).toMatchObject({ status: 'Falhou antes da entrega', reason: 'o alvo encerrou' })
+    expect(describeRequest(request({ outcome: 'unknown', reason: 'something_new' })).reason).toBe('something_new')
+  })
+})
+
+describe('QueuePanel markup', () => {
+  it('renders loading, error and empty states accessibly', () => {
+    expect(render({ loading: true })).toContain('role="status">Carregando pedidos…')
+    expect(render({ error: 'Pipe indisponível' })).toContain('role="alert" class="queue-error">Pipe indisponível')
+    expect(render({})).toContain('Nenhum pedido para esta sessão.')
+    expect(render({ error: 'x' })).not.toContain('Nenhum pedido')
+  })
+  it('exposes pause as a toggle that does not claim to cancel', () => {
+    const paused = render({ paused: true })
+    expect(paused).toContain('aria-pressed="true"')
+    expect(paused).toContain('Retomar entregas')
+    expect(paused).toContain('Pausar não cancela pedidos nem interrompe o alvo.')
+    expect(render({})).toContain('aria-pressed="false"')
+  })
+  it('lists requests with cancel only where allowed, no retry, and the candidate labeled as diagnostics', () => {
+    const html = render({ requests: [
+      request(),
+      request({ id: 'b2c3d4e5-0000-4000-8000-000000000002', deliveryState: 'injected_unconfirmed', outcome: 'unknown', reason: 'target_exited', candidate: '<b>talvez</b>' }),
+      request({ id: 'c3d4e5f6-0000-4000-8000-000000000003', outcome: 'replied', deliveryState: 'submitted', result: 'ação 🙂' }),
+    ] })
+    expect(html.match(/aria-label="Cancelar pedido /g)).toHaveLength(1)
+    expect(html).toContain('aria-label="Cancelar pedido a1b2c3d4"')
+    expect(html).not.toMatch(/reenviar<\/button>|Retry|Tentar de novo/i)
+    expect(html).toContain('Diagnóstico: última mensagem do turno (não é resposta)')
+    expect(html).toContain('&lt;b&gt;talvez&lt;/b&gt;')
+    expect(html).toContain('aria-label="Resposta do pedido c3d4e5f6"')
+    expect(html).toContain('ação 🙂')
+  })
+})

@@ -1,0 +1,43 @@
+import { randomUUID } from 'node:crypto'
+import type { Credentials } from './client'
+import type { RpcCall } from '../hooks/dispatch'
+type RequestStatus = { id: string; outcome: string; result: string|null }
+export async function runCommand(argv: string[], credentials: Credentials, call: RpcCall, io: { readStdin: () => Promise<string>; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<unknown> {
+  const [command, ...args] = argv
+  const invoke = <T>(method: string, params: unknown) => call<T>(credentials, method, params)
+  const required = (value: string|undefined, name: string) => { if (!value) throw new Error(`Missing ${name}`); return value }
+  const text = async (values: string[]) => values.length === 1 && values[0] === '-' ? io.readStdin() : values.join(' ')
+  if (command === 'list') return invoke('list',{})
+  if (command === 'send' || command === 'ask') {
+    const target = required(args.shift(),'target')
+    const timeoutIndex = args.indexOf('--timeout-ms'), timeout = timeoutIndex < 0 ? 60000 : Number(args[timeoutIndex+1])
+    if (timeoutIndex >= 0) args.splice(timeoutIndex,2)
+    if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 3600000) throw new Error('Invalid timeout')
+    const idIndex = args.indexOf('--request-id'), requestId = idIndex < 0 ? randomUUID() : required(args[idIndex+1],'request id')
+    if (idIndex >= 0) args.splice(idIndex,2)
+    const body = await text(args)
+    const row = await invoke<RequestStatus>('send',{target,body,requestId})
+    if (command === 'send' || row.outcome !== 'pending') return row
+    const now = io.now ?? Date.now, deadline = now()+timeout, sleep = io.sleep ?? (ms => new Promise(resolve => setTimeout(resolve,ms)))
+    while (now() < deadline) {
+      const current = await invoke<RequestStatus>('status',{requestId})
+      if (current.outcome !== 'pending') return current
+      await sleep(Math.min(250,Math.max(0,deadline-now())))
+    }
+    return invoke('expire',{requestId})
+  }
+  if (command === 'reply') return invoke('reply',{requestId:required(args.shift(),'request id'),result:await text(args)})
+  if (command === 'status' || command === 'check' || command === 'cancel') return invoke(command,{requestId:required(args[0],'request id')})
+  if (command === 'pause' || command === 'resume') return invoke('pause',{paused:command==='pause'})
+  if (command === 'note') {
+    const [action,noteId,revision,...content] = args
+    if (action === 'read') return invoke('note.read',{noteId:required(noteId,'note id')})
+    if (action === 'write' || action === 'edit') {
+      const parsed = Number(revision); if (!Number.isSafeInteger(parsed) || parsed < 0) throw new Error('Expected note revision')
+      return invoke('note.write',{noteId:required(noteId,'note id'),revision:parsed,content:await text(content)})
+    }
+  }
+  if (command === 'role' && args[0] === 'show') return invoke('role.show',{})
+  if (command === 'role' && args[0] === 'set') return invoke('role.set',{name:required(args[1],'role name')})
+  throw new Error('Usage: stcore list|send|ask|reply|status|check|cancel|pause|resume|note|role|hook; use - for stdin body')
+}

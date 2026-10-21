@@ -1,0 +1,28 @@
+import { z } from 'zod'
+export const PROTOCOL_VERSION = 1
+export const NodeSchema = z.object({
+  id: z.string().uuid(), type: z.string().min(1).max(64), schemaVersion: z.literal(1),
+  position: z.object({ x: z.number().finite(), y: z.number().finite() }),
+  data: z.object({ title: z.string().max(200), content: z.string().max(65536).optional(), revision: z.number().int().nonnegative().optional(), sessionId: z.string().uuid().optional() }).passthrough()
+})
+export const LayoutSchema = z.object({ nodes: z.array(NodeSchema).max(100), edges: z.array(z.object({ id: z.string().max(200), source: z.string().uuid(), target: z.string().uuid() })).max(500) })
+export const LaunchSchema = z.object({ workspaceId: z.string().uuid(), program: z.enum(['pwsh', 'claude', 'codex']), role: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).optional() })
+export type CanvasNode = z.infer<typeof NodeSchema>
+export type Layout = z.infer<typeof LayoutSchema>
+export type Workspace = { id: string; name: string; cwd: string; layout: Layout }
+export type RoleInfo = { name: string; source: 'global' | 'project'; path: string; hash: string }
+export type Snapshot = { sessionId: string; data: string; seq: number; cols: number; rows: number; exited: boolean }
+export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number }
+export interface DesktopApi {
+  workspaces(): Promise<Workspace[]>
+  createWorkspace(): Promise<Workspace | null>
+  saveLayout(id: string, layout: Layout): Promise<void>
+  saveNote(workspace: string, id: string, content: string, revision: number): Promise<{ revision: number }>
+  roles(workspace: string): Promise<RoleInfo[]>
+  launch(input: z.infer<typeof LaunchSchema>): Promise<{ id: string; role?: RoleInfo }>
+  snapshot(id: string): Promise<Snapshot>
+  input(id: string, data: string): Promise<void>
+  resize(id: string, cols: number, rows: number): Promise<void>
+  stop(id: string): Promise<void>
+  onTerminal(callback: (event: TerminalEvent) => void): () => void
+}

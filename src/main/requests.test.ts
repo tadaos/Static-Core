@@ -1,0 +1,42 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { Store } from './store'
+import { Requests, renderEnvelope } from './requests'
+const stores: Store[] = []
+function open() { const store = new Store(':memory:'); stores.push(store); const requests = new Requests(store.db); requests.grant('A', 'B', 'ask'); return requests }
+afterEach(() => stores.splice(0).forEach(store => store.close()))
+describe('request contract', () => {
+  it('keeps timeout uncertain and accepts a late reply without resending', () => {
+    const requests = open(), row = requests.send('A', 'B', 'ação')
+    requests.attempted(row.id); requests.expire(row.id)
+    expect(requests.get(row.id).outcome).toBe('unknown')
+    expect(requests.send('A', 'B', 'ação', row.id).delivery_state).toBe('injected_unconfirmed')
+    expect(requests.reply('B', row.id, 'resposta')).toMatchObject({ outcome: 'replied', reason: 'late_reply' })
+  })
+  it('distinguishes a target dying before delivery and after injection', () => {
+    const requests = open(), queued = requests.send('A', 'B', 'one'), attempted = requests.send('A', 'B', 'two')
+    requests.attempted(attempted.id); requests.targetExited('B')
+    expect(requests.get(queued.id)).toMatchObject({ outcome: 'failed', reason: 'target_exited' })
+    expect(requests.get(attempted.id)).toMatchObject({ outcome: 'unknown', reason: 'target_exited' })
+  })
+  it('accepts only the exact envelope and correlated turn, never Stop as success', () => {
+    const requests = open(), row = requests.send('A', 'B', 'question'), text = renderEnvelope(row)
+    expect(requests.submit('B', 'codex', 'citing ' + text, 'turn1')).toBe(false)
+    expect(requests.submit('B', 'codex', text.replace('question', 'changed'), 'turn1')).toBe(false)
+    expect(requests.submit('B', 'claude', `<pasted_content id="p1">\n${text}\n</pasted_content id="p1">`, 'prompt:1')).toBe(true)
+    requests.stop('B', 'prompt:other', 'wrong'); expect(requests.get(row.id).candidate).toBe(null)
+    requests.stop('B', 'prompt:1', 'candidate'); expect(requests.get(row.id)).toMatchObject({ outcome: 'pending', candidate: 'candidate' })
+  })
+  it('does not regress early replies and rejects conflicting replies or IDs', () => {
+    const requests = open(), row = requests.send('A', 'B', 'body')
+    requests.reply('B', row.id, 'OK'); requests.submit('B', 'codex', renderEnvelope(row), 'turn')
+    expect(requests.get(row.id)).toMatchObject({ outcome: 'replied', delivery_state: 'submitted' })
+    expect(() => requests.reply('B', row.id, 'different')).toThrow('conflitante')
+    expect(() => requests.send('A', 'B', 'different', row.id)).toThrow('Conflito')
+    expect(() => requests.reply('A', row.id, 'OK')).toThrow('Somente')
+  })
+  it('records late replies after cancellation without claiming success', () => {
+    const requests = open(), row = requests.send('A', 'B', 'body')
+    requests.cancel('A', row.id); requests.reply('B', row.id, 'late')
+    expect(requests.get(row.id)).toMatchObject({ outcome: 'cancelled', result: null, late_result: 'late' })
+  })
+})
