@@ -19,6 +19,16 @@ Legenda: ⬜ pendente · 🔄 em andamento · ✅ passou · ❌ falhou · ⚠ co
 Contrato L1.2 (main → dispatcher): `names(workspaceId) => { nodeId, title, type: 'terminal'|'note', sessionId? }[]`, lido do layout salvo; a resolução vive no dispatcher (Codex) e nunca aceita nome de outro workspace.
 Contrato L1.3: o nó guarda `data.providerId` (gravado pelo main quando o SessionStart chega) e `data.role.name`; "Reabrir" lança sem resume; "Continuar conversa" passa `resume: providerId`. `registry.create` com `providerId` pré-definido continua exigindo que o SessionStart confirme o mesmo id; divergência mantém `provider_session_changed`.
 
+## Lote 2: dores do primeiro uso (2026-10-21, ver `DORES.md`)
+
+| # | Item | Dono | Revisor | Status |
+|---|---|---|---|---|
+| L2.1 | Erros do `stcore` legíveis: erro devolvido pelo app (capability ausente, alvo desconhecido, nome ambíguo, pedido inexistente) é impresso como está e sai com código próprio; "send unconfirmed" só em falha de transporte depois de o pedido poder ter sido criado. Mensagem de capability diz o que falta e como conceder (ligar os cards e marcar `ask`). `stcore help` e `stcore <cmd> --help` com a sintaxe de cada comando. Estado `starting` do Codex vira `awaiting_human_turn` no `list` | Codex #2 | Claude Code #2 | ⬜ |
+| L2.2 | Primer do ambiente: texto fixo (`src/main/primer.ts`, ~15 linhas) anexado ao system prompt de toda sessão claude (`--append-system-prompt-file`, antes da role) e codex (`developer_instructions`, antes da role): "você está no staticCore, não no Maestri; não use a skill/CLI `maestri`"; `stcore list` para ver cards, estados e permissões; `ask`/`reply`/`note read|write <nome> <revisão>`/`check`; permissões vêm das conexões do canvas e só o usuário concede; envelope de pedido e `stcore reply` | Claude Code #2 (texto + claude-launch) · Codex #2 (codex-launch) | cruzado | ⬜ |
+| L2.3 | Última linha do terminal cortada no card: `fit` × padding/borda do `.terminal-body`; conferir que o `rows` enviado ao PTY cabe inteiro no card e que a linha de status do Claude fica visível (o detector lê a tela do headless, não do renderer, mas o usuário precisa ver) | Claude Code #2 | Codex #2 | ⬜ |
+
+Contrato L2.2: `primerText(program: 'claude'|'codex'): string` exportado de `src/main/primer.ts` (Claude #2); `prepareCodexLaunch` recebe `roleText` já composto pelo `index.ts` (primer + role) ou um campo `primer` separado, a combinar; a role continua opcional e o hash exibido continua sendo só da role.
+
 ## Adiado (decisão do coordenador, 2026-10-21)
 - Gate de revisão com card de evidência (§8, listado no §11): não entregue no M1; fica para quando doer no uso. Começa manual, como o §8 previa.
 
@@ -38,3 +48,4 @@ Registro em `DORES.md`: cada dor vira item só depois de anotada.
 - 2026-10-21: revisão do 45f72e9 pelo Codex: P1/P2 altas (corrida de workspace no renderer; reopen sem single-flight), P3 média (cleanup do claude-launch). Encaminhadas ao Claude #2. Instalação do usuário aguarda a correção.
 - 2026-10-21: P1-P3 do L1.3a corrigidos em 8a984c7 (163/163, typecheck na revisão exata); Codex re-revisando. Lote 1 fecha com esse veredito.
 - 2026-10-21: Codex aprovou 8a984c7. **Lote 1 fechado.** Próximo passo é do usuário: `npm run install:stable`, trust dos 3 hooks no caminho instalado, uso nos 2 projetos, dores em `DORES.md`. Agentes em espera sem edições.
+- 2026-10-21: primeiro uso real pelo usuário (1 claude, 1 codex, 1 nota ligada aos dois com read/edit). Notas funcionaram nos dois sentidos; `ask` falhou por falta de edge agente↔agente com erro ilegível; agentes puxaram a skill do Maestri; última linha do terminal cortada. Lote 2 aberto com L2.1–L2.3.
