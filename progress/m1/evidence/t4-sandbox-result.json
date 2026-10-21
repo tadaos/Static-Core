@@ -1,0 +1,32 @@
+{
+  "transportPassed": true,
+  "requestContractPassed": true,
+  "squattingBlocked": true,
+  "squatting": "DENIED:System.UnauthorizedAccessException",
+  "directNodeConnection": "EPERM",
+  "identity": "INFORMA��ES DE USU�RIO\r\n-----------------------\r\n\r\nNome de usu�rio                     SID                                           \r\n=================================== ==============================================\r\nlaptop-bn1c5irl\\codexsandboxoffline S-1-5-21-1339089150-1577424507-3092897699-1003",
+  "externalHook": {
+    "identity": "INFORMA��ES DE USU�RIO\r\n-----------------------\r\n\r\nNome de usu�rio       SID                                           \r\n===================== ==============================================\r\nlaptop-bn1c5irl\\tadao S-1-5-21-1339089150-1577424507-3092897699-1001",
+    "terminalIdentity": "LAPTOP-BN1C5IRL\\tadao",
+    "terminalSid": "S-1-5-21-1339089150-1577424507-3092897699-1001",
+    "hook": {
+      "code": 0,
+      "stdout": "{}\n",
+      "stderr": ""
+    }
+  },
+  "sandboxSyntheticHook": {
+    "code": 0,
+    "stdout": "{}\n",
+    "stderr": "stcore hook: rpc_failed\n",
+    "ms": 234,
+    "hookDelivered": false
+  },
+  "requestId": "554ee5b4-83f2-45b6-965b-741b6370fcd2",
+  "timings": {
+    "list": 820,
+    "send": 755,
+    "reply": 921
+  },
+  "scope": "packaged CLI -> packaged app; two shell identities + explicit SQL capability fixture; synthetic hook delivery is separate and does not determine transportPassed; no real Codex/Claude hook context proved"
+}

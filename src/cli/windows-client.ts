@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 export function windowsExchange(pipe: string, frame: string, timeoutMs: number, signal?: AbortSignal): Promise<string> {
   return new Promise((resolve,reject) => {
-    const child=spawn('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-File',join(__dirname,'pipe-client.ps1'),'-PipePath',pipe,'-TimeoutMs',String(timeoutMs)],{windowsHide:true,stdio:['pipe','pipe','pipe']})
+    const child=spawn('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(__dirname,'pipe-client.ps1'),'-PipePath',pipe,'-TimeoutMs',String(timeoutMs)],{windowsHide:true,stdio:['pipe','pipe','pipe']})
     let output='',size=0,done=false
     const finish=(error?:Error)=>{if(done)return;done=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);child.kill();if(error)reject(error);else resolve(output)}
     const abort=()=>finish(Object.assign(new Error('RPC aborted'),{name:'AbortError'}))

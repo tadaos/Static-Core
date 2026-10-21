@@ -8,7 +8,7 @@ export function instancePipe(instance: string) {
   return `\\\\.\\pipe\\stcore-${instance}-${process.pid}-${randomUUID()}`
 }
 export function applySandboxAcl(pipe: string, helper: string): Promise<string> {
-  return new Promise((resolve, reject) => execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', helper, '-PipePath', pipe], { windowsHide: true, timeout: 5000, maxBuffer: 16384 }, (error, stdout) => error ? reject(error) : resolve(stdout.trim())))
+  return new Promise((resolve, reject) => execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helper, '-PipePath', pipe], { windowsHide: true, timeout: 5000, maxBuffer: 16384 }, (error, stdout) => error ? reject(error) : resolve(stdout.trim())))
 }
 export async function startPipe(options: { pipe: string; registry: SessionRegistry; handler: (session: ManagedSession, method: string, params: unknown) => unknown|Promise<unknown>; applyAcl: () => Promise<unknown> }) {
   let ready = false
