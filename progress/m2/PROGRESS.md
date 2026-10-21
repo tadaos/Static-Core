@@ -1,0 +1,29 @@
+# M2 — uso diário (início 2026-10-21)
+
+Referência: nota "Plano" §12 e §16. Régua do §1: só entra o que impede o uso diário ou o que doer nele.
+Coordenação: Fable (Claude Code #3) verifica (typecheck, `npm test`, `npm run test:desktop`, varredura de NUL e de tokens) e commita na `main`. Implementador entrega numa revisão; o outro agente revisa a mesma revisão. Nenhuma sessão paga nem trust de hook sem o usuário.
+
+Legenda: ⬜ pendente · 🔄 em andamento · ✅ passou · ❌ falhou · ⚠ com ressalva
+
+## Lote 1: pré-requisitos do primeiro dia
+
+| # | Item | Dono | Revisor | Status |
+|---|---|---|---|---|
+| L1.1 | Instalação estável fora do repo (`scripts/install-stable.mjs`, `npm run install:stable`) | Claude Code #2 | Codex #2 | ⬜ |
+| L1.2a | Nome nos cards: título editável e persistido no layout; main entrega ao dispatcher um resolvedor de nomes por workspace | Claude Code #2 | Codex #2 | ⬜ |
+| L1.2b | `stcore list` com nome/tipo/id/estado + notas acessíveis ao chamador; `send`/`ask`/`check`/`note` aceitam nome único ou id; ambíguo = erro | Codex #2 | Claude Code #2 | ⬜ |
+| L1.3a | Reabrir / Continuar conversa / Remover card na UI e no main; `prepareClaudeLaunch({ resume })` → `--resume <id>`; reaplicar capabilities lembradas das edges do nó | Claude Code #2 | Codex #2 | ⬜ |
+| L1.3b | `prepareCodexLaunch({ resume })` → `codex resume <threadId>`; registry aceita providerId pré-vinculado no resume; verificar se o SessionStart do resume traz o mesmo `session_id` (Claude e Codex) | Codex #2 | Claude Code #2 | ⬜ |
+| L1.4 | Medição: memória por PTY e tamanho do snapshot com 3 terminais ativos (sem agente pago) | Codex #2 | Claude Code #2 | ⬜ |
+
+Contrato L1.2 (main → dispatcher): `names(workspaceId) => { nodeId, title, type: 'terminal'|'note', sessionId? }[]`, lido do layout salvo; a resolução vive no dispatcher (Codex) e nunca aceita nome de outro workspace.
+Contrato L1.3: o nó guarda `data.providerId` (gravado pelo main quando o SessionStart chega) e `data.role.name`; "Reabrir" lança sem resume; "Continuar conversa" passa `resume: providerId`. `registry.create` com `providerId` pré-definido continua exigindo que o SessionStart confirme o mesmo id; divergência mantém `provider_session_changed`.
+
+## Adiado (decisão do coordenador, 2026-10-21)
+- Gate de revisão com card de evidência (§8, listado no §11): não entregue no M1; fica para quando doer no uso. Começa manual, como o §8 previa.
+
+## Dores do uso
+Registro em `DORES.md`: cada dor vira item só depois de anotada.
+
+## Diário
+- 2026-10-21: M1 aceito e limpo (7569f05). Lote 1 do M2 definido e despachado aos agentes.
