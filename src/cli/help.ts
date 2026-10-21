@@ -13,7 +13,7 @@ const syntax: Record<string,string> = {
   hook: 'stcore hook <SessionStart|UserPromptSubmit|Stop>\nUso interno: lê JSON de stdin; saída neutra {} mesmo se o app estiver indisponível.',
 }
 export function commandHelp(argv:string[]):string|null {
-  const requested=argv[0]==='help'||argv[0]==='--help'||argv[0]==='-h'||argv.includes('--help')||argv.includes('-h')
+  const requested=argv[0]==='help'||argv[0]==='--help'||argv[0]==='-h'||argv[1]==='--help'||argv[1]==='-h'
   if(!requested)return null
   const command=argv[0]==='help'?argv[1]:argv[0]?.startsWith('-')?undefined:argv[0]
   if(command && !syntax[command])throw new Error(`Comando desconhecido: ${command}. Use stcore help.`)

@@ -25,12 +25,17 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     }
     if (command === 'send' || row.outcome !== 'pending') return row
     const now = io.now ?? Date.now, deadline = now()+timeout, sleep = io.sleep ?? (ms => new Promise(resolve => setTimeout(resolve,ms)))
-    while (now() < deadline) {
-      const current = await invoke<RequestStatus>('status',{requestId})
-      if (current.outcome !== 'pending') return current
-      await sleep(Math.min(250,Math.max(0,deadline-now())))
+    try {
+      while (now() < deadline) {
+        const current = await invoke<RequestStatus>('status',{requestId})
+        if (current.outcome !== 'pending') return current
+        await sleep(Math.min(250,Math.max(0,deadline-now())))
+      }
+      return await invoke('expire',{requestId})
+    } catch(error) {
+      if(error instanceof RpcTransportError) throw new RpcTransportError(`requestId=${requestId}; pedido aceito; falha ao consultar resposta, consulte status antes de reenviar (${error.message})`,error.mayHaveBeenSent)
+      throw error
     }
-    return invoke('expire',{requestId})
   }
   if (command === 'reply') return invoke('reply',{requestId:required(args.shift(),'request id'),result:await text(args)})
   if (command === 'status' || command === 'cancel') return invoke(command,{requestId:required(args[0],'request id')})

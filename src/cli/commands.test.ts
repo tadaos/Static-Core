@@ -4,6 +4,29 @@ import type { RpcCall } from '../hooks/dispatch'
 import { RpcApplicationError, RpcTransportError } from './errors'
 import { commandHelp } from './help'
 const credentials={pipe:'pipe',sessionId:'session',generation:1,token:'secret'}
+it('treats help flags after the first positional argument as body text and performs the RPC',async()=>{
+  const cases=[
+    {argv:['ask','Revisor','explique','a','flag','-h'],method:'send',body:'explique a flag -h'},
+    {argv:['send','Revisor','use','--help'],method:'send',body:'use --help'},
+    {argv:['reply','request-id','use','--help'],method:'reply',result:'use --help'},
+    {argv:['note','write','N','3','rode','com','-h'],method:'note.write',content:'rode com -h'},
+  ]
+  for(const item of cases) {
+    expect(commandHelp(item.argv)).toBeNull()
+    const calls:{method:string;params:unknown}[]=[]
+    const call:RpcCall=async<T>(_c:unknown,method:string,params:unknown)=>{calls.push({method,params});return {outcome:'replied'} as T}
+    await runCommand(item.argv,credentials,call,{readStdin:async()=>''})
+    expect(calls).toHaveLength(1)
+    expect(calls[0].method).toBe(item.method)
+    expect(calls[0].params).toMatchObject(item.body?{body:item.body}:item.result?{result:item.result}:{content:item.content})
+  }
+})
+it.each(['status','expire'])('retains the accepted request id if %s transport fails without resending',async failing=>{
+  let clock=0;const methods:string[]=[]
+  const call:RpcCall=async<T>(_c:unknown,method:string)=>{methods.push(method);if(method===failing)throw new RpcTransportError('Pipe unavailable',false);return {outcome:'pending'} as T}
+  await expect(runCommand(['ask','B','oi','--request-id','known-id','--timeout-ms','1'],credentials,call,{readStdin:async()=>'',now:()=>clock,sleep:async ms=>{clock+=ms}})).rejects.toThrow('requestId=known-id; pedido aceito; falha ao consultar resposta, consulte status')
+  expect(methods.filter(m=>m==='send')).toHaveLength(1)
+})
 it('does not disguise a rejected send or an impossible pre-write send as unconfirmed',async()=>{
   for(const error of [new RpcApplicationError('Sem permissão ask de A para B.'),new RpcTransportError('Pipe inexistente',false)]) {
     const call:RpcCall=async()=>{throw error}
