@@ -1,0 +1,10 @@
+node_modules/
+connection.json
+work/
+logs/
+*.log
+dist/
+*.tmp.json
+runtime/
+*.sqlite
+*.db
