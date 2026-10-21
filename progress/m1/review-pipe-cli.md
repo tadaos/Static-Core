@@ -56,3 +56,25 @@ Escopo:
 
 ## Fora do escopo / pendente
 T4 cruzado (cliente na sandbox do Codex → app externo), teste real de adapters, trust de hooks, opt-in de versão. Nada disso foi executado.
+
+## Adendo: re-revisão das correções P1–P6 (94831ef), Claude Code #2, 2026-10-21
+
+Alvo: commit 94831ef (cópia de trabalho idêntica). Verificação: `npm test` 119/119 em 19 arquivos; `npm run test:desktop` **PASSOU** (`.cache/smoke-cemXQt`; `stcore list` dentro do pwsh continua pelo Node direto, já que a sessão é owner do pipe).
+
+| # | Veredito | Evidência |
+|---|---|---|
+| P1 | **Resolvido** (com N1/N2 abaixo) | ACE da sandbox = `ReadData\|WriteData`, via `SetAccessRule` (substitui ACE mais larga anterior); sem `CreateNewInstance`. O cliente tenta Node direto e cai no `pipe-client.ps1` **só** em EACCES/EPERM com `beforeWrite` (marcado antes do `connect` escrever); nunca repete após a escrita; usa o prazo restante. Token/frame só pelo stdin: nenhum `spawn`/`execFile` do projeto leva o token em argv (o helper recebe só `-PipePath`/`-TimeoutMs`; o `codex queue` recebe o token pelo env). O helper nunca imprime o frame. **Sondado contra um pipe descartável que nega o usuário atual (Node direto → EPERM):** `hook Stop` → `{}`, exit 0, 93 ms, erro `rpc_failed`, sem PowerShell (`allowWindowsHelper:false`); `list` → cai no helper (`RPC transport failed`, 1,2 s, típico do startup do PowerShell) e falha limpo. |
+| P2 | **Resolvido** | `commandExitCode`: `ask` com outcome ≠ `replied` → exit 2 + aviso no stderr; `hook` continua exit 0 neutro. |
+| P3 | **Resolvido** | `expire` em `queued` mantém `pending` (entregável; `client_deadline_at` gravado, reason `client_deadline`); só uma tentativa já feita vira `unknown`. Reply depois do prazo → `late_reply`. Schema v4 transacional. Info: o reason `client_deadline` aparece na fila junto de "Na fila" (informativo, não engana). |
+| P4 | **Resolvido** | Preflight com upper bound do quoting CRT em UTF-16 (executável, args, espaços, NUL) **antes** do `onAttempt` → `failed/too_large_for_target` sem escrita. O throw síncrono e os erros de spawn (ENOENT/ENAMETOOLONG/EACCES/EPERM/EINVAL) viram `QueueNotStarted` → `failed/target_spawn_failed`. `failDelivery` não bloqueia a fila (failed sai do `pendingTarget`). Exit code ≠ 0 do `codex queue` continua `unknown` (correto: pode ter executado). |
+| P5 | **Resolvido** | Latch próprio `providerChanged`, checado em `bind`, `hook` e `onAttempt`. O pump não sobrescreve o `deliveryReason` quando o latch está ativo. |
+| P6 | **Resolvido** | `check` = só `inspect().lines` (≤ 200 linhas × 400 chars) + cols/rows/exited + `diagnostic:true`. Sem scrollback, serialize, role ou credenciais. O callback do main é `terminals.inspect`. |
+
+### Novos achados
+| # | Sev. | Achado | Evidência | Sugestão |
+|---|---|---|---|---|
+| N1 | **Média** | `pipe-acl.ps1` (main) e `pipe-client.ps1` (CLI) rodam com `powershell.exe -File` **sem `-ExecutionPolicy`**. Na política padrão do Windows client (`Restricted`), ou em `RemoteSigned` com o arquivo marcado como vindo da internet (MOTW, comum num zip baixado), os scripts são bloqueados: o pipe do app inteiro não sobe ("Pipe do CLI indisponível") e o fallback da sandbox falha. Nesta máquina passa só porque `LocalMachine=Unrestricted`. | Simulação por processo: `-ExecutionPolicy Restricted -File pipe-client.ps1` → "a execução de scripts foi desabilitada neste sistema"; com `-ExecutionPolicy Bypass` o script roda. | Acrescentar `-ExecutionPolicy Bypass` (escopo do processo, não altera nada global) às duas invocações. GPO de MachinePolicy ainda vence, o que cai no erro visível já existente. |
+| N2 | Média (a verificar) | Os hooks são só-diretos na premissa de que rodam como o usuário do launcher (owner do pipe). Se os hooks do Codex rodarem com a identidade da sandbox, a ACL nova os nega: `{}` sem entrega, o Codex nunca fica bootstrapped e a entrega ao Codex fica desligada em silêncio (o aviso da fila diz só "aguardando o primeiro turno humano"). | Sem evidência de identidade dos hooks no M1; o T6 do M0 rodou com a ACE antiga, mais larga. | Verificar no T4 cruzado (whoami/SID dentro do hook) antes do aceite. Se negado: permitir o helper no hook com orçamento próprio ou mostrar `deliveryReason` dedicado. |
+
+### Veredito do adendo
+**P1–P6 resolvidos.** N1 deve ser corrigido antes do pacote/aceite (portabilidade; trivial). N2 entra na lista do T4 cruzado. Nenhum agente, sessão paga ou trust.
