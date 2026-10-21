@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { Credentials } from '../cli/client'
-export type ManagedSession = { id: string; generation: number; token: string; workspaceId: string; provider: 'claude'|'codex'|'pwsh'; providerId: string|null; version: string|null; active: boolean; paused: boolean; bootstrapped: boolean; role?: {name:string;hash:string;source:string;path:string}; bootstrapPrompt?: string; bootstrapTurn?: string; deliveryReason?: string|null }
+export type ManagedSession = { id: string; generation: number; token: string; workspaceId: string; provider: 'claude'|'codex'|'pwsh'; providerId: string|null; version: string|null; active: boolean; paused: boolean; bootstrapped: boolean; role?: {name:string;hash:string;source:string;path:string}; bootstrapPrompt?: string; bootstrapTurn?: string; deliveryReason?: string|null; providerChanged?:boolean }
 export class SessionRegistry {
   private sessions = new Map<string, ManagedSession>()
   constructor(readonly pipe: string) {}
@@ -22,7 +22,7 @@ export class SessionRegistry {
   }
   bind(id: string, providerId: string) {
     const s = this.get(id)
-    if (s.deliveryReason==='provider_session_changed' || !/^[0-9a-f-]{36}$/i.test(providerId) || !s.active || (s.providerId && s.providerId !== providerId) || [...this.sessions.values()].some(other => other.id !== id && other.active && other.providerId === providerId)) {s.bootstrapped=false;s.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')}
+    if (s.providerChanged || !/^[0-9a-f-]{36}$/i.test(providerId) || !s.active || (s.providerId && s.providerId !== providerId) || [...this.sessions.values()].some(other => other.id !== id && other.active && other.providerId === providerId)) {s.bootstrapped=false;s.providerChanged=true;s.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')}
     s.providerId = providerId; return s
   }
   revoke(id: string) { const s = this.get(id); s.active = false; s.token = randomBytes(32).toString('hex'); s.generation++ }

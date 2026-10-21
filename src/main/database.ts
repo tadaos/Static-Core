@@ -1,9 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite'
 export function migrate(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as {user_version:number}).user_version
-  if(version>3) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
+  if(version>4) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
   db.exec('PRAGMA foreign_keys=ON')
-  if(version===3) return
+  if(version===4) return
   db.exec('BEGIN IMMEDIATE')
   try {
     db.exec(`CREATE TABLE IF NOT EXISTS workspaces(id TEXT PRIMARY KEY,name TEXT NOT NULL,cwd TEXT NOT NULL,layout TEXT NOT NULL);
@@ -14,6 +14,7 @@ export function migrate(db: DatabaseSync) {
       CREATE INDEX IF NOT EXISTS requests_target ON agent_requests(target,outcome,created_at);`)
     const columns=db.prepare('PRAGMA table_info(agent_requests)').all() as {name:string}[]
     if(!columns.some(c=>c.name==='operator_resolved_at')) db.exec('ALTER TABLE agent_requests ADD COLUMN operator_resolved_at INTEGER')
-    db.exec('PRAGMA user_version=3; COMMIT;')
+    if(!columns.some(c=>c.name==='client_deadline_at')) db.exec('ALTER TABLE agent_requests ADD COLUMN client_deadline_at INTEGER')
+    db.exec('PRAGMA user_version=4; COMMIT;')
   } catch(error) {db.exec('ROLLBACK');throw error}
 }

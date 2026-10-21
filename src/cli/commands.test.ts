@@ -1,7 +1,12 @@
 import { it, expect } from 'vitest'
-import { runCommand } from './commands'
+import { runCommand, commandExitCode } from './commands'
 import type { RpcCall } from '../hooks/dispatch'
 const credentials={pipe:'pipe',sessionId:'session',generation:1,token:'secret'}
+it('ask succeeds only with an explicit reply, including a queued client deadline',()=>{
+  for(const outcome of ['pending','unknown','failed','cancelled'])expect(commandExitCode('ask',{outcome})).toBe(2)
+  expect(commandExitCode('ask',{outcome:'replied'})).toBe(0)
+  expect(commandExitCode('send',{outcome:'pending'})).toBe(0)
+})
 it('ask expires without reexecuting send; preserves explicit request id and stdin newline', async () => {
   let clock=0; const calls:{method:string;params:any}[]=[]
   const call:RpcCall = async <T>(_c:unknown,method:string,params:unknown) => { calls.push({method,params}); return {id:'request-test',outcome:method==='expire'?'unknown':'pending',result:null} as T }

@@ -1,10 +1,15 @@
 import { rpcCall } from './client'
 import { hookCredentials } from '../hooks/dispatch'
+import type { Credentials } from './client'
 import { runHook } from '../hooks/run'
-import { runCommand } from './commands'
+import { runCommand, commandExitCode } from './commands'
 async function main() {
   const argv = process.argv.slice(2)
-  if (argv[0] === 'hook') { await runHook(argv[1] ?? '',rpcCall); process.stdout.write('', () => process.exit(0)); return }
+  if (argv[0] === 'hook') {
+    // Native hooks run as the launcher user (pipe owner). Keep their 2s budget independent of PowerShell startup.
+    const direct=<T>(c:Credentials,m:string,p:unknown,o?:{timeoutMs?:number;signal?:AbortSignal})=>rpcCall<T>(c,m,p,{...o,allowWindowsHelper:false})
+    await runHook(argv[1] ?? '',direct); process.stdout.write('', () => process.exit(0)); return
+  }
   const credentials = hookCredentials(process.env)
   if (!credentials) throw new Error('No valid staticCore session credentials in environment')
   const readStdin = async () => {
@@ -14,5 +19,7 @@ async function main() {
   }
   const result = await runCommand(argv,credentials,rpcCall,{readStdin})
   process.stdout.write(JSON.stringify(result)+'\n')
+  process.exitCode=commandExitCode(argv[0],result)
+  if(process.exitCode!==0)process.stderr.write('stcore ask: no confirmed reply; consult request status before retrying\n')
 }
 void main().catch(error => { process.stderr.write(`stcore: ${error instanceof Error ? error.message : 'failed'}\n`); process.exitCode=1 })

@@ -52,3 +52,22 @@ it('drains an aborted in-flight delivery before the database can close',async()=
   await dispatcher.close();await pumping
   expect(requests.get(row.id).outcome).toBe('unknown');db.close()
 })
+it('delivers a queued client deadline and continues after a preflight failure',async()=>{
+  const db=new DatabaseSync(':memory:'),requests=new Requests(db),registry=new SessionRegistry('pipe'),a=registry.create('w','codex'),b=registry.create('w','codex');b.bootstrapped=true
+  requests.grant(a.id,b.id,'ask');const first=requests.send(a.id,b.id,'oversize'),second=requests.send(a.id,b.id,'next');requests.expire(second.id)
+  let count=0
+  const dispatcher=new Dispatcher(registry,requests,{codex:async input=>{if(count++===0)return{state:'failed',reason:'too_large_for_target'};input.onAttempt();return{state:'attempted'}}})
+  try {
+    await dispatcher.pump(b.id);expect(requests.get(first.id)).toMatchObject({outcome:'failed',delivery_state:'queued'})
+    await dispatcher.pump(b.id);expect(requests.get(second.id)).toMatchObject({outcome:'pending',delivery_state:'injected_unconfirmed'});expect(count).toBe(2)
+  }finally{await dispatcher.close();db.close()}
+})
+it('does not erase a provider mismatch arriving during delivery await',async()=>{
+  const db=new DatabaseSync(':memory:'),requests=new Requests(db),registry=new SessionRegistry('pipe'),a=registry.create('w','claude'),b=registry.create('w','claude',{providerId:randomUUID()});b.bootstrapped=true
+  requests.grant(a.id,b.id,'ask');requests.send(a.id,b.id,'race')
+  const dispatcher=new Dispatcher(registry,requests,{claude:async input=>{input.onAttempt();await Promise.resolve();expect(()=>dispatcher.hook(b,{event:'SessionStart',payload:{session_id:randomUUID()}})).toThrow('mismatch');return{state:'unknown',reason:'paste_not_confirmed'}}})
+  try {
+    await dispatcher.pump(b.id);expect(b.providerChanged).toBe(true);expect(b.deliveryReason).toBe('provider_session_changed')
+    expect(()=>dispatcher.hook(b,{event:'SessionStart',payload:{session_id:b.providerId}})).toThrow('new terminal')
+  }finally{await dispatcher.close();db.close()}
+})

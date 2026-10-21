@@ -18,3 +18,8 @@ it('note services enforce capability, workspace and CAS; role set applies only t
     services(s,'role.set',{name:'reviewer'});expect(preferredRole(store,ws.id,'claude')).toBe('reviewer');expect(s.role.name).toBe('old')
   } finally {store.close()}
 })
+it('check exposes only bounded viewport text, without scrollback or escape serialization',async()=>{
+  const store=new Store(':memory:'),requests=new Requests(store.db),registry=new SessionRegistry('pipe'),s=registry.create(store.create('P','C:\\project').id,'codex')
+  const services=sessionServices(store,requests,()=>[],async()=>({lines:['visible'],cols:90,rows:24,exited:false,scrollback:'secret',data:'escape serialization'}))
+  try {expect(await services(s,'check',{target:s.id})).toEqual({lines:['visible'],cols:90,rows:24,exited:false,diagnostic:true})}finally{store.close()}
+})

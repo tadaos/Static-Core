@@ -5,6 +5,13 @@ const stores: Store[] = []
 function open() { const store = new Store(':memory:'); stores.push(store); const requests = new Requests(store.db); requests.grant('A', 'B', 'ask'); return requests }
 afterEach(() => stores.splice(0).forEach(store => store.close()))
 describe('request contract', () => {
+  it('a client deadline while queued keeps the request deliverable and records a late reply',()=>{
+    const requests=open(),row=requests.send('A','B','queued')
+    expect(requests.expire(row.id)).toMatchObject({delivery_state:'queued',outcome:'pending',reason:'client_deadline'})
+    expect(requests.pendingTarget('B').map(r=>r.id)).toContain(row.id)
+    requests.attempted(row.id)
+    expect(requests.reply('B',row.id,'eventually')).toMatchObject({outcome:'replied',reason:'late_reply'})
+  })
   it('keeps timeout uncertain and accepts a late reply without resending', () => {
     const requests = open(), row = requests.send('A', 'B', 'ação')
     requests.attempted(row.id); requests.expire(row.id)

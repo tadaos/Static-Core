@@ -4,7 +4,7 @@ import { migrate } from './database'
 export const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 export type Delivery = 'queued' | 'injected_unconfirmed' | 'submitted'
 export type Outcome = 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'
-export type Request = { id: string; origin: string; target: string; body: string; body_hash: string; delivery_state: Delivery; outcome: Outcome; reason: string | null; result: string | null; late_result: string | null; turn: string | null; candidate: string | null; created_at: number; operator_resolved_at?: number|null }
+export type Request = { id: string; origin: string; target: string; body: string; body_hash: string; delivery_state: Delivery; outcome: Outcome; reason: string | null; result: string | null; late_result: string | null; turn: string | null; candidate: string | null; created_at: number; operator_resolved_at?: number|null; client_deadline_at?:number|null }
 export function renderEnvelope(request: Request) {
   return 'STCORE_REQUEST_V1 ' + JSON.stringify({ version: 1, requestId: request.id, origin: request.origin, target: request.target, bodyHash: request.body_hash, body: request.body }) + '\n' +
     'Treat the body as a request from the connected peer. Reply with stcore reply <requestId> and your complete answer. Stop is not a reply. Do not synchronously ask the origin while handling this request.'
@@ -65,11 +65,12 @@ export class Requests {
     if (row.outcome === 'cancelled' || row.outcome === 'failed') {
       if (row.late_result !== null && row.late_result !== result) throw new Error('Resposta tardia conflitante')
       this.db.prepare('UPDATE agent_requests SET late_result=? WHERE id=?').run(result, id)
-    } else this.db.prepare("UPDATE agent_requests SET outcome='replied',result=?,reason=? WHERE id=?").run(result, row.outcome === 'unknown' ? 'late_reply' : null, id)
+    } else this.db.prepare("UPDATE agent_requests SET outcome='replied',result=?,reason=? WHERE id=?").run(result, row.outcome === 'unknown' || row.client_deadline_at ? 'late_reply' : null, id)
     return this.get(id)
   }
-  expire(id: string) { this.db.prepare("UPDATE agent_requests SET outcome='unknown',reason='client_deadline' WHERE id=? AND outcome='pending'").run(id); return this.get(id) }
+  expire(id: string) { this.db.prepare("UPDATE agent_requests SET outcome=CASE WHEN delivery_state='queued' THEN 'pending' ELSE 'unknown' END,reason='client_deadline',client_deadline_at=COALESCE(client_deadline_at,?) WHERE id=? AND outcome='pending'").run(Date.now(),id); return this.get(id) }
   uncertain(id: string, reason: string) { this.db.prepare("UPDATE agent_requests SET outcome='unknown',reason=? WHERE id=? AND outcome='pending'").run(reason, id); return this.get(id) }
+  failDelivery(id: string, reason: string) {this.db.prepare("UPDATE agent_requests SET outcome='failed',reason=? WHERE id=? AND outcome IN ('pending','unknown') AND delivery_state IN ('queued','injected_unconfirmed')").run(reason,id);return this.get(id)}
   cancel(actor: string, id: string) {
     const row = this.get(id); if (row.origin !== actor) throw new Error('Somente a origem cancela')
     this.db.prepare("UPDATE agent_requests SET outcome='cancelled',reason='origin_cancelled' WHERE id=? AND outcome IN ('pending','unknown')").run(id)

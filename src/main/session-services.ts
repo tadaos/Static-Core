@@ -3,9 +3,13 @@ import type { Store } from './store'
 import type { Requests } from './requests'
 import type { ManagedSession } from './session-registry'
 import type { Role } from './roles'
-export function sessionServices(store: Store, requests: Requests, roleList: (workspace:string)=>Role[], snapshot?: (id:string)=>Promise<unknown>) {
+export function sessionServices(store: Store, requests: Requests, roleList: (workspace:string)=>Role[], inspect?: (id:string)=>Promise<{lines:string[];cols:number;rows:number;exited:boolean}>) {
   return (session: ManagedSession, method: string, input: unknown): unknown => {
-    if(method==='check') {const {target}=z.object({target:z.string().uuid()}).parse(input);if(!snapshot)throw new Error('Terminal diagnostics unavailable');return snapshot(target)}
+    if(method==='check') {
+      const {target}=z.object({target:z.string().uuid()}).parse(input)
+      if(!inspect)throw new Error('Terminal diagnostics unavailable')
+      return inspect(target).then(screen=>({lines:screen.lines.slice(-200).map(line=>line.slice(0,400)),cols:screen.cols,rows:screen.rows,exited:screen.exited,diagnostic:true}))
+    }
     if(method==='role.show') return { frozen: session.role ?? null, next: preferredRole(store,session.workspaceId,session.provider), available: roleList(session.workspaceId).map(({instructions:_,...role})=>role) }
     if(method==='role.set') {
       const {name}=z.object({name:z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)}).parse(input)

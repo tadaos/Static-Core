@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { renderEnvelope, type Requests } from './requests'
 import type { ManagedSession, SessionRegistry } from './session-registry'
-export type DeliveryResult = { state: 'not_ready'|'attempted'|'unknown'; reason?: string }
+export type DeliveryResult = { state: 'not_ready'|'attempted'|'unknown'|'failed'; reason?: string }
 export type Deliver = (input: { sessionId: string; generation: number; envelope: string; signal: AbortSignal; onAttempt: () => void }) => Promise<DeliveryResult>
 const HookSchema = z.object({ event: z.enum(['SessionStart','UserPromptSubmit','Stop']), payload: z.record(z.string(), z.unknown()) })
 export class Dispatcher {
@@ -34,16 +34,17 @@ export class Dispatcher {
     try {
       const result = await deliver({ sessionId: id, generation: s.generation, envelope: renderEnvelope(row), signal: this.abort.signal, onAttempt: () => {
         const current = this.requests.get(row.id)
-        if (!s.active || s.paused || this.abort.signal.aborted || current.outcome !== 'pending' || current.delivery_state !== 'queued') throw new Error('Delivery no longer eligible')
+        if (!s.active || s.paused || s.providerChanged || !s.bootstrapped || this.abort.signal.aborted || current.outcome !== 'pending' || current.delivery_state !== 'queued') throw new Error('Delivery no longer eligible')
         this.requests.attempted(row.id); attempted = true
       } })
-      s.deliveryReason=result.reason??null
+      if(!s.providerChanged)s.deliveryReason=result.reason??null
+      if(result.state==='failed')this.requests.failDelivery(row.id,result.reason??'delivery_failed')
       if (result.state === 'unknown' || (attempted && result.state === 'not_ready')) this.requests.uncertain(row.id, result.reason ?? 'delivery_uncertain')
     } catch { if (attempted) this.requests.uncertain(row.id, 'delivery_error') }
     finally { this.busy.delete(id) }
   }
   hook(session: ManagedSession, input: unknown) {
-    if(session.deliveryReason==='provider_session_changed') throw new Error('Provider session changed; start a new terminal')
+    if(session.providerChanged) throw new Error('Provider session changed; start a new terminal')
     const { event, payload } = HookSchema.parse(input)
     if (payload.hook_event_name !== undefined && payload.hook_event_name !== event) throw new Error('Hook event mismatch')
     // Do not correlate hooks from forked/subagent contexts with the root terminal.
@@ -53,7 +54,7 @@ export class Dispatcher {
       this.registry.bind(session.id, providerId)
       if (session.provider === 'claude') session.bootstrapped = true
     } else {
-      if (session.providerId !== providerId) {session.bootstrapped=false;session.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')}
+      if (session.providerId !== providerId) {session.bootstrapped=false;session.providerChanged=true;session.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')}
       const turn = session.provider === 'claude' ? payload.prompt_id : payload.turn_id
       if (event === 'UserPromptSubmit') {
         const prompt = z.string().max(196608).parse(payload.prompt)

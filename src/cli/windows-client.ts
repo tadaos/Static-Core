@@ -1,0 +1,19 @@
+import { spawn } from 'node:child_process'
+import { join } from 'node:path'
+export function windowsExchange(pipe: string, frame: string, timeoutMs: number, signal?: AbortSignal): Promise<string> {
+  return new Promise((resolve,reject) => {
+    const child=spawn('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-File',join(__dirname,'pipe-client.ps1'),'-PipePath',pipe,'-TimeoutMs',String(timeoutMs)],{windowsHide:true,stdio:['pipe','pipe','pipe']})
+    let output='',size=0,done=false
+    const finish=(error?:Error)=>{if(done)return;done=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);child.kill();if(error)reject(error);else resolve(output)}
+    const abort=()=>finish(Object.assign(new Error('RPC aborted'),{name:'AbortError'}))
+    const timer=setTimeout(()=>finish(Object.assign(new Error('RPC deadline; effects may be unknown'),{name:'TimeoutError'})),timeoutMs)
+    signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted){abort();return}
+    child.on('error',()=>finish(new Error('RPC transport unavailable')))
+    child.stdin.on('error',()=>{})
+    child.stderr.resume()
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data',(data:string)=>{size+=Buffer.byteLength(data);if(size>262144){finish(new Error('RPC response too large'));return}output+=data})
+    child.on('close',code=>code===0?finish():finish(new Error('RPC transport failed')))
+    child.stdin.end(frame)
+  })
+}

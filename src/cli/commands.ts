@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Credentials } from './client'
 import type { RpcCall } from '../hooks/dispatch'
 type RequestStatus = { id: string; outcome: string; result: string|null }
+export function commandExitCode(command: string|undefined, result: unknown): number {return command==='ask' && (result as {outcome?:unknown}|null)?.outcome!=='replied'?2:0}
 export async function runCommand(argv: string[], credentials: Credentials, call: RpcCall, io: { readStdin: () => Promise<string>; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<unknown> {
   const [command, ...args] = argv
   const invoke = <T>(method: string, params: unknown) => call<T>(credentials, method, params)
