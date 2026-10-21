@@ -14,19 +14,29 @@ export function staticCoreRunning() {
   return out.toLowerCase().includes(`"${EXE.toLowerCase()}"`)
 }
 
-// Copies into a sibling folder first and swaps by rename, so a failed copy never leaves a half-installed app.
-export function installStable({ source, target, running = staticCoreRunning }) {
+// Copies into a sibling folder first and swaps by rename, so a failed copy never leaves a half-installed app. The
+// previous install (.old) is deleted only after the swap; a run interrupted mid-swap is restored from it first.
+// `ops` lets the tests inject failures.
+export function installStable({ source, target, running = staticCoreRunning, ops = { copy: cpSync, rename: renameSync } }) {
   for (const file of [EXE, join('resources', 'cli', 'index.cjs')]) {
     if (!existsSync(join(source, file))) throw new Error(`Pacote incompleto: falta ${join(source, file)}. Rode npm run pack.`)
   }
   if (resolve(source).toLowerCase() === resolve(target).toLowerCase()) throw new Error('Origem e destino são a mesma pasta')
-  if (running()) throw new Error(`${EXE} está em execução. Feche o staticCore e rode de novo.`)
+  const refuseIfRunning = () => { if (running()) throw new Error(`${EXE} está em execução. Feche o staticCore e rode de novo.`) }
+  refuseIfRunning()
   const staged = `${target}.new`, previous = `${target}.old`
+  if (!existsSync(target) && existsSync(previous)) ops.rename(previous, target)
+  // With the install in place, a leftover .old is stale.
+  if (existsSync(target)) rmSync(previous, { recursive: true, force: true })
   rmSync(staged, { recursive: true, force: true })
-  rmSync(previous, { recursive: true, force: true })
-  cpSync(source, staged, { recursive: true })
-  if (existsSync(target)) renameSync(target, previous)
-  try { renameSync(staged, target) } catch (error) { if (existsSync(previous)) renameSync(previous, target); throw error }
+  ops.copy(source, staged, { recursive: true })
+  refuseIfRunning()
+  if (existsSync(target)) ops.rename(target, previous)
+  try { ops.rename(staged, target) } catch (error) {
+    // If this rollback fails too, .old survives and the next run restores it.
+    if (existsSync(previous) && !existsSync(target)) ops.rename(previous, target)
+    throw error
+  }
   rmSync(previous, { recursive: true, force: true })
   return { exe: join(target, EXE), cli: join(target, 'resources', 'cli', 'index.cjs') }
 }
