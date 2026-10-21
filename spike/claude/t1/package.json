@@ -1,0 +1,12 @@
+{
+  "name": "spike-t1",
+  "private": true,
+  "version": "0.0.0",
+  "main": "main.js",
+  "scripts": {},
+  "dependencies": {
+    "@xterm/addon-serialize": "^0.14.0",
+    "@xterm/headless": "^6.0.0",
+    "node-pty": "^1.1.0"
+  }
+}

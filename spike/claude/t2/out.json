@@ -1,0 +1,81 @@
+[
+  {
+    "name": "normal-scrollback",
+    "results": [
+      {
+        "label": "mid-stream",
+        "watermark": 51,
+        "total": 212,
+        "alt": false,
+        "match": true,
+        "diff": []
+      },
+      {
+        "label": "idle",
+        "watermark": 212,
+        "total": 212,
+        "alt": false,
+        "match": true,
+        "diff": []
+      }
+    ]
+  },
+  {
+    "name": "alternate-screen",
+    "results": [
+      {
+        "label": "alt-drawing",
+        "watermark": 44,
+        "total": 114,
+        "alt": true,
+        "match": true,
+        "diff": []
+      },
+      {
+        "label": "alt-idle",
+        "watermark": 114,
+        "total": 114,
+        "alt": true,
+        "match": true,
+        "diff": []
+      },
+      {
+        "label": "alt-after-resize",
+        "watermark": 114,
+        "total": 116,
+        "alt": true,
+        "match": true,
+        "diff": []
+      },
+      {
+        "label": "back-to-normal",
+        "watermark": 116,
+        "total": 118,
+        "alt": false,
+        "match": true,
+        "diff": []
+      }
+    ]
+  },
+  {
+    "name": "resize-between-snapshot-and-deltas",
+    "results": [
+      {
+        "label": "before-resize",
+        "watermark": 13,
+        "total": 19,
+        "alt": false,
+        "match": true,
+        "diff": []
+      },
+      {
+        "label": "after-resize",
+        "watermark": 81,
+        "total": 209,
+        "alt": false,
+        "match": true,
+        "diff": []
+      }
+    ]
+  }
+]

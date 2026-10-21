@@ -1,0 +1,22 @@
+{
+  "packaged": true,
+  "electron": "44.9.2",
+  "node": "24.22.0",
+  "abi": "149",
+  "sqlite": {
+    "ok": true,
+    "version": "3.53.4",
+    "cas_first": 1,
+    "cas_stale": 0,
+    "wal": {
+      "journal_mode": "wal"
+    }
+  },
+  "pty": {
+    "ok": true,
+    "pid": 20248,
+    "exit": {
+      "exitCode": 0
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "instance": "stable",
+  "packaged": false,
+  "pid": 27872,
+  "userData": "C:\\Users\\tadao\\AppData\\Roaming\\staticCore-stable",
+  "lock": "acquired",
+  "boots": 1,
+  "pipe": {
+    "pipe": "\\\\.\\pipe\\stcore-stable-tadao",
+    "listening": true
+  }
+}
