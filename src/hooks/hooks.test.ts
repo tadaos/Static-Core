@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { PassThrough } from 'node:stream'
-import { claudeHookSettings, codexHookArgs } from './settings'
+import { claudeHookSettings, codexHookArgs, dispatcherCommand } from './settings'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { dispatchHook, hookCredentials, NEUTRAL, type RpcCall } from './dispatch'
 import { runHook } from './run'
 
@@ -100,5 +104,20 @@ describe('hook process wrapper', () => {
     s.stdin.end('{}')
     await runHook('Stop', rpcCall, { ...s, env: {} })
     expect(s.out).toEqual([NEUTRAL]); expect(s.err).toEqual([])
+  })
+})
+
+describe('dispatcher command per shell', () => {
+  it('runs through PowerShell (Codex) with spaces and $ in the path, receiving the event', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'stcore hook $x ')), script = join(dir, 'index.cjs')
+    writeFileSync(script, "process.stdout.write(JSON.stringify(process.argv.slice(2)))")
+    const command = dispatcherCommand(process.execPath, script, 'powershell') + ' Stop'
+    expect(command.startsWith("& '")).toBe(true)
+    const out = execFileSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8' })
+    expect(JSON.parse(out)).toEqual(['hook', 'Stop'])
+  })
+  it('keeps the double-quoted form for Claude (Git Bash) and refuses quotes or control characters', () => {
+    expect(dispatcherCommand('C:\\n\\node.exe', 'C:\\c\\index.cjs', 'bash')).toBe('"C:\\n\\node.exe" "C:\\c\\index.cjs" hook')
+    for (const bad of ["C:\\it's\\node.exe", 'C:\\a"b\\node.exe', 'C:\\a\nb']) expect(() => dispatcherCommand(bad, 'C:\\c.cjs', 'powershell')).toThrow('inválido')
   })
 })

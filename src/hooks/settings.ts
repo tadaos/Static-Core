@@ -5,6 +5,14 @@ export const HOOK_EVENTS = ['SessionStart', 'UserPromptSubmit', 'Stop'] as const
 export type HookEvent = typeof HOOK_EVENTS[number]
 export const HOOK_TIMEOUT_SECONDS = 3
 
+// Dispatcher command line ("... hook"; the event is appended). Each agent runs it through a different shell on
+// Windows: Claude Code through Git Bash, Codex through PowerShell, where a quoted path at the start is a parse error
+// unless it follows the call operator (M1 acceptance: Codex 0.163 reported "Hook failed"). PowerShell gets
+// single-quoted literals, so $ and backticks in a path are never expanded.
+export function dispatcherCommand(node: string, cli: string, shell: 'bash' | 'powershell') {
+  if ([node, cli].some(path => /["'\r\n\0]/.test(path))) throw new Error('Caminho do dispatcher inválido')
+  return shell === 'powershell' ? `& '${node}' '${cli}' hook` : `"${node}" "${cli}" hook`
+}
 // `command` is the absolute dispatcher command line ending in "hook"; the event name is appended per hook.
 function commandFor(command: string, event: HookEvent) {
   if (!command || command.length > 2048 || /[\r\n\0]/.test(command)) throw new Error('Comando de hook inválido')

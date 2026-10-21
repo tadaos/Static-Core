@@ -48,5 +48,43 @@ Responsável pela execução: Claude Code #2. Evidência sem tokens em `evidence
 - O classificador de permissões do Claude #2 **recusou a edição** ("Create Unsafe Agents"), apesar da aprovação repassada. Não foi contornado.
 - Precisa do usuário diretamente: liberar a edição ou fazê-la ele mesmo.
 
-## Itens 1 e 2 e round-trip (não iniciados)
-Dependem de lançar sessões pagas pelo app. O mesmo classificador recusou o lançamento da T3, então esta etapa deve esbarrar nele também. A execução precisa de autorização direta do usuário no terminal do Claude #2 (ou de uma regra de permissão).
+## Item 3: resolvido pelo usuário
+Decisão direta do usuário e edição do Fable (commit 40a59b3).
+
+## Itens 1 e 2 e round-trip
+Roteiro: `scripts/acceptance.live.mjs`.
+- Usa dados isolados em `.cache/accept-*` e projeto descartável em `%LOCALAPPDATA%\stcore-accept-*`.
+- Abre Claude A e Codex B pelos botões do app.
+- Cria as conexões A→B e B→A com `ask`, autorizadas pelo IPC do renderer. Antes da autorização: `granted: []`.
+- Faz o opt-in do Claude pelo mesmo IPC do botão da Fila.
+- Executa A ask B e depois B ask A.
+- O usuário aceita todos os trusts na janela.
+
+### Execução 1 (19:03, rodada pelo usuário no terminal do Claude #2)
+- Claude 2.1.306:
+  - oferta de opt-in `available` → confiado (`claude-trust.json`);
+  - **entrega ao Claude habilitada em 7 s** (SessionStart via hook do `--settings`, Git Bash).
+- Codex 0.163:
+  - **nenhum hook foi executado** no primeiro turno humano (logs do Codex: só `hooks-list` na partida);
+  - o trust só foi gravado às 19:08:36, por uma segunda revisão em `/hooks`;
+  - no turno seguinte, os hooks dispararam e o Codex mostrou **"Hook failed"**.
+- **Causa:**
+  - O Codex executa os hooks pelo **PowerShell**.
+  - O comando `"…\node.exe" "…\index.cjs" hook <Evento>` é erro de sintaxe ali (`Unexpected token`): um caminho entre aspas no início só roda depois do operador `&`. Reproduzido em `powershell.exe` e `pwsh.exe`.
+  - O despachante nem chegou a iniciar.
+  - O Claude não tem esse problema porque roda os hooks pelo Git Bash.
+- **Correção:**
+  - `dispatcherCommand(node, cli, shell)` em `src/hooks/settings.ts`:
+    - para o Codex, `& '<node>' '<cli>' hook`, com literais em aspas simples, para que `$` e crases no caminho não sejam expandidos;
+    - para o Claude, mantém a forma anterior;
+    - recusa caminhos com aspas ou caracteres de controle.
+  - Teste executa a forma do PowerShell num `powershell.exe` real, com espaço e `$` no caminho.
+  - CLI real por essa forma: `{}`, exit 0, 642 ms (o limite é 3 s).
+  - `npm test` 134/134, `tsc` ok.
+- Trust gravado pelo usuário em `~/.codex/config.toml` (`hooks.state`, chave por origem/evento; o próximo trust substitui o hash):
+  - `session_start`: `sha256:3a81948f36c04f564c8a64139f830e221c12c00edfda061429d69e45ddb1b237`
+  - `user_prompt_submit`: `sha256:76185097da666835c73098d8c392c8babc0a1e619d6a7a7b9d9b74187ce457b0`
+  - `stop`: `sha256:fb81068bdd6127c972247be2237dd0628e104665a45ca9f48d8ebc2c6a49f38a`
+
+  Esses hashes são do comando antigo, que falha. O comando novo muda o hash e exige um novo trust.
+- Encerrada por `stop` às 19:11.

@@ -1,0 +1,91 @@
+{
+  "startedAt": "2026-10-21T19:03:40.823Z",
+  "project": "C:\\Users\\tadao\\AppData\\Local\\stcore-accept-cE5jvu",
+  "steps": [
+    {
+      "t": "2026-10-21T19:03:45.280Z",
+      "label": "launched",
+      "claude": "6ec0d725-c96b-4b15-9107-b0be11a0c8c9",
+      "codex": "a4818de3-9316-4b85-9910-9d4434ebf1ce"
+    },
+    {
+      "t": "2026-10-21T19:03:45.296Z",
+      "label": "edges",
+      "before": [
+        {
+          "granted": [],
+          "allowed": [
+            "ask"
+          ],
+          "problem": null
+        },
+        {
+          "granted": [],
+          "allowed": [
+            "ask"
+          ],
+          "problem": null
+        }
+      ],
+      "after": [
+        {
+          "granted": [
+            "ask"
+          ],
+          "allowed": [
+            "ask"
+          ],
+          "problem": null
+        },
+        {
+          "granted": [
+            "ask"
+          ],
+          "allowed": [
+            "ask"
+          ],
+          "problem": null
+        }
+      ]
+    },
+    {
+      "t": "2026-10-21T19:03:45.326Z",
+      "label": "claude trust offer",
+      "offer": {
+        "state": "available",
+        "version": "2.1.306",
+        "sha256": "f6bc9de38f507c36c9a3bb0085a59a27e32156e2208252bf1707c4e3ef309114"
+      }
+    },
+    {
+      "t": "2026-10-21T19:03:52.430Z",
+      "label": "claude deliverable",
+      "delivery": {
+        "enabled": true,
+        "reason": null,
+        "trust": {
+          "state": "trusted",
+          "version": "2.1.306",
+          "sha256": "f6bc9de38f507c36c9a3bb0085a59a27e32156e2208252bf1707c4e3ef309114"
+        }
+      }
+    },
+    {
+      "t": "2026-10-21T19:11:09.572Z",
+      "label": "error",
+      "message": "stop requested"
+    }
+  ],
+  "codexConfigAdded": [
+    "[hooks.state]",
+    "[hooks.state.'C:\\<session-flags>\\config.toml:session_start:0:0']",
+    "trusted_hash = \"sha256:3a81948f36c04f564c8a64139f830e221c12c00edfda061429d69e45ddb1b237\"",
+    "enabled = true",
+    "[hooks.state.'C:\\<session-flags>\\config.toml:user_prompt_submit:0:0']",
+    "trusted_hash = \"sha256:76185097da666835c73098d8c392c8babc0a1e619d6a7a7b9d9b74187ce457b0\"",
+    "[hooks.state.'C:\\<session-flags>\\config.toml:stop:0:0']",
+    "trusted_hash = \"sha256:fb81068bdd6127c972247be2237dd0628e104665a45ca9f48d8ebc2c6a49f38a\"",
+    "enabled = true"
+  ],
+  "finishedAt": "2026-10-21T19:11:09.573Z"
+}
