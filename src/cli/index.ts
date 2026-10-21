@@ -3,8 +3,12 @@ import { hookCredentials } from '../hooks/dispatch'
 import type { Credentials } from './client'
 import { runHook } from '../hooks/run'
 import { runCommand, commandExitCode } from './commands'
+import { errorExitCode } from './errors'
+import { commandHelp } from './help'
 async function main() {
   const argv = process.argv.slice(2)
+  const help=commandHelp(argv)
+  if(help!==null){process.stdout.write(help);return}
   if (argv[0] === 'hook') {
     // Native hooks run as the launcher user (pipe owner). Keep their 2s budget independent of PowerShell startup.
     const direct=<T>(c:Credentials,m:string,p:unknown,o?:{timeoutMs?:number;signal?:AbortSignal})=>rpcCall<T>(c,m,p,{...o,allowWindowsHelper:false})
@@ -22,4 +26,4 @@ async function main() {
   process.exitCode=commandExitCode(argv[0],result)
   if(process.exitCode!==0)process.stderr.write('stcore ask: no confirmed reply; consult request status before retrying\n')
 }
-void main().catch(error => { process.stderr.write(`stcore: ${error instanceof Error ? error.message : 'failed'}\n`); process.exitCode=1 })
+void main().catch(error => { process.stderr.write(`stcore: ${error instanceof Error ? error.message : 'failed'}\n`); process.exitCode=errorExitCode(error) })

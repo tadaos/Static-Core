@@ -1,0 +1,21 @@
+const syntax: Record<string,string> = {
+  list: 'stcore list\nLista cards, nomes, ids, estados e capabilities; notas aparecem apenas se acessíveis.',
+  send: 'stcore send <alvo> <texto|-> [--request-id <uuid>]\nCria um pedido e retorna seu estado, sem esperar resposta.',
+  ask: 'stcore ask <alvo> <texto|-> [--timeout-ms <ms>] [--request-id <uuid>]\nEnvia e espera reply (padrão 60000 ms). Prazo não cancela nem autoriza reenvio.',
+  reply: 'stcore reply <requestId> <resposta|->\nExecute este comando para responder; imprimir o comando no chat não responde.',
+  status: 'stcore status <requestId>\nConsulta um pedido em que sua sessão é origem ou alvo.',
+  check: 'stcore check <alvo>\nMostra a tela atual como diagnóstico; exige ask para outro terminal.',
+  cancel: 'stcore cancel <requestId>\nCancela um pedido ainda queued/pending autorizado à sua sessão.',
+  pause: 'stcore pause\nPausa a entrega automática para sua sessão; não interrompe pedidos em execução.',
+  resume: 'stcore resume\nRetoma a entrega automática para sua sessão (não é resume de conversa do agente).',
+  note: 'stcore note read <nota>\nstcore note write <nota> <revisão> <texto|->\nstcore note edit <nota> <revisão> <texto|->\nwrite/edit substituem o conteúdo completo com CAS; use a revisão retornada por read. Exigem read-note/edit-note.',
+  role: 'stcore role show\nstcore role set <nome>\nConsulta a role congelada ou escolhe a role para o próximo início; não altera a sessão atual.',
+  hook: 'stcore hook <SessionStart|UserPromptSubmit|Stop>\nUso interno: lê JSON de stdin; saída neutra {} mesmo se o app estiver indisponível.',
+}
+export function commandHelp(argv:string[]):string|null {
+  const requested=argv[0]==='help'||argv[0]==='--help'||argv[0]==='-h'||argv.includes('--help')||argv.includes('-h')
+  if(!requested)return null
+  const command=argv[0]==='help'?argv[1]:argv[0]?.startsWith('-')?undefined:argv[0]
+  if(command && !syntax[command])throw new Error(`Comando desconhecido: ${command}. Use stcore help.`)
+  return (command?syntax[command]:Object.values(syntax).join('\n\n'))+'\n\nAlvo/nota: id ou nome exato único no workspace; coloque nomes com espaços entre aspas.\nUse - como único argumento de texto para ler stdin. Permissões são concedidas pelo usuário nas conexões do canvas.\nCódigos de saída: 0 sucesso (ask: somente replied); 1 erro local/transporte; 2 ask sem reply; 3 erro devolvido pelo app.\n'
+}

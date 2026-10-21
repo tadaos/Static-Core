@@ -3,7 +3,23 @@ import { SessionRegistry } from './session-registry'
 import { instancePipe, startPipe } from './pipe'
 import { rpcCall } from '../cli/client'
 import { createConnection } from 'node:net'
+import { RpcApplicationError, errorExitCode } from '../cli/errors'
+import { runCommand } from '../cli/commands'
 describe('authenticated local pipe', () => {
+  it('carries explicit app errors to send/ask without an unconfirmed warning; a missing pipe is pre-write',async()=>{
+    const pipe=instancePipe('test'),registry=new SessionRegistry(pipe),session=registry.create('w','pwsh')
+    const message='Sem permissão ask de Origem para Revisor. Peça ao usuário para ligar os dois cards no canvas e marcar Enviar pedidos (ask).'
+    let calls=0
+    const server=await startPipe({pipe,registry,applyAcl:async()=>{},handler:()=>{calls++;throw new Error(message)}})
+    try {
+      for(const command of ['send','ask']) {
+        try {await runCommand([command,'Revisor','oi'],registry.credentials(session.id),rpcCall,{readStdin:async()=>''});throw new Error('expected failure')}
+        catch(error){expect(error).toBeInstanceOf(RpcApplicationError);expect((error as Error).message).toBe(message);expect(errorExitCode(error)).toBe(3)}
+      }
+      expect(calls).toBe(2)
+    }finally{await server.close()}
+    await expect(rpcCall(registry.credentials(session.id),'list',{})).rejects.toMatchObject({mayHaveBeenSent:false})
+  })
   it('frames Unicode, rejects bad tokens and revoked generations, never exposes token in list', async () => {
     const pipe = instancePipe('test'), registry = new SessionRegistry(pipe), session = registry.create('workspace', 'codex')
     const server = await startPipe({ pipe, registry, applyAcl: async () => {}, handler: (s,m,p) => ({ session: s.id, method: m, payload: p }) })

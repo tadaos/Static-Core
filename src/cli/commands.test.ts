@@ -1,7 +1,26 @@
 import { it, expect } from 'vitest'
 import { runCommand, commandExitCode } from './commands'
 import type { RpcCall } from '../hooks/dispatch'
+import { RpcApplicationError, RpcTransportError } from './errors'
+import { commandHelp } from './help'
 const credentials={pipe:'pipe',sessionId:'session',generation:1,token:'secret'}
+it('does not disguise a rejected send or an impossible pre-write send as unconfirmed',async()=>{
+  for(const error of [new RpcApplicationError('Sem permissão ask de A para B.'),new RpcTransportError('Pipe inexistente',false)]) {
+    const call:RpcCall=async()=>{throw error}
+    await expect(runCommand(['ask','B','oi'],credentials,call,{readStdin:async()=>''})).rejects.toBe(error)
+  }
+  const call:RpcCall=async()=>{throw new RpcTransportError('Connection lost',true)}
+  await expect(runCommand(['send','B','oi','--request-id','known-id'],credentials,call,{readStdin:async()=>''})).rejects.toThrow('send unconfirmed; requestId=known-id')
+})
+it('offers syntax help for every command without requiring an RPC',()=>{
+  expect(commandHelp(['help'])).toContain('stcore note write <nota> <revisão>')
+  for(const command of ['list','send','ask','reply','status','check','cancel','pause','resume','note','role','hook']) {
+    expect(commandHelp([command,'--help'])).toContain(`stcore ${command}`)
+    expect(commandHelp(['help',command])).toBe(commandHelp([command,'--help']))
+  }
+  expect(commandHelp(['--help'])).toBe(commandHelp(['help']))
+  expect(commandHelp(['ask','peer','oi'])).toBeNull()
+})
 it('passes names with spaces intact to server-side resolution, including ask',async()=>{
   const calls:{m:string;p:unknown}[]=[]
   const call:RpcCall=async<T>(_c:unknown,m:string,p:unknown)=>{calls.push({m,p});return {outcome:'replied'} as T}

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Credentials } from './client'
 import type { RpcCall } from '../hooks/dispatch'
+import { RpcTransportError } from './errors'
 type RequestStatus = { id: string; outcome: string; result: string|null }
 export function commandExitCode(command: string|undefined, result: unknown): number {return command==='ask' && (result as {outcome?:unknown}|null)?.outcome!=='replied'?2:0}
 export async function runCommand(argv: string[], credentials: Credentials, call: RpcCall, io: { readStdin: () => Promise<string>; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<unknown> {
@@ -18,7 +19,10 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     if (idIndex >= 0) args.splice(idIndex,2)
     const body = await text(args)
     let row: RequestStatus
-    try { row=await invoke<RequestStatus>('send',{target,body,requestId}) } catch(error) { throw new Error(`send unconfirmed; requestId=${requestId}; query status before any retry (${error instanceof Error ? error.name : 'RPC error'})`) }
+    try { row=await invoke<RequestStatus>('send',{target,body,requestId}) } catch(error) {
+      if(error instanceof RpcTransportError && error.mayHaveBeenSent) throw new RpcTransportError(`send unconfirmed; requestId=${requestId}; query status before any retry (${error.message})`,true)
+      throw error
+    }
     if (command === 'send' || row.outcome !== 'pending') return row
     const now = io.now ?? Date.now, deadline = now()+timeout, sleep = io.sleep ?? (ms => new Promise(resolve => setTimeout(resolve,ms)))
     while (now() < deadline) {

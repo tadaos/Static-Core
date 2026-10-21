@@ -1,12 +1,13 @@
 import { createConnection } from 'node:net'
 import { randomUUID } from 'node:crypto'
 import { windowsExchange } from './windows-client'
+import { RpcApplicationError, RpcTransportError } from './errors'
 export type Credentials = { pipe: string; sessionId: string; generation: number; token: string }
 export const MAX_FRAME = 262144
 function nodeExchange(pipe:string,frame:string,timeoutMs:number,signal?:AbortSignal):Promise<string> {
   return new Promise((resolve,reject)=>{
     const socket=createConnection(pipe);let buffer='',bytes=0,done=false,written=false
-    const finish=(error?:Error)=>{if(done)return;done=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);socket.destroy();if(error)reject(error);else resolve(buffer)}
+    const finish=(error?:Error)=>{if(done)return;done=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);socket.destroy();if(error)reject(Object.assign(new RpcTransportError(error.message,written),{code:(error as NodeJS.ErrnoException).code,beforeWrite:!written,...(['TimeoutError','AbortError'].includes(error.name)?{name:error.name}:{})}));else resolve(buffer)}
     const abort=()=>finish(Object.assign(new Error('RPC aborted'),{name:'AbortError'}))
     const timer=setTimeout(()=>finish(Object.assign(new Error('RPC deadline; effects may be unknown'),{name:'TimeoutError'})),timeoutMs)
     signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted){abort();return}
@@ -17,7 +18,7 @@ function nodeExchange(pipe:string,frame:string,timeoutMs:number,signal?:AbortSig
 }
 export async function rpcCall<T>(credentials:Credentials,method:string,params:unknown,options:{timeoutMs?:number;signal?:AbortSignal;allowWindowsHelper?:boolean}={}):Promise<T> {
   const id=randomUUID(),frame=JSON.stringify({jsonrpc:'2.0',v:1,id,auth:credentials,method,params})+'\n'
-  if(Buffer.byteLength(frame)>MAX_FRAME)throw new Error('RPC frame too large')
+  if(Buffer.byteLength(frame)>MAX_FRAME)throw new RpcTransportError('RPC frame too large',false)
   const timeoutMs=options.timeoutMs??3000
   const started=performance.now()
   let raw:string
@@ -26,12 +27,20 @@ export async function rpcCall<T>(credentials:Credentials,method:string,params:un
     // Only a denied connection BEFORE writing may fall back. Never duplicate a submitted RPC.
     if(options.allowWindowsHelper===false||process.platform!=='win32'||!denied.beforeWrite||!['EACCES','EPERM'].includes(denied.code??''))throw error
     const remaining=Math.floor(timeoutMs-(performance.now()-started))
-    if(remaining<=0)throw Object.assign(new Error('RPC deadline'),{name:'TimeoutError'})
-    raw=await windowsExchange(credentials.pipe,frame,remaining,options.signal)
+    if(remaining<=0)throw new RpcTransportError('RPC deadline before sending',false)
+    try { raw=await windowsExchange(credentials.pipe,frame,remaining,options.signal) }
+    catch(error) { if(error instanceof RpcTransportError)throw error; throw new RpcTransportError(error instanceof Error?error.message:'RPC transport failed',true) }
   }
-  let response: {jsonrpc?:unknown;id?:unknown;error?:{message?:unknown};result?:T}
-  try {response=JSON.parse(raw.split('\n')[0])}catch{throw new Error('Invalid RPC JSON')}
-  if(response.jsonrpc!=='2.0'||response.id!==id)throw new Error('Invalid RPC response')
-  if(response.error)throw new Error(String(response.error.message))
+  return decodeResponse<T>(raw,id)
+}
+export function decodeResponse<T>(raw:string,id:string):T {
+  let response: {jsonrpc?:unknown;id?:unknown;error?:{message?:unknown;code?:unknown};result?:T}|null
+  try {response=JSON.parse(raw.split('\n')[0])}catch{throw new RpcTransportError('Invalid RPC JSON',true)}
+  if(!response || response.jsonrpc!=='2.0'||response.id!==id)throw new RpcTransportError('Invalid RPC response',true)
+  if(response.error) {
+    if(typeof response.error.message!=='string' || typeof response.error.code!=='number')throw new RpcTransportError('Invalid RPC error',true)
+    throw new RpcApplicationError(response.error.message,response.error.code)
+  }
+  if(!Object.hasOwn(response,'result'))throw new RpcTransportError('Missing RPC result',true)
   return response.result as T
 }

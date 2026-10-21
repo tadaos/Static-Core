@@ -11,10 +11,14 @@ it('resolves unique names and ids within the caller workspace without granting c
   const calls:unknown[]=[]
   const dispatcher=new Dispatcher(registry,requests,{},(_s,m,p)=>{calls.push({m,p});return p},()=>nodes)
   try {
-    await expect(dispatcher.rpc(a,'send',{target:'Revisor',body:'oi',requestId:randomUUID()})).rejects.toThrow()
+    const deniedId=randomUUID()
+    await expect(dispatcher.rpc(a,'send',{target:'Revisor',body:'oi',requestId:deniedId})).rejects.toThrow('Peça ao usuário para ligar os dois cards no canvas e marcar Enviar pedidos (ask)')
+    expect(()=>requests.get(deniedId)).toThrow('Pedido inexistente')
+    await expect(dispatcher.rpc(a,'check',{target:'Revisor'})).rejects.toThrow('Sem permissão ask')
     requests.grant(a.id,b.id,'ask');requests.grant(a.id,note,'read-note')
-    const list=await dispatcher.rpc(a,'list',{}) as {id:string;title:string;capabilities:string[]}[]
+    const list=await dispatcher.rpc(a,'list',{}) as {id:string;title:string;state:string;capabilities:string[]}[]
     expect(list.find(n=>n.id===b.id)?.title).toBe('Revisor')
+    expect(list.find(n=>n.id===b.id)?.state).toBe('awaiting_human_turn')
     expect(list.find(n=>n.id===note)?.capabilities).toEqual(['read-note'])
     expect(list.some(n=>n.id===hidden || n.id===foreign.id)).toBe(false)
     for(const target of ['Revisor',b.id,nodes[0].nodeId]) {

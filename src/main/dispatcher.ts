@@ -33,11 +33,17 @@ export class Dispatcher {
     if (!this.names && type === 'note') return z.string().uuid().parse(value)
     throw new Error('Unknown target in workspace')
   }
+  private cardName(session: ManagedSession, target: string) {
+    return this.names?.(session.workspaceId).find(n=>n.nodeId===target || n.sessionId===target)?.title ?? target
+  }
+  private missingAsk(session: ManagedSession, target: string) {
+    return new Error(`Sem permissão ask de ${this.cardName(session,session.id)} para ${this.cardName(session,target)}. Peça ao usuário para ligar os dois cards no canvas e marcar Enviar pedidos (ask).`)
+  }
   private listing(session: ManagedSession) {
     const nodes = this.names?.(session.workspaceId) ?? []
     const sessions = this.registry.list(session.workspaceId)
     return [
-      ...sessions.map(s => ({ ...s, title: nodes.find(n=>n.type==='terminal' && n.sessionId===s.id)?.title ?? s.id, type: 'terminal', state: !s.active?'exited':s.paused?'paused':s.bootstrapped?'ready':'starting', capabilities: this.requests.permits(session.id,s.id,'ask')?['ask']:[] })),
+      ...sessions.map(s => ({ ...s, title: nodes.find(n=>n.type==='terminal' && n.sessionId===s.id)?.title ?? s.id, type: 'terminal', state: !s.active?'exited':s.paused?'paused':s.bootstrapped?'ready':s.provider==='codex'?'awaiting_human_turn':'starting', capabilities: this.requests.permits(session.id,s.id,'ask')?['ask']:[] })),
       ...nodes.filter(n=>n.type==='note').flatMap(n=>{
         const capabilities = ['read-note','edit-note'].filter(c=>this.requests.permits(session.id,n.nodeId,c as 'read-note'|'edit-note'))
         return capabilities.length ? [{id:n.nodeId,nodeId:n.nodeId,title:n.title,type:'note',state:'available',capabilities}] : []
@@ -111,14 +117,18 @@ export class Dispatcher {
       p.target = this.resolve(session,p.target,'terminal')
       const target = this.registry.get(p.target)
       if (!target.active || target.workspaceId !== session.workspaceId) throw new Error('Target unavailable')
-      const row = this.requests.send(session.id, p.target, p.body, p.requestId); void this.pump(p.target); return row
+      let row
+      try { row = this.requests.send(session.id, p.target, p.body, p.requestId) }
+      catch(error) { if(error instanceof Error && error.message==='Edge não concede ask') throw this.missingAsk(session,p.target); throw error }
+      void this.pump(p.target); return row
     }
     if (method === 'status') {
       const p = z.object({ requestId: z.string() }).parse(input); return this.requests.authorize(session.id, p.requestId)
     }
     if(method==='check') {
       const p=z.object({target:z.string().min(1).max(200)}).parse(input),target=this.resolve(session,p.target,'terminal'),peer=this.registry.get(target)
-      if(peer.workspaceId!==session.workspaceId || (peer.id!==session.id && !this.requests.permits(session.id,target,'ask'))) throw new Error('Peer capability required')
+      if(peer.workspaceId!==session.workspaceId)throw new Error('Target unavailable')
+      if(peer.id!==session.id && !this.requests.permits(session.id,target,'ask'))throw this.missingAsk(session,target)
       if(!this.services) throw new Error('Terminal diagnostics unavailable')
       return this.services(session,method,{target})
     }
