@@ -20,6 +20,7 @@ import { createCodexDelivery } from './codex-delivery'
 import { prepareCodexLaunch } from './codex-launch'
 import { preferredRole, sessionServices } from './session-services'
 import { edgeCapabilities } from './capabilities'
+import { cardReopener } from './reopen'
 import { dispatcherCommand } from '../hooks/settings'
 
 const instance = process.env.STCORE_INSTANCE || (app.isPackaged ? 'stable' : 'dev')
@@ -121,56 +122,42 @@ else void app.whenReady().then(() => {
     if (resume && program === 'pwsh') throw new Error('Shell comum não tem conversa para continuar')
     const sessionId = randomUUID()
     let options: string[] = [], providerId: string | undefined = resume, version: string | null = null, binary: ClaudeBinary | undefined
-    if (program === 'claude') {
-      const prepared = await prepareClaudeLaunch({ sessionId, cwd: workspace.cwd, roleText: role?.instructions, dispatcherCommand: hookCommand('bash'), runtimeDir, resume })
-      options = prepared.args; providerId = prepared.providerId; version = prepared.version
-      binary = { version, sha256: version ? await hashBinary(resolveCommand('claude').file) : null }
-    } else if (program === 'codex') {
-      // Hooks per invocation; Codex asks the user to review their trust natively. No bootstrap turn is sent:
-      // the session becomes deliverable after a human turn (UserPromptSubmit + Stop of the same turn).
-      options = prepareCodexLaunch({ roleText: role?.instructions, dispatcherCommand: hookCommand('powershell'), bootstrap: false, resume }).args
-    }
-    // The registry entry exists before the spawn, so the session's first hook can already authenticate.
-    const session = registry.create(workspace.id, program, { id: sessionId, providerId, version: version ?? undefined })
-    if (role) session.role = { name: role.name, hash: role.hash, source: role.source, path: role.path }
-    if (binary) claudeBinaries.set(sessionId, binary)
+    // One cleanup for every step up to the spawn. prepareClaudeLaunch removes its own files when it fails; after it
+    // succeeds they are released here.
+    let prepared = false, registered = false
     try {
+      if (program === 'claude') {
+        const claude = await prepareClaudeLaunch({ sessionId, cwd: workspace.cwd, roleText: role?.instructions, dispatcherCommand: hookCommand('bash'), runtimeDir, resume })
+        prepared = true
+        options = claude.args; providerId = claude.providerId; version = claude.version
+        binary = { version, sha256: version ? await hashBinary(resolveCommand('claude').file) : null }
+      } else if (program === 'codex') {
+        // Hooks per invocation; Codex asks the user to review their trust natively. No bootstrap turn is sent:
+        // the session becomes deliverable after a human turn (UserPromptSubmit + Stop of the same turn).
+        options = prepareCodexLaunch({ roleText: role?.instructions, dispatcherCommand: hookCommand('powershell'), bootstrap: false, resume }).args
+      }
+      // The registry entry exists before the spawn, so the session's first hook can already authenticate.
+      const session = registry.create(workspace.id, program, { id: sessionId, providerId, version: version ?? undefined })
+      registered = true
+      if (role) session.role = { name: role.name, hash: role.hash, source: role.source, path: role.path }
+      if (binary) claudeBinaries.set(sessionId, binary)
       terminals.launch(workspace.id, program, workspace.cwd, { args: options, env: registry.environment(sessionId), id: sessionId, generation: session.generation, pathPrepend: existsSync(cliDirectory) ? [cliDirectory] : [] })
+      return { id: sessionId, generation: session.generation, version, ...(role ? { role: { name: role.name, source: role.source, path: role.path, hash: role.hash } } : {}) }
     } catch (error) {
-      registry.revoke(sessionId); claudeBinaries.delete(sessionId)
-      if (program === 'claude') releaseClaudeLaunch(runtimeDir, sessionId)
+      if (registered) registry.revoke(sessionId)
+      claudeBinaries.delete(sessionId)
+      if (prepared) releaseClaudeLaunch(runtimeDir, sessionId)
       throw error
     }
-    return { id: sessionId, generation: session.generation, version, ...(role ? { role: { name: role.name, source: role.source, path: role.path, hash: role.hash } } : {}) }
   }
-  // "Reabrir" (resume=false) or "Continuar conversa" (resume=true) for a card whose session ended or belongs to an
-  // earlier run (Plano §16, L1.3). The node keeps its id and edges; the capabilities the user last chose on those edges
-  // (data.capabilities) are granted again, through the same authorize path, wherever the other end is live.
-  handle('terminal:reopen', async (workspaceInput, nodeInput, resumeInput): Promise<ReopenResult> => {
-    const workspaceId = id.parse(workspaceInput), nodeId = id.parse(nodeInput), resume = z.boolean().parse(resumeInput)
-    const node = store.workspace(workspaceId).layout.nodes.find(node => node.id === nodeId)
-    if (node?.type !== 'terminal') throw new Error('Card de terminal inexistente')
-    const previous = registry.list(workspaceId).find(session => session.id === node.data.sessionId)
-    if (previous?.active) throw new Error('O terminal deste card ainda está ativo')
-    const program = LaunchSchema.shape.program.parse(previous?.provider ?? node.data.program ?? node.data.title)
-    if (resume && typeof node.data.providerId !== 'string') throw new Error('Este card não tem conversa registrada para continuar')
-    const role = node.data.role as { name?: string } | undefined
-    const session = await launch(workspaceId, program, role?.name ?? null, resume ? String(node.data.providerId) : undefined)
-    // Edges are authorized against the saved layout, so the new session id goes there first.
-    const layout = store.workspace(workspaceId).layout, saved = layout.nodes.find(node => node.id === nodeId)
-    if (!saved) { terminals.stop(session.id); throw new Error('O card foi removido durante a reabertura') }
-    const { role: _, ...data } = saved.data
-    saved.data = { ...data, program, sessionId: session.id, ...(session.role ? { role: session.role } : {}) }
-    store.saveLayout(workspaceId, withProviderIds(workspaceId, layout))
-    const granted: ReopenResult['granted'] = {}
-    for (const edge of layout.edges) {
-      const remembered = edge.data?.capabilities ?? []
-      if (!remembered.length || (edge.source !== nodeId && edge.target !== nodeId)) continue
-      // The other end may be closed; its own reopen grants the edge later. The label shows what is in effect.
-      try { granted[edge.id] = capabilities.authorize(workspaceId, edge.id, remembered) } catch {}
-    }
-    return { session, program, granted }
+  const reopen = cardReopener({
+    layout: workspaceId => store.workspace(workspaceId).layout,
+    save: (workspaceId, layout) => store.saveLayout(workspaceId, withProviderIds(workspaceId, layout)),
+    sessions: workspaceId => registry.list(workspaceId),
+    launch, stop: sessionId => terminals.stop(sessionId),
+    authorize: (workspaceId, edgeId, selection) => capabilities.authorize(workspaceId, edgeId, selection)
   })
+  handle('terminal:reopen', (workspace, node, resume): Promise<ReopenResult> => reopen(id.parse(workspace), id.parse(node), z.boolean().parse(resume)))
   handle('terminal:snapshot', session => terminals.snapshot(id.parse(session)))
   handle('terminal:input', (session, data) => terminals.input(id.parse(session), z.string().max(65536).parse(data)))
   handle('terminal:resize', (session, cols, rows) => terminals.resize(id.parse(session), z.number().int().min(10).max(400).parse(cols), z.number().int().min(3).max(200).parse(rows)))

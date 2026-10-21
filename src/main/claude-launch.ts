@@ -41,7 +41,8 @@ function sessionDirectory(runtimeDir: string, sessionId: string) {
   return directory
 }
 
-export async function prepareClaudeLaunch(input: ClaudeLaunchInput, detectVersion: () => Promise<string | null> = () => detectClaudeVersion(resolveCommand('claude'))): Promise<ClaudeLaunch> {
+// write is replaceable only so the tests can fail a write after the session directory exists.
+export async function prepareClaudeLaunch(input: ClaudeLaunchInput, detectVersion: () => Promise<string | null> = () => detectClaudeVersion(resolveCommand('claude')), write: typeof writeFileSync = writeFileSync): Promise<ClaudeLaunch> {
   const directory = sessionDirectory(input.runtimeDir, input.sessionId)
   if (!isAbsolute(input.cwd)) throw new Error('cwd precisa ser absoluto')
   if (input.roleText !== undefined && (!input.roleText.trim() || Buffer.byteLength(input.roleText) > MAX_ROLE_BYTES)) throw new Error('Role vazia ou grande demais')
@@ -51,19 +52,22 @@ export async function prepareClaudeLaunch(input: ClaudeLaunchInput, detectVersio
   // A session directory is never reused: a repeated id fails instead of overwriting another session's files.
   mkdirSync(join(directory, '..'), { recursive: true })
   mkdirSync(directory)
-  const providerId = input.resume ?? randomUUID()
-  const args = input.resume ? ['--resume', providerId] : ['--session-id', providerId]
-  if (settings !== null) {
-    const settingsFile = join(directory, 'settings.json')
-    writeFileSync(settingsFile, settings, { flag: 'wx' })
-    args.push('--settings', settingsFile)
-  }
-  if (input.roleText !== undefined) {
-    const roleFile = join(directory, 'role.md')
-    writeFileSync(roleFile, input.roleText, { flag: 'wx' })
-    args.push('--append-system-prompt-file', roleFile)
-  }
-  return { args, version, providerId, directory }
+  // From here the directory is ours: any failure removes it, and the caller gets nothing to release.
+  try {
+    const providerId = input.resume ?? randomUUID()
+    const args = input.resume ? ['--resume', providerId] : ['--session-id', providerId]
+    if (settings !== null) {
+      const settingsFile = join(directory, 'settings.json')
+      write(settingsFile, settings, { flag: 'wx' })
+      args.push('--settings', settingsFile)
+    }
+    if (input.roleText !== undefined) {
+      const roleFile = join(directory, 'role.md')
+      write(roleFile, input.roleText, { flag: 'wx' })
+      args.push('--append-system-prompt-file', roleFile)
+    }
+    return { args, version, providerId, directory }
+  } catch (error) { rmSync(directory, { recursive: true, force: true }); throw error }
 }
 
 // Removes a session's launch files once its process has exited.

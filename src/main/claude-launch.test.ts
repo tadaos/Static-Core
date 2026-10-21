@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
@@ -68,6 +68,14 @@ describe('prepareClaudeLaunch', () => {
     expect(existsSync(launch.directory)).toBe(false)
     expect(existsSync(other.directory)).toBe(true)
     expect(() => releaseClaudeLaunch(root, '..')).toThrow()
+  })
+  it('removes its session directory when a write fails after the directory exists', async () => {
+    for (const failing of ['settings.json', 'role.md']) {
+      const root = runtime(), item = input(root, { roleText: 'Revisor' })
+      const write = ((file: string, ...rest: unknown[]) => { if (String(file).endsWith(failing)) throw new Error('disco cheio'); return (writeFileSync as (...args: unknown[]) => void)(file, ...rest) }) as typeof writeFileSync
+      await expect(prepareClaudeLaunch(item, async () => null, write)).rejects.toThrow('disco cheio')
+      expect(existsSync(join(root, 'claude', item.sessionId))).toBe(false)
+    }
   })
 })
 

@@ -7,6 +7,7 @@ import type { CanvasNode, Capability, DesktopApi, EdgeStatus, Layout, Snapshot, 
 import { forwardHumanInput } from './human-input'
 import { QueuePanel, type QueueState } from './queue'
 import { CardTitle, normalizeTitle, renamedData } from './card-title'
+import { reopenCard, removeCard, type Layouts } from './card-actions'
 import '@xyflow/react/dist/style.css'
 import '@xterm/xterm/css/xterm.css'
 import './style.css'
@@ -136,35 +137,40 @@ function App() {
   const [role, setRole] = useState('')
   const saveQueue = useRef(Promise.resolve())
   const current = workspaces.find(w => w.id === active)
-  const currentRef = useRef(current); currentRef.current = current
   const [edgeStatus, setEdgeStatus] = useState<Record<string, EdgeStatus>>({})
   const refreshEdges = useCallback(async () => { if (active) setEdgeStatus(await api.edgeStatus(active).catch(() => ({}))) }, [active])
   // Terminals may exit at any time; grants and problems are re-read from the main process.
   useEffect(() => { void refreshEdges(); const timer = setInterval(() => void refreshEdges(), 3000); return () => clearInterval(timer) }, [refreshEdges])
   useEffect(() => { void api.workspaces().then(rows => { setWorkspaces(rows); setActive(rows[0]?.id ?? '') }).catch(error => setError(String(error))) }, [])
   useEffect(() => { let cancelled = false; setRole(''); setAvailableRoles([]); if (active) void api.roles(active).then(roles => { if (!cancelled) setAvailableRoles(roles) }).catch(error => setError(String(error))); return () => { cancelled = true } }, [active])
-  const update = (layout: Layout) => {
-    setWorkspaces(rows => rows.map(w => w.id === active ? { ...w, layout } : w))
-    const workspaceId = active
+  // Workspaces as of the latest change, also between renders: async actions read and write through it (card-actions).
+  const workspacesRef = useRef(workspaces); workspacesRef.current = workspaces
+  const updateIn = (workspaceId: string, layout: Layout) => {
+    workspacesRef.current = workspacesRef.current.map(w => w.id === workspaceId ? { ...w, layout } : w)
+    setWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout } : w))
     saveQueue.current = saveQueue.current.catch(() => {}).then(() => api.saveLayout(workspaceId, layout)).catch(error => setError(String(error)))
   }
+  const update = (layout: Layout) => updateIn(active, layout)
+  const layouts: Layouts = { get: workspaceId => workspacesRef.current.find(w => w.id === workspaceId)?.layout, set: updateIn, settled: () => saveQueue.current }
   const edgeActions = {
     status: edgeStatus,
     async authorize(edgeId: string, selection: Capability[]) {
+      const workspaceId = active
       await saveQueue.current
       try {
-        const granted = await api.authorizeEdge(active, edgeId, selection)
-        const layout = currentRef.current!.layout
-        update({ ...layout, edges: layout.edges.map(edge => edge.id === edgeId ? { ...edge, data: { capabilities: granted } } : edge) })
+        const granted = await api.authorizeEdge(workspaceId, edgeId, selection)
+        const layout = layouts.get(workspaceId)
+        if (layout) updateIn(workspaceId, { ...layout, edges: layout.edges.map(edge => edge.id === edgeId ? { ...edge, data: { capabilities: granted } } : edge) })
       } catch (error) { setError(String(error)) }
       await saveQueue.current; await refreshEdges()
     },
     async remove(edgeId: string) {
+      const workspaceId = active
       await saveQueue.current
       // Revocation fails only for edges that never could hold grants (or a duplicate of a granted pair).
-      await api.revokeEdge(active, edgeId).catch(() => {})
-      const layout = currentRef.current!.layout
-      update({ ...layout, edges: layout.edges.filter(edge => edge.id !== edgeId) })
+      await api.revokeEdge(workspaceId, edgeId).catch(() => {})
+      const layout = layouts.get(workspaceId)
+      if (layout) updateIn(workspaceId, { ...layout, edges: layout.edges.filter(edge => edge.id !== edgeId) })
       await saveQueue.current; await refreshEdges()
     }
   }
@@ -178,38 +184,31 @@ function App() {
     void saveQueue.current.then(refreshEdges)
   }
   const rename = (nodeId: string, input: string) => {
-    const layout = currentRef.current?.layout
+    const layout = layouts.get(active)
     if (!layout) return
     const result = normalizeTitle(input, layout.nodes.filter(node => node.id !== nodeId).map(node => String(node.data.title)))
     if ('error' in result) return setError(result.error)
     if (result.warning) setError(result.warning)
     update({ ...layout, nodes: layout.nodes.map(node => node.id === nodeId ? { ...node, data: renamedData(node.type, node.data, result.title) as CanvasNode['data'] } : node) })
   }
-  // A new session for the same card (L1.3); main also saved it in the layout and granted the remembered edges again.
   const reopen = async (nodeId: string, resume: boolean) => {
-    await saveQueue.current
-    try {
-      const { session, program } = await api.reopen(active, nodeId, resume)
-      const layout = currentRef.current!.layout
-      update({ ...layout, nodes: layout.nodes.map(node => { if (node.id !== nodeId) return node; const { role: _, ...data } = node.data; return { ...node, data: { ...data, program, sessionId: session.id, ...(session.role ? { role: session.role } : {}) } } }) })
-    } catch (error) { setError(String(error)) }
+    await reopenCard(api, layouts, active, nodeId, resume).catch(error => setError(String(error)))
     await saveQueue.current; await refreshEdges()
   }
-  // Only ended terminals and confirmed notes get here; the card's connections are revoked and removed with it.
   const remove = async (nodeId: string) => {
-    await saveQueue.current
-    for (const edge of currentRef.current!.layout.edges) if (edge.source === nodeId || edge.target === nodeId) await api.revokeEdge(active, edge.id).catch(() => {})
-    const layout = currentRef.current!.layout
-    update({ nodes: layout.nodes.filter(node => node.id !== nodeId), edges: layout.edges.filter(edge => edge.source !== nodeId && edge.target !== nodeId) })
+    await removeCard(api, layouts, active, nodeId)
     await saveQueue.current; await refreshEdges()
   }
   const add = async (type: 'note' | 'pwsh' | 'claude' | 'codex') => {
     if (!current || busy) return
     setBusy(true)
     try {
-      const session = type === 'note' ? null : await api.launch({ workspaceId: active, program: type, ...(type === 'pwsh' || role === '' ? {} : { role: role === NO_ROLE ? null : role }) })
-      const node: CanvasNode = { id: crypto.randomUUID(), type: type === 'note' ? 'note' : 'terminal', schemaVersion: 1, position: { x: 70 + current.layout.nodes.length * 40, y: 70 + current.layout.nodes.length * 50 }, data: { title: type === 'note' ? 'Nota' : type, ...(session ? { program: type, sessionId: session.id, ...(session.role ? { role: session.role } : {}) } : { content: '', revision: 0 }) } }
-      update({ ...current.layout, nodes: [...current.layout.nodes, node] })
+      const workspaceId = active
+      const session = type === 'note' ? null : await api.launch({ workspaceId, program: type, ...(type === 'pwsh' || role === '' ? {} : { role: role === NO_ROLE ? null : role }) })
+      const layout = layouts.get(workspaceId)
+      if (!layout) return
+      const node: CanvasNode = { id: crypto.randomUUID(), type: type === 'note' ? 'note' : 'terminal', schemaVersion: 1, position: { x: 70 + layout.nodes.length * 40, y: 70 + layout.nodes.length * 50 }, data: { title: type === 'note' ? 'Nota' : type, ...(session ? { program: type, sessionId: session.id, ...(session.role ? { role: session.role } : {}) } : { content: '', revision: 0 }) } }
+      updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
     } catch (error) { setError(String(error)) } finally { setBusy(false) }
   }
   return <div className="app"><aside><h1>staticCore <small>dev · M1</small></h1><p>Seus projetos, no mesmo lugar.</p>
