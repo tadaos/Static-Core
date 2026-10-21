@@ -1,0 +1,226 @@
+{
+  "thread": "01a15b9a-ca1e-7e90-bdfa-f3ef7297c425",
+  "tui": "8",
+  "startedAt": "2026-10-20T23:18:10.702Z",
+  "eventsBefore": 3,
+  "processes": [
+    {
+      "kind": "idle",
+      "at": "2026-10-20T23:18:10.776Z",
+      "id": "10",
+      "pid": 27488,
+      "cwd": "C:\\Users\\tadao\\AppData\\Local\\stcore-spike\\work\\codex-hooks"
+    },
+    {
+      "kind": "busy",
+      "at": "2026-10-20T23:18:13.135Z",
+      "id": "11",
+      "pid": 23672,
+      "cwd": "C:\\Users\\tadao\\AppData\\Local\\stcore-spike\\work\\codex-hooks"
+    }
+  ],
+  "idleScreen": {
+    "lines": [
+      "                                                                                                                        ",
+      "  >_ OpenAI Codex (v0.163.0)                                                                                            ",
+      "     ~\\AppData\\Local\\stcore-spike\\work\\codex-hooks                                                                      ",
+      "                                                                                                                        ",
+      "  To get started, describe a task or try one of these commands:                                                         ",
+      "                                                                                                                        ",
+      "  /init - create an AGENTS.md file with instructions for Codex                                                          ",
+      "  /status - show current session configuration                                                                          ",
+      "  /permissions - choose what Codex is allowed to do                                                                     ",
+      "  /model - choose what model and reasoning effort to use                                                                ",
+      "  /review - review any changes and find issues                                                                          ",
+      "                                                                                                                        ",
+      "                                                                                                                        ",
+      "› STCORE_REQUEST {\"requestId\":\"m0-hook-req-001\",\"body\":\"Return HOOK_OK only.\"}                                          ",
+      "                                                                                                                        ",
+      "                                                                                                                        ",
+      "• HOOK_OK                                                                                                               ",
+      "                                                                                                                        ",
+      "  Worked for 4s • 20:17                                                                                                 ",
+      "                                                                                                                        ",
+      "                                                                                                                        ",
+      "› Ask Codex to do anything                                                                                              ",
+      "                                                                                                                        ",
+      "  GPT-6.1-Sol default · ~\\AppData\\Local\\stcore-spike\\work\\codex-hooks · Context 1% used",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      ""
+    ],
+    "cursor": {
+      "x": 2,
+      "y": 21
+    },
+    "alt": false,
+    "seq": 1028,
+    "exit": null
+  },
+  "busyObservedAt": "2026-10-20T23:18:13.041Z",
+  "busyScreen": {
+    "lines": [
+      "                                                                                                                        ",
+      "  >_ OpenAI Codex (v0.163.0)                                                                                            ",
+      "     ~\\AppData\\Local\\stcore-spike\\work\\codex-hooks                                                                      ",
+      "                                                                                                                        ",
+      "  To get started, describe a task or try one of these commands:                                                         ",
+      "                                                                                                                        ",
+      "  /init - create an AGENTS.md file with instructions for Codex                                                          ",
+      "  /status - show current session configuration                                                                          ",
+      "  /permissions - choose what Codex is allowed to do                                                                     ",
+      "  /model - choose what model and reasoning effort to use                                                                ",
+      "  /review - review any changes and find issues                                                                          ",
+      "                                                                                                                        ",
+      "                                                                                                                        ",
+      "› STCORE_REQUEST {\"requestId\":\"m0-hook-req-001\",\"body\":\"Return HOOK_OK only.\"}                                          ",
+      "                                                                                                                        ",
+      "                                                                                                                        ",
+      "• HOOK_OK                                                                                                               ",
+      "                                                                                                                        ",
+      "  Worked for 4s • 20:17                                                                                                 ",
+      "                                                                                                                        ",
+      "• Working (0s • esc to interrupt)                                                                                       ",
+      "                                                                                                                        ",
+      "                                                                                                                        ",
+      "› Ask Codex to do anything                                                                                              ",
+      "                                                                                                                        ",
+      "  GPT-6.1-Sol default · ~\\AppData\\Local\\stcore-spike\\work\\codex-hooks · Context 1% used",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      ""
+    ],
+    "cursor": {
+      "x": 2,
+      "y": 23
+    },
+    "alt": false,
+    "seq": 1054,
+    "exit": null
+  },
+  "events": [
+    {
+      "observedAt": "2026-10-20T23:18:13.434Z",
+      "probe": "external-hooks-v1",
+      "payload": {
+        "session_id": "01a15b9a-ca1e-7e90-bdfa-f3ef7297c425",
+        "turn_id": "01a15b9b-b308-7f72-9f3d-31422b50722f",
+        "transcript_path": "C:\\Users\\tadao\\.codex\\sessions\\2026\\10\\20\\rollout-2026-10-20T20-17-13-01a15b9a-ca1e-7e90-bdfa-f3ef7297c425.jsonl",
+        "cwd": "C:\\Users\\tadao\\AppData\\Local\\stcore-spike\\work\\codex-hooks",
+        "hook_event_name": "UserPromptSubmit",
+        "model": "gpt-6.1-sol",
+        "permission_mode": "default",
+        "prompt": "STCORE_REQUEST {\"requestId\":\"m0-queue-idle-001\",\"body\":\"Return QUEUE_IDLE_OK only.\"}"
+      }
+    },
+    {
+      "observedAt": "2026-10-20T23:18:15.162Z",
+      "probe": "external-hooks-v1",
+      "payload": {
+        "session_id": "01a15b9a-ca1e-7e90-bdfa-f3ef7297c425",
+        "turn_id": "01a15b9b-b308-7f72-9f3d-31422b50722f",
+        "transcript_path": "C:\\Users\\tadao\\.codex\\sessions\\2026\\10\\20\\rollout-2026-10-20T20-17-13-01a15b9a-ca1e-7e90-bdfa-f3ef7297c425.jsonl",
+        "cwd": "C:\\Users\\tadao\\AppData\\Local\\stcore-spike\\work\\codex-hooks",
+        "hook_event_name": "Stop",
+        "model": "gpt-6.1-sol",
+        "permission_mode": "default",
+        "stop_hook_active": false,
+        "last_assistant_message": "QUEUE_IDLE_OK"
+      }
+    },
+    {
+      "observedAt": "2026-10-20T23:18:15.761Z",
+      "probe": "external-hooks-v1",
+      "payload": {
+        "session_id": "01a15b9a-ca1e-7e90-bdfa-f3ef7297c425",
+        "turn_id": "01a15b9b-bbdd-71c3-8d9f-21e9b4e999dc",
+        "transcript_path": "C:\\Users\\tadao\\.codex\\sessions\\2026\\10\\20\\rollout-2026-10-20T20-17-13-01a15b9a-ca1e-7e90-bdfa-f3ef7297c425.jsonl",
+        "cwd": "C:\\Users\\tadao\\AppData\\Local\\stcore-spike\\work\\codex-hooks",
+        "hook_event_name": "UserPromptSubmit",
+        "model": "gpt-6.1-sol",
+        "permission_mode": "default",
+        "prompt": "STCORE_REQUEST {\"requestId\":\"m0-queue-busy-002\",\"body\":\"Return QUEUE_BUSY_OK only.\"}"
+      }
+    },
+    {
+      "observedAt": "2026-10-20T23:18:17.740Z",
+      "probe": "external-hooks-v1",
+      "payload": {
+        "session_id": "01a15b9a-ca1e-7e90-bdfa-f3ef7297c425",
+        "turn_id": "01a15b9b-bbdd-71c3-8d9f-21e9b4e999dc",
+        "transcript_path": "C:\\Users\\tadao\\.codex\\sessions\\2026\\10\\20\\rollout-2026-10-20T20-17-13-01a15b9a-ca1e-7e90-bdfa-f3ef7297c425.jsonl",
+        "cwd": "C:\\Users\\tadao\\AppData\\Local\\stcore-spike\\work\\codex-hooks",
+        "hook_event_name": "Stop",
+        "model": "gpt-6.1-sol",
+        "permission_mode": "default",
+        "stop_hook_active": false,
+        "last_assistant_message": "QUEUE_BUSY_OK"
+      }
+    }
+  ],
+  "finalScreen": {
+    "lines": [
+      "  To get started, describe a task or try one of these commands:                                                         ",
+      "                                                                                                                        ",
+      "  /init - create an AGENTS.md file with instructions for Codex                                                          ",
+      "  /status - show current session configuration                                                                          ",
+      "  /permissions - choose what Codex is allowed to do                                                                     ",
+      "  /model - choose what model and reasoning effort to use                                                                ",
+      "  /review - review any changes and find issues                                                                          ",
+      "                                                                                                                        ",
+      "                                                                                                                        ",
+      "› STCORE_REQUEST {\"requestId\":\"m0-hook-req-001\",\"body\":\"Return HOOK_OK only.\"}                                          ",
+      "                                                                                                                        ",
+      "                                                                                                                        ",
+      "• HOOK_OK                                                                                                               ",
+      "                                                                                                                        ",
+      "  Worked for 4s • 20:17                                                                                                 ",
+      "                                                                                                                        ",
+      "                                                                                                                        ",
+      "› STCORE_REQUEST {\"requestId\":\"m0-queue-idle-001\",\"body\":\"Return QUEUE_IDLE_OK only.\"}                                  ",
+      "                                                                                                                        ",
+      "                                                                                                                        ",
+      "• QUEUE_IDLE_OK                                                                                                         ",
+      "                                                                                                                        ",
+      "  Worked for 2s • 20:18                                                                                                 ",
+      "                                                                                                                        ",
+      "                                                                                                                        ",
+      "› STCORE_REQUEST {\"requestId\":\"m0-queue-busy-002\",\"body\":\"Return QUEUE_BUSY_OK only.\"}                                  ",
+      "                                                                                                                        ",
+      "                                                                                                                        ",
+      "• QUEUE_BUSY_OK                                                                                                         ",
+      "                                                                                                                        ",
+      "• Working (2s • esc to interrupt) · Running hook                                                                        ",
+      "                                                                                                                        ",
+      "                                                                                                                        ",
+      "› Ask Codex to do anything                                                                                              ",
+      "                                                                                                                        ",
+      "  GPT-6.1-Sol default · ~\\AppData\\Local\\stcore-spike\\work\\codex-hooks · Context 1% used"
+    ],
+    "cursor": {
+      "x": 2,
+      "y": 33
+    },
+    "alt": false,
+    "seq": 1674,
+    "exit": null
+  },
+  "busyQueued": true,
+  "completedAt": "2026-10-20T23:18:17.811Z"
+}

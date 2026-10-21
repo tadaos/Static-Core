@@ -1,0 +1,8 @@
+trust_level = "trusted"
+[hooks.state]
+[hooks.state.'C:\<session-flags>\config.toml:session_start:0:0']
+trusted_hash = "sha256:90cebb68af41b4f2e54a06dbf9eae62e666a854d9888400e9da278e6f31397fd"
+[hooks.state.'C:\<session-flags>\config.toml:user_prompt_submit:0:0']
+trusted_hash = "sha256:758e044fc35fbc1f681b0d364ee22b6094c247290bb1f14d94bb38536af3317c"
+[hooks.state.'C:\<session-flags>\config.toml:stop:0:0']
+trusted_hash = "sha256:a6377404f0c43995b66007f6150b65e64d58f43e014e22279279a21c0300fcc2"

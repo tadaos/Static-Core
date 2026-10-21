@@ -1,0 +1,5 @@
+isolated-home/
+tui-home/
+hooks-out/
+evidence/*.stdout.txt
+evidence/*.stderr.txt

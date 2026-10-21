@@ -1,0 +1,29 @@
+{
+  "at": "2026-10-20T23:53:29.463Z",
+  "requestId": "36f219a4-6b49-47c0-af73-6f2e5c611cbc",
+  "target": "76f3b0a0-4e45-4dff-836f-c67b9795b316",
+  "harnessId": "11",
+  "atKill": {
+    "time": "2026-10-20T23:53:26.935Z",
+    "deliveryState": "injected_unconfirmed",
+    "outcome": "pending"
+  },
+  "harnessExit": {
+    "exitCode": -1073741510
+  },
+  "after2500ms": {
+    "deliveryState": "injected_unconfirmed",
+    "outcome": "pending",
+    "reason": null
+  },
+  "expected": {
+    "outcome": "unknown",
+    "reason": "target_exited"
+  },
+  "passed": false,
+  "afterExplicitExpire": {
+    "outcome": "unknown",
+    "reason": "client_deadline"
+  },
+  "limitation": "No post-delivery liveness watchdog in this prototype. Never resume this killed disposable thread or retry the queued request."
+}

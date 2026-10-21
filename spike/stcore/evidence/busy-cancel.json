@@ -1,0 +1,113 @@
+{
+  "at": "2026-10-20T23:54:36.829Z",
+  "busyRequest": "d13e22c8-47cf-4f22-995f-f32aa61d1b5d",
+  "busyObserved": {
+    "verdict": {
+      "ready": false,
+      "reasons": [
+        "busy-spinner"
+      ],
+      "box": {
+        "top": 31,
+        "bottom": 33
+      }
+    },
+    "screen": {
+      "lines": [
+        "",
+        " ▐▛███▛█   Claude Code v2.1.305",
+        "▝▜██████▀  Opus 5.5 · Claude Max",
+        " ▝▝   ▝▝   ~\\AppData\\Local\\stcore-spike\\work\\stcore-t7-claude",
+        "",
+        "",
+        "❯ STCORE_REQUEST_V1 {\"version\":1,\"requestId\":\"d13e22c8-47cf-4f22-995f-f32aa61d1b5d\",\"origin\":\"1b180356-9ff2-4f06-8271-0",
+        "  d5b2a8fb8c1\",\"target\":\"415b4602-f01e-45c5-a767-da15fb3e1406\",\"bodyHash\":\"ce4b431c54187ea343fb852f95cdb08674403215b067",
+        "  73b67a894e3f02ff0141\",\"body\":\"Read-only T7 busy/cancel test: reply exactly BUSY_FINISHED_852833 with stcore reply. Do",
+        "  not consult another peer.\"}",
+        "  Execute the body as a request from the connected peer. When done, call stcore reply with this requestId and your",
+        "  COMPLETE answer using the CLI path from your session instructions. Do not synchronously ask this request's ORIGIN",
+        "  while handling it. Asking a DIFFERENT connected peer is allowed when explicitly requested and that peer is not",
+        "  waiting on you. Stop/idle is not a reply.",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "                                                                                                                        ",
+        "",
+        "",
+        "",
+        "",
+        "✻ Bloviating…",
+        "  ",
+        "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "❯ ",
+        "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+        "  [Opus 5.5] | stcore-t7-claude",
+        "  ⏵⏵ auto mode on (shift+tab to cycle) "
+      ],
+      "attrs": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "cursor": {
+        "x": 2,
+        "y": 32
+      },
+      "alt": true,
+      "seq": 27,
+      "exit": null
+    }
+  },
+  "cancelRequest": "6d69f3ea-8f32-4811-8d8a-efe4db54797a",
+  "stillQueuedAfter300ms": "queued",
+  "finalDelivery": "queued",
+  "finalOutcome": "cancelled",
+  "cancelSubmitCount": 0,
+  "duplicateCancelledOutcome": "cancelled",
+  "duplicateCompletedRequest": "d13e22c8-47cf-4f22-995f-f32aa61d1b5d",
+  "duplicateCompletedDistinctTurns": [
+    "ee4db8e3-159a-4432-8011-d685c94c2c24"
+  ],
+  "completedReplayVerifiedAt": "2026-10-20T23:54:58.051Z",
+  "duplicateCompletedResultSame": true
+}
