@@ -56,7 +56,7 @@ else void app.whenReady().then(() => {
   const dispatcher = new Dispatcher(registry, requests, {
     claude: createClaudeDelivery({ terminals, version: id => registry.get(id).version }),
     codex: createCodexDelivery({ registry, inspect: id => terminals.inspect(id) })
-  }, sessionServices(store, requests, roleList, id => terminals.snapshot(id)))
+  }, sessionServices(store, requests, roleList, id => terminals.inspect(id)))
   const capabilities = edgeCapabilities(store, registry, requests)
   let pipe: { close(): Promise<void> } | null = null, pipeError: string | null = null
   void startPipe({ pipe: pipeName, registry, handler: (session, method, params) => dispatcher.rpc(session, method, params), applyAcl: () => applySandboxAcl(pipeName, aclHelper) })
