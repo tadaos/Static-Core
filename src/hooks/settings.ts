@@ -31,7 +31,10 @@ export function stcorePermissionRules(): string[] {
 export function claudeHookSettings(command: string) {
   return {
     hooks: Object.fromEntries(HOOK_EVENTS.map(event => [event, [{ hooks: [{ type: 'command', command: commandFor(command, event), timeout: HOOK_TIMEOUT_SECONDS }] }]])),
-    permissions: { allow: stcorePermissionRules() }
+    permissions: { allow: stcorePermissionRules() },
+    // 2.1.306 draws a grayed-out prompt suggestion in the input box after a turn; the readiness detector reads text,
+    // not attributes, and would take it for typed input (M1 acceptance: input-not-empty while idle).
+    promptSuggestionEnabled: false
   }
 }
 // Arguments for codex; JSON string escaping is valid TOML basic-string escaping.

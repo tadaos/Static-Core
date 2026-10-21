@@ -134,3 +134,35 @@ Evidência: `evidence/acceptance-1792610912812.json`.
   - Hipótese: a 2.1.306 mostra uma sugestão de prompt (texto esmaecido) na caixa após um turno. O `inspect()` não expõe atributos, e o detector toma a sugestão por texto digitado.
   - O roteiro agora grava localmente (`.cache`) a tela serializada com SGR a cada mudança de motivo.
 - Encerrada por `stop`. `npm test` 135/135 com o novo envelope.
+
+### Execução 4 (19:51): round-trip completo, PASSOU
+Mudança antes desta execução: `promptSuggestionEnabled: false` no `--settings` de cada sessão Claude do app (proposta do Fable, documentada pelo Claude Code). O detector não mudou: adapter `claude-tui-2`, e o opt-in continua válido.
+Evidência: `evidence/acceptance-1792612682710.json`, sem tokens; o único hex de 64 é o SHA-256 do `claude.exe`.
+
+| Passo | Resultado |
+|---|---|
+| Entregas habilitadas | Claude 19:52:08 (opt-in 2.1.306), Codex 19:52:21 (hooks pelo PowerShell). Terminais 104x26 |
+| **A→B (Claude→Codex)** `f02b5ee4…` | `codex queue --message` → `UserPromptSubmit` com o envelope novo → o Codex **executou** `stcore reply … "391"` (exit 0, de dentro da sandbox, pelo fallback .NET) → `submitted/replied`, `result: "391"`. O `stcore ask` do Claude rodou sem prompt de permissão e retornou `replied` em 15 s |
+| **B→A (Codex→Claude)** `f357894e…` | `stcore ask` de dentro da sandbox do Codex → o pedido ficou na fila do Claude → **injeção no PTY** (bracketed paste; o Claude recebeu `<pasted_content>` com o envelope) → o Claude rodou `stcore reply … "Canberra"` sem prompt → `submitted/replied`, `result: "Canberra"`. O `ask` do Codex terminou com exit 0 em ~27 s |
+| `input-not-empty` | **Não ocorreu** com a sugestão de prompt desligada. As causas registradas foram só `null` e uma vez `human_control`: entrada humana ou foco no card do Claude às 19:53:05, liberada após o período de silêncio de 15 s |
+| Limpeza | App fechado pelo `stop`. Nenhum `claude.exe`/`codex.exe` com `--session-id` ou cwd `stcore-accept` restante: os processos restantes são dos agentes do Maestri e de outras janelas |
+
+## Resumo por item
+1. **Sessões reais pelo app: PASSOU** (execução 4), nos dois sentidos, com ask/reply e capabilities `ask` concedidas explicitamente por conexão.
+2. **Trust do hook do dispatcher no Codex: feito pelo usuário em `/hooks`.** Hashes vigentes na execução 2. Comando: `& '<node>' '<cli>' hook <Evento>`.
+3. **`stcore` sem prompt: funcionando.** O Claude rodou `stcore ask` e `stcore reply` sem pedir aprovação.
+4. **T3 2.1.306 + opt-in: concluído.** O opt-in foi registrado pelo IPC do botão em cada execução, no `claude-trust.json` de cada pasta de dados isolada.
+- **N2: fechado por prova indireta.** Os hooks do Codex 0.163 entregam por conexão direta, que a ACL nega à identidade da sandbox. Os comandos do **agente** Codex rodam na sandbox e usam o fallback .NET.
+
+## Defeitos achados e corrigidos no aceite
+- Comando de hook inválido no PowerShell (Codex). Corrigido pelo Claude #2.
+- `codex queue` sem `--message`. Corrigido pelo Codex #2.
+- Envelope ambíguo: o Codex imprimia o comando de reply em vez de executá-lo. Corrigido pelo Codex #2.
+- Sugestão de prompt esmaecida lida como texto digitado (Claude 2.1.306). Corrigido pela proposta do Fable, implementada pelo Claude #2.
+
+## Pendências e ressalvas
+- O `whoami` literal dentro de um hook do Codex não foi coletado; exigiria um hook diagnóstico com trust próprio.
+- A causa do `input-not-empty` foi confirmada por eliminação (desligar a chave removeu a recusa), sem a tela da execução 3. O detector ainda não lê atributos (dim). Se outra versão desenhar texto esmaecido na caixa, o efeito é recusar a entrega (falha segura), nunca injetar.
+- O pacote (`release/`) usa outro caminho de CLI, logo outro hash de hook e um novo trust no Codex.
+- As telas `.ans` capturadas ficam só em `.cache` (podem conter conversa).
+- Pastas descartáveis `%LOCALAPPDATA%\stcore-accept-*` e as entradas de trust de pasta do Claude e do Codex ficaram para limpeza a pedido do usuário.

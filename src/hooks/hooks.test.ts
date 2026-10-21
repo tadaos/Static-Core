@@ -22,6 +22,9 @@ describe('hook configuration', () => {
     expect(Object.keys(settings.hooks)).toEqual(['SessionStart', 'UserPromptSubmit', 'Stop'])
     expect(settings.hooks.Stop).toEqual([{ hooks: [{ type: 'command', command: COMMAND + ' Stop', timeout: 3 }] }])
   })
+  it('turns off the grayed-out prompt suggestion that the readiness detector would read as typed input', () => {
+    expect(claudeHookSettings(COMMAND).promptSuggestionEnabled).toBe(false)
+  })
   it('pre-approves only the stcore subcommands the user allowed, for Bash and PowerShell, never hook', () => {
     const allow = claudeHookSettings(COMMAND).permissions.allow
     expect(allow).toHaveLength(16)
