@@ -11,6 +11,7 @@ const api: DesktopApi = {
   input: (id, data) => ipcRenderer.invoke('terminal:input', id, data),
   resize: (id, cols, rows) => ipcRenderer.invoke('terminal:resize', id, cols, rows),
   stop: id => ipcRenderer.invoke('terminal:stop', id),
+  reopen: (workspace, node, resume) => ipcRenderer.invoke('terminal:reopen', workspace, node, resume),
   queue: session => ipcRenderer.invoke('queue:state', session),
   pauseQueue: (session, paused) => ipcRenderer.invoke('queue:pause', session, paused),
   cancelRequest: (session, requestId) => ipcRenderer.invoke('queue:cancel', session, requestId),

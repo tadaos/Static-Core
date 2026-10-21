@@ -40,9 +40,17 @@ describe('prepareClaudeLaunch', () => {
   })
   it('validates everything before writing any file', async () => {
     const root = runtime()
-    for (const over of [{ sessionId: '..\\..\\escape' }, { sessionId: 'not-a-uuid' }, { runtimeDir: 'relative\\dir' }, { cwd: 'relative' }, { roleText: '' }, { roleText: 'x'.repeat(65537) }, { dispatcherCommand: 'stcore\nhook' }])
+    for (const over of [{ sessionId: '..\\..\\escape' }, { sessionId: 'not-a-uuid' }, { runtimeDir: 'relative\\dir' }, { cwd: 'relative' }, { roleText: '' }, { roleText: 'x'.repeat(65537) }, { dispatcherCommand: 'stcore\nhook' }, { resume: '--dangerously-skip-permissions' }, { resume: '' }])
       await expect(prepareClaudeLaunch(input(root, over), async () => null)).rejects.toThrow()
     expect(readdirSync(root)).toEqual([])
+  })
+  it('continues an earlier conversation with --resume in place of --session-id, keeping hooks and role', async () => {
+    const previous = randomUUID(), launch = await prepareClaudeLaunch(input(runtime(), { resume: previous, roleText: 'Revisor' }), async () => null)
+    expect(launch.providerId).toBe(previous)
+    expect(launch.args.slice(0, 2)).toEqual(['--resume', previous])
+    expect(launch.args).not.toContain('--session-id')
+    expect(launch.args).toContain('--settings')
+    expect(launch.args).toContain('--append-system-prompt-file')
   })
   it('launches without hooks when no dispatcher command exists yet', async () => {
     const launch = await prepareClaudeLaunch(input(runtime(), { dispatcherCommand: null }), async () => null)

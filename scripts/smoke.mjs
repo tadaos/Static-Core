@@ -10,10 +10,11 @@ db.exec('CREATE TABLE workspaces(id TEXT PRIMARY KEY,name TEXT NOT NULL,cwd TEXT
 for (const name of ['Projeto A', 'Projeto B']) db.prepare('INSERT INTO workspaces VALUES(?,?,?,?)').run(randomUUID(), name, project, JSON.stringify({ nodes: [], edges: [] }))
 db.close()
 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(ELECTRON_RUN_AS_NODE|CLAUDE|CODEX_|MAESTRI_|STCORE_)/.test(name)))
-const application = await electron.launch({ args: ['.'], env: { ...env, STCORE_INSTANCE: `smoke-${Date.now()}`, STCORE_DATA_DIR: directory } })
+const start = () => electron.launch({ args: ['.'], env: { ...env, STCORE_INSTANCE: `smoke-${Date.now()}`, STCORE_DATA_DIR: directory } })
+let application = await start()
 const errors = []
 try {
-  const page = await application.firstWindow()
+  let page = await application.firstWindow()
   page.on('pageerror', error => errors.push(String(error)))
   await page.getByRole('button', { name: 'Projeto A', exact: true }).waitFor()
   await page.getByRole('button', { name: '+ Nota', exact: true }).click()
@@ -99,7 +100,28 @@ try {
   await page.screenshot({ path: resolve(directory, 'canvas.png') })
   await page.getByRole('button', { name: 'Encerrar', exact: true }).click()
   await page.getByText(/^Encerrado/).waitFor()
+  // L1.3: after an app restart the card offers Reabrir (no Continuar conversa for a shell). The new session takes over
+  // the card, and the read-note the user last chose on its edge is granted again.
+  await application.close()
+  application = await start(); page = await application.firstWindow(); page.on('pageerror', error => errors.push(String(error)))
+  await page.getByText('Sessão de uma execução anterior', { exact: true }).waitFor()
+  if (await page.getByRole('button', { name: 'Continuar conversa' }).count()) throw new Error('Shell comum oferece continuar conversa')
+  await page.getByRole('button', { name: 'Reabrir', exact: true }).press('Enter')
+  await page.getByText('Ativo', { exact: true }).waitFor()
+  const reopened = await page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0], node = workspace.layout.nodes.find(node => node.type === 'terminal'); return { workspace: workspace.id, sessionId: node.data.sessionId, title: node.data.title, status: Object.values(await window.stcore.edgeStatus(workspace.id)) } })
+  if (reopened.sessionId === id || reopened.title !== 'Servidor' || JSON.stringify(reopened.status.map(edge => edge.granted)) !== '[["read-note"]]') throw new Error('Reabrir inconsistente: ' + JSON.stringify(reopened))
+  // data.providerId is written only by main (SessionStart); a layout save from the renderer cannot plant one.
+  const planted = await page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0]; await window.stcore.saveLayout(workspace.id, { ...workspace.layout, nodes: workspace.layout.nodes.map(node => node.type === 'terminal' ? { ...node, data: { ...node.data, providerId: crypto.randomUUID() } } : node) }); return (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal').data.providerId })
+  if (planted !== undefined) throw new Error('providerId aceito do renderer')
+  const fresh = () => page.evaluate(id => window.stcore.snapshot(id), reopened.sessionId).then(snapshot => snapshot.data)
+  await until('prompt do pwsh reaberto', async () => (await fresh()).includes('PS '))
+  await page.evaluate(async id => { await window.stcore.input(id, "$r = stcore note read 'Plano do dia' 2>&1; 'REOPENED_' + ([string]$r -match 'persistida')\r") }, reopened.sessionId)
+  await until('nota lida pela sessão reaberta', async () => (await fresh()).includes('REOPENED_True'), 20000)
+  // Remover: only once the terminal ended; the card's connection goes with it.
+  await page.getByRole('button', { name: 'Encerrar', exact: true }).press('Enter')
+  await page.locator('.card.terminal').getByRole('button', { name: 'Remover', exact: true }).press('Enter')
+  await until('card e conexão removidos', () => page.evaluate(async () => { const { layout } = (await window.stcore.workspaces())[0]; return layout.nodes.length === 1 && layout.edges.length === 0 }))
   if (errors.length) throw new Error(errors.join('\n'))
-  writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names','workspace switch', 'renderer reload', 'terminal stop'], errors }, null, 2))
+  writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'reopen after restart with remembered edge', 'remove ended card', 'workspace switch', 'renderer reload', 'terminal stop'], errors }, null, 2))
   console.log(`SMOKE PASS ${directory}`)
 } finally { await application.close() }

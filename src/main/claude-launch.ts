@@ -11,9 +11,12 @@ import { claudeHookSettings } from '../hooks/settings'
 import { agentEnvironment, resolveCommand } from './terminals'
 
 // Without a dispatcher command no hooks are configured: SessionStart never arrives, so delivery stays off.
-export type ClaudeLaunchInput = { sessionId: string; cwd: string; roleText?: string; dispatcherCommand: string | null; runtimeDir: string }
+// resume: an earlier provider id ("Continuar conversa"); Claude reopens that conversation with --resume instead of a new
+// --session-id, and the SessionStart hook still has to confirm the same id before delivery turns on.
+export type ClaudeLaunchInput = { sessionId: string; cwd: string; roleText?: string; dispatcherCommand: string | null; runtimeDir: string; resume?: string }
 export type ClaudeLaunch = { args: string[]; version: string | null; providerId: string; directory: string }
 const MAX_ROLE_BYTES = 65536
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 // Runs the resolved binary directly (no shell) with a short deadline and bounded output.
 // Any failure yields null, which keeps automatic delivery off for the session.
@@ -31,7 +34,7 @@ export function detectClaudeVersion(command: { file: string; args: string[] }, o
 
 function sessionDirectory(runtimeDir: string, sessionId: string) {
   if (!isAbsolute(runtimeDir)) throw new Error('runtimeDir precisa ser absoluto')
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId)) throw new Error('sessionId inválido')
+  if (!UUID.test(sessionId)) throw new Error('sessionId inválido')
   const directory = resolve(runtimeDir, 'claude', sessionId)
   const inside = relative(resolve(runtimeDir), directory)
   if (!inside || inside.startsWith('..') || isAbsolute(inside)) throw new Error('Diretório fora do runtimeDir')
@@ -42,13 +45,14 @@ export async function prepareClaudeLaunch(input: ClaudeLaunchInput, detectVersio
   const directory = sessionDirectory(input.runtimeDir, input.sessionId)
   if (!isAbsolute(input.cwd)) throw new Error('cwd precisa ser absoluto')
   if (input.roleText !== undefined && (!input.roleText.trim() || Buffer.byteLength(input.roleText) > MAX_ROLE_BYTES)) throw new Error('Role vazia ou grande demais')
+  if (input.resume !== undefined && !UUID.test(input.resume)) throw new Error('Conversa para continuar inválida')
   const settings = input.dispatcherCommand === null ? null : JSON.stringify(claudeHookSettings(input.dispatcherCommand), null, 2)
   const version = await detectVersion().catch(() => null)
   // A session directory is never reused: a repeated id fails instead of overwriting another session's files.
   mkdirSync(join(directory, '..'), { recursive: true })
   mkdirSync(directory)
-  const providerId = randomUUID()
-  const args = ['--session-id', providerId]
+  const providerId = input.resume ?? randomUUID()
+  const args = input.resume ? ['--resume', providerId] : ['--session-id', providerId]
   if (settings !== null) {
     const settingsFile = join(directory, 'settings.json')
     writeFileSync(settingsFile, settings, { flag: 'wx' })

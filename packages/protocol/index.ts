@@ -20,6 +20,8 @@ export type ClaudeTrustOffer = { state: 'available' | 'trusted'; version: string
 export type QueueSnapshot = { paused: boolean; requests: QueueRequest[]; delivery: { enabled: boolean; reason: string | null; trust?: ClaudeTrustOffer } }
 export type Capability = z.infer<typeof CapabilitySchema>
 export type EdgeStatus = { granted: Capability[]; allowed: Capability[]; problem: string | null }
+// Result of "Reabrir"/"Continuar conversa": the new session and the remembered edge capabilities granted again.
+export type ReopenResult = { session: { id: string; generation: number; version?: string | null; role?: RoleInfo }; program: 'pwsh' | 'claude' | 'codex'; granted: Record<string, Capability[]> }
 export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number }
 export interface DesktopApi {
   workspaces(): Promise<Workspace[]>
@@ -32,6 +34,7 @@ export interface DesktopApi {
   input(id: string, data: string): Promise<void>
   resize(id: string, cols: number, rows: number): Promise<void>
   stop(id: string): Promise<void>
+  reopen(workspace: string, node: string, resume: boolean): Promise<ReopenResult>
   queue(session: string): Promise<QueueSnapshot>
   pauseQueue(session: string, paused: boolean): Promise<void>
   cancelRequest(session: string, requestId: string): Promise<void>

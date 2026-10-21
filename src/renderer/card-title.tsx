@@ -11,6 +11,13 @@ export function normalizeTitle(input: string, others: string[]): { title: string
   return others.includes(title) ? { title, warning: `Já existe outro card chamado "${title}" neste projeto: pedidos por esse nome vão falhar até você renomear um deles.` } : { title }
 }
 
+// Terminal cards from before data.program carry the program only in their title: keep it before the title changes,
+// or the Fila button and Reabrir would follow the new name.
+export function renamedData(type: string, data: Record<string, unknown>, title: string): Record<string, unknown> {
+  const legacy = type === 'terminal' && data.program === undefined && ['pwsh', 'claude', 'codex'].includes(String(data.title))
+  return { ...data, ...(legacy ? { program: data.title } : {}), title }
+}
+
 // Click the name to edit it; Enter or leaving the field saves, Esc cancels.
 export function CardTitle({ title, onRename }: { title: string; onRename(title: string): void }) {
   const [draft, setDraft] = useState<string | null>(null)
