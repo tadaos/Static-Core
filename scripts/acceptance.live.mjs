@@ -29,6 +29,18 @@ try {
     throw new Error(`Tempo esgotado: ${label}`)
   }
   const queue = id => page.evaluate(id => window.stcore.queue(id), id)
+  // Logs every change of a session's delivery reason (why the last attempt was deferred) and its terminal size.
+  const reasons = new Map()
+  const watch = async (label, id) => {
+    const [state, snapshot] = await Promise.all([queue(id), page.evaluate(id => window.stcore.snapshot(id), id)])
+    const key = `${state.delivery.reason}|${snapshot.cols}x${snapshot.rows}`
+    if (reasons.get(id) !== key) {
+      reasons.set(id, key); step(`delivery ${label}`, { enabled: state.delivery.enabled, reason: state.delivery.reason, size: `${snapshot.cols}x${snapshot.rows}` })
+      // Local only (may hold conversation text): the serialized screen keeps SGR attributes such as dim ghost text.
+      writeFileSync(join(directory, `screen-${label}-${evidence.steps.length}.ans`), snapshot.data)
+    }
+    return state
+  }
   // Human input path (terminal:input), as typing in the card; text first, Enter separately.
   const type = async (id, text) => { await page.evaluate(({ id, text }) => window.stcore.input(id, text), { id, text }); await page.waitForTimeout(600); await page.evaluate(id => window.stcore.input(id, '\r'), id) }
   await page.getByRole('button', { name: 'Aceite M1', exact: true }).waitFor()
@@ -60,11 +72,11 @@ try {
   step('codex deliverable', { delivery: (await queue(b)).delivery })
 
   await type(a, `Execute exatamente este comando no shell e depois me diga a resposta: stcore ask ${b} "Quanto é 17*23? Responda só o número."`)
-  const ab = await until('A→B respondido', async () => (await queue(b)).requests.find(r => r.origin === a && r.outcome !== 'pending'), 600000)
+  const ab = await until('A→B respondido', async () => (await watch('codex', b)).requests.find(r => r.origin === a && r.outcome !== 'pending'), 600000)
   step('A→B (Claude→Codex)', { request: ab })
   await page.waitForTimeout(20000)
   await type(b, `Execute exatamente este comando no shell e depois me diga a resposta: stcore ask ${a} "Qual é a capital da Austrália? Responda só o nome."`)
-  const ba = await until('B→A respondido', async () => (await queue(a)).requests.find(r => r.origin === b && r.outcome !== 'pending'), 900000)
+  const ba = await until('B→A respondido', async () => (await watch('claude', a)).requests.find(r => r.origin === b && r.outcome !== 'pending'), 900000)
   step('B→A (Codex→Claude)', { request: ba })
   console.log('ACCEPTANCE ROUND-TRIP DONE. Inspecione a janela; encerre com', join(directory, 'stop'))
   await until('stop', async () => stopped(), 1800000).catch(() => {})

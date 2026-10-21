@@ -36,7 +36,7 @@ export function createCodexDelivery(options: { registry: SessionRegistry; execut
     if(['.cmd','.bat'].includes(extname(command.file).toLowerCase()) || /^(pwsh|powershell|cmd)(\.exe)?$/i.test(basename(command.file))) return {state:'not_ready',reason:'unsafe_command_wrapper'}
     if(screen.exited || screen.generation!==input.generation || !session.active || input.signal.aborted) return {state:'not_ready',reason:'target_unavailable'}
     if(screen.lastHumanInputAt!==null && (options.now??(()=>performance.now()))()-screen.lastHumanInputAt<(options.humanQuietMs??15000)) return {state:'not_ready',reason:'human_control'}
-    const queueArgs=['queue','--thread',session.providerId,input.envelope]
+    const queueArgs=['queue','--thread',session.providerId,'--message',input.envelope]
     if(commandLineUnits(command.file,[...command.args,...queueArgs])>32767) return {state:'failed',reason:'too_large_for_target'}
     try { input.onAttempt() } catch {return {state:'not_ready',reason:'attempt_not_recorded'}}
     try {

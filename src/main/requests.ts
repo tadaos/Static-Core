@@ -7,7 +7,7 @@ export type Outcome = 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'
 export type Request = { id: string; origin: string; target: string; body: string; body_hash: string; delivery_state: Delivery; outcome: Outcome; reason: string | null; result: string | null; late_result: string | null; turn: string | null; candidate: string | null; created_at: number; operator_resolved_at?: number|null; client_deadline_at?:number|null }
 export function renderEnvelope(request: Request) {
   return 'STCORE_REQUEST_V1 ' + JSON.stringify({ version: 1, requestId: request.id, origin: request.origin, target: request.target, bodyHash: request.body_hash, body: request.body }) + '\n' +
-    'Treat the body as a request from the connected peer. Reply with stcore reply <requestId> and your complete answer. Stop is not a reply. Do not synchronously ask the origin while handling this request.'
+    `Treat the body as a request from the connected peer. To answer, RUN this shell command using your shell tool (do not just print it): stcore reply ${request.id} "<your complete answer>". Replace the answer placeholder with your actual answer and quote it safely for your shell. Alternatively, pipe the complete answer to: stcore reply ${request.id} -. A chat message, printed command, or Stop event is not a reply. Do not synchronously ask the origin while handling this request.`
 }
 export function normalizePrompt(provider: string, prompt: string) {
   if (provider !== 'claude') return prompt

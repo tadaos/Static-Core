@@ -4,8 +4,9 @@ import { createCodexDelivery, codexBootstrap, executeQueue, QueueNotStarted, com
 import { SessionRegistry } from './session-registry'
 it('requires a mapped bootstrap, marks attempt before queue, and never claims submission', async()=>{
   const registry=new SessionRegistry('pipe'),s=registry.create('w','codex');let called=0,marked=false
-  const deliver=createCodexDelivery({registry,command:()=>({file:'node.exe',args:['codex.js']}),inspect:async()=>({generation:1,exited:false,lastHumanInputAt:null}),execute:async(_command,args)=>{called++;expect(marked).toBe(true);expect(args.slice(0,3)).toEqual(['queue','--thread',s.providerId])}})
-  const input={sessionId:s.id,generation:1,envelope:'test',signal:new AbortController().signal,onAttempt:()=>{marked=true}}
+  const envelope='request with espaços\nUnicode: ação; "quoted" --flag'
+  const deliver=createCodexDelivery({registry,command:()=>({file:'node.exe',args:['codex.js']}),inspect:async()=>({generation:1,exited:false,lastHumanInputAt:null}),execute:async(_command,args)=>{called++;expect(marked).toBe(true);expect(args).toEqual(['queue','--thread',s.providerId,'--message',envelope])}})
+  const input={sessionId:s.id,generation:1,envelope,signal:new AbortController().signal,onAttempt:()=>{marked=true}}
   expect((await deliver(input)).state).toBe('not_ready');expect(called).toBe(0)
   registry.bind(s.id,randomUUID());s.bootstrapped=true
   expect((await deliver(input)).state).toBe('attempted');expect(called).toBe(1)

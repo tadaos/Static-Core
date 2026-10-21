@@ -1,10 +1,20 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { Store } from './store'
-import { Requests, renderEnvelope } from './requests'
+import { Requests, renderEnvelope, digest } from './requests'
 const stores: Store[] = []
 function open() { const store = new Store(':memory:'); stores.push(store); const requests = new Requests(store.db); requests.grant('A', 'B', 'ask'); return requests }
 afterEach(() => stores.splice(0).forEach(store => store.close()))
 describe('request contract', () => {
+  it('instructs shell execution with the concrete ID without changing the body hash', () => {
+    const requests=open(), body='ação\n17*23', row=requests.send('A','B',body), text=renderEnvelope(row)
+    const header=JSON.parse(text.split('\n')[0].slice('STCORE_REQUEST_V1 '.length))
+    expect(header).toMatchObject({requestId:row.id,body,bodyHash:digest(body)})
+    expect(text).toContain(`RUN this shell command using your shell tool (do not just print it): stcore reply ${row.id}`)
+    expect(text).toContain(`pipe the complete answer to: stcore reply ${row.id} -`)
+    expect(text).not.toContain('<requestId>')
+    expect(requests.submit('B','codex',text,'turn-shell')).toBe(true)
+    expect(requests.get(row.id)).toMatchObject({body_hash:digest(body),delivery_state:'submitted',outcome:'pending'})
+  })
   it('a client deadline while queued keeps the request deliverable and records a late reply',()=>{
     const requests=open(),row=requests.send('A','B','queued')
     expect(requests.expire(row.id)).toMatchObject({delivery_state:'queued',outcome:'pending',reason:'client_deadline'})
