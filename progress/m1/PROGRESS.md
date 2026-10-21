@@ -1,4 +1,4 @@
-# M1 — implementação solo
+# M1 — implementação
 
 Referência: Plano v4.1, §11, e conclusões do M0 em `../m0/PROGRESS.md`.
 Autorização: usuário pediu continuidade sem os agentes Claude, indisponíveis.
@@ -12,12 +12,12 @@ Autorização: usuário pediu continuidade sem os agentes Claude, indisponíveis
 5. Evidência de revisão manual, pacote Windows e aceite ponta a ponta.
 
 Código de spike permanece separado. Nenhum resultado do M0 conta como teste do app.
-Revisão independente pendente até haver outro revisor disponível; verificação mecânica não a substitui.
+Claude Code #2 retomou a revisão e integração; Fable coordena o M1. Verificação mecânica não substitui revisão independente.
 
 ## Estado
 
-Etapas 1–2 implementadas, com validação de interface ainda bloqueada pelo ambiente.
-Etapa 3 parcial: leitura/precedência de roles, aplicação no launcher e snapshot de hash; contrato de requests no backend. CLI/hook/dispatcher e edges com capabilities ainda não conectados ao app.
+Etapas 1–2 implementadas, smoke corrigido e aprovado fora da sandbox pelo Claude Code #2 (ver `review-smoke.md`).
+Etapa 3 em integração: roles, CLI/pipe autenticado, hooks, fila central e adapters implementados; main/preload/fila visual conectados pelo Claude. Capabilities explícitas e resolução de pedidos incertos em implementação/revisão.
 Etapa 4 parcial: saída do PTY já classifica requests queued como failed e tentados como unknown/target_exited, sem retry.
 Não declarar M1 concluído antes do aceite integral.
 
@@ -35,9 +35,9 @@ Não declarar M1 concluído antes do aceite integral.
 
 ## Próxima sequência
 
-1. Rodar o smoke de interface em uma sessão Windows fora da sandbox, mantendo sandbox do Electron ativo.
-2. Integrar CLI/pipe por sessão, hooks revisáveis por invocação e adapters com versões conhecidas.
-3. Aplicar capabilities reais, UI da fila, pausa/cancelamento e gate de revisão.
-4. Completar suíte de reanexação/deltas e concorrência de resize/tecla humana no app.
+1. Revisar lote pipe/registro/CLI/dispatcher (detalhes em `pipe-cli-dispatcher.md`) e fechar capabilities/resolução na UI.
+2. Validar acesso de cliente sandboxado ao app externo e pacote atualizado, sem lançar LLM.
+3. Gate de revisão e opt-in de versão por binário/adapter; completar concorrência e limites.
+4. Com autorização para os testes pagos/trust, validar hooks/adapters reais e round-trip no app. Não reutilizar evidência M0 como aceite M1.
 
 Não foram alterados trusts globais, configurações Claude/Codex, AGENTS.md do projeto ou dados do M0.

@@ -47,6 +47,10 @@
     "asarUnpack": [
       "node_modules/node-pty/**"
     ],
+    "extraResources": [
+      { "from": "out/cli", "to": "cli" },
+      { "from": "src/main/pipe-acl.ps1", "to": "pipe-acl.ps1" }
+    ],
     "win": {
       "target": "dir"
     },

@@ -10,7 +10,8 @@ import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { claudeHookSettings } from '../hooks/settings'
 import { agentEnvironment, resolveCommand } from './terminals'
 
-export type ClaudeLaunchInput = { sessionId: string; cwd: string; roleText?: string; dispatcherCommand: string; runtimeDir: string }
+// Without a dispatcher command no hooks are configured: SessionStart never arrives, so delivery stays off.
+export type ClaudeLaunchInput = { sessionId: string; cwd: string; roleText?: string; dispatcherCommand: string | null; runtimeDir: string }
 export type ClaudeLaunch = { args: string[]; version: string | null; providerId: string; directory: string }
 const MAX_ROLE_BYTES = 65536
 
@@ -41,15 +42,18 @@ export async function prepareClaudeLaunch(input: ClaudeLaunchInput, detectVersio
   const directory = sessionDirectory(input.runtimeDir, input.sessionId)
   if (!isAbsolute(input.cwd)) throw new Error('cwd precisa ser absoluto')
   if (input.roleText !== undefined && (!input.roleText.trim() || Buffer.byteLength(input.roleText) > MAX_ROLE_BYTES)) throw new Error('Role vazia ou grande demais')
-  const settings = JSON.stringify(claudeHookSettings(input.dispatcherCommand), null, 2)
+  const settings = input.dispatcherCommand === null ? null : JSON.stringify(claudeHookSettings(input.dispatcherCommand), null, 2)
   const version = await detectVersion().catch(() => null)
   // A session directory is never reused: a repeated id fails instead of overwriting another session's files.
   mkdirSync(join(directory, '..'), { recursive: true })
   mkdirSync(directory)
   const providerId = randomUUID()
-  const settingsFile = join(directory, 'settings.json')
-  writeFileSync(settingsFile, settings, { flag: 'wx' })
-  const args = ['--session-id', providerId, '--settings', settingsFile]
+  const args = ['--session-id', providerId]
+  if (settings !== null) {
+    const settingsFile = join(directory, 'settings.json')
+    writeFileSync(settingsFile, settings, { flag: 'wx' })
+    args.push('--settings', settingsFile)
+  }
   if (input.roleText !== undefined) {
     const roleFile = join(directory, 'role.md')
     writeFileSync(roleFile, input.roleText, { flag: 'wx' })

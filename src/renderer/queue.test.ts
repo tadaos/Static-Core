@@ -19,6 +19,16 @@ describe('request presentation', () => {
     expect(view).toMatchObject({ status: 'Incerto', tone: 'warn', answer: null, diagnostic: 'Feito!', reason: 'o prazo de espera do cliente acabou' })
     expect(view.notes.join(' ')).toMatch(/Não é sucesso.*Não reenvie/)
   })
+  it('offers releasing an uncertain request once, keeping it uncertain', () => {
+    expect(describeRequest(request({ outcome: 'unknown', deliveryState: 'injected_unconfirmed' })).canResolve).toBe(true)
+    const released = describeRequest(request({ outcome: 'unknown', deliveryState: 'injected_unconfirmed', operatorResolvedAt: 1 }))
+    expect(released).toMatchObject({ status: 'Incerto', canResolve: false, answer: null })
+    expect(released.notes.join(' ')).toMatch(/liberada pelo operador; o resultado continua incerto/)
+    for (const over of [{}, { deliveryState: 'submitted' }, { outcome: 'replied' }, { outcome: 'cancelled' }] as Partial<QueueRequest>[]) expect(describeRequest(request(over)).canResolve).toBe(false)
+    const html = renderToStaticMarkup(createElement(QueuePanel, { sessionId: SESSION, state: { paused: false, loading: false, requests: [request({ outcome: 'unknown', deliveryState: 'injected_unconfirmed' })] }, onPause: noop, onCancel: noop, onRefresh: noop, onResolve: noop }))
+    expect(html).toContain('aria-label="Liberar fila do pedido a1b2c3d4"')
+    expect(html).not.toContain('Confirmar liberação')
+  })
   it('shows the answer only for replied, and flags late replies', () => {
     expect(describeRequest(request({ outcome: 'replied', deliveryState: 'submitted', result: '391' }))).toMatchObject({ status: 'Respondido', tone: 'ok', answer: '391' })
     expect(describeRequest(request({ outcome: 'replied', reason: 'late_reply', result: 'x' })).notes[0]).toMatch(/tardia/)
@@ -41,6 +51,10 @@ describe('QueuePanel markup', () => {
     expect(render({ error: 'Pipe indisponível' })).toContain('role="alert" class="queue-error">Pipe indisponível')
     expect(render({})).toContain('Nenhum pedido para esta sessão.')
     expect(render({ error: 'x' })).not.toContain('Nenhum pedido')
+  })
+  it('explains why automatic delivery is off', () => {
+    expect(render({ notice: 'Versão do Claude desconhecida: entrega automática desligada.' })).toContain('role="status" class="queue-notice">Versão do Claude desconhecida')
+    expect(render({ notice: null })).not.toContain('queue-notice')
   })
   it('exposes pause as a toggle that does not claim to cancel', () => {
     const paused = render({ paused: true })

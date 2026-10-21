@@ -1,0 +1,61 @@
+// Capabilities granted through canvas connections (Plano §4.4): a visual edge grants nothing. The user picks
+// capabilities explicitly per edge (default none) and only this renderer IPC path applies them; layout saves,
+// the CLI and role frontmatter never do. Grants bind the live sessions of this run; removing the edge revokes.
+import type { Store } from './store'
+import type { Requests } from './requests'
+import type { SessionRegistry } from './session-registry'
+
+export const CAPABILITIES = ['ask', 'read-note', 'edit-note'] as const
+export type Capability = typeof CAPABILITIES[number]
+export type EdgeStatus = { granted: Capability[]; allowed: Capability[]; problem: string | null }
+type Ends = { origin: string; target: string; allowed: Capability[] }
+
+export function edgeCapabilities(store: Store, registry: SessionRegistry, requests: Requests) {
+  const live = (workspaceId: string, sessionId: unknown, role: string) => {
+    let session
+    try { session = registry.get(String(sessionId)) } catch { throw new Error(`Sessão de ${role} não existe nesta execução`) }
+    if (!session.active) throw new Error(`Sessão de ${role} encerrada`)
+    if (session.workspaceId !== workspaceId) throw new Error(`Sessão de ${role} pertence a outro workspace`)
+    return session
+  }
+  // requireLive=false still finds the ids to revoke after a session ended.
+  function ends(workspaceId: string, edgeId: string, requireLive: boolean): Ends {
+    const { layout } = store.workspace(workspaceId)
+    const edge = layout.edges.find(edge => edge.id === edgeId)
+    if (!edge) throw new Error('Conexão inexistente')
+    if (layout.edges.some(other => other.id !== edgeId && other.source === edge.source && other.target === edge.target)) throw new Error('Há outra conexão entre os mesmos cards; remova a duplicata')
+    const source = layout.nodes.find(node => node.id === edge.source), target = layout.nodes.find(node => node.id === edge.target)
+    if (source?.type !== 'terminal' || !source.data.sessionId) throw new Error('A origem precisa ser um terminal')
+    const origin = requireLive ? live(workspaceId, source.data.sessionId, 'origem').id : String(source.data.sessionId)
+    if (target?.type === 'note') return { origin, target: target.id, allowed: ['read-note', 'edit-note'] }
+    if (target?.type === 'terminal' && target.data.sessionId) {
+      if (!requireLive) return { origin, target: String(target.data.sessionId), allowed: ['ask'] }
+      const session = live(workspaceId, target.data.sessionId, 'destino')
+      // A plain shell never receives LLM requests.
+      return { origin, target: session.id, allowed: session.provider === 'pwsh' ? [] : ['ask'] }
+    }
+    throw new Error('O destino não aceita capabilities')
+  }
+  return {
+    authorize(workspaceId: string, edgeId: string, selection: Capability[]): Capability[] {
+      const { origin, target, allowed } = ends(workspaceId, edgeId, true)
+      if (origin === target) throw new Error('Conexão para a própria sessão recusada')
+      for (const capability of selection) if (!allowed.includes(capability)) throw new Error(`Capability ${capability} não se aplica a este destino`)
+      requests.revoke(origin, target)
+      for (const capability of new Set(selection)) requests.grant(origin, target, capability)
+      return CAPABILITIES.filter(capability => requests.permits(origin, target, capability))
+    },
+    revoke(workspaceId: string, edgeId: string) {
+      const { origin, target } = ends(workspaceId, edgeId, false)
+      requests.revoke(origin, target)
+    },
+    status(workspaceId: string): Record<string, EdgeStatus> {
+      return Object.fromEntries(store.workspace(workspaceId).layout.edges.map(edge => {
+        try {
+          const { origin, target, allowed } = ends(workspaceId, edge.id, true)
+          return [edge.id, { granted: CAPABILITIES.filter(capability => requests.permits(origin, target, capability)), allowed, problem: allowed.length ? null : 'Shell comum não recebe pedidos' }]
+        } catch (error) { return [edge.id, { granted: [], allowed: [], problem: error instanceof Error ? error.message : String(error) }] }
+      }))
+    }
+  }
+}

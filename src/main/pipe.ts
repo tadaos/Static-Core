@@ -14,6 +14,7 @@ export async function startPipe(options: { pipe: string; registry: SessionRegist
   let ready = false
   const sockets = new Set<Socket>()
   const server = createServer(socket => {
+    if (sockets.size >= 64) { socket.destroy(); return }
     sockets.add(socket); socket.once('close', () => sockets.delete(socket)); socket.on('error', () => {}); socket.setTimeout(4000, () => socket.destroy())
     // The ACL helper itself connects before the server accepts RPC traffic.
     if (!ready) { socket.on('data', () => socket.destroy()); return }

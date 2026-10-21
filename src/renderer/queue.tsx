@@ -1,23 +1,30 @@
 // Visible delivery queue of one session. Presentation only: the integration owns refresh and events.
 // Rules (Plano §5): unknown is never success nor permission to resend; the Stop candidate is diagnostics, never the
 // answer; a late reply after cancellation is not success; pausing blocks new deliveries only; cancelling applies to
-// queued+pending only and never takes back what was already written. No retry action exists.
+// queued+pending only and never takes back what was already written. No retry action exists. Releasing an uncertain
+// request only unblocks the queue; it keeps the outcome and needs an explicit confirmation.
 import React, { useState } from 'react'
+import type { QueueRequest } from '../../packages/protocol'
 import './queue.css'
 
-export type DeliveryState = 'queued' | 'injected_unconfirmed' | 'submitted'
-export type Outcome = 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'
-export type QueueRequest = { id: string; origin: string; target: string; deliveryState: DeliveryState; outcome: Outcome; reason: string | null; createdAt: number; result: string | null; lateResult: string | null; candidate: string | null }
-export type QueueState = { paused: boolean; requests: QueueRequest[]; loading: boolean; error?: string }
-export type QueuePanelProps = { sessionId: string; state: QueueState; onPause(paused: boolean): Promise<void>; onCancel(requestId: string): Promise<void>; onRefresh(): Promise<void> }
+export type { QueueRequest }
+export type DeliveryState = QueueRequest['deliveryState']
+export type Outcome = QueueRequest['outcome']
+// notice: why automatic delivery is off for this session, when it is.
+export type QueueState = { paused: boolean; requests: QueueRequest[]; loading: boolean; error?: string; notice?: string | null }
+export type QueuePanelProps = { sessionId: string; state: QueueState; onPause(paused: boolean): Promise<void>; onCancel(requestId: string): Promise<void>; onRefresh(): Promise<void>; onResolve?(requestId: string): Promise<void> }
 export type Tone = 'neutral' | 'progress' | 'ok' | 'warn' | 'error' | 'muted'
-export type RequestView = { status: string; tone: Tone; reason: string | null; notes: string[]; canCancel: boolean; answer: string | null; late: string | null; diagnostic: string | null }
+export type RequestView = { status: string; tone: Tone; reason: string | null; notes: string[]; canCancel: boolean; canResolve: boolean; answer: string | null; late: string | null; diagnostic: string | null }
 
 const REASONS: Record<string, string> = {
   target_exited: 'o alvo encerrou',
   client_deadline: 'o prazo de espera do cliente acabou',
   app_restarted: 'o app foi reiniciado',
   origin_cancelled: 'cancelado pela origem',
+  operator_cancelled: 'cancelado pelo operador',
+  provider_session_changed: 'a sessão do agente mudou',
+  queue_unconfirmed: 'o codex queue não confirmou a entrega',
+  delivery_error: 'erro durante a entrega',
   late_reply: 'resposta chegou depois de um estado incerto',
 }
 const PENDING: Record<DeliveryState, [string, Tone]> = {
@@ -29,7 +36,7 @@ export const shortId = (id: string) => id.slice(0, 8)
 
 export function describeRequest(request: QueueRequest): RequestView {
   const reason = request.reason ? REASONS[request.reason] ?? request.reason : null
-  const base = { reason, notes: [] as string[], canCancel: false, answer: null as string | null, late: null as string | null, diagnostic: request.candidate }
+  const base = { reason, notes: [] as string[], canCancel: false, canResolve: false, answer: null as string | null, late: null as string | null, diagnostic: request.candidate }
   switch (request.outcome) {
     case 'pending': {
       const [status, tone] = PENDING[request.deliveryState]
@@ -39,7 +46,9 @@ export function describeRequest(request: QueueRequest): RequestView {
     case 'replied':
       return { ...base, status: 'Respondido', tone: 'ok', answer: request.result, notes: request.reason === 'late_reply' ? ['Resposta tardia: aceita sem reexecução.'] : [] }
     case 'unknown':
-      return { ...base, status: 'Incerto', tone: 'warn', notes: ['Não é sucesso. Não reenvie automaticamente: o alvo pode ter executado.'] }
+      return request.operatorResolvedAt
+        ? { ...base, status: 'Incerto', tone: 'warn', notes: ['Não é sucesso. Fila liberada pelo operador; o resultado continua incerto.'] }
+        : { ...base, status: 'Incerto', tone: 'warn', canResolve: true, notes: ['Não é sucesso. Não reenvie automaticamente: o alvo pode ter executado.', 'Bloqueia novas entregas a este alvo até ser liberado.'] }
     case 'failed':
       return { ...base, status: 'Falhou antes da entrega', tone: 'error', notes: ['Nada foi escrito no alvo.'] }
     case 'cancelled':
@@ -47,8 +56,9 @@ export function describeRequest(request: QueueRequest): RequestView {
   }
 }
 
-function RequestItem({ request, busy, onCancel }: { request: QueueRequest; busy: boolean; onCancel(): void }) {
+function RequestItem({ request, busy, onCancel, onResolve }: { request: QueueRequest; busy: boolean; onCancel(): void; onResolve?(): void }) {
   const view = describeRequest(request), id = shortId(request.id)
+  const [confirming, setConfirming] = useState(false)
   return <li className="queue-item" aria-label={`Pedido ${id}: ${view.status}`}>
     <div className="queue-row">
       <span className={`queue-badge tone-${view.tone}`}>{view.status}</span>
@@ -57,6 +67,13 @@ function RequestItem({ request, busy, onCancel }: { request: QueueRequest; busy:
       <small><time dateTime={new Date(request.createdAt).toISOString()}>{new Date(request.createdAt).toLocaleTimeString()}</time></small>
       {view.canCancel && <button className="nodrag" disabled={busy} aria-label={`Cancelar pedido ${id}`} onClick={onCancel}>Cancelar</button>}
     </div>
+    {view.canResolve && onResolve && (confirming
+      ? <div role="group" aria-label={`Confirmar liberação do pedido ${id}`} className="queue-confirm">
+          <p>Liberar a fila não interrompe o alvo nem muda o resultado deste pedido. O próximo pedido pode ser entregue enquanto este ainda está em execução.</p>
+          <button className="nodrag" disabled={busy} onClick={() => { setConfirming(false); onResolve() }}>Confirmar liberação</button>
+          <button className="nodrag" onClick={() => setConfirming(false)}>Voltar</button>
+        </div>
+      : <button className="nodrag queue-resolve" disabled={busy} aria-label={`Liberar fila do pedido ${id}`} onClick={() => setConfirming(true)}>Liberar fila…</button>)}
     {view.reason && <p className="queue-reason">Motivo: {view.reason}</p>}
     {view.notes.map(note => <p key={note} className="queue-note">{note}</p>)}
     {view.answer !== null && <section aria-label={`Resposta do pedido ${id}`}><h4>Resposta</h4><pre>{view.answer}</pre></section>}
@@ -65,7 +82,7 @@ function RequestItem({ request, busy, onCancel }: { request: QueueRequest; busy:
   </li>
 }
 
-export function QueuePanel({ sessionId, state, onPause, onCancel, onRefresh }: QueuePanelProps) {
+export function QueuePanel({ sessionId, state, onPause, onCancel, onRefresh, onResolve }: QueuePanelProps) {
   const [busy, setBusy] = useState<string | null>(null)
   const [actionError, setActionError] = useState('')
   const run = async (key: string, action: () => Promise<void>) => {
@@ -81,10 +98,11 @@ export function QueuePanel({ sessionId, state, onPause, onCancel, onRefresh }: Q
       <button disabled={busy !== null || state.loading} onClick={() => void run('refresh', onRefresh)}>Atualizar</button>
     </header>
     {state.paused && <p role="status" className="queue-paused">Entregas pausadas. Pausar não cancela pedidos nem interrompe o alvo.</p>}
+    {state.notice && <p role="status" className="queue-notice">{state.notice}</p>}
     {state.error && <p role="alert" className="queue-error">{state.error}</p>}
     {actionError && <p role="alert" className="queue-error">{actionError}</p>}
     {state.loading && !state.requests.length ? <p role="status">Carregando pedidos…</p>
       : !state.requests.length && !state.error ? <p className="queue-empty">Nenhum pedido para esta sessão.</p>
-      : <ul aria-label={`Pedidos de ${shortId(sessionId)}`}>{state.requests.map(request => <RequestItem key={request.id} request={request} busy={busy !== null} onCancel={() => void run(request.id, () => onCancel(request.id))}/>)}</ul>}
+      : <ul aria-label={`Pedidos de ${shortId(sessionId)}`}>{state.requests.map(request => <RequestItem key={request.id} request={request} busy={busy !== null} onCancel={() => void run(request.id, () => onCancel(request.id))} onResolve={onResolve && (() => void run(request.id, () => onResolve(request.id)))}/>)}</ul>}
   </section>
 }

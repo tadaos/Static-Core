@@ -1,0 +1,18 @@
+import { it, expect } from 'vitest'
+import { runCommand } from './commands'
+import type { RpcCall } from '../hooks/dispatch'
+const credentials={pipe:'pipe',sessionId:'session',generation:1,token:'secret'}
+it('ask expires without reexecuting send; preserves explicit request id and stdin newline', async () => {
+  let clock=0; const calls:{method:string;params:any}[]=[]
+  const call:RpcCall = async <T>(_c:unknown,method:string,params:unknown) => { calls.push({method,params}); return {id:'request-test',outcome:method==='expire'?'unknown':'pending',result:null} as T }
+  const result=await runCommand(['ask','target','--timeout-ms','10','--request-id','request-test','-'],credentials,call,{readStdin:async()=>'ação\r\n',now:()=>clock,sleep:async ms=>{clock+=ms}})
+  expect(result).toMatchObject({outcome:'unknown'}); expect(calls.filter(c=>c.method==='send')).toHaveLength(1)
+  expect(calls[0].params).toEqual({target:'target',requestId:'request-test',body:'ação\r\n'})
+  expect(calls.at(-1)?.method).toBe('expire')
+})
+it('note writes require revision and no silent last-writer-wins', async () => {
+  const calls:unknown[]=[]; const call:RpcCall=async<T>(_c:unknown,m:string,p:unknown)=>{calls.push({m,p});return {} as T}
+  await expect(runCommand(['note','write','id','oops','text'],credentials,call,{readStdin:async()=>''})).rejects.toThrow('revision')
+  await runCommand(['note','edit','id','3','text'],credentials,call,{readStdin:async()=>''})
+  expect(calls).toEqual([{m:'note.write',p:{noteId:'id',revision:3,content:'text'}}])
+})

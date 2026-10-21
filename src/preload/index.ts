@@ -11,6 +11,13 @@ const api: DesktopApi = {
   input: (id, data) => ipcRenderer.invoke('terminal:input', id, data),
   resize: (id, cols, rows) => ipcRenderer.invoke('terminal:resize', id, cols, rows),
   stop: id => ipcRenderer.invoke('terminal:stop', id),
+  queue: session => ipcRenderer.invoke('queue:state', session),
+  pauseQueue: (session, paused) => ipcRenderer.invoke('queue:pause', session, paused),
+  cancelRequest: (session, requestId) => ipcRenderer.invoke('queue:cancel', session, requestId),
+  resolveRequest: (session, requestId) => ipcRenderer.invoke('queue:resolve', session, requestId),
+  edgeStatus: workspace => ipcRenderer.invoke('edge:status', workspace),
+  authorizeEdge: (workspace, edgeId, capabilities) => ipcRenderer.invoke('edge:authorize', workspace, edgeId, capabilities),
+  revokeEdge: (workspace, edgeId) => ipcRenderer.invoke('edge:revoke', workspace, edgeId),
   onTerminal: callback => { const listener = (_event: unknown, event: TerminalEvent) => callback(event); ipcRenderer.on('terminal:event', listener); return () => ipcRenderer.removeListener('terminal:event', listener) }
 }
 contextBridge.exposeInMainWorld('stcore', api)

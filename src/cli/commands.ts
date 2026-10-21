@@ -16,7 +16,8 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     const idIndex = args.indexOf('--request-id'), requestId = idIndex < 0 ? randomUUID() : required(args[idIndex+1],'request id')
     if (idIndex >= 0) args.splice(idIndex,2)
     const body = await text(args)
-    const row = await invoke<RequestStatus>('send',{target,body,requestId})
+    let row: RequestStatus
+    try { row=await invoke<RequestStatus>('send',{target,body,requestId}) } catch(error) { throw new Error(`send unconfirmed; requestId=${requestId}; query status before any retry (${error instanceof Error ? error.name : 'RPC error'})`) }
     if (command === 'send' || row.outcome !== 'pending') return row
     const now = io.now ?? Date.now, deadline = now()+timeout, sleep = io.sleep ?? (ms => new Promise(resolve => setTimeout(resolve,ms)))
     while (now() < deadline) {
@@ -27,7 +28,8 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     return invoke('expire',{requestId})
   }
   if (command === 'reply') return invoke('reply',{requestId:required(args.shift(),'request id'),result:await text(args)})
-  if (command === 'status' || command === 'check' || command === 'cancel') return invoke(command,{requestId:required(args[0],'request id')})
+  if (command === 'status' || command === 'cancel') return invoke(command,{requestId:required(args[0],'request id')})
+  if (command === 'check') return invoke('check',{target:required(args[0],'target')})
   if (command === 'pause' || command === 'resume') return invoke('pause',{paused:command==='pause'})
   if (command === 'note') {
     const [action,noteId,revision,...content] = args

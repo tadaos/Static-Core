@@ -44,6 +44,11 @@ describe('prepareClaudeLaunch', () => {
       await expect(prepareClaudeLaunch(input(root, over), async () => null)).rejects.toThrow()
     expect(readdirSync(root)).toEqual([])
   })
+  it('launches without hooks when no dispatcher command exists yet', async () => {
+    const launch = await prepareClaudeLaunch(input(runtime(), { dispatcherCommand: null }), async () => null)
+    expect(launch.args).toEqual(['--session-id', launch.providerId])
+    expect(readdirSync(launch.directory)).toEqual([])
+  })
   it('treats a failing version probe as unknown', async () => {
     const launch = await prepareClaudeLaunch(input(runtime()), async () => { throw new Error('boom') })
     expect(launch.version).toBe(null)

@@ -1,30 +1,70 @@
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { existsSync, mkdirSync } from 'node:fs'
+import { basename, delimiter, isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
+import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { LayoutSchema, LaunchSchema } from '../../packages/protocol'
+import { CapabilitySchema, LayoutSchema, LaunchSchema, type QueueSnapshot } from '../../packages/protocol'
 import { Store } from './store'
 import { Terminals } from './terminals'
 import { Requests } from './requests'
 import { roles } from './roles'
+import { SessionRegistry } from './session-registry'
+import { applySandboxAcl, instancePipe, startPipe } from './pipe'
+import { Dispatcher } from './dispatcher'
+import { createClaudeDelivery } from './claude-delivery'
+import { CLAUDE_VERSIONS } from './claude-readiness'
+import { prepareClaudeLaunch, releaseClaudeLaunch } from './claude-launch'
+import { createCodexDelivery } from './codex-delivery'
+import { prepareCodexLaunch } from './codex-launch'
+import { preferredRole, sessionServices } from './session-services'
+import { edgeCapabilities } from './capabilities'
 
 const instance = process.env.STCORE_INSTANCE || (app.isPackaged ? 'stable' : 'dev')
 if (!/^[a-zA-Z0-9_-]{1,32}$/.test(instance)) throw new Error('STCORE_INSTANCE inválida')
+if (process.env.STCORE_DATA_DIR && !isAbsolute(process.env.STCORE_DATA_DIR)) throw new Error('STCORE_DATA_DIR precisa ser um caminho absoluto')
 app.setPath('userData', process.env.STCORE_DATA_DIR || join(app.getPath('appData'), 'staticCore', instance))
+// The stcore CLI and the pipe ACL helper live outside the asar when packaged (extraResources).
+const cliDirectory = app.isPackaged ? join(process.resourcesPath, 'cli') : join(__dirname, '../cli')
+const aclHelper = app.isPackaged ? join(process.resourcesPath, 'pipe-acl.ps1') : join(__dirname, 'pipe-acl.ps1')
+// Hooks run the CLI with an absolute external Node (Node 24 is a requirement for now). Without both, sessions get
+// no hooks, never see SessionStart, and automatic delivery stays off.
+function hookCommand() {
+  const cli = join(cliDirectory, 'index.cjs')
+  const node = (process.env.Path ?? process.env.PATH ?? '').split(delimiter).map(directory => join(directory.replace(/^"|"$/g, ''), 'node.exe')).find(file => existsSync(file))
+  return node && existsSync(cli) ? `"${node}" "${cli}" hook` : null
+}
 if (!app.requestSingleInstanceLock()) app.quit()
 else void app.whenReady().then(() => {
   mkdirSync(app.getPath('userData'), { recursive: true })
+  const runtimeDir = join(app.getPath('userData'), 'runtime')
   const store = new Store(join(app.getPath('userData'), 'workspace.sqlite'))
   const requests = new Requests(store.db)
   const window = new BrowserWindow({ width: 1450, height: 950, backgroundColor: '#12151d', title: `staticCore · ${instance}`, webPreferences: { preload: join(__dirname, '../preload/index.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false } })
-  let shuttingDown = false
-  const terminals = new Terminals(event => { if (!window.isDestroyed()) window.webContents.send('terminal:event', event) }, id => { if (!shuttingDown) requests.targetExited(id) })
+  let shuttingDown = false, closed = false
+  const id = z.string().uuid()
+  const pipeName = instancePipe(instance)
+  const registry = new SessionRegistry(pipeName)
+  const terminals = new Terminals(event => { if (!window.isDestroyed()) window.webContents.send('terminal:event', event) }, id => {
+    if (shuttingDown) return
+    requests.targetExited(id)
+    try { const session = registry.get(id); if (session.active) registry.revoke(id); if (session.provider === 'claude') releaseClaudeLaunch(runtimeDir, id) } catch {}
+  })
+  // Codex delivery (queue/bootstrap) stays disabled until its adapter lands.
+  const roleList = (workspace: string) => roles(store.workspace(id.parse(workspace)).cwd, join(homedir(), '.stcore', 'roles'))
+  // Codex delivery needs a bound provider id and a bootstrapped session; no hooks or bootstrap are triggered yet.
+  const dispatcher = new Dispatcher(registry, requests, {
+    claude: createClaudeDelivery({ terminals, version: id => registry.get(id).version }),
+    codex: createCodexDelivery({ registry, inspect: id => terminals.inspect(id) })
+  }, sessionServices(store, requests, roleList, id => terminals.snapshot(id)))
+  const capabilities = edgeCapabilities(store, registry, requests)
+  let pipe: { close(): Promise<void> } | null = null, pipeError: string | null = null
+  void startPipe({ pipe: pipeName, registry, handler: (session, method, params) => dispatcher.rpc(session, method, params), applyAcl: () => applySandboxAcl(pipeName, aclHelper) })
+    .then(server => { if (shuttingDown) void server.close(); else { pipe = server; dispatcher.start() } }, error => { pipeError = String(error instanceof Error ? error.message : error) })
   const handle = (name: string, handler: (...args: any[]) => unknown) => ipcMain.handle(name, (event, ...args) => {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Origem IPC recusada')
     return handler(...args)
   })
-  const id = z.string().uuid()
   handle('workspace:list', () => store.list())
   handle('workspace:create', async () => {
     const result = await dialog.showOpenDialog(window, { title: 'Pasta do projeto', properties: ['openDirectory'] })
@@ -33,32 +73,89 @@ else void app.whenReady().then(() => {
   })
   handle('layout:save', (workspace, layout) => store.saveLayout(id.parse(workspace), LayoutSchema.parse(layout)))
   handle('note:save', (workspace, note, content, revision) => store.saveNote(id.parse(workspace), id.parse(note), z.string().max(65536).parse(content), z.number().int().nonnegative().parse(revision)))
-  const roleList = (workspace: string) => roles(store.workspace(id.parse(workspace)).cwd, join(homedir(), '.stcore', 'roles'))
   handle('role:list', workspace => roleList(workspace).map(({ instructions: _, ...role }) => role))
-  handle('terminal:launch', input => {
+  handle('terminal:launch', async input => {
     const args = LaunchSchema.parse(input), workspace = store.workspace(args.workspaceId)
-    const role = args.role ? roleList(workspace.id).find(role => role.name === args.role) : undefined
-    if (args.role && !role) throw new Error('Role não encontrada')
+    // An explicit choice wins; otherwise the role a session asked for the next session (role.set).
+    const roleName = args.role ?? (args.program === 'pwsh' ? null : preferredRole(store, workspace.id, args.program))
+    const role = roleName ? roleList(workspace.id).find(role => role.name === roleName) : undefined
+    if (roleName && !role) throw new Error('Role não encontrada')
     if (role && args.program === 'pwsh') throw new Error('Role disponível apenas para agentes')
-    const options: string[] = []
-    if (role) {
-      if (args.program === 'codex') options.push('-c', 'developer_instructions=' + JSON.stringify(role.instructions))
-      else {
-        const directory = join(app.getPath('userData'), 'roles'); mkdirSync(directory, { recursive: true })
-        const snapshot = join(directory, role.hash + '.md'); writeFileSync(snapshot, role.instructions)
-        options.push('--append-system-prompt-file', snapshot)
-      }
+    const sessionId = randomUUID()
+    let options: string[] = [], providerId: string | undefined, version: string | null = null
+    if (args.program === 'claude') {
+      const prepared = await prepareClaudeLaunch({ sessionId, cwd: workspace.cwd, roleText: role?.instructions, dispatcherCommand: hookCommand(), runtimeDir })
+      options = prepared.args; providerId = prepared.providerId; version = prepared.version
+    } else if (args.program === 'codex') {
+      // Hooks per invocation; Codex asks the user to review their trust natively. No bootstrap turn is sent:
+      // the session becomes deliverable after a human turn (UserPromptSubmit + Stop of the same turn).
+      options = prepareCodexLaunch({ roleText: role?.instructions, dispatcherCommand: hookCommand(), bootstrap: false }).args
     }
-    const terminal = terminals.launch(workspace.id, args.program, workspace.cwd, options)
-    return { ...terminal, ...(role ? { role: { name: role.name, source: role.source, path: role.path, hash: role.hash } } : {}) }
+    // The registry entry exists before the spawn, so the session's first hook can already authenticate.
+    const session = registry.create(workspace.id, args.program, { id: sessionId, providerId, version: version ?? undefined })
+    if (role) session.role = { name: role.name, hash: role.hash, source: role.source, path: role.path }
+    try {
+      terminals.launch(workspace.id, args.program, workspace.cwd, { args: options, env: registry.environment(sessionId), id: sessionId, generation: session.generation, pathPrepend: existsSync(cliDirectory) ? [cliDirectory] : [] })
+    } catch (error) {
+      registry.revoke(sessionId)
+      if (args.program === 'claude') releaseClaudeLaunch(runtimeDir, sessionId)
+      throw error
+    }
+    return { id: sessionId, generation: session.generation, version, ...(role ? { role: { name: role.name, source: role.source, path: role.path, hash: role.hash } } : {}) }
   })
   handle('terminal:snapshot', session => terminals.snapshot(id.parse(session)))
   handle('terminal:input', (session, data) => terminals.input(id.parse(session), z.string().max(65536).parse(data)))
   handle('terminal:resize', (session, cols, rows) => terminals.resize(id.parse(session), z.number().int().min(10).max(400).parse(cols), z.number().int().min(3).max(200).parse(rows)))
   handle('terminal:stop', session => terminals.stop(id.parse(session)))
+  // Why automatic delivery to this session is off, if it is; shown next to its queue.
+  const deliveryStatus = (sessionId: string): QueueSnapshot['delivery'] => {
+    const session = registry.get(sessionId)
+    if (!session.active) return { enabled: false, reason: 'Sessão encerrada.' }
+    if (session.deliveryReason === 'provider_session_changed') return { enabled: false, reason: 'A sessão do agente mudou (/clear, fork ou resume): abra um novo terminal para voltar a receber pedidos.' }
+    if (pipeError) return { enabled: false, reason: `Pipe do CLI indisponível: ${pipeError}` }
+    if (!pipe) return { enabled: false, reason: 'Pipe do CLI ainda não está pronto.' }
+    if (session.provider === 'pwsh') return { enabled: false, reason: 'Shell comum não recebe pedidos de LLM.' }
+    if (session.provider === 'codex') return session.bootstrapped && session.providerId ? { enabled: true, reason: null } : { enabled: false, reason: 'Aguardando o primeiro turno humano no Codex (hooks revisados pelo usuário).' }
+    if (!session.version) return { enabled: false, reason: 'Versão do Claude desconhecida: entrega automática desligada.' }
+    if (!CLAUDE_VERSIONS.includes(session.version)) return { enabled: false, reason: `Claude ${session.version} não está entre as versões testadas (${CLAUDE_VERSIONS.join(', ')}): entrega automática desligada.` }
+    if (!session.bootstrapped) return { enabled: false, reason: 'Aguardando o hook SessionStart da sessão.' }
+    return { enabled: true, reason: session.deliveryReason ? `Última tentativa adiada: ${session.deliveryReason}` : null }
+  }
+  handle('queue:state', (session): QueueSnapshot => {
+    const sessionId = id.parse(session)
+    const rows = requests.list(sessionId).filter(row => row.target === sessionId)
+    return {
+      paused: registry.get(sessionId).paused,
+      delivery: deliveryStatus(sessionId),
+      requests: rows.map(row => ({ id: row.id, origin: row.origin, target: row.target, deliveryState: row.delivery_state, outcome: row.outcome, reason: row.reason, createdAt: row.created_at, result: row.result, lateResult: row.late_result, candidate: row.candidate, operatorResolvedAt: row.operator_resolved_at ?? null }))
+    }
+  })
+  handle('queue:pause', (session, paused) => dispatcher.pause(id.parse(session), z.boolean().parse(paused)))
+  const queueRow = (session: unknown, requestId: unknown) => {
+    const row = requests.get(z.string().max(80).parse(requestId))
+    if (row.target !== id.parse(session)) throw new Error('Pedido não pertence a esta fila')
+    return row
+  }
+  // Atomic in SQL: only queued+pending rows are withdrawn; the dispatcher revalidates the same state in onAttempt.
+  handle('queue:cancel', (session, requestId) => { requests.operatorCancel(queueRow(session, requestId).id) })
+  // Releases the queue blocked by an uncertain request; outcome and evidence stay, nothing is resent or interrupted.
+  handle('queue:resolve', (session, requestId) => { const row = queueRow(session, requestId); requests.resolveUnknown(row.id); void dispatcher.pump(row.target) })
+  handle('edge:status', workspace => capabilities.status(id.parse(workspace)))
+  handle('edge:authorize', (workspace, edgeId, selection) => capabilities.authorize(id.parse(workspace), z.string().max(200).parse(edgeId), z.array(CapabilitySchema).max(3).parse(selection)))
+  handle('edge:revoke', (workspace, edgeId) => capabilities.revoke(id.parse(workspace), z.string().max(200).parse(edgeId)))
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', event => event.preventDefault())
-  app.on('before-quit', () => { shuttingDown = true; terminals.close(); store.close() })
+  app.on('before-quit', event => {
+    if (closed) return
+    event.preventDefault()
+    if (shuttingDown) return
+    shuttingDown = true
+    // Pending deliveries may still record an uncertain outcome: wait for them before closing the pipe and the db.
+    void Promise.resolve(dispatcher.close()).catch(() => {}).then(() => pipe?.close()).catch(() => {}).finally(() => {
+      registry.close(); terminals.close(); store.close()
+      closed = true; app.quit()
+    })
+  })
   if (process.env.ELECTRON_RENDERER_URL) void window.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void window.loadFile(join(__dirname, '../renderer/index.html'))
 })

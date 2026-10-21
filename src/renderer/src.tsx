@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState, createContext, useContext } from 'react'
+import React, { useCallback, useEffect, useRef, useState, createContext, useContext } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ReactFlow, Background, Controls, Handle, Position, applyNodeChanges, applyEdgeChanges, addEdge, type NodeProps } from '@xyflow/react'
+import { ReactFlow, Background, Controls, Handle, Position, applyNodeChanges, BaseEdge, EdgeLabelRenderer, getBezierPath, MarkerType, type EdgeProps, type NodeProps } from '@xyflow/react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import type { CanvasNode, DesktopApi, Layout, Snapshot, TerminalEvent, Workspace, RoleInfo } from '../../packages/protocol'
+import type { CanvasNode, Capability, DesktopApi, EdgeStatus, Layout, Snapshot, TerminalEvent, Workspace, RoleInfo } from '../../packages/protocol'
 import { forwardHumanInput } from './human-input'
+import { QueuePanel, type QueueState } from './queue'
 import '@xyflow/react/dist/style.css'
 import '@xterm/xterm/css/xterm.css'
 import './style.css'
@@ -25,7 +26,21 @@ function Note({ id, data }: NodeProps) {
     <footer><button className="nodrag" disabled={saving} onClick={async () => { setSaving(true); try { const result = await api.saveNote(context.workspace, id, text, revision); setRevision(result.revision); context.noteSaved(id, text, result.revision); setMessage('Salva'); setConflict(false) } catch (error) { setMessage(String(error)); setConflict(true) } finally { setSaving(false) } }}>Salvar</button><small>{message}</small>{conflict && <button className="nodrag" onClick={async () => { try { const rows = await api.workspaces(); const saved = rows.find(w => w.id === context.workspace)?.layout.nodes.find(n => n.id === id); if (saved) { setRevision(Number(saved.data.revision ?? 0)); setMessage(`Salva no servidor: ${String(saved.data.content ?? '')}. Seu rascunho foi preservado; revise antes de salvar.`) } } catch (error) { setMessage(String(error)) } }}>Ler revisão atual</button>}</footer>
   </article>
 }
+// The integration owns refresh: poll only while the panel is open.
+function QueueContainer({ sessionId }: { sessionId: string }) {
+  const [state, setState] = useState<QueueState>({ paused: false, requests: [], loading: true })
+  const refresh = useCallback(async () => {
+    try { const snapshot = await api.queue(sessionId); setState({ paused: snapshot.paused, requests: snapshot.requests, loading: false, notice: snapshot.delivery.reason }) }
+    catch (error) { setState(previous => ({ ...previous, loading: false, error: String(error) })) }
+  }, [sessionId])
+  useEffect(() => { void refresh(); const timer = setInterval(() => void refresh(), 2000); return () => clearInterval(timer) }, [refresh])
+  return <QueuePanel sessionId={sessionId} state={state} onRefresh={refresh}
+    onPause={async paused => { await api.pauseQueue(sessionId, paused); await refresh() }}
+    onCancel={async requestId => { await api.cancelRequest(sessionId, requestId); await refresh() }}
+    onResolve={async requestId => { await api.resolveRequest(sessionId, requestId); await refresh() }}/>
+}
 function TerminalCard({ data }: NodeProps) {
+  const [showQueue, setShowQueue] = useState(false)
   const container = useRef<HTMLDivElement>(null)
   const context = useContext(Context)
   const [state, setState] = useState('Conectando…')
@@ -68,11 +83,34 @@ function TerminalCard({ data }: NodeProps) {
     return () => { disposed = true; clearTimeout(resizeTimer); observer.disconnect(); input.dispose(); unsubscribe(); terminal.dispose() }
   }, [sessionId])
   const role = data.role as RoleInfo | undefined
-  return <article className="card terminal"><header>{String(data.title)}{role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}<small>{state}</small><button className="nodrag" onClick={() => void api.stop(sessionId).catch(error => context.error(String(error)))}>Encerrar</button></header><Ports/><div className="terminal-body nodrag nowheel" ref={container}/></article>
+  return <article className="card terminal"><header>{String(data.title)}{role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}<small>{state}</small>{data.title !== 'pwsh' && <button className="nodrag" aria-expanded={showQueue} onClick={() => setShowQueue(open => !open)}>Fila</button>}<button className="nodrag" onClick={() => void api.stop(sessionId).catch(error => context.error(String(error)))}>Encerrar</button></header><Ports/><div className="terminal-body nodrag nowheel" ref={container}/>{showQueue && <QueueContainer sessionId={sessionId}/>}</article>
 }
 function Unknown({ data }: NodeProps) { return <article className="card"><header>{String(data.title)}</header><p>Módulo indisponível. Configuração preservada.</p><Ports/></article> }
 // Internal registry only; no external plugin execution.
 const nodeTypes = { terminal: TerminalCard, note: Note, unknown: Unknown }
+
+// A connection grants nothing until the user picks capabilities here; only this IPC path authorizes.
+const EdgeContext = createContext<{ status: Record<string, EdgeStatus>; authorize(edgeId: string, selection: Capability[]): Promise<void>; remove(edgeId: string): Promise<void> }>({ status: {}, async authorize() {}, async remove() {} })
+const CAPABILITY_LABELS: Record<Capability, string> = { ask: 'Enviar pedidos (ask)', 'read-note': 'Ler a nota', 'edit-note': 'Editar a nota' }
+function CapabilityEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, markerEnd, data }: EdgeProps) {
+  const edges = useContext(EdgeContext), status = edges.status[id]
+  const [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })
+  const [open, setOpen] = useState(false), [selection, setSelection] = useState<Capability[]>([]), [working, setWorking] = useState(false)
+  const granted = status?.granted ?? [], remembered = (data as { capabilities?: Capability[] } | undefined)?.capabilities ?? []
+  const label = granted.length ? granted.map(capability => CAPABILITY_LABELS[capability]).join(' · ') : remembered.length ? 'Requer nova autorização' : 'Sem permissões'
+  const act = async (action: () => Promise<void>) => { setWorking(true); try { await action(); setOpen(false) } finally { setWorking(false) } }
+  return <><BaseEdge id={id} path={path} markerEnd={markerEnd} style={{ stroke: granted.length ? '#88a6ff' : '#5a6680', strokeDasharray: granted.length ? undefined : '6 5' }}/>
+    <EdgeLabelRenderer><div className="edge-label nodrag nopan" style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}>
+      <button aria-expanded={open} title={status?.problem ?? undefined} onClick={() => { setSelection(granted); setOpen(value => !value) }}>{label}</button>
+      {open && <div role="group" aria-label="Permissões da conexão" className="edge-panel">
+        <p>Conectar não concede nada. Marque o que a origem pode fazer neste destino; vale só para as sessões atuais.</p>
+        {status?.problem && <p role="alert">{status.problem}</p>}
+        {(status?.allowed ?? []).map(capability => <label key={capability}><input type="checkbox" checked={selection.includes(capability)} onChange={event => setSelection(current => event.target.checked ? [...current, capability] : current.filter(item => item !== capability))}/> {CAPABILITY_LABELS[capability]}</label>)}
+        <div><button disabled={working || !status?.allowed.length} onClick={() => void act(() => edges.authorize(id, selection))}>Aplicar</button><button disabled={working} onClick={() => void act(() => edges.remove(id))}>Remover conexão</button></div>
+      </div>}
+    </div></EdgeLabelRenderer></>
+}
+const edgeTypes = { capability: CapabilityEdge }
 
 function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
@@ -83,12 +121,46 @@ function App() {
   const [role, setRole] = useState('')
   const saveQueue = useRef(Promise.resolve())
   const current = workspaces.find(w => w.id === active)
+  const currentRef = useRef(current); currentRef.current = current
+  const [edgeStatus, setEdgeStatus] = useState<Record<string, EdgeStatus>>({})
+  const refreshEdges = useCallback(async () => { if (active) setEdgeStatus(await api.edgeStatus(active).catch(() => ({}))) }, [active])
+  // Terminals may exit at any time; grants and problems are re-read from the main process.
+  useEffect(() => { void refreshEdges(); const timer = setInterval(() => void refreshEdges(), 3000); return () => clearInterval(timer) }, [refreshEdges])
   useEffect(() => { void api.workspaces().then(rows => { setWorkspaces(rows); setActive(rows[0]?.id ?? '') }).catch(error => setError(String(error))) }, [])
   useEffect(() => { let cancelled = false; setRole(''); setAvailableRoles([]); if (active) void api.roles(active).then(roles => { if (!cancelled) setAvailableRoles(roles) }).catch(error => setError(String(error))); return () => { cancelled = true } }, [active])
   const update = (layout: Layout) => {
     setWorkspaces(rows => rows.map(w => w.id === active ? { ...w, layout } : w))
     const workspaceId = active
     saveQueue.current = saveQueue.current.catch(() => {}).then(() => api.saveLayout(workspaceId, layout)).catch(error => setError(String(error)))
+  }
+  const edgeActions = {
+    status: edgeStatus,
+    async authorize(edgeId: string, selection: Capability[]) {
+      await saveQueue.current
+      try {
+        const granted = await api.authorizeEdge(active, edgeId, selection)
+        const layout = currentRef.current!.layout
+        update({ ...layout, edges: layout.edges.map(edge => edge.id === edgeId ? { ...edge, data: { capabilities: granted } } : edge) })
+      } catch (error) { setError(String(error)) }
+      await saveQueue.current; await refreshEdges()
+    },
+    async remove(edgeId: string) {
+      await saveQueue.current
+      // Revocation fails only for edges that never could hold grants (or a duplicate of a granted pair).
+      await api.revokeEdge(active, edgeId).catch(() => {})
+      const layout = currentRef.current!.layout
+      update({ ...layout, edges: layout.edges.filter(edge => edge.id !== edgeId) })
+      await saveQueue.current; await refreshEdges()
+    }
+  }
+  const connect = (source: string | null, target: string | null) => {
+    if (!current || !source || !target) return
+    const kind = (nodeId: string) => current.layout.nodes.find(node => node.id === nodeId)?.type
+    if (kind(source) !== 'terminal') return setError('A conexão começa num terminal: ele é quem recebe a permissão.')
+    if (kind(target) !== 'terminal' && kind(target) !== 'note') return setError('O destino precisa ser um terminal ou uma nota.')
+    if (source === target || current.layout.edges.some(edge => edge.source === source && edge.target === target)) return
+    update({ ...current.layout, edges: [...current.layout.edges, { id: crypto.randomUUID(), source, target, data: { capabilities: [] } }] })
+    void saveQueue.current.then(refreshEdges)
   }
   const add = async (type: 'note' | 'pwsh' | 'claude' | 'codex') => {
     if (!current || busy) return
@@ -106,12 +178,12 @@ function App() {
   </aside><main><div className="toolbar"><span title={current?.cwd}>{current?.cwd ?? 'Abra uma pasta para começar'}</span><select aria-label="Role para novos agentes" value={role} onChange={event => setRole(event.target.value)}><option value="">Sem role</option>{availableRoles.map(role => <option key={role.name} value={role.name}>{role.name} ({role.source})</option>)}</select>{(['pwsh', 'claude', 'codex', 'note'] as const).map(type => <button disabled={!current || busy} key={type} onClick={() => void add(type)}>+ {type === 'note' ? 'Nota' : type}</button>)}</div>
     {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Fechar</button></div>}
     {current ? <Context.Provider value={{ workspace: active, error: setError, noteSaved: (id, content, revision) => setWorkspaces(rows => rows.map(w => w.id === active ? { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, content, revision } } : n) } } : w)) }}>
-      <ReactFlow key={active} nodes={current.layout.nodes.map(n => ({ ...n, type: n.type in nodeTypes ? n.type : 'unknown' }))} edges={current.layout.edges} nodeTypes={nodeTypes} deleteKeyCode={null}
+      <EdgeContext.Provider value={edgeActions}>
+      <ReactFlow key={active} nodes={current.layout.nodes.map(n => ({ ...n, type: n.type in nodeTypes ? n.type : 'unknown' }))} edges={current.layout.edges.map(edge => ({ ...edge, type: 'capability', markerEnd: { type: MarkerType.ArrowClosed } }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
         onNodesChange={changes => update({ ...current.layout, nodes: applyNodeChanges(changes, current.layout.nodes) as CanvasNode[] })}
-        onEdgesChange={changes => update({ ...current.layout, edges: applyEdgeChanges(changes, current.layout.edges) })}
-        onConnect={connection => update({ ...current.layout, edges: addEdge(connection, current.layout.edges) })}>
+        onConnect={connection => connect(connection.source, connection.target)}>
         <Background gap={24} color="#2c3447"/><Controls/>
-      </ReactFlow><div className="canvas-hint">Conexões visuais · permissões entre agentes ainda não implementadas</div>
+      </ReactFlow></EdgeContext.Provider><div className="canvas-hint">Conexões não concedem nada até você marcar as permissões no rótulo</div>
     </Context.Provider> : <div className="empty"><h2>Um canvas para cada projeto</h2><p>Abra uma pasta e adicione terminais ou notas.</p></div>}
   </main></div>
 }

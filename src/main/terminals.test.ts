@@ -28,7 +28,24 @@ describe('terminal supervisor', () => {
     const terminals = new Terminals(() => {})
     expect(() => terminals.launch(randomUUID(), 'pwsh', process.cwd(), { env: { PATH: 'evil' } })).toThrow('recusada')
     expect(() => terminals.launch(randomUUID(), 'pwsh', process.cwd(), { id: 'not-a-uuid' })).toThrow('inválido')
+    expect(() => terminals.launch(randomUUID(), 'pwsh', process.cwd(), { pathPrepend: ['relative\bin'] })).toThrow('PATH')
+    expect(() => terminals.launch(randomUUID(), 'pwsh', process.cwd(), { pathPrepend: ['C:\a;C:\b'] })).toThrow('PATH')
   })
+  it('passes internal STCORE_ variables and puts the CLI directory first on PATH', async () => {
+    const terminals = new Terminals(() => {})
+    const bin = mkdtempSync(join(tmpdir(), 'stcore bin '))
+    // pwsh itself may put $PSHOME first; the CLI directory must still precede every inherited entry.
+    const inherited = (process.env.Path ?? process.env.PATH ?? '').split(';').find(Boolean)!
+    try {
+      const { id } = terminals.launch(randomUUID(), 'pwsh', process.cwd(), { args: ['-NoProfile', '-Command', 'Write-Output "S=$env:STCORE_SESSION"; $p = $env:Path.Split(";"); Write-Output ("P=" + [array]::IndexOf($p, "' + bin + '") + "<" + [array]::IndexOf($p, "' + inherited + '"))'], env: { STCORE_SESSION: 'abc' }, pathPrepend: [bin] })
+      await until(async () => (await terminals.snapshot(id)).exited)
+      const lines = (await terminals.inspect(id)).lines
+      expect(lines).toContain('S=abc')
+      const [, cli, first] = /^P=(-?\d+)<(-?\d+)$/.exec(lines.find(line => line.startsWith('P='))!)!.map(Number)
+      expect(cli).toBeGreaterThanOrEqual(0)
+      expect(cli).toBeLessThan(first)
+    } finally { terminals.close() }
+  }, 20000)
   it('never turns a passed-through terminal query into stray input', async () => {
     // ConPTY answers DSR/DA itself but passes XTVERSION, the kitty keyboard query and CSI 14t through.
     // The headless responder ignores those, and the renderer no longer answers, so no late reply lands

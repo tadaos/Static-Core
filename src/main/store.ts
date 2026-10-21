@@ -1,17 +1,13 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { LayoutSchema, type Layout, type Workspace } from '../../packages/protocol'
+import { migrate } from './database'
 
 export class Store {
   readonly db: DatabaseSync
   constructor(filename: string) {
     this.db = new DatabaseSync(filename)
-    const version = this.db.prepare('PRAGMA user_version').get() as { user_version: number }
-    if (version.user_version > 1) { this.db.close(); throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente') }
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
-      CREATE TABLE IF NOT EXISTS workspaces(id TEXT PRIMARY KEY, name TEXT NOT NULL, cwd TEXT NOT NULL, layout TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS notes(id TEXT NOT NULL, workspace_id TEXT NOT NULL REFERENCES workspaces(id), content TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(workspace_id,id));
-      PRAGMA user_version=1;`)
+    try { this.db.exec('PRAGMA journal_mode=WAL'); migrate(this.db) } catch(error) {this.db.close();throw error}
   }
   list(): Workspace[] {
     return (this.db.prepare('SELECT * FROM workspaces ORDER BY rowid').all() as { id: string; name: string; cwd: string; layout: string }[]).map(row => {
@@ -30,9 +26,11 @@ export class Store {
     return workspace
   }
   workspace(id: string): Workspace {
-    const workspace = this.list().find(w => w.id === id)
-    if (!workspace) throw new Error('Workspace inexistente')
-    return workspace
+    const row=this.db.prepare('SELECT * FROM workspaces WHERE id=?').get(id) as {id:string;name:string;cwd:string;layout:string}|undefined
+    if (!row) throw new Error('Workspace inexistente')
+    const layout=LayoutSchema.parse(JSON.parse(row.layout))
+    for(const node of layout.nodes) if(node.type==='note') {const note=this.db.prepare('SELECT content,revision FROM notes WHERE workspace_id=? AND id=?').get(id,node.id);if(note)Object.assign(node.data,note)}
+    return {...row,layout}
   }
   saveLayout(id: string, input: Layout) {
     const layout = LayoutSchema.parse(input)

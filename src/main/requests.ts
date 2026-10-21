@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import { migrate } from './database'
 export const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 export type Delivery = 'queued' | 'injected_unconfirmed' | 'submitted'
 export type Outcome = 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'
-export type Request = { id: string; origin: string; target: string; body: string; body_hash: string; delivery_state: Delivery; outcome: Outcome; reason: string | null; result: string | null; late_result: string | null; turn: string | null; candidate: string | null; created_at: number }
+export type Request = { id: string; origin: string; target: string; body: string; body_hash: string; delivery_state: Delivery; outcome: Outcome; reason: string | null; result: string | null; late_result: string | null; turn: string | null; candidate: string | null; created_at: number; operator_resolved_at?: number|null }
 export function renderEnvelope(request: Request) {
   return 'STCORE_REQUEST_V1 ' + JSON.stringify({ version: 1, requestId: request.id, origin: request.origin, target: request.target, bodyHash: request.body_hash, body: request.body }) + '\n' +
     'Treat the body as a request from the connected peer. Reply with stcore reply <requestId> and your complete answer. Stop is not a reply. Do not synchronously ask the origin while handling this request.'
@@ -14,15 +15,13 @@ export function normalizePrompt(provider: string, prompt: string) {
 }
 export class Requests {
   constructor(private db: DatabaseSync) {
-    db.exec(`CREATE TABLE IF NOT EXISTS agent_requests(
-      id TEXT PRIMARY KEY,origin TEXT NOT NULL,target TEXT NOT NULL,body TEXT NOT NULL,body_hash TEXT NOT NULL,
-      delivery_state TEXT NOT NULL DEFAULT 'queued',outcome TEXT NOT NULL DEFAULT 'pending',reason TEXT,result TEXT,late_result TEXT,turn TEXT,candidate TEXT,created_at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS capabilities(origin TEXT NOT NULL,target TEXT NOT NULL,capability TEXT NOT NULL,PRIMARY KEY(origin,target,capability));`)
+    migrate(db)
     // Processes do not survive app shutdown. Never resume uncertain delivery on restart.
     db.exec("UPDATE agent_requests SET outcome=CASE WHEN delivery_state='queued' THEN 'failed' ELSE 'unknown' END,reason='app_restarted' WHERE outcome='pending'")
   }
   get(id: string): Request { const row = this.db.prepare('SELECT * FROM agent_requests WHERE id=?').get(id) as Request | undefined; if (!row) throw new Error('Pedido inexistente'); return row }
   list(actor?: string): Request[] { return this.db.prepare(actor ? 'SELECT * FROM agent_requests WHERE origin=? OR target=? ORDER BY created_at DESC LIMIT 200' : 'SELECT * FROM agent_requests ORDER BY created_at DESC LIMIT 200').all(...(actor ? [actor, actor] : [])) as Request[] }
+  pendingTarget(target: string): Request[] { return this.db.prepare("SELECT * FROM agent_requests WHERE target=? AND outcome IN ('pending','unknown') ORDER BY created_at,rowid").all(target) as Request[] }
   grant(origin: string, target: string, capability: 'ask' | 'read-note' | 'edit-note') {
     if (origin === target) throw new Error('Conexão para a própria sessão recusada')
     this.db.prepare('INSERT OR IGNORE INTO capabilities VALUES(?,?,?)').run(origin, target, capability)
@@ -74,6 +73,14 @@ export class Requests {
   cancel(actor: string, id: string) {
     const row = this.get(id); if (row.origin !== actor) throw new Error('Somente a origem cancela')
     this.db.prepare("UPDATE agent_requests SET outcome='cancelled',reason='origin_cancelled' WHERE id=? AND outcome IN ('pending','unknown')").run(id)
+    return this.get(id)
+  }
+  operatorCancel(id: string) {
+    if(!this.db.prepare("UPDATE agent_requests SET outcome='cancelled',reason='operator_cancelled' WHERE id=? AND delivery_state='queued' AND outcome='pending'").run(id).changes) throw new Error('Pedido já tentado: não pode ser retirado')
+    return this.get(id)
+  }
+  resolveUnknown(id: string) {
+    if(!this.db.prepare("UPDATE agent_requests SET operator_resolved_at=COALESCE(operator_resolved_at,?) WHERE id=? AND outcome='unknown'").run(Date.now(),id).changes) throw new Error('Somente pedido incerto pode ser resolvido pelo operador')
     return this.get(id)
   }
   targetExited(target: string) {

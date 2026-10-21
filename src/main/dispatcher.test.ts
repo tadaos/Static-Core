@@ -12,11 +12,17 @@ it('binds authenticated hooks, exact envelope and turn, refuses foreign/subagent
     expect(b.providerId).toBe(providerId); expect(b.bootstrapped).toBe(false)
     requests.grant(a.id,b.id,'ask'); const row = requests.send(a.id,b.id,'hello')
     dispatcher.hook(b,{event:'UserPromptSubmit',payload:{session_id:providerId,prompt:renderEnvelope(row),turn_id:'turn'}})
+    expect(b.bootstrapped).toBe(false)
     expect(requests.get(row.id).delivery_state).toBe('submitted')
     dispatcher.hook(b,{event:'Stop',payload:{session_id:providerId,turn_id:'other',last_assistant_message:'wrong'}})
     expect(requests.get(row.id).candidate).toBeNull()
-    expect(() => dispatcher.hook(b,{event:'Stop',payload:{session_id:randomUUID()}})).toThrow('mismatch')
+    expect(b.bootstrapped).toBe(false)
+    dispatcher.hook(b,{event:'Stop',payload:{session_id:providerId,turn_id:'turn',last_assistant_message:'candidate'}})
+    expect(b.bootstrapped).toBe(true);expect(requests.get(row.id).outcome).toBe('pending')
     expect(() => dispatcher.hook(b,{event:'SessionStart',payload:{session_id:providerId,agent_id:'child'}})).toThrow('Subagent')
+    expect(() => dispatcher.hook(b,{event:'Stop',payload:{session_id:randomUUID()}})).toThrow('mismatch')
+    expect(b.bootstrapped).toBe(false);expect(b.deliveryReason).toBe('provider_session_changed')
+    expect(() => dispatcher.hook(b,{event:'SessionStart',payload:{session_id:providerId}})).toThrow('start a new terminal')
   } finally { dispatcher.close(); db.close() }
 })
 it('serializes target delivery, pause and queued cancel; never replays uncertain attempt', async () => {
@@ -32,5 +38,17 @@ it('serializes target delivery, pause and queued cancel; never replays uncertain
     expect(attempts).toBe(1); expect(requests.get(first.id).outcome).toBe('unknown')
     await dispatcher.pump(b.id); expect(attempts).toBe(1)
     await expect(dispatcher.rpc(a,'cancel',{requestId:first.id})).rejects.toThrow('already attempted')
+    const third=requests.send(a.id,b.id,'three')
+    await dispatcher.pump(b.id);expect(attempts).toBe(1)
+    requests.resolveUnknown(first.id);await dispatcher.pump(b.id)
+    expect(attempts).toBe(2);expect(requests.get(first.id).outcome).toBe('unknown');expect(requests.get(third.id).outcome).toBe('unknown')
   } finally { dispatcher.close(); db.close() }
+})
+it('drains an aborted in-flight delivery before the database can close',async()=>{
+  const db=new DatabaseSync(':memory:'),requests=new Requests(db),registry=new SessionRegistry('pipe'),a=registry.create('w','claude'),b=registry.create('w','claude');b.bootstrapped=true
+  requests.grant(a.id,b.id,'ask');const row=requests.send(a.id,b.id,'drain')
+  const dispatcher=new Dispatcher(registry,requests,{claude:async input=>{input.onAttempt();await new Promise<void>(resolve=>input.signal.addEventListener('abort',()=>resolve(),{once:true}));return {state:'unknown',reason:'aborted_after_paste'}}})
+  const pumping=dispatcher.pump(b.id)
+  await dispatcher.close();await pumping
+  expect(requests.get(row.id).outcome).toBe('unknown');db.close()
 })

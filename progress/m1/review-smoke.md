@@ -75,3 +75,33 @@ Fora do escopo desta revisão (ainda não existem): pipe/CLI, hooks, entrega, ca
 - **Não coberto:** claude/codex reais em workspace inativo (nenhum LLM lançado); `onBinary` (mouse X10 binário) continua não encaminhado, como antes.
 - **Acoplamento registrado:** `forwardHumanInput` depende de `_core.coreService.onUserInput`, interno do `@xterm/xterm` 6.0.0 (fixado). Está coberto por `human-input.test.ts`. **Revisão obrigatória ao atualizar o xterm.**
 - **Lacuna registrada:** XTVERSION, kitty `CSI ? u` e `CSI 14t` ficam sem resposta de propósito (sem contrato de capacidades coerente). Pendente: teste com Codex/Claude reais em workspace inativo e após reload.
+
+## Integração main/UI (Claude Code #2, 2026-10-21; index.ts/preload/protocol/src.tsx cedidos pelo Codex)
+- `index.ts`:
+  - Registro criado antes do spawn (id/geração/env `STCORE_*`).
+  - Claude via `prepareClaudeLaunch` (hooks com `"<node.exe>" "<cli>/index.cjs" hook`; sem Node ou CLI, sem hooks).
+  - Codex com role via `developer_instructions`, sem hooks.
+  - CLI no PATH (`pathPrepend`).
+  - Dispatcher com entrega Claude + Codex + `sessionServices`.
+  - Role padrão via `preferredRole`, gravada em `session.role`.
+  - Caminhos empacotados via `process.resourcesPath` (cli, pipe-acl.ps1).
+  - Saída do processo → `targetExited` + `revoke` + `releaseClaudeLaunch`.
+  - `before-quit` fecha dispatcher → pipe → registry → terminais → db.
+- IPC: `queue:state` (DTO camelCase + `delivery.{enabled, reason}`), `queue:pause`, `queue:cancel` (só queued+pending, verificado sem await).
+- UI: botão "Fila" nos cards de agente abre o `QueuePanel` (refresh a cada 2 s só com o painel aberto; aviso de por que a entrega está desligada).
+- `terminals.ts`: `pathPrepend` (diretórios absolutos validados, antes de toda entrada herdada; o pwsh insere `$PSHOME` antes, observado no teste).
+- **Smoke (PASSOU)**, agora também com:
+  - IPC da fila (estado, pausa/retomada, motivo da entrega desligada);
+  - credenciais `STCORE_*` no ambiente (token de 64 chars);
+  - **`stcore list` de dentro do pwsh** → pipe com ACL → auth por token → registro (`LIST_pwsh_True`). Nenhum agente lançado.
+- `npm test`: 103/103 em 16 arquivos.
+
+### Achados da revisão da integração (para o Codex)
+| # | Sev. | Achado |
+|---|---|---|
+| D1 | Alta | `Dispatcher.pump` bloqueia a fila em qualquer pedido não-queued com pending/unknown, mas não existe ação do operador para resolver um `unknown`. O 1º incerto trava a fila do alvo para sempre (inclusive `submitted` sem reply + `expire`). Precisa de "resolver/arquivar incerto" (estado persistido em requests) + botão na fila. |
+| D2 | Média | O cancelamento pelo operador usa `requests.cancel(origin)` e grava `origin_cancelled`. Precisa de motivo próprio (`operator_cancelled`). |
+| D3 | Média | Claude `/clear` (e possivelmente compact/fork) troca o `session_id`. O SessionStart falha no `bind` mas `bootstrapped` continua true: a entrega segue, o Submit nunca correlaciona e cai em D1. Sugestão: mismatch → `bootstrapped=false` + motivo visível. |
+| D4 | Alta (aceite) | Não há UI que conceda capabilities: `send` sempre falha com "Edge não concede ask". Faltam edges com capabilities (§11). |
+| D5 | Baixa | Motivo de `not_ready` do pump (ex.: `human_control`) não fica visível; sugerir `lastDeliveryReason` no registro. |
+| D6 | Decisão | Codex lançado sem `codexHookArgs` → nunca `bootstrapped`. Passar os hooks faz a TUI pedir revisão de trust na abertura (o usuário decide; não é auto-trust). |

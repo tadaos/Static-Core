@@ -38,6 +38,15 @@ try {
   await page.keyboard.type("Write-Output ('KEY_' + 'ação')")
   await page.keyboard.press('Enter')
   await until('teclado real no terminal', async () => (await screen()).includes('KEY_ação'))
+  // Queue IPC without launching any agent: a plain shell never gets automatic delivery.
+  const queue = await page.evaluate(async id => { const before = await window.stcore.queue(id); await window.stcore.pauseQueue(id, true); const paused = await window.stcore.queue(id); await window.stcore.pauseQueue(id, false); return { before, paused } }, id)
+  if (queue.before.paused || !queue.paused.paused || queue.before.requests.length || queue.before.delivery.enabled || !queue.before.delivery.reason) throw new Error('Fila inconsistente: ' + JSON.stringify(queue))
+  await page.evaluate(async id => { await window.stcore.input(id, 'Write-Output ("ENV_" + [bool]$env:STCORE_SESSION + "_" + ($env:STCORE_TOKEN.Length))\r') }, id)
+  await until('credenciais STCORE_ no ambiente', async () => (await screen()).includes('ENV_True_64'))
+  // CLI on PATH -> named pipe (ACL applied) -> token auth -> registry, from inside the session.
+  // The JSON must never carry a session token, own or other.
+  await page.evaluate(async id => { await window.stcore.input(id, "$l = stcore list; $j = $l | ConvertFrom-Json; 'LIST_' + $j[0].provider + '_' + $j[0].active + '_TOKEN_' + ($l -match $env:STCORE_TOKEN -or $l -match 'token')\r") }, id)
+  await until('stcore list pelo pipe, sem token', async () => (await screen()).includes('LIST_pwsh_True_TOKEN_False'), 20000)
   await page.getByRole('button', { name: 'Projeto B', exact: true }).click()
   await page.getByRole('button', { name: 'Projeto A', exact: true }).click()
   await page.getByText('Ativo', { exact: true }).waitFor()
