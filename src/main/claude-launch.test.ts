@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { detectClaudeVersion, prepareClaudeLaunch, releaseClaudeLaunch } from './claude-launch'
 import { claudeHookSettings } from '../hooks/settings'
+import { primerText } from './primer'
 
 const DISPATCHER = '"C:\\Program Files\\staticCore\\stcore.exe" hook'
 const roots: string[] = []
@@ -19,17 +20,25 @@ describe('prepareClaudeLaunch', () => {
     const root = runtime(), launch = await prepareClaudeLaunch(input(root), async () => '2.1.305')
     expect(launch.version).toBe('2.1.305')
     expect(launch.providerId).toMatch(/^[0-9a-f-]{36}$/)
-    expect(launch.args).toEqual(['--session-id', launch.providerId, '--settings', join(launch.directory, 'settings.json')])
+    expect(launch.args).toEqual(['--session-id', launch.providerId, '--settings', join(launch.directory, 'settings.json'), '--append-system-prompt-file', join(launch.directory, 'instructions.md')])
     expect(JSON.parse(readFileSync(launch.args[3], 'utf8'))).toEqual(claudeHookSettings(DISPATCHER))
     expect(launch.directory.startsWith(join(root, 'claude'))).toBe(true)
     expect(launch.args.join(' ')).not.toMatch(/--cwd|--add-dir|-C\b|permission|dangerously/)
   })
-  it('writes the role verbatim for --append-system-prompt-file', async () => {
+  it('writes the environment primer, then the role verbatim, for --append-system-prompt-file', async () => {
     const role = '# Revisor\nRevise sem editar arquivos. Ação 🙂 & "aspas" | %PATH%\n'
     const launch = await prepareClaudeLaunch(input(runtime(), { roleText: role }), async () => null)
-    expect(launch.args.slice(4)).toEqual(['--append-system-prompt-file', join(launch.directory, 'role.md')])
-    expect(readFileSync(launch.args[5], 'utf8')).toBe(role)
+    expect(launch.args.slice(4)).toEqual(['--append-system-prompt-file', join(launch.directory, 'instructions.md')])
+    expect(readFileSync(launch.args[5], 'utf8')).toBe(primerText('claude') + '\n\n' + role)
     expect(launch.version).toBe(null)
+  })
+  it('primes every session about staticCore and the stcore commands, with or without a role', async () => {
+    const launch = await prepareClaudeLaunch(input(runtime()), async () => null)
+    const text = readFileSync(launch.args[5], 'utf8')
+    expect(text).toBe(primerText('claude'))
+    for (const fragment of ['staticCore', 'not Maestri', 'stcore list', 'stcore ask <card>', 'stcore reply <requestId>', 'stcore note read', 'stcore note write <note> <revision>', 'stcore check <card>', 'only by the user']) expect(text).toContain(fragment)
+    expect(primerText('codex')).toContain('Codex session')
+    expect(primerText('claude').split('\n').length).toBeLessThanOrEqual(15)
   })
   it('gives every session its own provider id and files, and never reuses a session directory', async () => {
     const root = runtime(), first = input(root)
@@ -54,8 +63,8 @@ describe('prepareClaudeLaunch', () => {
   })
   it('launches without hooks when no dispatcher command exists yet', async () => {
     const launch = await prepareClaudeLaunch(input(runtime(), { dispatcherCommand: null }), async () => null)
-    expect(launch.args).toEqual(['--session-id', launch.providerId])
-    expect(readdirSync(launch.directory)).toEqual([])
+    expect(launch.args).toEqual(['--session-id', launch.providerId, '--append-system-prompt-file', join(launch.directory, 'instructions.md')])
+    expect(readdirSync(launch.directory)).toEqual(['instructions.md'])
   })
   it('treats a failing version probe as unknown', async () => {
     const launch = await prepareClaudeLaunch(input(runtime()), async () => { throw new Error('boom') })
@@ -70,7 +79,7 @@ describe('prepareClaudeLaunch', () => {
     expect(() => releaseClaudeLaunch(root, '..')).toThrow()
   })
   it('removes its session directory when a write fails after the directory exists', async () => {
-    for (const failing of ['settings.json', 'role.md']) {
+    for (const failing of ['settings.json', 'instructions.md']) {
       const root = runtime(), item = input(root, { roleText: 'Revisor' })
       const write = ((file: string, ...rest: unknown[]) => { if (String(file).endsWith(failing)) throw new Error('disco cheio'); return (writeFileSync as (...args: unknown[]) => void)(file, ...rest) }) as typeof writeFileSync
       await expect(prepareClaudeLaunch(item, async () => null, write)).rejects.toThrow('disco cheio')

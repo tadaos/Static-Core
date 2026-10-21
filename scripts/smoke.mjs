@@ -39,6 +39,14 @@ try {
   await page.keyboard.type("Write-Output ('KEY_' + 'ação')")
   await page.keyboard.press('Enter')
   await until('teclado real no terminal', async () => (await screen()).includes('KEY_ação'))
+  // L2.3: the fitted grid fits whole inside the card (last row and last column visible) and the PTY has the same size.
+  const geometry = () => page.evaluate(() => {
+    const card = document.querySelector('.card.terminal'), body = card.querySelector('.terminal-body').getBoundingClientRect()
+    const rows = card.querySelectorAll('.xterm-rows > div'), last = rows[rows.length - 1].getBoundingClientRect(), screen = card.querySelector('.xterm-screen').getBoundingClientRect()
+    return { rows: rows.length, inside: last.bottom <= body.bottom + 0.5 && screen.bottom <= body.bottom + 0.5 && screen.right <= body.right + 0.5, last: last.bottom, body: body.bottom, right: screen.right, bodyRight: body.right }
+  })
+  await until('grade do xterm inteira no card e PTY do mesmo tamanho', async () => { const g = await geometry(), s = await page.evaluate(id => window.stcore.snapshot(id), id); return g.inside && g.rows === s.rows }, 5000)
+    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await geometry())}`) })
   // Queue IPC without launching any agent: a plain shell never gets automatic delivery.
   const queue = await page.evaluate(async id => { const before = await window.stcore.queue(id); await window.stcore.pauseQueue(id, true); const paused = await window.stcore.queue(id); await window.stcore.pauseQueue(id, false); return { before, paused } }, id)
   if (queue.before.paused || !queue.paused.paused || queue.before.requests.length || queue.before.delivery.enabled || !queue.before.delivery.reason) throw new Error('Fila inconsistente: ' + JSON.stringify(queue))
@@ -96,7 +104,8 @@ try {
     await page.screenshot({ path: resolve(directory, 'canvas-failed.png') })
     throw new Error(`Saída perdida no reload (evidência em ${directory})`)
   }
-  await until('saída renderizada após reload', () => page.locator('.xterm-rows').innerText().then(text => text.includes('SMOKE_ação_391')))
+  // The visible rows show the end of the restored screen; the first output is already in the scrollback (checked above).
+  await until('saída renderizada após reload', () => page.locator('.xterm-rows').innerText().then(text => text.includes('REVOKED_False')))
   await page.screenshot({ path: resolve(directory, 'canvas.png') })
   await page.getByRole('button', { name: 'Encerrar', exact: true }).click()
   await page.getByText(/^Encerrado/).waitFor()

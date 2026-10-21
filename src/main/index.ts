@@ -21,6 +21,7 @@ import { prepareCodexLaunch } from './codex-launch'
 import { preferredRole, sessionServices } from './session-services'
 import { edgeCapabilities } from './capabilities'
 import { cardReopener } from './reopen'
+import { primerText } from './primer'
 import { dispatcherCommand } from '../hooks/settings'
 
 const instance = process.env.STCORE_INSTANCE || (app.isPackaged ? 'stable' : 'dev')
@@ -134,7 +135,8 @@ else void app.whenReady().then(() => {
       } else if (program === 'codex') {
         // Hooks per invocation; Codex asks the user to review their trust natively. No bootstrap turn is sent:
         // the session becomes deliverable after a human turn (UserPromptSubmit + Stop of the same turn).
-        options = prepareCodexLaunch({ roleText: role?.instructions, dispatcherCommand: hookCommand('powershell'), bootstrap: false, resume }).args
+        // Primer before the role in developer_instructions (L2.2); the card's hash stays the role's.
+      options = prepareCodexLaunch({ primerText: primerText('codex'), roleText: role?.instructions, dispatcherCommand: hookCommand('powershell'), bootstrap: false, resume }).args
       }
       // The registry entry exists before the spawn, so the session's first hook can already authenticate.
       const session = registry.create(workspace.id, program, { id: sessionId, providerId, version: version ?? undefined })
