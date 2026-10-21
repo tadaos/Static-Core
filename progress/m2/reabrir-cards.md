@@ -37,6 +37,17 @@ Autor: Claude Code #2. Commits: 4b58b0d + 9c214eb (L1.2a), 45f72e9 (L1.3a + P2 d
 - O Reabrir de claude e codex com sessão real (o smoke cobre só pwsh).
 - A reaplicação de `ask` entre dois agentes reais depois de reiniciar (o smoke cobre `read-note` de pwsh para nota).
 
+## Revisão (Codex sobre 45f72e9; fechada em 8a984c7)
+- **P1 ALTA, renderer:** reabrir e remover liam o layout global depois de um `await`, e o `update` gravava no workspace ativo do render. Se o usuário trocasse de projeto no meio, o layout de B era gravado em A.
+  - **Correção:** `src/renderer/card-actions.ts` (`reopenCard`, `removeCard`) fica preso ao `workspaceId` capturado no início e, depois de cada `await`, lê e grava só o layout mais recente desse workspace (`Layouts` sobre `workspacesRef` + `updateIn(workspaceId, layout)` em `src.tsx`). O mesmo padrão foi aplicado a autorizar e remover conexão e ao `add()`.
+  - **Teste:** `card-actions.test.ts` cobre a troca de workspace durante o reopen e durante o revoke do remove, e um reopen que falha não grava nada.
+- **P2 ALTA, main:** `previous.active` era checado antes do `await launch`, sem exclusão. Dois Reabrir simultâneos criavam duas sessões vivas.
+  - **Correção:** `src/main/reopen.ts` (`cardReopener`) faz single-flight por workspace/nó. Depois do launch, revalida que o card existe e ainda aponta para a sessão de antes; senão encerra a sessão recém-criada e falha sem gravar layout nem autorizar conexões. O `index.ts` só injeta as dependências.
+  - **Teste:** `reopen.test.ts` usa launch adiado para cobrir dois cliques, card removido e card religado durante o launch.
+- **P3 MÉDIA, limpeza:** uma falha depois de criar `runtimeDir/claude/<id>`, ou em `hashBinary` e `registry.create`, deixava arquivos e entradas para trás.
+  - **Correção:** `prepareClaudeLaunch` remove o próprio diretório se qualquer escrita falhar depois do `mkdir`. `launch()` no `index.ts` tem um único `try` até o spawn: revoga o registry se já registrou e libera os arquivos do Claude só depois de um prepare bem-sucedido.
+  - **Teste:** `claude-launch.test.ts` cobre a falha ao escrever `settings.json` e `role.md`.
+
 ## Roteiro para o usuário (pacote estável)
 1. **Instalar:** com o staticCore fechado (dev e instalado), rode `npm run pack` e depois `npm run install:stable`. O script recusa se o `staticCore.exe` estiver aberto e imprime o caminho do exe e da CLI dos hooks (`%LOCALAPPDATA%\Programs\staticCore\resources\cli\index.cjs`).
 2. **Abrir o instalado:** `%LOCALAPPDATA%\Programs\staticCore\staticCore.exe`. Ele usa a instância `stable`, com dados próprios (`%APPDATA%\staticCore\stable`), separados da instância dev.
