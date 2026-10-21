@@ -6,12 +6,13 @@ import { FitAddon } from '@xterm/addon-fit'
 import type { CanvasNode, Capability, DesktopApi, EdgeStatus, Layout, Snapshot, TerminalEvent, Workspace, RoleInfo } from '../../packages/protocol'
 import { forwardHumanInput } from './human-input'
 import { QueuePanel, type QueueState } from './queue'
+import { CardTitle, normalizeTitle } from './card-title'
 import '@xyflow/react/dist/style.css'
 import '@xterm/xterm/css/xterm.css'
 import './style.css'
 declare global { interface Window { stcore: DesktopApi } }
 const api = window.stcore
-const Context = createContext<{ workspace: string; noteSaved: (id: string, text: string, revision: number) => void; error: (message: string) => void }>({ workspace: '', noteSaved() {}, error() {} })
+const Context = createContext<{ workspace: string; noteSaved: (id: string, text: string, revision: number) => void; rename: (id: string, title: string) => void; error: (message: string) => void }>({ workspace: '', noteSaved() {}, rename() {}, error() {} })
 
 function Ports() { return <><Handle type="target" position={Position.Left}/><Handle type="source" position={Position.Right}/></> }
 function Note({ id, data }: NodeProps) {
@@ -21,7 +22,7 @@ function Note({ id, data }: NodeProps) {
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const [conflict, setConflict] = useState(false)
-  return <article className="card note"><header>{String(data.title)} <small>r{revision}</small></header><Ports/>
+  return <article className="card note"><header><CardTitle title={String(data.title)} onRename={title => context.rename(id, title)}/> <small>r{revision}</small></header><Ports/>
     <textarea className="nodrag nowheel" value={text} onChange={e => setText(e.target.value)} placeholder="Nota em Markdown" aria-label="Conteúdo da nota"/>
     <footer><button className="nodrag" disabled={saving} onClick={async () => { setSaving(true); try { const result = await api.saveNote(context.workspace, id, text, revision); setRevision(result.revision); context.noteSaved(id, text, result.revision); setMessage('Salva'); setConflict(false) } catch (error) { setMessage(String(error)); setConflict(true) } finally { setSaving(false) } }}>Salvar</button><small>{message}</small>{conflict && <button className="nodrag" onClick={async () => { try { const rows = await api.workspaces(); const saved = rows.find(w => w.id === context.workspace)?.layout.nodes.find(n => n.id === id); if (saved) { setRevision(Number(saved.data.revision ?? 0)); setMessage(`Salva no servidor: ${String(saved.data.content ?? '')}. Seu rascunho foi preservado; revise antes de salvar.`) } } catch (error) { setMessage(String(error)) } }}>Ler revisão atual</button>}</footer>
   </article>
@@ -40,7 +41,7 @@ function QueueContainer({ sessionId }: { sessionId: string }) {
     onResolve={async requestId => { await api.resolveRequest(sessionId, requestId); await refresh() }}
     onTrust={async trusted => { await api.trustClaude(sessionId, trusted); await refresh() }}/>
 }
-function TerminalCard({ data }: NodeProps) {
+function TerminalCard({ id, data }: NodeProps) {
   const [showQueue, setShowQueue] = useState(false)
   const container = useRef<HTMLDivElement>(null)
   const context = useContext(Context)
@@ -84,7 +85,9 @@ function TerminalCard({ data }: NodeProps) {
     return () => { disposed = true; clearTimeout(resizeTimer); observer.disconnect(); input.dispose(); unsubscribe(); terminal.dispose() }
   }, [sessionId])
   const role = data.role as RoleInfo | undefined
-  return <article className="card terminal"><header>{String(data.title)}{role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}<small>{state}</small>{data.title !== 'pwsh' && <button className="nodrag" aria-expanded={showQueue} onClick={() => setShowQueue(open => !open)}>Fila</button>}<button className="nodrag" onClick={() => void api.stop(sessionId).catch(error => context.error(String(error)))}>Encerrar</button></header><Ports/><div className="terminal-body nodrag nowheel" ref={container}/>{showQueue && <QueueContainer sessionId={sessionId}/>}</article>
+  // Cards from before titles were editable carry the program only in the title.
+  const program = String(data.program ?? data.title)
+  return <article className="card terminal"><header><CardTitle title={String(data.title)} onRename={title => context.rename(id, title)}/>{role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}<small>{state}</small>{program !== 'pwsh' && <button className="nodrag" aria-expanded={showQueue} onClick={() => setShowQueue(open => !open)}>Fila</button>}<button className="nodrag" onClick={() => void api.stop(sessionId).catch(error => context.error(String(error)))}>Encerrar</button></header><Ports/><div className="terminal-body nodrag nowheel" ref={container}/>{showQueue && <QueueContainer sessionId={sessionId}/>}</article>
 }
 function Unknown({ data }: NodeProps) { return <article className="card"><header>{String(data.title)}</header><p>Módulo indisponível. Configuração preservada.</p><Ports/></article> }
 // Internal registry only; no external plugin execution.
@@ -165,12 +168,20 @@ function App() {
     update({ ...current.layout, edges: [...current.layout.edges, { id: crypto.randomUUID(), source, target, data: { capabilities: [] } }] })
     void saveQueue.current.then(refreshEdges)
   }
+  const rename = (nodeId: string, input: string) => {
+    const layout = currentRef.current?.layout
+    if (!layout) return
+    const result = normalizeTitle(input, layout.nodes.filter(node => node.id !== nodeId).map(node => String(node.data.title)))
+    if ('error' in result) return setError(result.error)
+    if (result.warning) setError(result.warning)
+    update({ ...layout, nodes: layout.nodes.map(node => node.id === nodeId ? { ...node, data: { ...node.data, title: result.title } } : node) })
+  }
   const add = async (type: 'note' | 'pwsh' | 'claude' | 'codex') => {
     if (!current || busy) return
     setBusy(true)
     try {
       const session = type === 'note' ? null : await api.launch({ workspaceId: active, program: type, ...(type === 'pwsh' || role === '' ? {} : { role: role === NO_ROLE ? null : role }) })
-      const node: CanvasNode = { id: crypto.randomUUID(), type: type === 'note' ? 'note' : 'terminal', schemaVersion: 1, position: { x: 70 + current.layout.nodes.length * 40, y: 70 + current.layout.nodes.length * 50 }, data: { title: type === 'note' ? 'Nota' : type, ...(session ? { sessionId: session.id, ...(session.role ? { role: session.role } : {}) } : { content: '', revision: 0 }) } }
+      const node: CanvasNode = { id: crypto.randomUUID(), type: type === 'note' ? 'note' : 'terminal', schemaVersion: 1, position: { x: 70 + current.layout.nodes.length * 40, y: 70 + current.layout.nodes.length * 50 }, data: { title: type === 'note' ? 'Nota' : type, ...(session ? { program: type, sessionId: session.id, ...(session.role ? { role: session.role } : {}) } : { content: '', revision: 0 }) } }
       update({ ...current.layout, nodes: [...current.layout.nodes, node] })
     } catch (error) { setError(String(error)) } finally { setBusy(false) }
   }
@@ -180,7 +191,7 @@ function App() {
     <small>Fechar o app encerra os terminais.<br/>Recarregar a interface mantém as sessões.</small>
   </aside><main><div className="toolbar"><span title={current?.cwd}>{current?.cwd ?? 'Abra uma pasta para começar'}</span><select aria-label="Role para novos agentes" value={role} onChange={event => setRole(event.target.value)}><option value="">Role padrão do projeto</option><option value={NO_ROLE}>Sem role</option>{availableRoles.map(role => <option key={role.name} value={role.name}>{role.name} ({role.source})</option>)}</select>{(['pwsh', 'claude', 'codex', 'note'] as const).map(type => <button disabled={!current || busy} key={type} onClick={() => void add(type)}>+ {type === 'note' ? 'Nota' : type}</button>)}</div>
     {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Fechar</button></div>}
-    {current ? <Context.Provider value={{ workspace: active, error: setError, noteSaved: (id, content, revision) => setWorkspaces(rows => rows.map(w => w.id === active ? { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, content, revision } } : n) } } : w)) }}>
+    {current ? <Context.Provider value={{ workspace: active, error: setError, rename, noteSaved: (id, content, revision) => setWorkspaces(rows => rows.map(w => w.id === active ? { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, content, revision } } : n) } } : w)) }}>
       <EdgeContext.Provider value={edgeActions}>
       <ReactFlow key={active} nodes={current.layout.nodes.map(n => ({ ...n, type: n.type in nodeTypes ? n.type : 'unknown' }))} edges={current.layout.edges.map(edge => ({ ...edge, type: 'capability', markerEnd: { type: MarkerType.ArrowClosed } }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
         onNodesChange={changes => update({ ...current.layout, nodes: applyNodeChanges(changes, current.layout.nodes) as CanvasNode[] })}

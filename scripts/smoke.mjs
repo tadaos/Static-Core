@@ -47,6 +47,16 @@ try {
   // The JSON must never carry a session token, own or other.
   await page.evaluate(async id => { await window.stcore.input(id, "$l = stcore list; $j = $l | ConvertFrom-Json; 'LIST_' + $j[0].provider + '_' + $j[0].active + '_TOKEN_' + ($l -match $env:STCORE_TOKEN -or $l -match 'token')\r") }, id)
   await until('stcore list pelo pipe, sem token', async () => (await screen()).includes('LIST_pwsh_True_TOKEN_False'), 20000)
+  // Card names (L1.2), renamed in the UI and persisted in the layout. Before the edge below, which is saved through
+  // IPC behind the renderer's back: a later layout save from the UI would drop it.
+  for (const [from, to] of [['Nota', 'Plano do dia'], ['pwsh', 'Servidor']]) {
+    // Keyboard activation: the cards overlap in this layout and the note covers the terminal header.
+    await page.getByRole('button', { name: `Renomear ${from}`, exact: true }).press('Enter')
+    await page.getByRole('textbox', { name: 'Nome do card' }).fill(to)
+    await page.keyboard.press('Enter')
+    await page.getByRole('button', { name: `Renomear ${to}`, exact: true }).waitFor()
+  }
+  await until('nomes salvos no layout', () => page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.map(node => `${node.data.title}:${node.data.program ?? ''}`).sort().join()).then(names => names === 'Plano do dia:,Servidor:pwsh'))
   // Capabilities: a connection alone grants nothing; only the explicit authorization lets the shell read the note.
   const edge = await page.evaluate(async () => {
     const workspace = (await window.stcore.workspaces())[0], terminal = workspace.layout.nodes.find(node => node.type === 'terminal'), note = workspace.layout.nodes.find(node => node.type === 'note')
@@ -61,6 +71,9 @@ try {
   if (JSON.stringify(await page.evaluate(({ workspace, id }) => window.stcore.authorizeEdge(workspace, id, ['read-note']), { workspace: edge.workspace, id: edge.id })) !== '["read-note"]') throw new Error('Autorização não aplicada')
   await readNote('AFTER')
   await until('nota lida com read-note', async () => (await screen()).includes('AFTER_True'), 20000)
+  // Card names (L1.2): the cards were renamed above; both are reachable by name.
+  await page.evaluate(async id => { await window.stcore.input(id, "$r = stcore note read 'Plano do dia' 2>&1; $n = (stcore list | ConvertFrom-Json | Where-Object title -eq 'Servidor').Count; 'NAMED_' + ([string]$r -match 'persistida') + '_' + $n\r") }, id)
+  await until('nota e terminal pelo nome', async () => (await screen()).includes('NAMED_True_1'), 20000)
   await page.evaluate(({ workspace, id }) => window.stcore.revokeEdge(workspace, id), { workspace: edge.workspace, id: edge.id })
   await readNote('REVOKED')
   await until('nota recusada após revogar', async () => (await screen()).includes('REVOKED_False'), 20000)
@@ -87,6 +100,6 @@ try {
   await page.getByRole('button', { name: 'Encerrar', exact: true }).click()
   await page.getByText(/^Encerrado/).waitFor()
   if (errors.length) throw new Error(errors.join('\n'))
-  writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'workspace switch', 'renderer reload', 'terminal stop'], errors }, null, 2))
+  writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names','workspace switch', 'renderer reload', 'terminal stop'], errors }, null, 2))
   console.log(`SMOKE PASS ${directory}`)
 } finally { await application.close() }

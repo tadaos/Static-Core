@@ -11,7 +11,7 @@ import { Requests } from './requests'
 import { roles } from './roles'
 import { SessionRegistry } from './session-registry'
 import { applySandboxAcl, instancePipe, startPipe } from './pipe'
-import { Dispatcher } from './dispatcher'
+import { Dispatcher, type WorkspaceName } from './dispatcher'
 import { createClaudeDelivery } from './claude-delivery'
 import { CLAUDE_VERSIONS } from './claude-readiness'
 import { ClaudeTrust, hashBinary, type ClaudeBinary } from './claude-trust'
@@ -57,11 +57,14 @@ else void app.whenReady().then(() => {
   })
   // Codex delivery (queue/bootstrap) stays disabled until its adapter lands.
   const roleList = (workspace: string) => roles(store.workspace(id.parse(workspace)).cwd, join(homedir(), '.stcore', 'roles'))
+  // Card names for `stcore` targets, read from the saved layout of the caller's workspace only (Plano §16, L1.2).
+  const workspaceNames = (workspaceId: string): WorkspaceName[] => store.workspace(workspaceId).layout.nodes.flatMap(node =>
+    node.type === 'terminal' || node.type === 'note' ? [{ nodeId: node.id, title: node.data.title, type: node.type, ...(node.data.sessionId ? { sessionId: node.data.sessionId } : {}) }] : [])
   // Codex delivery needs a bound provider id and a bootstrapped session; no hooks or bootstrap are triggered yet.
   const dispatcher = new Dispatcher(registry, requests, {
     claude: createClaudeDelivery({ terminals, version: id => claudeTrust.rules(claudeBinaries.get(id)) }),
     codex: createCodexDelivery({ registry, inspect: id => terminals.inspect(id) })
-  }, sessionServices(store, requests, roleList, id => terminals.inspect(id)))
+  }, sessionServices(store, requests, roleList, id => terminals.inspect(id)), workspaceNames)
   const capabilities = edgeCapabilities(store, registry, requests)
   let pipe: { close(): Promise<void> } | null = null, pipeError: string | null = null
   void startPipe({ pipe: pipeName, registry, handler: (session, method, params) => dispatcher.rpc(session, method, params), applyAcl: () => applySandboxAcl(pipeName, aclHelper) })
@@ -80,26 +83,33 @@ else void app.whenReady().then(() => {
   handle('note:save', (workspace, note, content, revision) => store.saveNote(id.parse(workspace), id.parse(note), z.string().max(65536).parse(content), z.number().int().nonnegative().parse(revision)))
   handle('role:list', workspace => roleList(workspace).map(({ instructions: _, ...role }) => role))
   handle('terminal:launch', async input => {
-    const args = LaunchSchema.parse(input), workspace = store.workspace(args.workspaceId)
+    const args = LaunchSchema.parse(input)
     // An explicit choice wins; otherwise the role a session asked for the next session (role.set).
     // undefined = the project's default (set by `stcore role set`); null = the user explicitly chose no role.
-    const roleName = args.role !== undefined ? args.role : args.program === 'pwsh' ? null : preferredRole(store, workspace.id, args.program)
+    const roleName = args.role !== undefined ? args.role : args.program === 'pwsh' ? null : preferredRole(store, args.workspaceId, args.program)
+    return launch(args.workspaceId, args.program, roleName)
+  })
+  // resume: the provider conversation to continue ("Continuar conversa"); the role is looked up again by name, so its
+  // hash is recomputed. The registry pre-binds the id, but only the SessionStart hook confirms it (L1.3b).
+  async function launch(workspaceId: string, program: 'pwsh' | 'claude' | 'codex', roleName: string | null, resume?: string) {
+    const workspace = store.workspace(workspaceId)
     const role = roleName ? roleList(workspace.id).find(role => role.name === roleName) : undefined
-    if (roleName && !role) throw new Error('Role não encontrada')
-    if (role && args.program === 'pwsh') throw new Error('Role disponível apenas para agentes')
+    if (roleName && !role) throw new Error(`Role ${roleName} não encontrada`)
+    if (role && program === 'pwsh') throw new Error('Role disponível apenas para agentes')
+    if (resume && program === 'pwsh') throw new Error('Shell comum não tem conversa para continuar')
     const sessionId = randomUUID()
-    let options: string[] = [], providerId: string | undefined, version: string | null = null, binary: ClaudeBinary | undefined
-    if (args.program === 'claude') {
-      const prepared = await prepareClaudeLaunch({ sessionId, cwd: workspace.cwd, roleText: role?.instructions, dispatcherCommand: hookCommand('bash'), runtimeDir })
+    let options: string[] = [], providerId: string | undefined = resume, version: string | null = null, binary: ClaudeBinary | undefined
+    if (program === 'claude') {
+      const prepared = await prepareClaudeLaunch({ sessionId, cwd: workspace.cwd, roleText: role?.instructions, dispatcherCommand: hookCommand('bash'), runtimeDir, resume })
       options = prepared.args; providerId = prepared.providerId; version = prepared.version
       binary = { version, sha256: version ? await hashBinary(resolveCommand('claude').file) : null }
-    } else if (args.program === 'codex') {
+    } else if (program === 'codex') {
       // Hooks per invocation; Codex asks the user to review their trust natively. No bootstrap turn is sent:
       // the session becomes deliverable after a human turn (UserPromptSubmit + Stop of the same turn).
-      options = prepareCodexLaunch({ roleText: role?.instructions, dispatcherCommand: hookCommand('powershell'), bootstrap: false }).args
+      options = prepareCodexLaunch({ roleText: role?.instructions, dispatcherCommand: hookCommand('powershell'), bootstrap: false, resume }).args
     }
     // The registry entry exists before the spawn, so the session's first hook can already authenticate.
-    const session = registry.create(workspace.id, args.program, { id: sessionId, providerId, version: version ?? undefined })
+    const session = registry.create(workspace.id, program, { id: sessionId, providerId, version: version ?? undefined })
     if (role) session.role = { name: role.name, hash: role.hash, source: role.source, path: role.path }
     if (binary) claudeBinaries.set(sessionId, binary)
     try {
