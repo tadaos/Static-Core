@@ -30,14 +30,15 @@ function Note({ id, data }: NodeProps) {
 function QueueContainer({ sessionId }: { sessionId: string }) {
   const [state, setState] = useState<QueueState>({ paused: false, requests: [], loading: true })
   const refresh = useCallback(async () => {
-    try { const snapshot = await api.queue(sessionId); setState({ paused: snapshot.paused, requests: snapshot.requests, loading: false, notice: snapshot.delivery.reason }) }
+    try { const snapshot = await api.queue(sessionId); setState({ paused: snapshot.paused, requests: snapshot.requests, loading: false, notice: snapshot.delivery.reason, trust: snapshot.delivery.trust }) }
     catch (error) { setState(previous => ({ ...previous, loading: false, error: String(error) })) }
   }, [sessionId])
   useEffect(() => { void refresh(); const timer = setInterval(() => void refresh(), 2000); return () => clearInterval(timer) }, [refresh])
   return <QueuePanel sessionId={sessionId} state={state} onRefresh={refresh}
     onPause={async paused => { await api.pauseQueue(sessionId, paused); await refresh() }}
     onCancel={async requestId => { await api.cancelRequest(sessionId, requestId); await refresh() }}
-    onResolve={async requestId => { await api.resolveRequest(sessionId, requestId); await refresh() }}/>
+    onResolve={async requestId => { await api.resolveRequest(sessionId, requestId); await refresh() }}
+    onTrust={async trusted => { await api.trustClaude(sessionId, trusted); await refresh() }}/>
 }
 function TerminalCard({ data }: NodeProps) {
   const [showQueue, setShowQueue] = useState(false)

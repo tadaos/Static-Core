@@ -15,7 +15,9 @@ export type Workspace = { id: string; name: string; cwd: string; layout: Layout 
 export type RoleInfo = { name: string; source: 'global' | 'project'; path: string; hash: string }
 export type Snapshot = { sessionId: string; data: string; seq: number; cols: number; rows: number; exited: boolean }
 export type QueueRequest = { id: string; origin: string; target: string; deliveryState: 'queued' | 'injected_unconfirmed' | 'submitted'; outcome: 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'; reason: string | null; createdAt: number; result: string | null; lateResult: string | null; candidate: string | null; operatorResolvedAt?: number | null }
-export type QueueSnapshot = { paused: boolean; requests: QueueRequest[]; delivery: { enabled: boolean; reason: string | null } }
+// trust: the "trust this version" opt-in for a Claude binary outside the tested versions (Plano §5), when it applies.
+export type ClaudeTrustOffer = { state: 'available' | 'trusted'; version: string; sha256: string }
+export type QueueSnapshot = { paused: boolean; requests: QueueRequest[]; delivery: { enabled: boolean; reason: string | null; trust?: ClaudeTrustOffer } }
 export type Capability = z.infer<typeof CapabilitySchema>
 export type EdgeStatus = { granted: Capability[]; allowed: Capability[]; problem: string | null }
 export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number }
@@ -34,6 +36,7 @@ export interface DesktopApi {
   pauseQueue(session: string, paused: boolean): Promise<void>
   cancelRequest(session: string, requestId: string): Promise<void>
   resolveRequest(session: string, requestId: string): Promise<void>
+  trustClaude(session: string, trusted: boolean): Promise<void>
   edgeStatus(workspace: string): Promise<Record<string, EdgeStatus>>
   authorizeEdge(workspace: string, edgeId: string, capabilities: Capability[]): Promise<Capability[]>
   revokeEdge(workspace: string, edgeId: string): Promise<void>

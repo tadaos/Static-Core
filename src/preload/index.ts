@@ -15,6 +15,7 @@ const api: DesktopApi = {
   pauseQueue: (session, paused) => ipcRenderer.invoke('queue:pause', session, paused),
   cancelRequest: (session, requestId) => ipcRenderer.invoke('queue:cancel', session, requestId),
   resolveRequest: (session, requestId) => ipcRenderer.invoke('queue:resolve', session, requestId),
+  trustClaude: (session, trusted) => ipcRenderer.invoke('claude:trust', session, trusted),
   edgeStatus: workspace => ipcRenderer.invoke('edge:status', workspace),
   authorizeEdge: (workspace, edgeId, capabilities) => ipcRenderer.invoke('edge:authorize', workspace, edgeId, capabilities),
   revokeEdge: (workspace, edgeId) => ipcRenderer.invoke('edge:revoke', workspace, edgeId),

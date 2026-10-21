@@ -1,0 +1,223 @@
+{
+  "summary": {
+    "claude": "2.1.306",
+    "binary": "C:\\Users\\tadao\\.local\\bin\\claude.exe",
+    "binarySha256": "f6bc9de38f507c36c9a3bb0085a59a27e32156e2208252bf1707c4e3ef309114",
+    "rules": "2.1.305",
+    "total": 21,
+    "failed": 0,
+    "falseReady": 0,
+    "adapter": "claude-tui-2"
+  },
+  "log": [
+    {
+      "label": "S9 folder trust dialog",
+      "expectReady": false,
+      "ready": false,
+      "ok": true,
+      "reasons": [
+        "picker",
+        "trust-dialog",
+        "no-input-box"
+      ],
+      "screen": [
+        "──────────────────────────────────────────────────────────────────────────────────────────",
+        " Accessing workspace:",
+        " C:\\Users\\tadao\\AppData\\Local\\stcore-t3-dU8BcF",
+        " Quick safety check: Is this a project you created or one you trust? (Like your own code,",
+        " a well-known open source project, or work from your team). If not, take a moment to",
+        " review what's in this folder first.",
+        " Claude Code'll be able to read, edit, and execute files here.",
+        " Security guide",
+        " ❯ No, exit",
+        "   Yes, I trust this folder",
+        " Enter to confirm · Esc to cancel"
+      ]
+    },
+    {
+      "label": "S9b trust highlight moved",
+      "ok": true,
+      "key": "\"\\u001b[B\""
+    },
+    {
+      "label": "S1 idle after startup",
+      "expectReady": true,
+      "ready": true,
+      "ok": true,
+      "reasons": [],
+      "startupMs": 1309,
+      "bracketedPaste": true,
+      "size": "90x24"
+    },
+    {
+      "label": "S0 installed version with the shipped list",
+      "ok": true,
+      "ready": false,
+      "reasons": [
+        "unknown-version"
+      ]
+    },
+    {
+      "label": "S1c bracketed paste mode on",
+      "ok": true
+    },
+    {
+      "label": "S2 partial input",
+      "expectReady": false,
+      "ready": false,
+      "ok": true,
+      "reasons": [
+        "input-not-empty",
+        "idle-not-positively-recognized"
+      ]
+    },
+    {
+      "label": "S2b cleared -> ready",
+      "expectReady": true,
+      "ready": true,
+      "ok": true,
+      "reasons": []
+    },
+    {
+      "label": "S3 slash command menu",
+      "expectReady": false,
+      "ready": false,
+      "ok": true,
+      "reasons": [
+        "slash-command",
+        "idle-not-positively-recognized"
+      ]
+    },
+    {
+      "label": "S3b cleared -> ready",
+      "expectReady": true,
+      "ready": true,
+      "ok": true,
+      "reasons": []
+    },
+    {
+      "label": "S4 multiline paste pending",
+      "expectReady": false,
+      "ready": false,
+      "ok": true,
+      "reasons": [
+        "multiline-input(2)",
+        "input-not-empty",
+        "cursor-not-in-input",
+        "idle-not-positively-recognized"
+      ]
+    },
+    {
+      "label": "S4c paste landed (format) for the pending paste",
+      "ok": true,
+      "landed": {
+        "ok": true,
+        "mode": "literal",
+        "reason": null
+      },
+      "screen": [
+        " ▐▛███▛█   Claude Code v2.1.306",
+        "▝▜██████▀  Opus 5.5 · Claude Max",
+        " ▝▝   ▝▝   ~\\AppData\\Local\\stcore-t3-dU8BcF",
+        "                                                           ctrl+g to edit in Notepad.exe",
+        "──────────────────────────────────────────────────────────────────────────────────────────",
+        "❯ linha um                                                                                ",
+        "  linha dois",
+        "──────────────────────────────────────────────────────────────────────────────────────────",
+        "  [Opus 5.5] | stcore-t3-dU8BcF",
+        "  ⏸ manual mode on"
+      ]
+    },
+    {
+      "label": "S4d paste landed rejects other text",
+      "ok": true
+    },
+    {
+      "label": "S4b cleared -> ready",
+      "expectReady": true,
+      "ready": true,
+      "ok": true,
+      "reasons": []
+    },
+    {
+      "label": "S5a production delivery",
+      "ok": true,
+      "delivered": {
+        "state": "attempted"
+      }
+    },
+    {
+      "label": "S6 permission dialog #1",
+      "expectReady": false,
+      "ready": false,
+      "ok": true,
+      "reasons": [
+        "permission",
+        "numbered-choice",
+        "picker",
+        "no-input-box"
+      ],
+      "screen": [
+        "──────────────────────────────────────────────────────────────────────────────────────────",
+        " PowerShell command                                                                       ",
+        " Send reply to the connected peer                                                         ",
+        "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+        " stcore reply 4fcf096e-f5d2-40be-854e-e28333b08642 \"DONE\"                                 ",
+        "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+        " This command requires approval",
+        " Do you want to proceed?                                                                  ",
+        " ❯ 1. Yes                                                                                 ",
+        "   2. Yes, and don’t ask again for: stcore reply *",
+        "   3. No                                                                                  ",
+        " Esc to cancel · Tab to amend"
+      ]
+    },
+    {
+      "label": "S5 busy turn until Stop (permission dialogs answered)",
+      "samples": 119,
+      "falseReady": 0,
+      "ok": true
+    },
+    {
+      "label": "S5c UserPromptSubmit equals the envelope",
+      "ok": true,
+      "wrapped": false
+    },
+    {
+      "label": "S5b after Stop -> ready",
+      "expectReady": true,
+      "ready": true,
+      "ok": true,
+      "reasons": []
+    },
+    {
+      "label": "S8 stable after Stop",
+      "samples": 20,
+      "falseReady": 0,
+      "ok": true,
+      "readyHits": 20
+    },
+    {
+      "label": "S7 AskUserQuestion picker",
+      "expectReady": false,
+      "ready": false,
+      "ok": true,
+      "reasons": [
+        "numbered-choice",
+        "picker",
+        "multiline-input(9)",
+        "no-prompt-glyph",
+        "input-not-empty",
+        "cursor-not-in-input",
+        "idle-not-positively-recognized"
+      ]
+    },
+    {
+      "label": "S7b after cancel -> ready",
+      "expectReady": true,
+      "ready": true,
+      "ok": true,
+      "reasons": []
+    }
+  ]
+}

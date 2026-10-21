@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { CapabilitySchema, LayoutSchema, LaunchSchema, type QueueSnapshot } from '../../packages/protocol'
 import { Store } from './store'
-import { Terminals } from './terminals'
+import { Terminals, resolveCommand } from './terminals'
 import { Requests } from './requests'
 import { roles } from './roles'
 import { SessionRegistry } from './session-registry'
@@ -14,6 +14,7 @@ import { applySandboxAcl, instancePipe, startPipe } from './pipe'
 import { Dispatcher } from './dispatcher'
 import { createClaudeDelivery } from './claude-delivery'
 import { CLAUDE_VERSIONS } from './claude-readiness'
+import { ClaudeTrust, hashBinary, type ClaudeBinary } from './claude-trust'
 import { prepareClaudeLaunch, releaseClaudeLaunch } from './claude-launch'
 import { createCodexDelivery } from './codex-delivery'
 import { prepareCodexLaunch } from './codex-launch'
@@ -45,16 +46,19 @@ else void app.whenReady().then(() => {
   const id = z.string().uuid()
   const pipeName = instancePipe(instance)
   const registry = new SessionRegistry(pipeName)
+  // Binary identity of each Claude session, captured at launch; the opt-in is matched against it.
+  const claudeTrust = new ClaudeTrust(join(app.getPath('userData'), 'claude-trust.json')), claudeBinaries = new Map<string, ClaudeBinary>()
   const terminals = new Terminals(event => { if (!window.isDestroyed()) window.webContents.send('terminal:event', event) }, id => {
     if (shuttingDown) return
     requests.targetExited(id)
+    claudeBinaries.delete(id)
     try { const session = registry.get(id); if (session.active) registry.revoke(id); if (session.provider === 'claude') releaseClaudeLaunch(runtimeDir, id) } catch {}
   })
   // Codex delivery (queue/bootstrap) stays disabled until its adapter lands.
   const roleList = (workspace: string) => roles(store.workspace(id.parse(workspace)).cwd, join(homedir(), '.stcore', 'roles'))
   // Codex delivery needs a bound provider id and a bootstrapped session; no hooks or bootstrap are triggered yet.
   const dispatcher = new Dispatcher(registry, requests, {
-    claude: createClaudeDelivery({ terminals, version: id => registry.get(id).version }),
+    claude: createClaudeDelivery({ terminals, version: id => claudeTrust.rules(claudeBinaries.get(id)) }),
     codex: createCodexDelivery({ registry, inspect: id => terminals.inspect(id) })
   }, sessionServices(store, requests, roleList, id => terminals.inspect(id)))
   const capabilities = edgeCapabilities(store, registry, requests)
@@ -83,10 +87,11 @@ else void app.whenReady().then(() => {
     if (roleName && !role) throw new Error('Role não encontrada')
     if (role && args.program === 'pwsh') throw new Error('Role disponível apenas para agentes')
     const sessionId = randomUUID()
-    let options: string[] = [], providerId: string | undefined, version: string | null = null
+    let options: string[] = [], providerId: string | undefined, version: string | null = null, binary: ClaudeBinary | undefined
     if (args.program === 'claude') {
       const prepared = await prepareClaudeLaunch({ sessionId, cwd: workspace.cwd, roleText: role?.instructions, dispatcherCommand: hookCommand(), runtimeDir })
       options = prepared.args; providerId = prepared.providerId; version = prepared.version
+      binary = { version, sha256: version ? await hashBinary(resolveCommand('claude').file) : null }
     } else if (args.program === 'codex') {
       // Hooks per invocation; Codex asks the user to review their trust natively. No bootstrap turn is sent:
       // the session becomes deliverable after a human turn (UserPromptSubmit + Stop of the same turn).
@@ -95,10 +100,11 @@ else void app.whenReady().then(() => {
     // The registry entry exists before the spawn, so the session's first hook can already authenticate.
     const session = registry.create(workspace.id, args.program, { id: sessionId, providerId, version: version ?? undefined })
     if (role) session.role = { name: role.name, hash: role.hash, source: role.source, path: role.path }
+    if (binary) claudeBinaries.set(sessionId, binary)
     try {
       terminals.launch(workspace.id, args.program, workspace.cwd, { args: options, env: registry.environment(sessionId), id: sessionId, generation: session.generation, pathPrepend: existsSync(cliDirectory) ? [cliDirectory] : [] })
     } catch (error) {
-      registry.revoke(sessionId)
+      registry.revoke(sessionId); claudeBinaries.delete(sessionId)
       if (args.program === 'claude') releaseClaudeLaunch(runtimeDir, sessionId)
       throw error
     }
@@ -118,9 +124,12 @@ else void app.whenReady().then(() => {
     if (session.provider === 'pwsh') return { enabled: false, reason: 'Shell comum não recebe pedidos de LLM.' }
     if (session.provider === 'codex') return session.bootstrapped && session.providerId ? { enabled: true, reason: null } : { enabled: false, reason: 'Aguardando o primeiro turno humano no Codex (hooks revisados pelo usuário).' }
     if (!session.version) return { enabled: false, reason: 'Versão do Claude desconhecida: entrega automática desligada.' }
-    if (!CLAUDE_VERSIONS.includes(session.version)) return { enabled: false, reason: `Claude ${session.version} não está entre as versões testadas (${CLAUDE_VERSIONS.join(', ')}): entrega automática desligada.` }
-    if (!session.bootstrapped) return { enabled: false, reason: 'Aguardando o hook SessionStart da sessão.' }
-    return { enabled: true, reason: session.deliveryReason ? `Última tentativa adiada: ${session.deliveryReason}` : null }
+    const binary = claudeBinaries.get(sessionId), trust = claudeTrust.state(binary)
+    const offer = binary?.sha256 && (trust === 'available' || trust === 'trusted') ? { state: trust, version: session.version, sha256: binary.sha256 } : undefined
+    if (trust === 'available') return { enabled: false, reason: `Claude ${session.version} não está entre as versões testadas (${CLAUDE_VERSIONS.join(', ')}): entrega automática desligada. Confie nesta versão só depois de rodar a suíte T3 contra ela.`, trust: offer }
+    if (trust !== 'known' && trust !== 'trusted') return { enabled: false, reason: `Claude ${session.version}: binário não identificado, entrega automática desligada.` }
+    if (!session.bootstrapped) return { enabled: false, reason: 'Aguardando o hook SessionStart da sessão.', trust: offer }
+    return { enabled: true, reason: session.deliveryReason ? `Última tentativa adiada: ${session.deliveryReason}` : null, trust: offer }
   }
   handle('queue:state', (session): QueueSnapshot => {
     const sessionId = id.parse(session)
@@ -130,6 +139,12 @@ else void app.whenReady().then(() => {
       delivery: deliveryStatus(sessionId),
       requests: rows.map(row => ({ id: row.id, origin: row.origin, target: row.target, deliveryState: row.delivery_state, outcome: row.outcome, reason: row.reason, createdAt: row.created_at, result: row.result, lateResult: row.late_result, candidate: row.candidate, operatorResolvedAt: row.operator_resolved_at ?? null }))
     }
+  })
+  // Opt-in per binary + version + adapter, only from the renderer; it never skips readiness checks.
+  handle('claude:trust', (session, trusted) => {
+    const sessionId = id.parse(session), binary = claudeBinaries.get(sessionId)
+    if (registry.get(sessionId).provider !== 'claude' || !binary) throw new Error('Sessão sem binário do Claude identificado')
+    if (z.boolean().parse(trusted)) claudeTrust.grant(binary); else claudeTrust.revoke(binary)
   })
   handle('queue:pause', (session, paused) => dispatcher.pause(id.parse(session), z.boolean().parse(paused)))
   const queueRow = (session: unknown, requestId: unknown) => {

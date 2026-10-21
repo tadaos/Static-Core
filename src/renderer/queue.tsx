@@ -4,15 +4,15 @@
 // queued+pending only and never takes back what was already written. No retry action exists. Releasing an uncertain
 // request only unblocks the queue; it keeps the outcome and needs an explicit confirmation.
 import React, { useState } from 'react'
-import type { QueueRequest } from '../../packages/protocol'
+import type { ClaudeTrustOffer, QueueRequest } from '../../packages/protocol'
 import './queue.css'
 
 export type { QueueRequest }
 export type DeliveryState = QueueRequest['deliveryState']
 export type Outcome = QueueRequest['outcome']
 // notice: why automatic delivery is off for this session, when it is.
-export type QueueState = { paused: boolean; requests: QueueRequest[]; loading: boolean; error?: string; notice?: string | null }
-export type QueuePanelProps = { sessionId: string; state: QueueState; onPause(paused: boolean): Promise<void>; onCancel(requestId: string): Promise<void>; onRefresh(): Promise<void>; onResolve?(requestId: string): Promise<void> }
+export type QueueState = { paused: boolean; requests: QueueRequest[]; loading: boolean; error?: string; notice?: string | null; trust?: ClaudeTrustOffer }
+export type QueuePanelProps = { sessionId: string; state: QueueState; onPause(paused: boolean): Promise<void>; onCancel(requestId: string): Promise<void>; onRefresh(): Promise<void>; onResolve?(requestId: string): Promise<void>; onTrust?(trusted: boolean): Promise<void> }
 export type Tone = 'neutral' | 'progress' | 'ok' | 'warn' | 'error' | 'muted'
 export type RequestView = { status: string; tone: Tone; reason: string | null; notes: string[]; canCancel: boolean; canResolve: boolean; answer: string | null; late: string | null; diagnostic: string | null }
 
@@ -82,7 +82,24 @@ function RequestItem({ request, busy, onCancel, onResolve }: { request: QueueReq
   </li>
 }
 
-export function QueuePanel({ sessionId, state, onPause, onCancel, onRefresh, onResolve }: QueuePanelProps) {
+// Opt-in for an untested Claude version: bound to this binary + version + adapter, revocable, behind a confirmation.
+function TrustVersion({ offer, busy, onTrust }: { offer: ClaudeTrustOffer; busy: boolean; onTrust(trusted: boolean): void }) {
+  const [confirming, setConfirming] = useState(false)
+  const binary = `Claude ${offer.version} · SHA256 ${offer.sha256.slice(0, 12)}…`
+  if (offer.state === 'trusted') return <div className="queue-trust" role="group" aria-label="Confiança nesta versão do Claude">
+    <p title={offer.sha256}>{binary}: confiada pelo usuário. As verificações de prontidão continuam valendo.</p>
+    <button className="nodrag" disabled={busy} onClick={() => onTrust(false)}>Revogar confiança</button>
+  </div>
+  return confirming
+    ? <div role="group" aria-label="Confirmar confiança nesta versão do Claude" className="queue-confirm">
+        <p title={offer.sha256}>Confiar em {binary} aplica a ela as regras de prontidão testadas. Faça isso só depois de rodar a suíte T3 contra esta versão. Vale apenas para este binário e esta revisão do adapter, e pode ser revogado.</p>
+        <button className="nodrag" disabled={busy} onClick={() => { setConfirming(false); onTrust(true) }}>Confiar nesta versão</button>
+        <button className="nodrag" onClick={() => setConfirming(false)}>Voltar</button>
+      </div>
+    : <button className="nodrag queue-resolve" disabled={busy} onClick={() => setConfirming(true)}>Confiar nesta versão…</button>
+}
+
+export function QueuePanel({ sessionId, state, onPause, onCancel, onRefresh, onResolve, onTrust }: QueuePanelProps) {
   const [busy, setBusy] = useState<string | null>(null)
   const [actionError, setActionError] = useState('')
   const run = async (key: string, action: () => Promise<void>) => {
@@ -99,6 +116,7 @@ export function QueuePanel({ sessionId, state, onPause, onCancel, onRefresh, onR
     </header>
     {state.paused && <p role="status" className="queue-paused">Entregas pausadas. Pausar não cancela pedidos nem interrompe o alvo.</p>}
     {state.notice && <p role="status" className="queue-notice">{state.notice}</p>}
+    {state.trust && onTrust && <TrustVersion offer={state.trust} busy={busy !== null} onTrust={trusted => void run('trust', () => onTrust(trusted))}/>}
     {state.error && <p role="alert" className="queue-error">{state.error}</p>}
     {actionError && <p role="alert" className="queue-error">{actionError}</p>}
     {state.loading && !state.requests.length ? <p role="status">Carregando pedidos…</p>

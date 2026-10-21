@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { claudePasteLanded, claudeReadiness, type ClaudeScreen } from './claude-readiness'
 import { renderEnvelope, type Request } from './requests'
 import fixtures from './fixtures/claude-2.1.305.json'
+import fixtures306 from './fixtures/claude-2.1.306.json'
 
 const V = '2.1.305'
 const real = (name: 'startupIdle' | 'doneIdle' | 'busyEmptyBox' | 'literalPastePending'): ClaudeScreen => structuredClone(fixtures[name])
@@ -98,5 +99,41 @@ describe('claude paste confirmation before Enter', () => {
     expect(claudePasteLanded(withInput(busy, literal(envelope), { x: 10 }), envelope, V)).toMatchObject({ ok: false, reason: 'busy-spinner' })
     expect(claudePasteLanded(real('literalPastePending'), envelope, V).ok).toBe(false)
     expect(claudePasteLanded(withInput(idle, literal(envelope), { x: 10 }), envelope, '9.9.9').ok).toBe(false)
+  })
+})
+
+describe('claude 2.1.306 effort indicator (real T3 screen, progress/m1/evidence/t3-claude-2.1.306.json)', () => {
+  const RULE90 = '─'.repeat(90), EFFORT = ' '.repeat(70) + '◐ medium · /effort  '
+  const screen = (status: string): ClaudeScreen => {
+    const lines = ['● The 6-second sleep finished.', status, EFFORT, RULE90, '❯ ', RULE90, '  [Opus 5.5] | stcore-t3 | Used Context: 5%', '  ⏸ manual mode on']
+    const padded = [...Array(24 - lines.length).fill(''), ...lines]
+    return { lines: padded, cursor: { x: 2, y: padded.indexOf('❯ ') }, exited: false }
+  }
+  it('looks past the indicator to the finished-turn line', () => {
+    expect(claudeReadiness(screen('✻ Brewed for 25s · done 3:33 PM'), V)).toMatchObject({ ready: true, reasons: [] })
+  })
+  it('never treats the indicator itself, or a spinner behind it, as idle', () => {
+    expect(claudeReadiness(screen('· Brewing… (12s · esc to interrupt)'), V).ready).toBe(false)
+    expect(claudeReadiness(screen('✶ Spelunking… (3s)'), V).reasons).toContain('busy-spinner')
+    expect(claudeReadiness(screen(''), V).reasons).toContain('idle-not-positively-recognized')
+  })
+})
+
+describe('claude 2.1.306 screens under the current rules (src/main/fixtures/claude-2.1.306.json)', () => {
+  const screens = fixtures306 as unknown as Record<string, ClaudeScreen>
+  it('recognizes idle at startup and after a finished turn behind the effort indicator', () => {
+    expect(claudeReadiness(screens.startupIdle, V)).toMatchObject({ ready: true })
+    expect(claudeReadiness(screens.doneIdle, V)).toMatchObject({ ready: true })
+  })
+  it('blocks the running turn, dialogs, pickers and a pending paste', () => {
+    expect(claudeReadiness(screens.busyEmptyBox, V).reasons).toContain('busy-spinner')
+    expect(claudeReadiness(screens.permissionDialog, V).reasons).toEqual(expect.arrayContaining(['permission', 'numbered-choice']))
+    expect(claudeReadiness(screens.askUserQuestion, V).reasons).toEqual(expect.arrayContaining(['numbered-choice', 'picker']))
+    expect(claudeReadiness(screens.trustDialog, V).reasons).toEqual(expect.arrayContaining(['trust-dialog', 'no-input-box']))
+    expect(claudeReadiness(screens.multilinePastePending, V).ready).toBe(false)
+  })
+  it('confirms only its own literal paste', () => {
+    expect(claudePasteLanded(screens.multilinePastePending, 'linha um\nlinha dois', V).ok).toBe(true)
+    expect(claudePasteLanded(screens.multilinePastePending, 'linha um\nlinha três', V).ok).toBe(false)
   })
 })

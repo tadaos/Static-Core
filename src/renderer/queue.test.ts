@@ -78,3 +78,17 @@ describe('QueuePanel markup', () => {
     expect(html).toContain('ação 🙂')
   })
 })
+
+describe('Claude version opt-in', () => {
+  const offer = { version: '2.1.306', sha256: 'f6bc9de38f507c36'.padEnd(64, '0') }
+  const panel = (state: 'available' | 'trusted', onTrust: typeof noop | undefined) => renderToStaticMarkup(createElement(QueuePanel, { sessionId: SESSION, state: { paused: false, requests: [], loading: false, trust: { state, ...offer } }, onPause: noop, onCancel: noop, onRefresh: noop, onTrust }))
+  it('offers trust only behind a confirmation step and shows the bound binary once trusted', () => {
+    expect(panel('available', noop)).toContain('Confiar nesta versão…')
+    expect(panel('available', noop)).not.toContain('Revogar')
+    expect(panel('trusted', noop)).toContain('Revogar confiança')
+    expect(panel('trusted', noop)).toContain('Claude 2.1.306 · SHA256 f6bc9de38f50')
+  })
+  it('shows nothing without an opt-in handler', () => {
+    expect(panel('available', undefined)).not.toContain('Confiar')
+  })
+})

@@ -4,6 +4,9 @@
 import type { Inspection } from './terminals'
 
 export const CLAUDE_VERSIONS: readonly string[] = ['2.1.305']
+// Revision of these rules. Bump it whenever the detector or the paste check changes: it invalidates every
+// "trust this version" opt-in (claude-trust.ts), which then needs a new T3 run.
+export const CLAUDE_ADAPTER = 'claude-tui-2'
 export type ClaudeScreen = Pick<Inspection, 'lines' | 'cursor' | 'exited'>
 export type InputBox = { top: number; bottom: number }
 export type Readiness = { ready: boolean; reasons: string[]; box: InputBox | null }
@@ -20,6 +23,7 @@ const BLOCKERS: [RegExp, string][] = [
   [/Press .* to (continue|exit)/i, 'modal'],
 ]
 const SPINNER = /^[·✢✳✶✻✽*]\s+\S.*…/
+const EFFORT = /^\s{8,}\S{1,2}\s+\w+ · \/effort\s*$/
 
 function findBox(lines: string[]): InputBox | null {
   // Last pair of rules near the bottom; the prompt sits between them.
@@ -50,7 +54,9 @@ export function claudeReadiness(screen: ClaudeScreen, version: string | null): R
   if (!content && cursor.x !== 2) reasons.push('cursor-not-at-start')
   // While a turn runs the box stays EMPTY and "esc to interrupt" is absent; only the status line above the box differs.
   // Idle needs a positive signal: the finished-turn line, or the startup banner with no spinner.
-  let k = box.top - 1; while (k > 0 && !lines[k].trim()) k--
+  // 2.1.306 draws a right-aligned effort indicator ("◐ medium · /effort") between that line and the box; it is
+  // chrome, not a status, so it is skipped and never counts as idle by itself.
+  let k = box.top - 1; while (k > 0 && (!lines[k].trim() || EFFORT.test(lines[k]))) k--
   const above = (lines[k] ?? '').trim()
   const before = lines.slice(0, box.top)
   const spinner = SPINNER.test(above) || /running \w+ hooks/i.test(above)
