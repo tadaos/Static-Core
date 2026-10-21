@@ -112,6 +112,8 @@ function CapabilityEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition
 }
 const edgeTypes = { capability: CapabilityEdge }
 
+// '' launches with the project's default role (stcore role set); NO_ROLE launches with none.
+const NO_ROLE = ':none'
 function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
   const [active, setActive] = useState('')
@@ -166,7 +168,7 @@ function App() {
     if (!current || busy) return
     setBusy(true)
     try {
-      const session = type === 'note' ? null : await api.launch({ workspaceId: active, program: type, ...(role && type !== 'pwsh' ? { role } : {}) })
+      const session = type === 'note' ? null : await api.launch({ workspaceId: active, program: type, ...(type === 'pwsh' || role === '' ? {} : { role: role === NO_ROLE ? null : role }) })
       const node: CanvasNode = { id: crypto.randomUUID(), type: type === 'note' ? 'note' : 'terminal', schemaVersion: 1, position: { x: 70 + current.layout.nodes.length * 40, y: 70 + current.layout.nodes.length * 50 }, data: { title: type === 'note' ? 'Nota' : type, ...(session ? { sessionId: session.id, ...(session.role ? { role: session.role } : {}) } : { content: '', revision: 0 }) } }
       update({ ...current.layout, nodes: [...current.layout.nodes, node] })
     } catch (error) { setError(String(error)) } finally { setBusy(false) }
@@ -175,7 +177,7 @@ function App() {
     <button onClick={() => void api.createWorkspace().then(workspace => { if (workspace) { setWorkspaces(rows => [...rows, workspace]); setActive(workspace.id) } }).catch(error => setError(String(error)))}>+ Abrir projeto</button>
     <nav>{workspaces.map(w => <button className={active === w.id ? 'active' : ''} key={w.id} onClick={() => setActive(w.id)} title={w.cwd}>{w.name}</button>)}</nav>
     <small>Fechar o app encerra os terminais.<br/>Recarregar a interface mantém as sessões.</small>
-  </aside><main><div className="toolbar"><span title={current?.cwd}>{current?.cwd ?? 'Abra uma pasta para começar'}</span><select aria-label="Role para novos agentes" value={role} onChange={event => setRole(event.target.value)}><option value="">Sem role</option>{availableRoles.map(role => <option key={role.name} value={role.name}>{role.name} ({role.source})</option>)}</select>{(['pwsh', 'claude', 'codex', 'note'] as const).map(type => <button disabled={!current || busy} key={type} onClick={() => void add(type)}>+ {type === 'note' ? 'Nota' : type}</button>)}</div>
+  </aside><main><div className="toolbar"><span title={current?.cwd}>{current?.cwd ?? 'Abra uma pasta para começar'}</span><select aria-label="Role para novos agentes" value={role} onChange={event => setRole(event.target.value)}><option value="">Role padrão do projeto</option><option value={NO_ROLE}>Sem role</option>{availableRoles.map(role => <option key={role.name} value={role.name}>{role.name} ({role.source})</option>)}</select>{(['pwsh', 'claude', 'codex', 'note'] as const).map(type => <button disabled={!current || busy} key={type} onClick={() => void add(type)}>+ {type === 'note' ? 'Nota' : type}</button>)}</div>
     {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Fechar</button></div>}
     {current ? <Context.Provider value={{ workspace: active, error: setError, noteSaved: (id, content, revision) => setWorkspaces(rows => rows.map(w => w.id === active ? { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, content, revision } } : n) } } : w)) }}>
       <EdgeContext.Provider value={edgeActions}>

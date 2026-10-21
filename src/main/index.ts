@@ -77,7 +77,8 @@ else void app.whenReady().then(() => {
   handle('terminal:launch', async input => {
     const args = LaunchSchema.parse(input), workspace = store.workspace(args.workspaceId)
     // An explicit choice wins; otherwise the role a session asked for the next session (role.set).
-    const roleName = args.role ?? (args.program === 'pwsh' ? null : preferredRole(store, workspace.id, args.program))
+    // undefined = the project's default (set by `stcore role set`); null = the user explicitly chose no role.
+    const roleName = args.role !== undefined ? args.role : args.program === 'pwsh' ? null : preferredRole(store, workspace.id, args.program)
     const role = roleName ? roleList(workspace.id).find(role => role.name === roleName) : undefined
     if (roleName && !role) throw new Error('Role não encontrada')
     if (role && args.program === 'pwsh') throw new Error('Role disponível apenas para agentes')

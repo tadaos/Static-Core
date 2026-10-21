@@ -105,3 +105,29 @@ Fora do escopo desta revisão (ainda não existem): pipe/CLI, hooks, entrega, ca
 | D4 | Alta (aceite) | Não há UI que conceda capabilities: `send` sempre falha com "Edge não concede ask". Faltam edges com capabilities (§11). |
 | D5 | Baixa | Motivo de `not_ready` do pump (ex.: `human_control`) não fica visível; sugerir `lastDeliveryReason` no registro. |
 | D6 | Decisão | Codex lançado sem `codexHookArgs` → nunca `bootstrapped`. Passar os hooks faz a TUI pedir revisão de trust na abertura (o usuário decide; não é auto-trust). |
+
+### Fixes D1–D6 integrados (Claude Code #2, 2026-10-21)
+- **D1**:
+  - IPC `queue:resolve` → `requests.resolveUnknown` + pump.
+  - Na fila, botão "Liberar fila…" só para `unknown` não resolvido, com **confirmação inline**: não interrompe o alvo, não muda o resultado e pode liberar o próximo pedido enquanto este roda.
+  - Depois de liberado, o pedido continua "Incerto", com nota.
+- **D2**: `queue:cancel` → `requests.operatorCancel` (`operator_cancelled`, atômico em SQL).
+- **D3/D5**: `deliveryStatus` mostra `provider_session_changed` ("abra um novo terminal") e o último `deliveryReason` do `not_ready`.
+- **D4: `src/main/capabilities.ts` + UI de conexões.**
+  - Conectar cria uma aresta sem permissões (tracejada).
+  - O rótulo abre um painel com as capabilities aplicáveis: `ask` para agente; ler/editar nota, separados. Padrão nenhuma. "Aplicar" chama `edge:authorize`; remover a conexão revoga.
+  - Validações no main:
+    - origem é terminal vivo, destino é terminal vivo não-pwsh ou nota, mesmo workspace;
+    - sem duplicata;
+    - `layout:save` nunca concede nada (testado);
+    - a seleção salva no edge só reaparece como "Requer nova autorização".
+  - Status relido a cada 3 s.
+  - 5 testes unitários.
+- **D6**: Codex lançado com `prepareCodexLaunch` (hooks por invocação, `bootstrap:false`, sem auto-trust). R6: `STCORE_DATA_DIR` precisa ser absoluto.
+- `sessionServices(..., id => terminals.snapshot(id))` habilita `check`.
+- `before-quit` aguarda `dispatcher.close()` → `pipe.close()` → registry/terminais/db.
+- **Smoke (PASSOU, `.cache/smoke-y0hDWd`)**: tudo anterior +
+  - `stcore list` sem token no JSON;
+  - **capability ponta a ponta pelo CLI dentro do pwsh**: `stcore note read` recusado sem grant (`BEFORE_False`), lido após `edge:authorize(['read-note'])` (`AFTER_True`) e recusado após `edge:revoke` (`REVOKED_False`);
+  - reload com a conexão salva → rótulo "Requer nova autorização" → painel aberto (`edge.png` inspecionado).
+- `npm test`: 112/112 em 18 arquivos. Build ok. Nenhum agente, sessão paga ou trust.

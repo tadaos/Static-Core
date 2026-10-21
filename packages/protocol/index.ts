@@ -8,7 +8,7 @@ export const NodeSchema = z.object({
 export const CapabilitySchema = z.enum(['ask', 'read-note', 'edit-note'])
 // data.capabilities is the user's last explicit selection for display; it never grants anything by itself.
 export const LayoutSchema = z.object({ nodes: z.array(NodeSchema).max(100), edges: z.array(z.object({ id: z.string().max(200), source: z.string().uuid(), target: z.string().uuid(), data: z.object({ capabilities: z.array(CapabilitySchema).max(3) }).optional() })).max(500) })
-export const LaunchSchema = z.object({ workspaceId: z.string().uuid(), program: z.enum(['pwsh', 'claude', 'codex']), role: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).optional() })
+export const LaunchSchema = z.object({ workspaceId: z.string().uuid(), program: z.enum(['pwsh', 'claude', 'codex']), role: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).nullable().optional() })
 export type CanvasNode = z.infer<typeof NodeSchema>
 export type Layout = z.infer<typeof LayoutSchema>
 export type Workspace = { id: string; name: string; cwd: string; layout: Layout }
