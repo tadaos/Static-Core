@@ -16,7 +16,11 @@ Roles Markdown são lidas de `~/.stcore/roles/` e `<projeto>/.stcore/roles/`; a 
 
 ## Estado
 
-M1 em implementação. Canvas, múltiplos workspaces, terminais, roles e notas com revisão estão presentes. Conexões são somente visuais nesta etapa. O contrato de pedidos e a classificação de saída do PTY estão implementados e testados no backend. CLI, hooks, dispatcher e delegação entre agentes ainda não estão integrados no app. O protótipo M0 fica separado em `spike/`.
+M1 em implementação. Canvas, múltiplos workspaces, terminais, roles e notas com revisão estão presentes. Pipe autenticado, CLI, hooks, fila e adapters estão em integração e revisão. Capabilities devem ser concedidas explicitamente; desenhar uma conexão não concede autoridade. O aceite com agentes reais, gate de revisão e opt-in de versões ainda está pendente. O protótipo M0 fica separado em `spike/`.
+
+Terminais gerenciados recebem `stcore` no PATH e credenciais da própria sessão. A CLI exige Node 24 externo também no pacote Windows. Exemplos: `stcore list`, `stcore send <alvo> "pedido"`, `stcore ask <alvo> "pedido" --timeout-ms 60000`, `stcore status <requestId>` e `stcore reply <requestId> -` (resposta pelo stdin). Para consultar a tela de um peer autorizado, use `stcore check <alvo>`; isso é diagnóstico. `unknown` não é sucesso e não deve ser reenviado automaticamente. Tokens não são sandbox.
+
+Hooks são configurados por invocação. O Codex pode exigir revisão de trust para o comando exato; o aplicativo não o aceita automaticamente. Versões Claude não reconhecidas ficam sem entrega automática por padrão. Abrir um agente pode consumir sua assinatura/créditos; os smokes atuais usam apenas PowerShell.
 
 ```powershell
 npm run typecheck
@@ -25,4 +29,4 @@ npm run build
 npm run test:desktop
 ```
 
-Plano e progresso em [progress/m1/PROGRESS.md](progress/m1/PROGRESS.md). A revisão independente permanece pendente enquanto os agentes revisores estiverem indisponíveis.
+Plano e progresso em [progress/m1/PROGRESS.md](progress/m1/PROGRESS.md). Revisão independente e smoke externo registrados em [review-smoke.md](progress/m1/review-smoke.md); novo lote do backend em revisão.

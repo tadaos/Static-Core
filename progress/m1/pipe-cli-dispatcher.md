@@ -27,6 +27,8 @@
 - Adapters Codex testados com executores falsos, sem lançar LLM. Turno real, hook trust revisado, fingerprint 2.1.306/opt-in e round-trip dentro do app permanecem pendentes.
 - Sessões pagas e trust de hooks **não** foram iniciados/gravados por esta implementação.
 - Git local é somente leitura nesta sandbox: checkpoint inicial falhou em `.git/index.lock`. Fable realizou `e988274` do lado dele. Próximos commits dependem dele; não alterei permissões de `.git`.
+- `electron-builder --win dir` passou e os três arquivos externos foram conferidos no pacote. A última defesa adicionada depois disso recusa wrappers pwsh/cmd/.cmd/.bat no adapter queue **antes** de marcar a tentativa; teste focado 3/3 + typecheck passaram. O pacote final precisa de rebuild para incluir essa revisão (não usar o artefato anterior como prova da última alteração).
+- CLI compilada, `hook Stop` sem credenciais: stdout `{}` e exit 0.
 
 ## Pendências do aceite
 

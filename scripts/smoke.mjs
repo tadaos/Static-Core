@@ -47,6 +47,29 @@ try {
   // The JSON must never carry a session token, own or other.
   await page.evaluate(async id => { await window.stcore.input(id, "$l = stcore list; $j = $l | ConvertFrom-Json; 'LIST_' + $j[0].provider + '_' + $j[0].active + '_TOKEN_' + ($l -match $env:STCORE_TOKEN -or $l -match 'token')\r") }, id)
   await until('stcore list pelo pipe, sem token', async () => (await screen()).includes('LIST_pwsh_True_TOKEN_False'), 20000)
+  // Capabilities: a connection alone grants nothing; only the explicit authorization lets the shell read the note.
+  const edge = await page.evaluate(async () => {
+    const workspace = (await window.stcore.workspaces())[0], terminal = workspace.layout.nodes.find(node => node.type === 'terminal'), note = workspace.layout.nodes.find(node => node.type === 'note')
+    const edge = { id: crypto.randomUUID(), source: terminal.id, target: note.id, data: { capabilities: ['read-note'] } }
+    await window.stcore.saveLayout(workspace.id, { ...workspace.layout, edges: [edge] })
+    return { workspace: workspace.id, id: edge.id, note: note.id, status: (await window.stcore.edgeStatus(workspace.id))[edge.id] }
+  })
+  if (edge.status.granted.length || edge.status.allowed.join() !== 'read-note,edit-note') throw new Error('Conexão concedeu sem autorização: ' + JSON.stringify(edge.status))
+  const readNote = async marker => { await page.evaluate(async ({ id, note, marker }) => { await window.stcore.input(id, `$r = stcore note read ${note} 2>&1; '${marker}_' + ([string]$r -match 'persistida')\r`) }, { id, note: edge.note, marker }) }
+  await readNote('BEFORE')
+  await until('nota recusada sem capability', async () => (await screen()).includes('BEFORE_False'), 20000)
+  if (JSON.stringify(await page.evaluate(({ workspace, id }) => window.stcore.authorizeEdge(workspace, id, ['read-note']), { workspace: edge.workspace, id: edge.id })) !== '["read-note"]') throw new Error('Autorização não aplicada')
+  await readNote('AFTER')
+  await until('nota lida com read-note', async () => (await screen()).includes('AFTER_True'), 20000)
+  await page.evaluate(({ workspace, id }) => window.stcore.revokeEdge(workspace, id), { workspace: edge.workspace, id: edge.id })
+  await readNote('REVOKED')
+  await until('nota recusada após revogar', async () => (await screen()).includes('REVOKED_False'), 20000)
+  // The saved connection renders with its remembered selection and opens its permission panel.
+  await page.reload()
+  await page.getByText('Ativo', { exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Requer nova autorização' }).click()
+  await page.getByRole('group', { name: 'Permissões da conexão' }).waitFor()
+  await page.screenshot({ path: resolve(directory, 'edge.png') })
   await page.getByRole('button', { name: 'Projeto B', exact: true }).click()
   await page.getByRole('button', { name: 'Projeto A', exact: true }).click()
   await page.getByText('Ativo', { exact: true }).waitFor()
