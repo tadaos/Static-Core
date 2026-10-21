@@ -166,3 +166,24 @@ Evidência: `evidence/acceptance-1792612682710.json`, sem tokens; o único hex d
 - O pacote (`release/`) usa outro caminho de CLI, logo outro hash de hook e um novo trust no Codex.
 - As telas `.ans` capturadas ficam só em `.cache` (podem conter conversa).
 - Pastas descartáveis `%LOCALAPPDATA%\stcore-accept-*` e as entradas de trust de pasta do Claude e do Codex ficaram para limpeza a pedido do usuário.
+
+## Limpeza e trust do pacote (pedido do usuário, 2026-10-21)
+- **Pastas:**
+  - `%LOCALAPPDATA%\stcore-accept-{1xfy7v,5Scdf3,cE5jvu,zcfNt7}` apagadas (estavam vazias);
+  - as `stcore-t3-*` já tinham sido apagadas antes.
+  - Nenhuma `stcore-*` restante.
+- **Trust de pasta do Claude:**
+  - 6 entradas removidas de `~/.claude.json` (`projects`), para os 4 `stcore-accept-*` e 2 `stcore-t3-*`. Restam 14 projetos.
+  - Backup feito antes da edição, fora do repositório (scratchpad da sessão).
+- **Trust de pasta do Codex:**
+  - Nada a remover. Nenhuma entrada `projects.*` dessas pastas no `config.toml`, e as tabelas `projects`/`project_roots` do `state_5.sqlite` estão vazias. O trust de diretório não foi persistido.
+- **Hashes de hook antigos:**
+  - Nenhum restante. O Codex guarda o trust por origem/evento (`<session-flags>\config.toml:<evento>:0:0`), e cada trust novo substitui o anterior. Os do comando quebrado (execução 1) e os do M0 já não existem.
+- **Pacote:**
+  - `npm run pack` gerou `release/win-unpacked` (17:44) com o código do commit 0c17862 e o CLI em `resources/cli`.
+  - O usuário abriu o pacote e confiou os 3 hooks em `/hooks`. Gravado no `config.toml` às 17:48:49 e conferido contra um retrato tirado antes:
+    - `session_start`: `sha256:ff08dc1e1f06db36e0ac62512fb0f372149b5cd0c03713133f9bad91f49f9e16`
+    - `user_prompt_submit`: `sha256:28ce3b4a193ee6e8264e188c540f82c65c35d8d54be1e896b226a6812e19c987`
+    - `stop`: `sha256:2fa762d95adcf190b0ad905e9ac1ec94d1a877c42244d4ea6db342c5c77b5972`
+  - Substituíram os hashes da execução 2 (dev, `out/cli`).
+- **Consequência:** só um caminho de CLI fica confiado por vez. Rodar o app em modo dev (`out/cli`) pedirá trust de novo e desfará o do pacote.
