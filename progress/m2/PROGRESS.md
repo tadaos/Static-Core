@@ -9,11 +9,11 @@ Legenda: ⬜ pendente · 🔄 em andamento · ✅ passou · ❌ falhou · ⚠ co
 
 | # | Item | Dono | Revisor | Status |
 |---|---|---|---|---|
-| L1.1 | Instalação estável fora do repo (`scripts/install-stable.mjs`, `npm run install:stable`) | Claude Code #2 | Codex #2 | ⬜ |
+| L1.1 | Instalação estável fora do repo (`scripts/install-stable.mjs`, `npm run install:stable`) | Claude Code #2 | Codex #2 | 🔄 commit a1f402d; revisão do Codex pendente; instalação real e trust dos hooks pelo usuário |
 | L1.2a | Nome nos cards: título editável e persistido no layout; main entrega ao dispatcher um resolvedor de nomes por workspace | Claude Code #2 | Codex #2 | ⬜ |
-| L1.2b | `stcore list` com nome/tipo/id/estado + notas acessíveis ao chamador; `send`/`ask`/`check`/`note` aceitam nome único ou id; ambíguo = erro | Codex #2 | Claude Code #2 | ⬜ |
+| L1.2b | `stcore list` com nome/tipo/id/estado + notas acessíveis ao chamador; `send`/`ask`/`check`/`note` aceitam nome único ou id; ambíguo = erro | Codex #2 | Claude Code #2 | 🔄 commit 3bcc3ee; revisão do Claude pendente |
 | L1.3a | Reabrir / Continuar conversa / Remover card na UI e no main; `prepareClaudeLaunch({ resume })` → `--resume <id>`; reaplicar capabilities lembradas das edges do nó | Claude Code #2 | Codex #2 | ⬜ |
-| L1.3b | `prepareCodexLaunch({ resume })` → `codex resume <threadId>`; registry aceita providerId pré-vinculado no resume; verificar se o SessionStart do resume traz o mesmo `session_id` (Claude e Codex) | Codex #2 | Claude Code #2 | ⬜ |
+| L1.3b | `prepareCodexLaunch({ resume })` → `codex resume <threadId>`; registry aceita providerId pré-vinculado no resume; verificar se o SessionStart do resume traz o mesmo `session_id` (Claude e Codex) | Codex #2 | Claude Code #2 | ⚠ commit 3bcc3ee; igualdade do session_id no resume não capturada empiricamente (falha fechada); revisão do Claude pendente |
 | L1.4 | Medição: memória por PTY e tamanho do snapshot com 3 terminais ativos (sem agente pago) | Codex #2 | Claude Code #2 | ⚠ baseline em `medicao-pty.md`: +20,35 MiB por terminal no working set do Electron (sem pwsh/conhost), snapshot inicial 80 B; sem orçamento, sem otimização |
 
 Contrato L1.2 (main → dispatcher): `names(workspaceId) => { nodeId, title, type: 'terminal'|'note', sessionId? }[]`, lido do layout salvo; a resolução vive no dispatcher (Codex) e nunca aceita nome de outro workspace.
@@ -28,3 +28,4 @@ Registro em `DORES.md`: cada dor vira item só depois de anotada.
 ## Diário
 - 2026-10-21: M1 aceito e limpo (7569f05). Lote 1 do M2 definido e despachado aos agentes.
 - 2026-10-21: L1.4 medido (harness `scripts/measure-pty.mjs` rodado pelo Claude #2 fora da sandbox); L1.2b/L1.3b em validação pelo Codex.
+- 2026-10-21: L1.2b/L1.3b (3bcc3ee) e L1.1 (a1f402d) commitados após typecheck + 144/144 + NUL; revisões cruzadas despachadas. Claude #2 segue no L1.2a.
