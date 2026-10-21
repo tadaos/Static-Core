@@ -18,6 +18,17 @@ describe('hook configuration', () => {
     expect(Object.keys(settings.hooks)).toEqual(['SessionStart', 'UserPromptSubmit', 'Stop'])
     expect(settings.hooks.Stop).toEqual([{ hooks: [{ type: 'command', command: COMMAND + ' Stop', timeout: 3 }] }])
   })
+  it('pre-approves only the stcore subcommands the user allowed, for Bash and PowerShell, never hook', () => {
+    const allow = claudeHookSettings(COMMAND).permissions.allow
+    expect(allow).toHaveLength(16)
+    for (const sub of ['list', 'send', 'ask', 'reply', 'status', 'cancel', 'note', 'role']) {
+      expect(allow).toContain(`Bash(stcore ${sub} *)`)
+      expect(allow).toContain(`PowerShell(stcore ${sub} *)`)
+    }
+    expect(allow.some(rule => /hook|pause|resume|check/.test(rule))).toBe(false)
+    // Every rule names stcore followed by a subcommand and a trailing wildcard; nothing else can match.
+    for (const rule of allow) expect(rule).toMatch(/^(Bash|PowerShell)\(stcore [a-z]+ \*\)$/)
+  })
   it('serializes Codex -c hooks with quotes and backslashes escaped as TOML strings', () => {
     const args = codexHookArgs(COMMAND)
     expect(args).toHaveLength(6)

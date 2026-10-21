@@ -10,9 +10,21 @@ function commandFor(command: string, event: HookEvent) {
   if (!command || command.length > 2048 || /[\r\n\0]/.test(command)) throw new Error('Comando de hook inválido')
   return `${command} ${event}`
 }
-// Content of the JSON file passed with `claude --settings <file>`.
+// stcore subcommands the agent may run without a permission prompt in a session launched by the app.
+// Approved by the user (2026-10-21, broad scope). `hook` is internal and stays out. Compound commands are split by
+// Claude Code and every part must match a rule, so this never covers anything but stcore itself. What the agent
+// can actually do with these commands is decided by the supervisor from the canvas edges, not by this list.
+export const STCORE_ALLOWED_SUBCOMMANDS = ['list', 'send', 'ask', 'reply', 'status', 'cancel', 'note', 'role'] as const
+// `Bash(stcore list *)` also matches the bare `stcore list`; PowerShell rules share the Bash shape.
+export function stcorePermissionRules(): string[] {
+  return ['Bash', 'PowerShell'].flatMap(tool => STCORE_ALLOWED_SUBCOMMANDS.map(sub => `${tool}(stcore ${sub} *)`))
+}
+// Content of the JSON file passed with `claude --settings <file>`. Lists merge with the user's and the project's own.
 export function claudeHookSettings(command: string) {
-  return { hooks: Object.fromEntries(HOOK_EVENTS.map(event => [event, [{ hooks: [{ type: 'command', command: commandFor(command, event), timeout: HOOK_TIMEOUT_SECONDS }] }]])) }
+  return {
+    hooks: Object.fromEntries(HOOK_EVENTS.map(event => [event, [{ hooks: [{ type: 'command', command: commandFor(command, event), timeout: HOOK_TIMEOUT_SECONDS }] }]])),
+    permissions: { allow: stcorePermissionRules() }
+  }
 }
 // Arguments for codex; JSON string escaping is valid TOML basic-string escaping.
 export function codexHookArgs(command: string): string[] {
