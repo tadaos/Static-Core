@@ -11,6 +11,7 @@
     "test": "vitest run --configLoader native",
     "start": "electron .",
     "pack": "npm run build && electron-builder --win dir",
+    "install:stable": "node scripts/install-stable.mjs",
     "test:desktop": "npm run build && node scripts/smoke.mjs"
   },
   "dependencies": {
