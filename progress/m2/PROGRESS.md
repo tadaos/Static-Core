@@ -5,14 +5,14 @@ Coordenação: Fable (Claude Code #3) verifica (typecheck, `npm test`, `npm run 
 
 Legenda: ⬜ pendente · 🔄 em andamento · ✅ passou · ❌ falhou · ⚠ com ressalva
 
-## Lote 1: pré-requisitos do primeiro dia
+## Lote 1: pré-requisitos do primeiro dia — **fechado em 2026-10-21** (8a984c7; vitest 163/163 em 27 arquivos)
 
 | # | Item | Dono | Revisor | Status |
 |---|---|---|---|---|
 | L1.1 | Instalação estável fora do repo (`scripts/install-stable.mjs`, `npm run install:stable`) | Claude Code #2 | Codex #2 | ✅ a1f402d + a07bb65; re-revisão do Codex aprovada. Falta a instalação real e o trust dos hooks pelo usuário |
-| L1.2a | Nome nos cards: título editável e persistido no layout; main entrega ao dispatcher um resolvedor de nomes por workspace | Claude Code #2 | Codex #2 | 🔄 commit 4b58b0d (card-title.tsx, `data.program` nos terminais novos, smoke renomeia e usa `stcore` por nome); revisão do Codex: P1 alta (o commit levou WIP do L1.3a em index.ts: `launch` extraído com `args.program` fora de escopo, não compila), P2 média (renomear card legado sem `data.program` muda o programa inferido) corrigido em 45f72e9 (`renamedData` fixa `data.program` no card legado); revisão do Codex pendente |
+| L1.2a | Nome nos cards: título editável e persistido no layout; main entrega ao dispatcher um resolvedor de nomes por workspace | Claude Code #2 | Codex #2 | ✅ 4b58b0d + 9c214eb (compilação) + 45f72e9 (P2 legado); revisão do Codex aprovada |
 | L1.2b | `stcore list` com nome/tipo/id/estado + notas acessíveis ao chamador; `send`/`ask`/`check`/`note` aceitam nome único ou id; ambíguo = erro | Codex #2 | Claude Code #2 | ✅ commit 3bcc3ee; revisão do Claude aprovada (obs. baixa: card de execução anterior conta na ambiguidade; o L1.3a atualiza `data.sessionId` no reabrir) |
-| L1.3a | Reabrir / Continuar conversa / Remover card na UI e no main; `prepareClaudeLaunch({ resume })` → `--resume <id>`; reaplicar capabilities lembradas das edges do nó | Claude Code #2 | Codex #2 | 🔄 commit 45f72e9 (IPC `terminal:reopen`, `data.providerId` do main, Remover revoga edges, smoke reinicia o app e reabre); revisão do Codex: P1 alta (renderer salva layout no workspace errado se o usuário trocar de projeto durante o reopen), P2 alta (dois reopen simultâneos criam duas sessões), P3 média (preparação do Claude sem cleanup antes do spawn) corrigidos em 8a984c7 (`card-actions.ts`, `reopen.ts` single-flight, cleanup do `claude-launch`); re-revisão do Codex pendente; Continuar conversa com sessão real não verificado |
+| L1.3a | Reabrir / Continuar conversa / Remover card na UI e no main; `prepareClaudeLaunch({ resume })` → `--resume <id>`; reaplicar capabilities lembradas das edges do nó | Claude Code #2 | Codex #2 | ⚠ 45f72e9 + 8a984c7 (P1-P3 da revisão: `card-actions.ts`, `reopen.ts` single-flight, cleanup do `claude-launch`); revisão do Codex aprovada. Continuar conversa com sessão real não verificado: fica para o uso |
 | L1.3b | `prepareCodexLaunch({ resume })` → `codex resume <threadId>`; registry aceita providerId pré-vinculado no resume; verificar se o SessionStart do resume traz o mesmo `session_id` (Claude e Codex) | Codex #2 | Claude Code #2 | ⚠ commit 3bcc3ee; igualdade do session_id no resume não capturada empiricamente (falha fechada); revisão do Claude aprovada |
 | L1.4 | Medição: memória por PTY e tamanho do snapshot com 3 terminais ativos (sem agente pago) | Codex #2 | Claude Code #2 | ⚠ baseline em `medicao-pty.md`: +20,35 MiB por terminal no working set do Electron (sem pwsh/conhost), snapshot inicial 80 B; sem orçamento, sem otimização |
 
@@ -37,3 +37,4 @@ Registro em `DORES.md`: cada dor vira item só depois de anotada.
 - 2026-10-21: L1.3a + P2 do L1.2a commitados em 45f72e9 com typecheck na revisão exata (export do index) e 153/153; Codex revisando. Claude #2 escreve `reabrir-cards.md` e o roteiro de instalação do usuário.
 - 2026-10-21: revisão do 45f72e9 pelo Codex: P1/P2 altas (corrida de workspace no renderer; reopen sem single-flight), P3 média (cleanup do claude-launch). Encaminhadas ao Claude #2. Instalação do usuário aguarda a correção.
 - 2026-10-21: P1-P3 do L1.3a corrigidos em 8a984c7 (163/163, typecheck na revisão exata); Codex re-revisando. Lote 1 fecha com esse veredito.
+- 2026-10-21: Codex aprovou 8a984c7. **Lote 1 fechado.** Próximo passo é do usuário: `npm run install:stable`, trust dos 3 hooks no caminho instalado, uso nos 2 projetos, dores em `DORES.md`. Agentes em espera sem edições.
