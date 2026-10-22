@@ -1,8 +1,22 @@
 import { z } from 'zod'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { Credentials } from '../cli/client'
-export type ManagedSession = { id: string; generation: number; token: string; workspaceId: string; provider: 'claude'|'codex'|'pwsh'; providerId: string|null; providerConfirmed?: boolean; version: string|null; active: boolean; paused: boolean; bootstrapped: boolean; role?: {name:string;hash:string;source:string;path:string}; bootstrapPrompt?: string; bootstrapTurn?: string; deliveryReason?: string|null; providerChanged?:boolean }
+export type ManagedSession = { id: string; generation: number; token: string; workspaceId: string; provider: 'claude'|'codex'|'pwsh'; providerId: string|null; providerConfirmed?: boolean; version: string|null; active: boolean; paused: boolean; bootstrapped: boolean; role?: {name:string;hash:string;source:string;path:string}; bootstrapPrompt?: string; bootstrapTurn?: string; deliveryReason?: string|null; providerChanged?:boolean; shellId?:string; invocationState?:'reserved'|'running'|'ended'; cwd?:string }
 export class SessionRegistry {
+  private invocations = new Map<string, string>()
+  private revoked = new Set<(id:string)=>void>()
+  onRevoke(listener:(id:string)=>void) { this.revoked.add(listener); return () => { this.revoked.delete(listener) } }
+  activeInvocation(shellId:string) { const id=this.invocations.get(shellId); const s=id?this.sessions.get(id):undefined; return s?.active?s:undefined }
+  shellFor(id:string) { const s=this.get(id); return s.shellId?this.get(s.shellId):undefined }
+  invocationEligible(id:string) { const s=this.get(id); return !s.shellId || (s.invocationState==='running' && s.providerConfirmed===true && this.activeInvocation(s.shellId)===s && this.get(s.shellId).active) }
+  reserveInvocation(shellId:string, provider:'claude'|'codex', cwd:string) {
+    const shell=this.get(shellId)
+    if (!shell.active || shell.provider!=='pwsh') throw new Error('shell_ending: shell unavailable')
+    if(this.activeInvocation(shellId))throw new Error('invocation_active: an agent already owns this shell')
+    const invocation=this.create(shell.workspaceId,provider)
+    invocation.shellId=shellId; invocation.cwd=cwd; invocation.invocationState='reserved'; this.invocations.set(shellId,invocation.id)
+    return invocation
+  }
   private sessions = new Map<string, ManagedSession>()
   constructor(readonly pipe: string) {}
   create(workspaceId: string, provider: ManagedSession['provider'], options: { id?: string; providerId?: string; version?: string } = {}) {
@@ -27,6 +41,6 @@ export class SessionRegistry {
     if (s.providerChanged || !/^[0-9a-f-]{36}$/i.test(providerId) || !s.active || (s.providerId && s.providerId !== providerId) || [...this.sessions.values()].some(other => other.id !== id && other.active && other.providerId === providerId)) {s.bootstrapped=false;s.providerChanged=true;s.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')}
     s.providerId = providerId; s.providerConfirmed = true; return s
   }
-  revoke(id: string) { const s = this.get(id); s.active = false; s.token = randomBytes(32).toString('hex'); s.generation++ }
+  revoke(id: string) { const s = this.get(id); if(!s.active)return; s.active = false; s.token = randomBytes(32).toString('hex'); s.generation++; if(s.shellId){s.invocationState='ended'; if(this.invocations.get(s.shellId)===id)this.invocations.delete(s.shellId)}; for(const listener of this.revoked)listener(id); const child=this.activeInvocation(id); if(child)this.revoke(child.id) }
   close() { for (const s of this.sessions.values()) if (s.active) this.revoke(s.id) }
 }
