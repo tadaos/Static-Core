@@ -6,6 +6,23 @@ import { Dispatcher } from './dispatcher'
 import { Requests } from './requests'
 import { DatabaseSync } from 'node:sqlite'
 
+it('requires a real card, distinguishes unknown cards, and preserves direct legacy cards', () => {
+  const registry=new SessionRegistry('pipe'), shell=registry.create('w','pwsh'), legacy=registry.create('w','claude')
+  const agent=registry.reserveInvocation(shell.id,'codex',process.cwd())
+  for(const lookup of [(id:string)=>registry.agentForCard(id),(id:string)=>registry.lastAgent(id),(id:string)=>registry.requireAgent(id,agent.id)]) {
+    expect(()=>lookup('missing')).toThrow(/^Unknown session$/)
+    expect(()=>lookup(agent.id)).toThrow(/^Session is not a card$/)
+  }
+  expect(registry.agentForCard(shell.id)).toBe(agent)
+  expect(registry.requireAgent(legacy.id,legacy.id)).toBe(legacy)
+  expect(registry.lastAgent(legacy.id)).toMatchObject({invocationId:legacy.id,provider:'claude'})
+  expect(()=>registry.requireAgent(shell.id,legacy.id)).toThrow(/^agent_changed$/)
+  registry.revoke(agent.id)
+  expect(registry.agentForCard(shell.id)).toBeUndefined()
+  expect(()=>registry.requireAgent(shell.id,agent.id)).toThrow(/^agent_changed$/)
+  expect(()=>registry.agentForCard(agent.id)).toThrow(/^Session is not a card$/)
+})
+
 it('retains only a started conversation, confirms its provider, and returns credential-free copies', async () => {
   const registry=new SessionRegistry('pipe'), shell=registry.create('w','pwsh')
   const service=new Invocations(registry,{targetExited(){}},()=>({launch:{file:process.execPath,args:[],env:{},preparedFiles:[],version:null,sha256:null},release(){}}))

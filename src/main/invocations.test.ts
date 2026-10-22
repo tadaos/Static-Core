@@ -8,6 +8,18 @@ import { InvocationReserveResultSchema } from '../../packages/protocol/invocatio
 
 const input = { provider: 'claude', argv: ['--model', 'opus'], cwd: process.cwd() }
 const launch = { file: process.execPath, args: ['--version'], env: {}, preparedFiles: [], version: 'test', sha256: null }
+it('does not mark an invocation running when the registry rejects started', async () => {
+  const f=fixture(), result=await f.reserve(), agent=f.registry.get(result.invocationId)
+  const started=vi.spyOn(f.registry,'invocationStarted').mockImplementation(()=>{throw new Error('agent_changed')})
+  try {
+    await expect(f.owner.rpc(f.shell,'invocation.started',{invocationId:agent.id,pid:12})).rejects.toThrow('agent_changed')
+    expect(agent.invocationState).toBe('reserved')
+    expect(f.registry.lastAgent(f.shell.id)).toBeUndefined()
+    started.mockRestore()
+    await f.owner.rpc(f.shell,'invocation.started',{invocationId:agent.id,pid:12})
+    expect(agent.invocationState).toBe('running')
+  } finally { started.mockRestore(); f.service.close() }
+})
 it('contains targetExited and release failures, closes every entry and unsubscribes', async () => {
   const f = fixture(), unsubscribe = vi.fn()
   const original = f.registry.onRevoke.bind(f.registry)

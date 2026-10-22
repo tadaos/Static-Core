@@ -72,8 +72,8 @@ export class Invocations {
         const { pid } = InvocationStartedSchema.parse(parsed.data)
         if (entry.ended || (entry.pid !== undefined && entry.pid !== pid)) throw new Error('invocation_state: agent already ended or different PID')
         entry.pid = pid
-        entry.invocation.invocationState = 'running'
         this.registry.invocationStarted(entry.invocation.id)
+        entry.invocation.invocationState = 'running'
         return { accepted: true }
       },
     }

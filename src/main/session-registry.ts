@@ -4,11 +4,13 @@ import type { Credentials } from '../cli/client'
 export type ManagedSession = { id: string; generation: number; token: string; workspaceId: string; provider: 'claude'|'codex'|'pwsh'; providerId: string|null; providerConfirmed?: boolean; version: string|null; active: boolean; paused: boolean; bootstrapped: boolean; role?: {name:string;hash:string;source:string;path:string}; bootstrapPrompt?: string; bootstrapTurn?: string; deliveryReason?: string|null; providerChanged?:boolean; shellId?:string; invocationState?:'reserved'|'running'|'ended'; cwd?:string }
 export class SessionRegistry {
   private lastInvocations = new Map<string, string>()
-  agentForCard(cardId:string) { const card=this.sessions.get(cardId); return card?.active ? (card.provider==='pwsh'?this.activeInvocation(cardId):card) : undefined }
+  // A card is a shell or a direct legacy agent; an invocation only belongs to its shell's card.
+  private card(cardId:string) { const card=this.get(cardId); if(card.shellId)throw new Error('Session is not a card'); return card }
+  agentForCard(cardId:string) { const card=this.card(cardId); return card.active ? (card.provider==='pwsh'?this.activeInvocation(cardId):card) : undefined }
   requireAgent(cardId:string, expectedAgentId:string): ManagedSession { const agent=this.agentForCard(cardId); if(!agent || agent.provider==='pwsh' || agent.id!==expectedAgentId)throw new Error('agent_changed'); return agent }
   invocationStarted(id:string) { const agent=this.get(id); if(!agent.active || !agent.shellId || this.activeInvocation(agent.shellId)!==agent)throw new Error('agent_changed'); this.lastInvocations.set(agent.shellId,id) }
   lastAgent(cardId:string) {
-    const card=this.get(cardId), lastId=card.provider==='pwsh'?this.lastInvocations.get(cardId):cardId
+    const card=this.card(cardId), lastId=card.provider==='pwsh'?this.lastInvocations.get(cardId):cardId
     const agent=lastId?this.get(lastId):undefined
     return agent && agent.provider!=='pwsh'?{invocationId:agent.id,provider:agent.provider,providerId:agent.providerConfirmed?agent.providerId:null}:undefined
   }
