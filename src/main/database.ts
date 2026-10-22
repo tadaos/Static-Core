@@ -1,9 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite'
 export function migrate(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as {user_version:number}).user_version
-  if(version>4) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
+  if(version>5) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
   db.exec('PRAGMA foreign_keys=ON')
-  if(version===4) return
+  if(version===5) return
   db.exec('BEGIN IMMEDIATE')
   try {
     db.exec(`CREATE TABLE IF NOT EXISTS workspaces(id TEXT PRIMARY KEY,name TEXT NOT NULL,cwd TEXT NOT NULL,layout TEXT NOT NULL);
@@ -15,6 +15,19 @@ export function migrate(db: DatabaseSync) {
     const columns=db.prepare('PRAGMA table_info(agent_requests)').all() as {name:string}[]
     if(!columns.some(c=>c.name==='operator_resolved_at')) db.exec('ALTER TABLE agent_requests ADD COLUMN operator_resolved_at INTEGER')
     if(!columns.some(c=>c.name==='client_deadline_at')) db.exec('ALTER TABLE agent_requests ADD COLUMN client_deadline_at INTEGER')
-    db.exec('PRAGMA user_version=4; COMMIT;')
+    const deliveryColumns = [
+      ['delivery_phase', "TEXT NOT NULL DEFAULT 'queued'"], ['target_binding', 'TEXT'],
+      ['attempt_id', 'TEXT'], ['attempted_at', 'INTEGER'], ['confirmation', 'TEXT'],
+      ['resolution', 'TEXT'], ['replacement_of', 'TEXT']
+    ]
+    for (const [name, type] of deliveryColumns) if (!columns.some(c=>c.name===name)) db.exec(`ALTER TABLE agent_requests ADD COLUMN ${name} ${type}`)
+    // Keep the v4 transport projection until its adapters are replaced in A5(b).
+    db.exec(`UPDATE agent_requests SET delivery_phase=CASE
+      WHEN delivery_state='submitted' THEN 'confirmed'
+      WHEN delivery_state='injected_unconfirmed' OR outcome='unknown' THEN 'unknown'
+      WHEN outcome='failed' THEN 'failed' ELSE 'queued' END;
+      CREATE TABLE delivery_resolutions(id TEXT PRIMARY KEY,request_id TEXT NOT NULL,payload TEXT NOT NULL,actor TEXT NOT NULL,result TEXT NOT NULL);
+      CREATE INDEX requests_card_binding ON agent_requests(json_extract(target_binding,'$.workspaceId'),json_extract(target_binding,'$.nodeId'));
+      PRAGMA user_version=5; COMMIT;`)
   } catch(error) {db.exec('ROLLBACK');throw error}
 }

@@ -1,0 +1,85 @@
+import { randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import { DeliveryBinding, ResolveDelivery, ResolveDeliveryResult, type DeliveryQueueSnapshot } from '../../../packages/protocol/delivery'
+import { transitionDelivery, type DeliveryEvent } from './states'
+import type { Requests, Request } from '../requests'
+
+export const readJson = <T>(value: string | null | undefined): T | null => value ? JSON.parse(value) as T : null
+export function sameBinding(a: DeliveryBinding | null, b: DeliveryBinding): boolean {
+  return !!a && a.workspaceId===b.workspaceId && a.nodeId===b.nodeId && a.cardId===b.cardId && a.agentId===b.agentId && a.generation===b.generation
+}
+export class DeliveryRecords {
+  constructor(private db: DatabaseSync, private requests: Requests) {}
+  send(origin:string,binding:DeliveryBinding,body:string,id:string) {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const row=this.requests.send(origin,binding.agentId,body,id)
+      this.bind(row.id,binding)
+      this.db.exec('COMMIT');return this.requests.get(row.id)
+    }catch(error){this.db.exec('ROLLBACK');throw error}
+  }
+  bind(id: string, input: DeliveryBinding) {
+    const binding=DeliveryBinding.parse(input), row=this.requests.get(id)
+    if(row.target!==binding.agentId)throw new Error('binding_mismatch')
+    const before=readJson<DeliveryBinding>(row.target_binding)
+    if(before && !sameBinding(before,binding))throw new Error('binding_mismatch')
+    this.db.prepare('UPDATE agent_requests SET target_binding=? WHERE id=?').run(JSON.stringify(binding),id)
+  }
+  list(workspaceId:string,nodeId:string): Request[] {
+    return this.db.prepare("SELECT * FROM agent_requests WHERE json_extract(target_binding,'$.workspaceId')=? AND json_extract(target_binding,'$.nodeId')=? ORDER BY created_at,rowid").all(workspaceId,nodeId) as Request[]
+  }
+  blockedBy(workspaceId:string,nodeId:string): string[] {
+    return this.db.prepare("SELECT id FROM agent_requests WHERE json_extract(target_binding,'$.workspaceId')=? AND json_extract(target_binding,'$.nodeId')=? AND delivery_phase='unknown' AND operator_resolved_at IS NULL AND outcome NOT IN ('replied','cancelled') ORDER BY created_at,rowid").all(workspaceId,nodeId).map(row=>String(row.id))
+  }
+  transition(id:string,event:DeliveryEvent,reason:string|null=null) {
+    const row=this.requests.get(id)
+    if(row.outcome==='cancelled' || row.outcome==='failed' || (row.outcome==='replied' && event!=='confirm'))throw new Error('request_closed')
+    const next=transitionDelivery(row.delivery_phase??'queued',event,reason)
+    if(row.resolution)throw new Error('already_resolved')
+    const legacy=next.state==='confirmed'?'submitted':['queued','attempting','failed'].includes(next.state)?'queued':'injected_unconfirmed'
+    const outcome=next.state==='unknown'?'unknown':next.state==='failed'?'failed':row.outcome
+    this.db.prepare('UPDATE agent_requests SET delivery_phase=?,delivery_state=?,reason=?,outcome=?,attempt_id=COALESCE(attempt_id,?),attempted_at=COALESCE(attempted_at,?) WHERE id=?').run(next.state,legacy,next.reason,outcome,event==='prepare'?randomUUID():null,event==='write'?Date.now():null,id)
+    return this.requests.get(id)
+  }
+  snapshot(row:Request): DeliveryQueueSnapshot['requests'][number] {
+    return {id:row.id,origin:row.origin,target:row.target,binding:readJson(row.target_binding),deliveryState:row.delivery_phase??'queued',
+      outcome:row.outcome,attemptId:row.attempt_id??null,attemptedAt:row.attempted_at??null,reason:row.reason,createdAt:row.created_at,
+      result:row.result,lateResult:row.late_result,candidate:row.candidate,confirmation:readJson(row.confirmation),resolution:readJson(row.resolution),replacementOf:row.replacement_of??null}
+  }
+  // currentTarget is checked only for a NEW resend, not for an idempotent replay.
+  resolve(raw:unknown, authority:{actor:string;workspaceId:string;source:'cli'|'desktop';currentTarget?:()=>DeliveryBinding|undefined}): ResolveDeliveryResult {
+    const input=ResolveDelivery.parse(raw)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const row=this.requests.get(input.requestId)
+      if(input.binding.workspaceId!==authority.workspaceId || (authority.source==='cli' && row.origin!==authority.actor))throw new Error('request_forbidden')
+      if(!sameBinding(readJson(row.target_binding),input.binding))throw new Error('binding_mismatch')
+      // Schema parsing fixes key order before serialization, independent of wire property order.
+      const payload=JSON.stringify(input), actor=`${authority.source}:${authority.actor}`
+      const prior=this.db.prepare('SELECT * FROM delivery_resolutions WHERE id=?').get(input.resolutionId) as {payload:string;actor:string;result:string}|undefined
+      if(prior){
+        if(prior.payload!==payload || prior.actor!==actor)throw new Error('resolution_conflict')
+        const result=ResolveDeliveryResult.parse(JSON.parse(prior.result));this.db.exec('COMMIT');return result
+      }
+      if(row.resolution || row.operator_resolved_at)throw new Error('already_resolved')
+      if(row.delivery_phase!=='unknown' || row.outcome==='cancelled' || row.outcome==='replied')throw new Error('not_unknown')
+      let replacement:string|null=null
+      if(input.action==='resend') {
+        if(input.newRequestId===row.id)throw new Error('request_id_conflict')
+        if(!sameBinding(authority.currentTarget?.()??null,input.expectedTarget))throw new Error('agent_changed')
+        if(input.expectedTarget.workspaceId!==authority.workspaceId)throw new Error('request_forbidden')
+        if(!this.requests.permits(row.origin,input.expectedTarget.agentId,'ask'))throw new Error('permission_denied')
+        if(this.db.prepare('SELECT 1 FROM agent_requests WHERE id=?').get(input.newRequestId))throw new Error('request_id_conflict')
+        this.requests.send(row.origin,input.expectedTarget.agentId,row.body,input.newRequestId)
+        this.bind(input.newRequestId,input.expectedTarget)
+        this.db.prepare('UPDATE agent_requests SET replacement_of=? WHERE id=?').run(row.id,input.newRequestId)
+        replacement=input.newRequestId
+      }
+      const resolution={id:input.resolutionId,action:input.action,at:Date.now(),source:authority.source,replacementRequestId:replacement}
+      this.db.prepare('UPDATE agent_requests SET resolution=?,operator_resolved_at=?,outcome=? WHERE id=?').run(JSON.stringify(resolution),resolution.at,input.action==='cancel'?'cancelled':row.outcome,row.id)
+      const result=ResolveDeliveryResult.parse({requestId:row.id,state:'unknown',resolution,replacementRequestId:replacement,blocked:this.blockedBy(input.binding.workspaceId,input.binding.nodeId).length>0})
+      this.db.prepare('INSERT INTO delivery_resolutions VALUES(?,?,?,?,?)').run(input.resolutionId,row.id,payload,actor,JSON.stringify(result))
+      this.db.exec('COMMIT');return result
+    }catch(error){this.db.exec('ROLLBACK');throw error}
+  }
+}

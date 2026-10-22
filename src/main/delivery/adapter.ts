@@ -1,0 +1,30 @@
+import type { DeliveryBinding } from '../../../packages/protocol/delivery'
+export type Preset = 'claude' | 'codex' | 'opencode' | 'antigravity'
+export type Verdict = { ready: boolean; reason: string | null }
+export type Evidence = { ok: boolean; reason: string | null; seq: number }
+export type PasteEvidence = Evidence & { proof: 'full-text' | 'collapsed-marker' | null }
+export type StyledCell = { text: string; fg: number; bg: number; dim: boolean; italic: boolean; inverse: boolean }
+// Deliberately independent of Terminals.inspect until A1c supplies its new fields.
+export type DeliveryScreen = {
+  seq: number; parsedAt: number; lines: string[]; styled: { row: number; cells: StyledCell[] }[]
+  cursor: { x: number; y: number }; cols: number; rows: number
+  bracketedPaste: boolean; altScreen: boolean; lastTypedAt: number | null
+  humanInputRevision: number; promptRevision: number; promptSeq: number; exited: boolean
+}
+export type AttemptContext = {
+  binding: DeliveryBinding; requestId: string; attemptId: string; envelope: string; envelopeHash: string
+  signal: AbortSignal; baseline: DeliveryScreen; humanInputRevision: number
+  writePaste(text: string): void; writeEnter(): void
+}
+export type ConfirmationInput =
+  | { kind: 'hook'; event: 'UserPromptSubmit'; agentId: string; generation: number; providerId: string; turnId: string; prompt: string }
+  | { kind: 'screen'; beforeEnter: DeliveryScreen; afterEnter: DeliveryScreen }
+export interface DeliveryAdapter {
+  readonly preset: Preset
+  readonly validation: 'paste-only' | 'submit-validated'
+  ready(screen: DeliveryScreen): Verdict
+  paste(ctx: AttemptContext): Promise<void>
+  verify(screen: DeliveryScreen, ctx: AttemptContext): PasteEvidence
+  submit(ctx: AttemptContext): Promise<void>
+  confirm(evidence: ConfirmationInput, ctx: AttemptContext): Evidence
+}

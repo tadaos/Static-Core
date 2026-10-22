@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Credentials } from './client'
 import type { RpcCall } from '../hooks/dispatch'
 import { RpcTransportError } from './errors'
+import { QueueStateInput, ResolveDelivery } from '../../packages/protocol/delivery'
 type RequestStatus = { id: string; outcome: string; result: string|null }
 export function commandExitCode(command: string|undefined, result: unknown): number {return command==='ask' && (result as {outcome?:unknown}|null)?.outcome!=='replied'?2:0}
 export async function runCommand(argv: string[], credentials: Credentials, call: RpcCall, io: { readStdin: () => Promise<string>; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<unknown> {
@@ -10,6 +11,31 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
   const required = (value: string|undefined, name: string) => { if (!value) throw new Error(`Missing ${name}`); return value }
   const text = async (values: string[]) => values.length === 1 && values[0] === '-' ? io.readStdin() : values.join(' ')
   if (command === 'list') return invoke('list',{})
+  if(command==='queue') {
+    if(args.length!==2)throw new Error('Usage: stcore queue <workspaceId> <nodeId>')
+    return invoke('queue:state',QueueStateInput.parse({workspaceId:args[0],nodeId:args[1]}))
+  }
+  if(command==='delivery') {
+    if(args.shift()!=='resolve')throw new Error('Expected delivery resolve')
+    const requestId=required(args.shift(),'request id'), values=new Map<string,string|boolean>()
+    const flags=new Set(['--ack-duplicate','--ack-may-have-been-delivered'])
+    const options=new Set(['--binding','--resolution-id','--action','--new-request-id','--expected-target'])
+    while(args.length){
+      const key=args.shift()!
+      if(values.has(key))throw new Error(`Duplicate ${key}`)
+      if(flags.has(key))values.set(key,true)
+      else if(options.has(key)){const value=required(args.shift(),key);if(value.startsWith('--'))throw new Error(`Missing ${key}`);values.set(key,value)}
+      else throw new Error(`Unexpected ${key}`)
+    }
+    const json=(key:string)=>JSON.parse(required(values.get(key) as string|undefined,key))
+    const action=values.get('--action')
+    const input:Record<string,unknown>={requestId,binding:json('--binding'),resolutionId:values.get('--resolution-id'),action:action==='mark-delivered'?'mark_delivered':action}
+    if(values.has('--ack-duplicate'))input.acknowledgeDuplicateRisk=true
+    if(values.has('--ack-may-have-been-delivered'))input.acknowledgeMayHaveBeenDelivered=true
+    if(values.has('--new-request-id'))input.newRequestId=values.get('--new-request-id')
+    if(values.has('--expected-target'))input.expectedTarget=json('--expected-target')
+    return invoke('delivery.resolve',ResolveDelivery.parse(input))
+  }
   if (command === 'send' || command === 'ask') {
     const target = required(args.shift(),'target')
     const timeoutIndex = args.indexOf('--timeout-ms'), timeout = timeoutIndex < 0 ? 60000 : Number(args[timeoutIndex+1])

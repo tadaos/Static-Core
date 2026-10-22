@@ -5,6 +5,17 @@ import type { QueueSnapshot } from '../../packages/protocol'
 import type { Request, Requests } from './requests'
 import type { ManagedSession, SessionRegistry } from './session-registry'
 import type { Inspection, Terminals } from './terminals'
+import type { DeliveryBinding, DeliveryQueueSnapshot } from '../../packages/protocol/delivery'
+
+// v5 stable-card endpoint; the v4 snapshot below remains for the current renderer until A5(b) wiring.
+export function deliveryQueueState(requests: Requests, workspaceId:string,nodeId:string,
+  current?:{agent:ManagedSession;binding:DeliveryBinding}): DeliveryQueueSnapshot {
+  const blockedBy=requests.delivery.blockedBy(workspaceId,nodeId),agent=current?.agent
+  return {workspaceId,nodeId,agent:current?{binding:current.binding,preset:current.agent.provider,
+    state:current.agent.invocationState==='reserved'?'starting':'active',version:current.agent.version}:null,
+    paused:agent?.paused??false,requests:requests.delivery.list(workspaceId,nodeId).map(row=>requests.delivery.snapshot(row)),
+    delivery:{enabled:!!agent && !agent.paused && blockedBy.length===0,reason:blockedBy.length?'delivery_unknown':!agent?NO_AGENT:agent.paused?'paused':null,blockedBy}}
+}
 
 export const NO_AGENT = 'Nenhum agente ativo neste terminal.'
 export type AgentQueueDeps = {

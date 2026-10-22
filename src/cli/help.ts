@@ -5,6 +5,8 @@ const syntax: Record<string,string> = {
   ask: 'stcore ask <alvo> <texto|-> [--timeout-ms <ms>] [--request-id <uuid>]\nEnvia e espera reply (padrão 60000 ms). Prazo não cancela nem autoriza reenvio.',
   reply: 'stcore reply <requestId> <resposta|->\nExecute este comando para responder; imprimir o comando no chat não responde.',
   status: 'stcore status <requestId>\nConsulta um pedido em que sua sessão é origem ou alvo.',
+  queue: 'stcore queue <workspaceId> <nodeId>\nConsulta a Fila pelo card estável, incluindo unknown de agentes encerrados.',
+  delivery: 'stcore delivery resolve <requestId> --binding <JSON> --resolution-id <uuid> --action mark-delivered|resend|cancel\nresend exige --ack-duplicate --new-request-id <id> --expected-target <JSON>: pode duplicar entrega. cancel exige --ack-may-have-been-delivered: não retira texto já enviado. Só a origem resolve pela CLI; histórico sem origem viva é resolvido na Fila.',
   check: 'stcore check <alvo>\nMostra a tela atual como diagnóstico; exige ask para outro terminal.',
   cancel: 'stcore cancel <requestId> [--expected-agent-id <id>]\nCancela queued/pending autorizado; exige identidade do agente alvo em card pwsh (consulte list).',
   pause: 'stcore pause [--expected-agent-id <id>]\nPausa sua entrega; exige identidade atual em card pwsh (consulte list); não interrompe pedidos em execução.',

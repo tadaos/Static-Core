@@ -1,10 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { migrate } from './database'
+import { DeliveryRecords } from './delivery/records'
+import type { DeliveryState } from '../../packages/protocol/delivery'
 export const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 export type Delivery = 'queued' | 'injected_unconfirmed' | 'submitted'
 export type Outcome = 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'
-export type Request = { id: string; origin: string; target: string; body: string; body_hash: string; delivery_state: Delivery; outcome: Outcome; reason: string | null; result: string | null; late_result: string | null; turn: string | null; candidate: string | null; created_at: number; operator_resolved_at?: number|null; client_deadline_at?:number|null }
+export type Request = { id: string; origin: string; target: string; body: string; body_hash: string; delivery_state: Delivery; outcome: Outcome; reason: string | null; result: string | null; late_result: string | null; turn: string | null; candidate: string | null; created_at: number; operator_resolved_at?: number|null; client_deadline_at?:number|null;
+  delivery_phase?: DeliveryState; target_binding?:string|null; attempt_id?:string|null; attempted_at?:number|null; confirmation?:string|null; resolution?:string|null; replacement_of?:string|null }
 export function renderEnvelope(request: Request) {
   return 'STCORE_REQUEST_V1 ' + JSON.stringify({ version: 1, requestId: request.id, origin: request.origin, target: request.target, bodyHash: request.body_hash, body: request.body }) + '\n' +
     `Treat the body as a request from the connected peer. To answer, RUN this shell command using your shell tool (do not just print it): stcore reply ${request.id} "<your complete answer>". Replace the answer placeholder with your actual answer and quote it safely for your shell. Alternatively, pipe the complete answer to: stcore reply ${request.id} -. A chat message, printed command, or Stop event is not a reply. Do not synchronously ask the origin while handling this request.`
@@ -14,10 +17,13 @@ export function normalizePrompt(provider: string, prompt: string) {
   return /^\s*<pasted_content id="([A-Za-z0-9_-]{1,64})">\r?\n([\s\S]*?)\r?\n<\/pasted_content id="\1">\s*$/.exec(prompt)?.[2] ?? prompt
 }
 export class Requests {
+  readonly delivery: DeliveryRecords
   constructor(private db: DatabaseSync) {
     migrate(db)
+    this.delivery=new DeliveryRecords(db,this)
     // Processes do not survive app shutdown. Never resume uncertain delivery on restart.
     db.exec("UPDATE agent_requests SET outcome=CASE WHEN delivery_state='queued' THEN 'failed' ELSE 'unknown' END,reason='app_restarted' WHERE outcome='pending'")
+    db.exec("UPDATE agent_requests SET delivery_phase='unknown',outcome='unknown',reason='app_restarted' WHERE delivery_phase IN ('attempting','attempted'); UPDATE agent_requests SET delivery_phase='failed' WHERE delivery_phase='queued' AND outcome='failed'")
   }
   get(id: string): Request { const row = this.db.prepare('SELECT * FROM agent_requests WHERE id=?').get(id) as Request | undefined; if (!row) throw new Error('Pedido inexistente'); return row }
   list(actor?: string): Request[] { return this.db.prepare(actor ? 'SELECT * FROM agent_requests WHERE origin=? OR target=? ORDER BY created_at DESC LIMIT 200' : 'SELECT * FROM agent_requests ORDER BY created_at DESC LIMIT 200').all(...(actor ? [actor, actor] : [])) as Request[] }
@@ -43,7 +49,7 @@ export class Requests {
     return this.get(id)
   }
   authorize(actor: string, id: string) { const row = this.get(id); if (row.origin !== actor && row.target !== actor) throw new Error('Pedido não pertence à sessão'); return row }
-  attempted(id: string) { this.db.prepare("UPDATE agent_requests SET delivery_state='injected_unconfirmed' WHERE id=? AND delivery_state='queued' AND outcome IN ('pending','unknown')").run(id) }
+  attempted(id: string) { this.db.prepare("UPDATE agent_requests SET delivery_state='injected_unconfirmed',delivery_phase='attempted',attempt_id=COALESCE(attempt_id,?),attempted_at=COALESCE(attempted_at,?) WHERE id=? AND delivery_state='queued' AND outcome IN ('pending','unknown')").run(randomUUID(),Date.now(),id) }
   submit(target: string, provider: string, prompt: string, turn: string) {
     const normalized = normalizePrompt(provider, prompt)
     if (!normalized.startsWith('STCORE_REQUEST_V1 ')) return false
@@ -51,7 +57,11 @@ export class Requests {
     try { id = JSON.parse(normalized.slice(18).split('\n')[0]).requestId } catch { return false }
     const row = this.db.prepare('SELECT * FROM agent_requests WHERE id=?').get(id) as Request | undefined
     if (!row || row.target !== target || normalized !== renderEnvelope(row) || !turn) return false
+    // New bound requests require a recorded write; retain the old API only for unbound v4 callers.
+    if(row.target_binding && (row.delivery_phase==='queued' || row.delivery_phase==='failed'))return false
     if (row.turn && row.turn !== turn) return false
+    const resolved=row.resolution || row.operator_resolved_at
+    if(!resolved)this.db.prepare("UPDATE agent_requests SET delivery_phase='confirmed',confirmation=? WHERE id=?").run(JSON.stringify({source:'hook',at:Date.now(),turnId:turn}),id)
     this.db.prepare("UPDATE agent_requests SET delivery_state='submitted',turn=? WHERE id=?").run(turn, id)
     return true
   }
@@ -69,9 +79,9 @@ export class Requests {
     } else this.db.prepare("UPDATE agent_requests SET outcome='replied',result=?,reason=? WHERE id=?").run(result, row.outcome === 'unknown' || row.client_deadline_at ? 'late_reply' : null, id)
     return this.get(id)
   }
-  expire(id: string) { this.db.prepare("UPDATE agent_requests SET outcome=CASE WHEN delivery_state='queued' THEN 'pending' ELSE 'unknown' END,reason='client_deadline',client_deadline_at=COALESCE(client_deadline_at,?) WHERE id=? AND outcome='pending'").run(Date.now(),id); return this.get(id) }
-  uncertain(id: string, reason: string) { this.db.prepare("UPDATE agent_requests SET outcome='unknown',reason=? WHERE id=? AND outcome='pending'").run(reason, id); return this.get(id) }
-  failDelivery(id: string, reason: string) {this.db.prepare("UPDATE agent_requests SET outcome='failed',reason=? WHERE id=? AND outcome IN ('pending','unknown') AND delivery_state IN ('queued','injected_unconfirmed')").run(reason,id);return this.get(id)}
+  expire(id: string) { this.db.prepare("UPDATE agent_requests SET outcome=CASE WHEN delivery_state='queued' THEN 'pending' ELSE 'unknown' END,delivery_phase=CASE WHEN delivery_phase IN ('attempting','attempted') THEN 'unknown' ELSE delivery_phase END,reason='client_deadline',client_deadline_at=COALESCE(client_deadline_at,?) WHERE id=? AND outcome='pending'").run(Date.now(),id); return this.get(id) }
+  uncertain(id: string, reason: string) { this.db.prepare("UPDATE agent_requests SET outcome='unknown',delivery_phase=CASE WHEN delivery_phase='confirmed' THEN delivery_phase ELSE 'unknown' END,reason=? WHERE id=? AND outcome='pending'").run(reason, id); return this.get(id) }
+  failDelivery(id: string, reason: string) {this.db.prepare("UPDATE agent_requests SET outcome='failed',delivery_phase='failed',reason=? WHERE id=? AND outcome='pending' AND delivery_phase IN ('queued','attempting') AND attempted_at IS NULL").run(reason,id);return this.get(id)}
   cancel(actor: string, id: string) {
     const row = this.get(id); if (row.origin !== actor) throw new Error('Somente a origem cancela')
     this.db.prepare("UPDATE agent_requests SET outcome='cancelled',reason='origin_cancelled' WHERE id=? AND outcome IN ('pending','unknown')").run(id)
@@ -87,5 +97,6 @@ export class Requests {
   }
   targetExited(target: string) {
     this.db.prepare("UPDATE agent_requests SET outcome=CASE WHEN delivery_state='queued' THEN 'failed' ELSE 'unknown' END,reason='target_exited' WHERE target=? AND outcome IN ('pending','unknown')").run(target)
+    this.db.prepare("UPDATE agent_requests SET delivery_phase=CASE WHEN delivery_phase='queued' THEN 'failed' WHEN delivery_phase IN ('attempting','attempted') THEN 'unknown' ELSE delivery_phase END WHERE target=?").run(target)
   }
 }

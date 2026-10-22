@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { renderEnvelope, type Requests } from './requests'
 import type { ManagedSession, SessionRegistry } from './session-registry'
+import { DeliveryBinding, QueueStateInput, ResolveDelivery } from '../../packages/protocol/delivery'
+import { deliveryQueueState } from './agent-queue'
 export type WorkspaceName = { nodeId: string; title: string; type: 'terminal'|'note'; sessionId?: string }
 export type DeliveryResult = { state: 'not_ready'|'attempted'|'unknown'|'failed'; reason?: string }
 export type Deliver = (input: { sessionId: string; generation: number; envelope: string; signal: AbortSignal; onAttempt: () => void }) => Promise<DeliveryResult>
@@ -40,6 +42,44 @@ export class Dispatcher {
   private missingAsk(session: ManagedSession, target: string) {
     return new Error(`Sem permissão ask de ${this.cardName(session,session.id)} para ${this.cardName(session,target)}. Peça ao usuário para ligar os dois cards no canvas e marcar Enviar pedidos (ask).`)
   }
+  private binding(targetId:string): DeliveryBinding | undefined {
+    const agent = this.registry.get(targetId)
+    const cardId = agent.shellId ?? agent.id
+    const node = this.names?.(agent.workspaceId).find(n => n.type === 'terminal' && n.sessionId === cardId)
+    if (!node) return undefined
+    const parsed = DeliveryBinding.safeParse({ workspaceId: agent.workspaceId, nodeId: node.nodeId, cardId, agentId: agent.id, generation: agent.generation })
+    return parsed.success ? parsed.data : undefined
+  }
+  queueState(input:unknown) {
+    const {workspaceId,nodeId}=QueueStateInput.parse(input)
+    const node=this.names?.(workspaceId).find(n=>n.nodeId===nodeId && n.type==='terminal')
+    if(!node)throw new Error('target_unavailable')
+    const card=node.sessionId?this.registry.list(workspaceId).find(s=>s.id===node.sessionId):undefined
+    const agent=card?this.registry.agentForCard(card.id):undefined
+    const binding = agent ? this.binding(agent.id) : undefined
+    // Backfill live v4 requests when first observed; bindings never move to a new execution.
+    if (agent && binding) {
+      for (const row of this.requests.list(agent.id).filter(r => r.target === agent.id && !r.target_binding)) {
+        this.requests.delivery.bind(row.id, binding)
+      }
+    }
+    return deliveryQueueState(this.requests, workspaceId, nodeId, agent && agent.provider !== 'pwsh' && binding ? { agent, binding } : undefined)
+  }
+  resolveDelivery(input:unknown, authority:{actor:string;workspaceId:string;source:'cli'|'desktop'}) {
+    const parsed=ResolveDelivery.parse(input)
+    return this.requests.delivery.resolve(parsed,{...authority,currentTarget:()=>{
+      if(parsed.action!=='resend')return undefined
+      const nodes=this.names?.(authority.workspaceId)??[]
+      const cardId=nodes.find(n=>n.nodeId===parsed.expectedTarget.nodeId && n.type==='terminal')?.sessionId
+      if(!cardId)return undefined
+      const card=this.registry.list(authority.workspaceId).find(s=>s.id===cardId)
+      const agent=card?this.registry.agentForCard(card.id):undefined
+      if(!agent || agent.provider==='pwsh')return undefined
+      const origin=this.registry.list(authority.workspaceId).find(s=>s.id===this.requests.get(parsed.requestId).origin)
+      if(!origin?.active)throw new Error('target_unavailable')
+      return this.binding(agent.id)
+    }})
+  }
   private listing(session: ManagedSession) {
     const nodes = this.names?.(session.workspaceId) ?? []
     const sessions = this.registry.list(session.workspaceId)
@@ -72,6 +112,8 @@ export class Dispatcher {
     const s = this.registry.get(id)
     if (!s.active || s.paused || !s.bootstrapped || s.provider === 'pwsh' || !this.registry.invocationEligible(id)) return
     const generation = s.generation
+    const binding=this.binding(id)
+    if(binding && this.requests.delivery.blockedBy(binding.workspaceId,binding.nodeId).length)return
     const deliver = this.delivery[s.provider]; if (!deliver) return
     // An uncertain attempt blocks subsequent writes until explicit operator resolution.
     const all = this.requests.pendingTarget(id)
@@ -84,6 +126,7 @@ export class Dispatcher {
       const result = await deliver({ sessionId: id, generation: s.generation, envelope: renderEnvelope(row), signal: this.abort.signal, onAttempt: () => {
         const current = this.requests.get(row.id)
         if (!s.active || s.generation!==generation || !this.registry.invocationEligible(id) || s.paused || s.providerChanged || !s.bootstrapped || this.abort.signal.aborted || current.outcome !== 'pending' || current.delivery_state !== 'queued') throw new Error('Delivery no longer eligible')
+        if(binding && (this.requests.delivery.blockedBy(binding.workspaceId,binding.nodeId).length || !this.requests.permits(row.origin,id,'ask')))throw new Error('Delivery no longer eligible')
         this.requests.attempted(row.id); attempted = true
       } })
       if(!s.active || s.generation!==generation || !this.registry.invocationEligible(id))return
@@ -123,15 +166,23 @@ export class Dispatcher {
   async rpc(session: ManagedSession, method: string, input: unknown): Promise<unknown> {
     if (method === 'hook.event') return this.hook(session, input)
     if (method === 'list') return this.listing(session)
+    if(method==='queue:state') {
+      const p=QueueStateInput.parse(input)
+      if(p.workspaceId!==session.workspaceId)throw new Error('request_forbidden')
+      return this.queueState(p)
+    }
+    if(method==='delivery.resolve')return this.resolveDelivery(input,{actor:session.id,workspaceId:session.workspaceId,source:'cli'})
     if (method === 'send') {
       const p = z.object({ target: z.string().min(1).max(200), body: z.string(), requestId: z.string() }).parse(input)
       p.target = this.resolve(session,p.target,'terminal')
       const target = this.registry.get(p.target)
       if (!target.active || target.provider==='pwsh' || target.workspaceId !== session.workspaceId) throw new Error('Target unavailable')
+      if (!this.requests.permits(session.id, p.target, 'ask')) throw this.missingAsk(session, p.target)
+      const binding=this.binding(p.target)
       let row
-      try { row = this.requests.send(session.id, p.target, p.body, p.requestId) }
+      try { row = binding?this.requests.delivery.send(session.id,binding,p.body,p.requestId):this.requests.send(session.id, p.target, p.body, p.requestId) }
       catch(error) { if(error instanceof Error && error.message==='Edge não concede ask') throw this.missingAsk(session,p.target); throw error }
-      void this.pump(p.target); return row
+      void this.pump(p.target); return this.requests.get(row.id)
     }
     if (method === 'status') {
       const p = z.object({ requestId: z.string() }).parse(input); return this.requests.authorize(session.id, p.requestId)
