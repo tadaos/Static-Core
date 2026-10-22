@@ -16,6 +16,7 @@ const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/
 // may append to it meanwhile, so the mark is checked, not the file size.
 const historyMark = `stcore-smoke-${randomUUID()}`
 const historyFile = resolve(process.env.APPDATA ?? '', 'Microsoft', 'Windows', 'PowerShell', 'PSReadLine', 'ConsoleHost_history.txt')
+const historyUntouched = () => { if (existsSync(historyFile) && readFileSync(historyFile, 'utf8').includes(historyMark)) throw new Error(`O smoke gravou no histórico real do PowerShell (${historyFile})`) }
 const start = () => electron.launch({ args: ['.'], env: { ...env, STCORE_INSTANCE: `smoke-${Date.now()}`, STCORE_DATA_DIR: directory, STCORE_SHELL_ISOLATION: '1' } })
 let application = await start()
 const errors = []
@@ -263,10 +264,11 @@ try {
   }
   const migrated = await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.data.title === 'Legado').data)
   if (migrated.program !== 'pwsh' || migrated.agent?.provider !== 'codex' || migrated.agent?.providerId !== legacyConversation || 'providerId' in migrated) throw new Error('Card legado não migrou para Terminal: ' + JSON.stringify(migrated))
-  // Every shell of the app is gone by now (window closed above, then this run's shells end with application.close
-  // below; nothing typed in them reached the history so far, as PSReadLine saves each line when it runs).
-  if (existsSync(historyFile) && readFileSync(historyFile, 'utf8').includes(historyMark)) throw new Error(`O smoke gravou no histórico real do PowerShell (${historyFile})`)
+  // Checked now (PSReadLine saves each line when it runs) and again once every shell of the app ended below (a profile
+  // with SaveAtExit would write on exit).
+  historyUntouched()
   if (errors.length) throw new Error(errors.join('\n'))
-  writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'reopen after restart with remembered edge', 'remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted'], errors }, null, 2))
-  console.log(`SMOKE PASS ${directory}`)
 } finally { await application.close() }
+historyUntouched()
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'reopen after restart with remembered edge', 'remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'real PowerShell history untouched'], errors }, null, 2))
+console.log(`SMOKE PASS ${directory}`)
