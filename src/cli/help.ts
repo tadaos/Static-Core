@@ -1,4 +1,5 @@
 const syntax: Record<string,string> = {
+  agent: 'stcore agent <claude|codex> [args...]\nUso interno do terminal: reserva uma invocação e supervisiona o agente até encerrar, sem shell intermediário.',
   list: 'stcore list\nLista cards, nomes, ids, estados e capabilities; notas aparecem apenas se acessíveis.',
   send: 'stcore send <alvo> <texto|-> [--request-id <uuid>]\nCria um pedido e retorna seu estado, sem esperar resposta.',
   ask: 'stcore ask <alvo> <texto|-> [--timeout-ms <ms>] [--request-id <uuid>]\nEnvia e espera reply (padrão 60000 ms). Prazo não cancela nem autoriza reenvio.',

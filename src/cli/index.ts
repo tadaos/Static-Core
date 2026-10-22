@@ -5,6 +5,7 @@ import { runHook } from '../hooks/run'
 import { runCommand, commandExitCode } from './commands'
 import { errorExitCode } from './errors'
 import { commandHelp } from './help'
+import { runAgent } from './agent'
 async function main() {
   const argv = process.argv.slice(2)
   const help=commandHelp(argv)
@@ -16,6 +17,7 @@ async function main() {
   }
   const credentials = hookCredentials(process.env)
   if (!credentials) throw new Error('No valid staticCore session credentials in environment')
+  if (argv[0] === 'agent') { process.exitCode = await runAgent(argv.slice(1), credentials); return }
   const readStdin = async () => {
     const chunks: Buffer[] = []; let size=0
     for await (const chunk of process.stdin) { const value=Buffer.from(chunk); size+=value.length; if(size>196608) throw new Error('Input too large'); chunks.push(value) }

@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { MAX_FRAME } from '../cli/client'
 import type { ManagedSession, SessionRegistry } from './session-registry'
+import type { Invocations, InvocationConnection } from './invocations'
 export function instancePipe(instance: string) {
   if (!/^[\w-]{1,32}$/.test(instance)) throw new Error('Invalid instance')
   return `\\\\.\\pipe\\stcore-${instance}-${process.pid}-${randomUUID()}`
@@ -10,35 +11,56 @@ export function instancePipe(instance: string) {
 export function applySandboxAcl(pipe: string, helper: string): Promise<string> {
   return new Promise((resolve, reject) => execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helper, '-PipePath', pipe], { windowsHide: true, timeout: 5000, maxBuffer: 16384 }, (error, stdout) => error ? reject(error) : resolve(stdout.trim())))
 }
-export async function startPipe(options: { pipe: string; registry: SessionRegistry; handler: (session: ManagedSession, method: string, params: unknown) => unknown|Promise<unknown>; applyAcl: () => Promise<unknown> }) {
+export async function startPipe(options: { pipe: string; registry: SessionRegistry; handler: (session: ManagedSession, method: string, params: unknown) => unknown|Promise<unknown>; applyAcl: () => Promise<unknown>; invocations?: Invocations }) {
   let ready = false
   const sockets = new Set<Socket>()
+  const lifecycles = new Map<Socket, InvocationConnection>()
   const server = createServer(socket => {
     if (sockets.size >= 64) { socket.destroy(); return }
-    sockets.add(socket); socket.once('close', () => sockets.delete(socket)); socket.on('error', () => {}); socket.setTimeout(4000, () => socket.destroy())
+    const cleanup = () => { lifecycles.get(socket)?.close(); lifecycles.delete(socket) }
+    sockets.add(socket); socket.once('close', () => { cleanup(); sockets.delete(socket) }); socket.on('end', cleanup); socket.on('error', cleanup); socket.setTimeout(4000, () => socket.destroy())
     // The ACL helper itself connects before the server accepts RPC traffic.
     if (!ready) { socket.on('data', () => socket.destroy()); return }
-    socket.setEncoding('utf8'); let buffer = '', bytes = 0, handled = false
-    socket.on('data', (chunk: string) => {
-      if (handled) return
-      bytes += Buffer.byteLength(chunk); if (bytes > MAX_FRAME) { socket.destroy(); return }
-      buffer += chunk; const end = buffer.indexOf('\n'); if (end < 0) return
-      handled = true
-      void (async () => {
+    socket.setEncoding('utf8'); let buffer = '', processing = false, handled = false
+    const processFrames = async () => {
+      if(processing || handled)return
+      processing = true
+      try { while(!socket.destroyed && !handled) {
+        const end = buffer.indexOf('\n'); if(end < 0)break
+        const raw = buffer.slice(0,end); buffer = buffer.slice(end+1)
+        if(Buffer.byteLength(raw)>MAX_FRAME){cleanup();socket.destroy();break}
         let id: unknown = null
         try {
-          const frame = JSON.parse(buffer.slice(0, end)); id = frame.id
+          const frame = JSON.parse(raw); id = frame.id
           if (frame.jsonrpc !== '2.0' || frame.v !== 1 || typeof id !== 'string' || id.length > 100 || typeof frame.method !== 'string' || frame.method.length > 80) throw new Error('Invalid RPC frame')
           const session = options.registry.authenticate(frame.auth)
-          const result = await options.handler(session, frame.method, frame.params)
+          let lifecycle = lifecycles.get(socket)
+          if (!lifecycle && frame.method.startsWith('invocation.') && options.invocations) {
+            lifecycle = options.invocations.connection(); lifecycles.set(socket,lifecycle)
+            // Preparation is bounded separately; a successful reservation has no idle timeout.
+            socket.setTimeout(30000)
+          }
+          const result = lifecycle ? await lifecycle.rpc(session,frame.method,frame.params) : await options.handler(session,frame.method,frame.params)
+          if(socket.destroyed)break
           const response = JSON.stringify({ jsonrpc: '2.0', id, result: result ?? null }) + '\n'
           if (Buffer.byteLength(response) > MAX_FRAME) throw new Error('Response too large')
-          socket.end(response)
-        } catch (error) { socket.end(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32000, message: error instanceof Error ? error.message : 'RPC failed' } }) + '\n') }
-      })()
+          if(lifecycle) { socket.setTimeout(0); socket.write(response) }
+          else { handled = true; socket.end(response) }
+        } catch (error) {
+          handled = true; cleanup()
+          socket.end(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32000, message: error instanceof Error ? error.message : 'RPC failed' } }) + '\n')
+        }
+      } } finally { processing = false }
+    }
+    socket.on('data', (chunk: string) => {
+      if (handled) return
+      buffer += chunk
+      // Also bound pipelined frames waiting behind a pending preparation.
+      if(Buffer.byteLength(buffer)>MAX_FRAME){cleanup();socket.destroy();return}
+      void processFrames()
     })
   })
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(options.pipe, resolve) })
   try { await options.applyAcl(); ready = true } catch (error) { server.close(); for (const socket of sockets) socket.destroy(); throw error }
-  return { close: async () => { ready = false; for (const socket of sockets) socket.destroy(); await new Promise<void>(resolve => server.close(() => resolve())) } }
+  return { close: async () => { ready = false; for (const [socket,lifecycle] of lifecycles){lifecycle.close();socket.destroy()}; for (const socket of sockets) socket.destroy(); await new Promise<void>(resolve => server.close(() => resolve())) } }
 }
