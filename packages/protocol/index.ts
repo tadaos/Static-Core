@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { AutoResumeCancelResult, AutoResumeDetailCode, AutoResumeProgress, AutoResumeReason, AutoResumeSnapshot } from './auto-resume'
 import type { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, DeliveryCaptureSaveResult } from './delivery-capture'
+import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } from './delivery'
 export * from './invocations'
 export * from './delivery'
 export * from './auto-resume'
@@ -107,12 +108,14 @@ export interface DesktopApi {
   configureCard(workspace: string, node: string, options: TerminalOptions): Promise<{ warning: string | null }>
   // A drawn Terminal (A1c): main launches the shell in the card's cwd, saves the node and runs its startup.
   createTerminal(workspace: string, options: TerminalOptions, area: CardArea): Promise<{ nodeId: string; sessionId: string; startup: StartupResult }>
-  // By card (its PTY's session id). The actions name the agent the user saw (QueueAgent.invocationId); another one in
-  // the card by then refuses them with agent_changed.
-  queue(card: string): Promise<QueueSnapshot>
+  // The card's Fila by its stable node (6.2 §5), with no agent too while an uncertain request blocks it. Pause, cancel
+  // (queued only) and trust go by card (its PTY's session id) and name the agent the user saw (agent.binding.agentId);
+  // another one in the card by then refuses them with agent_changed.
+  queue(workspace: string, node: string): Promise<DeliveryQueueSnapshot>
   pauseQueue(card: string, expectedAgentId: string, paused: boolean): Promise<void>
   cancelRequest(card: string, expectedAgentId: string, requestId: string): Promise<void>
-  resolveRequest(card: string, expectedAgentId: string, requestId: string): Promise<void>
+  // The three actions on an unknown request (6.2 §6): mark_delivered, resend (to the agent the user confirmed), cancel.
+  resolveDelivery(input: ResolveDelivery): Promise<ResolveDeliveryResult>
   trustClaude(card: string, expectedAgentId: string, trusted: boolean): Promise<void>
   edgeStatus(workspace: string): Promise<Record<string, EdgeStatus>>
   authorizeEdge(workspace: string, edgeId: string, capabilities: Capability[]): Promise<Capability[]>

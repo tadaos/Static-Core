@@ -29,3 +29,4 @@
 .queue-confirm p{margin:0 0 8px;color:#f2cf7c}
 .queue-confirm button,.queue-resolve{font-size:11px;padding:3px 8px;margin:6px 6px 0 0}
 .delivery-off{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 14px;background:#3a3220;border-bottom:1px solid #6b5a2e;color:#f2cf7c;font-size:11px}.delivery-off p{margin:0;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.delivery-off>div{flex-basis:100%}.delivery-off p:only-child,.delivery-off .queue-confirm p{white-space:normal}.delivery-off button{font-size:11px;padding:3px 8px}
+.queue-actions{display:flex;flex-wrap:wrap}

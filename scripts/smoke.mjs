@@ -94,8 +94,12 @@ try {
     .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await geometry())}`) })
   // Queue IPC without launching any agent (L4.4 F3): an idle Terminal has no agent, its normal state; the actions name
   // an agent and are refused (agent_changed) while none holds the card.
-  const queue = await page.evaluate(async id => { const before = await window.stcore.queue(id); const pause = await window.stcore.pauseQueue(id, crypto.randomUUID(), true).then(() => 'accepted', error => String(error)); return { before, pause, after: await window.stcore.queue(id) } }, id)
-  if (queue.before.agent !== null || queue.before.paused || queue.after.paused || queue.before.requests.length || queue.before.delivery.enabled || queue.before.delivery.reason !== 'Nenhum agente ativo neste terminal.' || 'codexVersion' in queue.before.delivery || !/agent_changed/.test(queue.pause)) throw new Error('Fila inconsistente: ' + JSON.stringify(queue))
+  // 6.2 §5: the Fila is read by the card's stable node.
+  const queue = await page.evaluate(async id => {
+    const workspace = (await window.stcore.workspaces())[0], node = workspace.layout.nodes.find(node => node.data.sessionId === id), read = () => window.stcore.queue(workspace.id, node.id)
+    const before = await read(); const pause = await window.stcore.pauseQueue(id, crypto.randomUUID(), true).then(() => 'accepted', error => String(error)); return { before, pause, after: await read() }
+  }, id)
+  if (queue.before.agent !== null || queue.before.paused || queue.after.paused || queue.before.requests.length || queue.before.delivery.enabled || queue.before.delivery.blockedBy.length || queue.before.delivery.reason !== 'Nenhum agente ativo neste terminal.' || 'codexVersion' in queue.before.delivery || !/agent_changed/.test(queue.pause)) throw new Error('Fila inconsistente: ' + JSON.stringify(queue))
   // L4.1: the agent and "Entrega desligada" badges and the Fila follow the agent; an idle Terminal shows the chips.
   if (await page.locator('.card.terminal .delivery-off, .card.terminal .agent-badge').count() || await page.locator('.card.terminal').getByRole('button', { name: 'Fila', exact: true }).count()) throw new Error('Selo ou Fila num Terminal ocioso')
   await page.locator('.card.terminal').getByRole('button', { name: 'claude', exact: true }).waitFor()
@@ -433,8 +437,9 @@ try {
   // waits for the agent's SessionStart; a dispatcher without the host would say so instead.
   const ends = await page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0], find = title => workspace.layout.nodes.find(node => node.data.title === title); return { workspace: workspace.id, origin: find('Só shell'), target: find('Legado') } })
   await page.evaluate(async id => { await window.stcore.input(id, '\r') }, ends.target.data.sessionId)
-  await until('Codex falso rodando no Legado', async () => (await page.evaluate(id => window.stcore.queue(id), ends.target.data.sessionId)).agent?.provider === 'codex', 20000)
-    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await page.evaluate(id => window.stcore.queue(id), ends.target.data.sessionId))} ${await page.evaluate(id => window.stcore.snapshot(id), ends.target.data.sessionId).then(snapshot => snapshot.data.slice(-400))}`) })
+  const delivery = () => page.evaluate(({ workspace, target }) => window.stcore.queue(workspace, target.id), ends)
+  await until('Codex falso rodando no Legado', async () => (await delivery()).agent?.preset === 'codex', 20000)
+    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await delivery())} ${await page.evaluate(id => window.stcore.snapshot(id), ends.target.data.sessionId).then(snapshot => snapshot.data.slice(-400))}`) })
   const askEdge = await page.evaluate(async ({ workspace, origin, target }) => {
     const layout = (await window.stcore.workspaces()).find(w => w.id === workspace).layout, edge = { id: crypto.randomUUID(), source: origin.id, target: target.id, data: { capabilities: ['ask'] } }
     await window.stcore.saveLayout(workspace, { ...layout, edges: [...layout.edges, edge] })
@@ -442,14 +447,36 @@ try {
   }, ends)
   if (askEdge.join() !== 'ask') throw new Error('Ask não concedido ao Codex falso: ' + JSON.stringify(askEdge))
   await page.evaluate(async id => { await window.stcore.input(id, "$s = stcore send Legado 'SMOKE_SEND' | ConvertFrom-Json; 'SENT_' + $s.outcome\r") }, ends.origin.data.sessionId)
-  const delivery = () => page.evaluate(id => window.stcore.queue(id), ends.target.data.sessionId)
   await until('pedido na fila do host', async () => { const queue = await delivery(); return queue.requests.length === 1 && queue.requests[0].deliveryState === 'queued' && queue.delivery.reason === 'O agente ainda está iniciando.' }, 20000)
     .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ queue: await delivery(), screen: await page.evaluate(id => window.stcore.snapshot(id), ends.origin.data.sessionId).then(snapshot => snapshot.data.slice(-400)) })}`) })
+  // 6.2 §5: the card's Fila shows the request waiting for a ready box, cancellable while queued, with no other action.
+  await titled('Legado').getByRole('button', { name: 'Fila', exact: true }).press('Enter')
+  const filaItem = titled('Legado').getByRole('listitem').filter({ hasText: 'Aguardando caixa pronta' })
+  await filaItem.waitFor()
+  if (!await filaItem.getByRole('button', { name: /^Cancelar pedido / }).count() || await filaItem.getByRole('button', { name: /Marcar entregue|Reenviar|Cancelar espera/ }).count()) throw new Error('Fila v5 com ações erradas para um pedido na fila')
+  // 6.2 dev: the Dev menu of a card with an agent captures a delivery fixture from its screen. The fake Codex shows no
+  // composer, so nothing is captured nor saved; a binding main does not see is refused. Keyboard activation: the cards
+  // overlap.
+  const fixtureFile = resolve('src/main/fixtures/delivery/codex/real-0.0.0.json')
+  await page.locator('.react-flow__node', { has: titled('Legado') }).focus()
+  await page.keyboard.press('Enter')
+  await actions('Legado').getByRole('button', { name: 'Dev', exact: true }).click()
+  await actions('Legado').getByRole('menuitem', { name: 'Capturar fixture de entrega', exact: true }).click()
+  const captureDialog = page.getByRole('dialog', { name: 'Capturar fixture de entrega' })
+  await captureDialog.getByRole('textbox', { name: 'Versão do CLI' }).fill('0.0.0')
+  await captureDialog.getByRole('button', { name: 'Capturar', exact: true }).click()
+  await captureDialog.getByRole('alert').filter({ hasText: /^capture_/ }).waitFor()
+  await page.keyboard.press('Escape')
+  const forged = await page.evaluate(async ({ workspace, target }) => {
+    const { agent } = await window.stcore.queue(workspace, target.id)
+    return window.stcore.captureDelivery({ workspaceId: workspace, nodeId: target.id, binding: { ...agent.binding, generation: agent.binding.generation + 1 }, version: '0.0.0' }).then(() => 'captured', String)
+  }, ends)
+  if (!/capture_target_changed/.test(forged) || existsSync(fixtureFile)) throw new Error('Captura de fixture aceitou o que devia recusar: ' + forged)
   // Checked now (PSReadLine saves each line when it runs) and again once every shell of the app ended below (a profile
   // with SaveAtExit would write on exit).
   historyUntouched()
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)','real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)','real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)

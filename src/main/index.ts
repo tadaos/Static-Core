@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { performance } from 'node:perf_hooks'
-import { AutoResumeCancelInput, AutoResumeSnapshotInput, CapabilitySchema, DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, CardAreaSchema, LayoutSchema, LaunchSchema, TerminalOptionsSchema, type DeliveryBinding, type Layout, type QueueSnapshot, type ReopenResult, type StartupResult } from '../../packages/protocol'
+import { AutoResumeCancelInput, AutoResumeSnapshotInput, CapabilitySchema, DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, ResolveDelivery, type DeliveryQueueSnapshot, CardAreaSchema, LayoutSchema, LaunchSchema, TerminalOptionsSchema, type DeliveryBinding, type Layout, type QueueSnapshot, type ReopenResult, type StartupResult } from '../../packages/protocol'
 import { Store } from './store'
 import { Terminals, resolveCommand } from './terminals'
 import { Requests } from './requests'
@@ -28,7 +28,7 @@ import { onConfirmedStart } from './invocation-started'
 import { prepareCodexLaunch, detectCodexVersion, codexVersionInfo } from './codex-launch'
 import { preferredRole, sessionServices } from './session-services'
 import { edgeCapabilities } from './capabilities'
-import { agentQueue, agentTerminal } from './agent-queue'
+import { NO_AGENT, agentQueue, agentTerminal } from './agent-queue'
 import { regrantCard } from './edge-regrant'
 import { cardReopener } from './reopen'
 import { primerText } from './primer'
@@ -436,18 +436,32 @@ else void app.whenReady().then(() => {
   handle('terminal:stop', session => terminals.stop(id.parse(session)))
   // Why automatic delivery to this agent is off, if it is; shown next to its queue. The dispatcher decides (§6.2);
   // main adds only the pipe's state, and the Claude binary's trust as information (never a gate).
-  const deliveryStatus = (session: ManagedSession): QueueSnapshot['delivery'] => {
+  const deliveryStatus = (session: ManagedSession): QueueSnapshot['delivery'] => explained(session, dispatcher.deliveryStatus(session.id))
+  // The dispatcher's reason (a code) in words, gated by the pipe; the Claude binary's trust as information only.
+  const explained = (session: ManagedSession, { enabled, reason }: { enabled: boolean; reason: string | null }): QueueSnapshot['delivery'] => {
     if (pipeError) return { enabled: false, reason: `Pipe do CLI indisponível: ${pipeError}` }
     if (!pipe) return { enabled: false, reason: 'Pipe do CLI ainda não está pronto.' }
-    const { enabled, reason } = dispatcher.deliveryStatus(session.id)
     const binary = claudeBinaries.get(session.id), trust = claudeTrust.state(binary)
     const offer = session.version && binary?.sha256 && (trust === 'available' || trust === 'trusted') ? { trust: { state: trust, version: session.version, sha256: binary.sha256 } } : {}
     const why = reason === 'provider_session_changed' ? `A sessão do agente mudou (/clear, fork ou resume): ${session.shellId ? 'rode o agente de novo neste terminal' : 'abra um novo terminal'} para voltar a receber pedidos.` : reason && (DELIVERY_REASONS[reason] ?? `Entrega automática desligada: ${reason}`)
     return { enabled, reason: enabled ? (session.deliveryReason ? `Última tentativa adiada: ${session.deliveryReason}` : null) : why, ...offer }
   }
+  // The card's Fila (6.2 §5-§6), by its stable node: the dispatcher's snapshot (shown with no agent too, for an uncertain
+  // request still blocking the card), its reasons in words, and the agent's version information.
+  const queueSnapshot = (workspaceId: string, nodeId: string): DeliveryQueueSnapshot => {
+    const snapshot = dispatcher.queueState({ workspaceId, nodeId })
+    const agent = snapshot.agent ? registry.get(snapshot.agent.binding.agentId) : undefined
+    const { blockedBy } = snapshot.delivery
+    if (!agent) return { ...snapshot, delivery: { enabled: false, reason: blockedBy.length ? DELIVERY_REASONS.delivery_unknown : NO_AGENT, blockedBy } }
+    const status = explained(agent, snapshot.delivery)
+    return { ...snapshot, delivery: { ...status, enabled: status.enabled && !blockedBy.length, blockedBy, ...(agent.provider === 'codex' ? { codexVersion: codexVersionInfo(agent.version) } : {}) } }
+  }
   // By card (L4.4 F3): the card's current agent, captured once; the actions name the agent the user saw.
   const queues = agentQueue({ registry, requests, delivery: agent => ({ ...deliveryStatus(agent), ...(agent.provider === 'codex' ? { codexVersion: codexVersionInfo(agent.version) } : {}) }) })
-  handle('queue:state', (card): QueueSnapshot => queues.snapshot(id.parse(card)))
+  handle('queue:state', (workspace, node): DeliveryQueueSnapshot => queueSnapshot(id.parse(workspace), id.parse(node)))
+  // The three actions on an uncertain request (6.2 §6), as the workspace's local operator: the original binding of the
+  // row seen, and for resend the card's current agent the user confirmed (expectedTarget).
+  handle('delivery:resolve', input => { const parsed = ResolveDelivery.parse(input); store.workspace(parsed.binding.workspaceId); return dispatcher.resolveDelivery(parsed, { actor: 'desktop', workspaceId: parsed.binding.workspaceId, source: 'desktop' }) })
   // Opt-in per binary + version + adapter, only from the renderer; it never skips readiness checks.
   handle('claude:trust', (card, expected, trusted) => {
     const agent = queues.agent(id.parse(card), id.parse(expected)), binary = claudeBinaries.get(agent.id)
@@ -458,8 +472,6 @@ else void app.whenReady().then(() => {
   const queueRow = (card: unknown, expected: unknown, requestId: unknown) => queues.row(id.parse(card), id.parse(expected), z.string().max(80).parse(requestId))
   // Atomic in SQL: only queued+pending rows are withdrawn; the dispatcher revalidates the same state in onAttempt.
   handle('queue:cancel', (card, expected, requestId) => { requests.operatorCancel(queueRow(card, expected, requestId).id) })
-  // Releases the queue blocked by an uncertain request; outcome and evidence stay, nothing is resent or interrupted.
-  handle('queue:resolve', (card, expected, requestId) => { const row = queueRow(card, expected, requestId); requests.resolveUnknown(row.id); void dispatcher.pump(row.target) })
   handle('edge:status', workspace => capabilities.status(id.parse(workspace)))
   handle('edge:authorize', (workspace, edgeId, selection) => capabilities.authorize(id.parse(workspace), z.string().max(200).parse(edgeId), z.array(CapabilitySchema).max(3).parse(selection)))
   handle('edge:revoke', (workspace, edgeId) => capabilities.revoke(id.parse(workspace), z.string().max(200).parse(edgeId)))

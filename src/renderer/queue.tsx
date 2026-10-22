@@ -1,18 +1,19 @@
-// Visible delivery queue of one session. Presentation only: the integration owns refresh and events.
-// Rules (Plano §5): unknown is never success nor permission to resend; the Stop candidate is diagnostics, never the
-// answer; a late reply after cancellation is not success; pausing blocks new deliveries only; cancelling applies to
-// queued+pending only and never takes back what was already written. No retry action exists. Releasing an uncertain
-// request only unblocks the queue; it keeps the outcome and needs an explicit confirmation.
+// Visible delivery queue of one card (6.2 §5-§6). Presentation only: the integration owns refresh and the actions.
+// Rules: unknown is never success nor permission to resend; a confirmation says its source (hook or screen) and a
+// manual decision never pretends to be one; the Stop candidate is diagnostics, never the answer; a late reply after
+// cancellation is not success; pausing blocks new deliveries only; cancelling a queued request never takes back what
+// was written. Only an unknown request has actions (mark delivered, resend, cancel), each behind its warning; none of
+// them runs silently, and the panel shows with no agent too while such a request blocks the card.
 import React, { useState } from 'react'
-import type { ClaudeTrustOffer, CodexVersionInfo, QueueAgent, QueueRequest, QueueSnapshot } from '../../packages/protocol'
+import type { ClaudeTrustOffer, CodexVersionInfo, DeliveryQueueSnapshot, ResolutionRecord } from '../../packages/protocol'
 import './queue.css'
 
-export type { QueueRequest }
-export type DeliveryState = QueueRequest['deliveryState']
-export type Outcome = QueueRequest['outcome']
-// notice: why automatic delivery is off for this session, when it is.
-export type QueueState = { paused: boolean; requests: QueueRequest[]; loading: boolean; error?: string; notice?: string | null; trust?: ClaudeTrustOffer; codexVersion?: CodexVersionInfo }
-export type QueuePanelProps = { sessionId: string; state: QueueState; onPause(paused: boolean): Promise<void>; onCancel(requestId: string): Promise<void>; onRefresh(): Promise<void>; onResolve?(requestId: string): Promise<void>; onTrust?(trusted: boolean): Promise<void> }
+export type QueueRequest = DeliveryQueueSnapshot['requests'][number]
+export type QueueAgent = NonNullable<DeliveryQueueSnapshot['agent']>
+export type Resolution = ResolutionRecord['action']
+// notice: why automatic delivery is off for this card, when it is.
+export type QueueState = { agent: QueueAgent | null; paused: boolean; requests: QueueRequest[]; loading: boolean; error?: string; notice?: string | null; trust?: ClaudeTrustOffer; codexVersion?: CodexVersionInfo }
+export type QueuePanelProps = { name: string; state: QueueState; onPause?(paused: boolean): Promise<void>; onCancel(requestId: string): Promise<void>; onRefresh(): Promise<void>; onResolve?(request: QueueRequest, action: Resolution): Promise<void>; onTrust?(trusted: boolean): Promise<void> }
 export type Tone = 'neutral' | 'progress' | 'ok' | 'warn' | 'error' | 'muted'
 export type RequestView = { status: string; tone: Tone; reason: string | null; notes: string[]; canCancel: boolean; canResolve: boolean; answer: string | null; late: string | null; diagnostic: string | null }
 
@@ -26,16 +27,13 @@ const REASONS: Record<string, string> = {
   queue_unconfirmed: 'o codex queue não confirmou a entrega',
   delivery_error: 'erro durante a entrega',
   late_reply: 'resposta chegou depois de um estado incerto',
+  paste_only: 'o texto foi colado sem Enter: confira a caixa do agente',
 }
-const PENDING: Record<DeliveryState, [string, Tone]> = {
-  queued: ['Na fila', 'neutral'],
-  injected_unconfirmed: ['Enviado, sem confirmação', 'progress'],
-  submitted: ['Submissão observada, aguardando reply', 'progress'],
-}
+const SOURCES = { hook: 'pelo hook do agente', screen: 'pela tela do agente' }
 export const shortId = (id: string) => id.slice(0, 8)
 // The card's agent badge (L4.4), in place of the chips while an agent holds the card.
 export function agentLabel(agent: QueueAgent): string {
-  return `${agent.provider}${agent.version ? ` ${agent.version}` : ''}${agent.state === 'starting' ? ' · iniciando' : ''}`
+  return `${agent.preset}${agent.version ? ` ${agent.version}` : ''}${agent.state === 'starting' ? ' · iniciando' : ''}`
 }
 // An action refused because the card's agent changed since the snapshot the user acted on (agent_changed).
 export const agentChanged = (error: unknown) => /\bagent_changed\b/.test(String(error))
@@ -49,28 +47,50 @@ export function codexVersionLabel(info: CodexVersionInfo): string {
 export function describeRequest(request: QueueRequest): RequestView {
   const reason = request.reason ? REASONS[request.reason] ?? request.reason : null
   const base = { reason, notes: [] as string[], canCancel: false, canResolve: false, answer: null as string | null, late: null as string | null, diagnostic: request.candidate }
+  const confirmed = request.confirmation ? `Entrega confirmada ${SOURCES[request.confirmation.source]}` : null
+  // An uncertain request someone resolved by hand: the decision, never a proof.
+  if (request.deliveryState === 'unknown' && request.resolution) {
+    const { action, replacementRequestId } = request.resolution
+    const decided = { ...base, answer: request.outcome === 'replied' ? request.result : null, late: request.lateResult }
+    if (action === 'mark_delivered') return { ...decided, status: 'Marcado entregue manualmente', tone: 'warn', notes: ['Decisão sua: não há prova de entrega. A fila foi liberada.'] }
+    if (action === 'resend') return { ...decided, status: `Reenviado${replacementRequestId ? ` como ${shortId(replacementRequestId)}` : ''}`, tone: 'muted', notes: ['O original pode ter sido entregue também.'] }
+    return { ...decided, status: 'Cancelado; pode ter sido entregue', tone: 'muted', notes: ['Cancelar encerrou a espera; não desfaz o que o agente já fez.'] }
+  }
   switch (request.outcome) {
-    case 'pending': {
-      const [status, tone] = PENDING[request.deliveryState]
-      const notes = request.deliveryState === 'submitted' ? ['A TUI registrou a submissão; isso não prova que o modelo executou.'] : []
-      return { ...base, status, tone, notes, canCancel: request.deliveryState === 'queued' }
-    }
     case 'replied':
-      return { ...base, status: 'Respondido', tone: 'ok', answer: request.result, notes: request.reason === 'late_reply' ? ['Resposta tardia: aceita sem reexecução.'] : [] }
-    case 'unknown':
-      return request.operatorResolvedAt
-        ? { ...base, status: 'Incerto', tone: 'warn', notes: ['Não é sucesso. Fila liberada pelo operador; o resultado continua incerto.'] }
-        : { ...base, status: 'Incerto', tone: 'warn', canResolve: true, notes: ['Não é sucesso. Não reenvie automaticamente: o alvo pode ter executado.', 'Bloqueia novas entregas a este alvo até ser liberado.'] }
-    case 'failed':
-      return { ...base, status: 'Falhou antes da entrega', tone: 'error', notes: ['Nada foi escrito no alvo.'] }
+      return { ...base, status: 'Respondido', tone: 'ok', answer: request.result, notes: [...(confirmed ? [confirmed + '.'] : []), ...(request.reason === 'late_reply' || request.deliveryState === 'unknown' ? ['Resposta tardia: aceita sem reexecução.'] : [])] }
     case 'cancelled':
       return { ...base, status: 'Cancelado', tone: 'muted', late: request.lateResult, notes: ['Cancelar para o acompanhamento; não desfaz trabalho já iniciado.'] }
+    case 'failed':
+      return { ...base, status: 'Não enviado', tone: 'error', notes: ['Nada foi escrito no alvo.'] }
+  }
+  switch (request.deliveryState) {
+    case 'queued': return { ...base, status: 'Aguardando caixa pronta', tone: 'neutral', canCancel: true }
+    case 'attempting': return { ...base, status: 'Preparando envio', tone: 'progress' }
+    case 'attempted': return { ...base, status: 'Tentativa iniciada; verificando o envio', tone: 'progress' }
+    case 'confirmed': return { ...base, status: confirmed ?? 'Entrega confirmada', tone: 'progress', notes: ['Aguardando a resposta do agente.'] }
+    case 'failed': return { ...base, status: 'Não enviado', tone: 'error', notes: ['Nada foi escrito no alvo.'] }
+    case 'unknown': return { ...base, status: 'Não confirmado; fila bloqueada', tone: 'warn', canResolve: true, notes: ['Não é sucesso: o agente pode ter recebido. Confira o terminal antes de decidir.', 'Bloqueia novas entregas a este card até ser resolvido.'] }
   }
 }
 
-function RequestItem({ request, busy, onCancel, onResolve }: { request: QueueRequest; busy: boolean; onCancel(): void; onResolve?(): void }) {
+// What each action says before it runs (6.2 §6); resend names its target when it is not the original execution.
+function warning(action: Resolution, request: QueueRequest, agent: QueueAgent | null): { text: string; confirm: string; blocked?: string } {
+  if (action === 'mark_delivered') return { text: 'Marcar como entregue libera a fila. Não prova a entrega: fica registrado como decisão sua, e uma resposta tardia ainda é aceita.', confirm: 'Confirmar marcação' }
+  if (action === 'cancel') return { text: 'Cancelar encerra a espera e libera a fila. O agente pode ter recebido o pedido; o que ele já fez não é desfeito, e uma resposta tardia fica à parte.', confirm: 'Confirmar cancelamento' }
+  const moved = agent && request.binding && (agent.binding.agentId !== request.binding.agentId || agent.binding.generation !== request.binding.generation)
+  return {
+    text: `O agente pode já ter recebido este pedido: reenviar pode duplicar o trabalho. O texto que estiver na caixa do agente não é apagado; o reenvio espera a caixa vazia.${moved ? ` Ele vai para a execução atual do card (${agentLabel(agent)}, ${shortId(agent.binding.agentId)}), não para a original.` : ''}`,
+    confirm: 'Confirmar reenvio',
+    ...(agent ? {} : { blocked: 'Sem agente no card: o reenvio precisa de um agente ativo.' })
+  }
+}
+const ACTIONS: [Resolution, string][] = [['mark_delivered', 'Marcar entregue…'], ['resend', 'Reenviar…'], ['cancel', 'Cancelar espera…']]
+
+function RequestItem({ request, agent, busy, onCancel, onResolve }: { request: QueueRequest; agent: QueueAgent | null; busy: boolean; onCancel(): void; onResolve?(action: Resolution): void }) {
   const view = describeRequest(request), id = shortId(request.id)
-  const [confirming, setConfirming] = useState(false)
+  const [confirming, setConfirming] = useState<Resolution | null>(null)
+  const asked = confirming ? warning(confirming, request, agent) : null
   return <li className="queue-item" aria-label={`Pedido ${id}: ${view.status}`}>
     <div className="queue-row">
       <span className={`queue-badge tone-${view.tone}`}>{view.status}</span>
@@ -79,15 +99,19 @@ function RequestItem({ request, busy, onCancel, onResolve }: { request: QueueReq
       <small><time dateTime={new Date(request.createdAt).toISOString()}>{new Date(request.createdAt).toLocaleTimeString()}</time></small>
       {view.canCancel && <button className="nodrag" disabled={busy} aria-label={`Cancelar pedido ${id}`} onClick={onCancel}>Cancelar</button>}
     </div>
-    {view.canResolve && onResolve && (confirming
-      ? <div role="group" aria-label={`Confirmar liberação do pedido ${id}`} className="queue-confirm">
-          <p>Liberar a fila não interrompe o alvo nem muda o resultado deste pedido. O próximo pedido pode ser entregue enquanto este ainda está em execução.</p>
-          <button className="nodrag" disabled={busy} onClick={() => { setConfirming(false); onResolve() }}>Confirmar liberação</button>
-          <button className="nodrag" onClick={() => setConfirming(false)}>Voltar</button>
+    {request.attemptedAt !== null && <p className="queue-note">Tentativa às {new Date(request.attemptedAt).toLocaleTimeString()}{request.binding ? ` no agente ${shortId(request.binding.agentId)} (geração ${request.binding.generation})` : ''}.</p>}
+    {view.canResolve && onResolve && !request.binding && <p className="queue-note">Pedido sem execução registrada: não pode ser resolvido aqui.</p>}
+    {view.canResolve && onResolve && request.binding && (asked && confirming
+      ? <div role="group" aria-label={`Confirmar ação no pedido ${id}`} className="queue-confirm">
+          <p>{asked.text}</p>
+          {asked.blocked && <p>{asked.blocked}</p>}
+          <button className="nodrag" disabled={busy || !!asked.blocked} onClick={() => { setConfirming(null); onResolve(confirming) }}>{asked.confirm}</button>
+          <button className="nodrag" onClick={() => setConfirming(null)}>Voltar</button>
         </div>
-      : <button className="nodrag queue-resolve" disabled={busy} aria-label={`Liberar fila do pedido ${id}`} onClick={() => setConfirming(true)}>Liberar fila…</button>)}
+      : <div className="queue-actions">{ACTIONS.map(([action, label]) => <button key={action} className="nodrag queue-resolve" disabled={busy} aria-label={`${label.replace('…', '')} o pedido ${id}`} onClick={() => setConfirming(action)}>{label}</button>)}</div>)}
     {view.reason && <p className="queue-reason">Motivo: {view.reason}</p>}
     {view.notes.map(note => <p key={note} className="queue-note">{note}</p>)}
+    {request.replacementOf && <p className="queue-note">Reenvio de {shortId(request.replacementOf)}.</p>}
     {view.answer !== null && <section aria-label={`Resposta do pedido ${id}`}><h4>Resposta</h4><pre>{view.answer}</pre></section>}
     {view.late !== null && <details><summary>Resposta tardia após cancelamento (não conta como sucesso)</summary><pre>{view.late}</pre></details>}
     {view.diagnostic !== null && <details><summary>Diagnóstico: última mensagem do turno (não é resposta)</summary><pre>{view.diagnostic}</pre></details>}
@@ -113,7 +137,7 @@ function TrustVersion({ offer, busy, onTrust }: { offer: ClaudeTrustOffer; busy:
 
 // L4.1: why automatic delivery is off, on the card itself; the Fila keeps the details. Gone once delivery is on. A
 // version outside the tested ones offers the same confirmed opt-in as the Fila.
-export function DeliveryBadge({ delivery, onTrust }: { delivery: QueueSnapshot['delivery'] | null; onTrust(trusted: boolean): Promise<void> }) {
+export function DeliveryBadge({ delivery, onTrust }: { delivery: Pick<DeliveryQueueSnapshot['delivery'], 'enabled' | 'reason' | 'trust'> | null; onTrust(trusted: boolean): Promise<void> }) {
   const [busy, setBusy] = useState(false)
   if (!delivery || delivery.enabled || !delivery.reason) return null
   return <div className="delivery-off nodrag" role="status" aria-label="Entrega desligada">
@@ -122,7 +146,7 @@ export function DeliveryBadge({ delivery, onTrust }: { delivery: QueueSnapshot['
   </div>
 }
 
-export function QueuePanel({ sessionId, state, onPause, onCancel, onRefresh, onResolve, onTrust }: QueuePanelProps) {
+export function QueuePanel({ name, state, onPause, onCancel, onRefresh, onResolve, onTrust }: QueuePanelProps) {
   const [busy, setBusy] = useState<string | null>(null)
   const [actionError, setActionError] = useState('')
   const run = async (key: string, action: () => Promise<void>) => {
@@ -130,11 +154,11 @@ export function QueuePanel({ sessionId, state, onPause, onCancel, onRefresh, onR
     setBusy(key); setActionError('')
     try { await action() } catch (error) { setActionError(String(error)) } finally { setBusy(null) }
   }
-  const heading = `queue-${sessionId}`
+  const heading = `queue-${name}`
   return <section className="queue nodrag nowheel" aria-labelledby={heading} aria-busy={state.loading}>
     <header>
-      <h3 id={heading}>Fila de {shortId(sessionId)}</h3>
-      <button aria-pressed={state.paused} disabled={busy !== null} onClick={() => void run('pause', () => onPause(!state.paused))}>{state.paused ? 'Retomar entregas' : 'Pausar entregas'}</button>
+      <h3 id={heading}>Fila de {name}</h3>
+      {onPause && <button aria-pressed={state.paused} disabled={busy !== null} onClick={() => void run('pause', () => onPause(!state.paused))}>{state.paused ? 'Retomar entregas' : 'Pausar entregas'}</button>}
       <button disabled={busy !== null || state.loading} onClick={() => void run('refresh', onRefresh)}>Atualizar</button>
     </header>
     {state.paused && <p role="status" className="queue-paused">Entregas pausadas. Pausar não cancela pedidos nem interrompe o alvo.</p>}
@@ -144,7 +168,7 @@ export function QueuePanel({ sessionId, state, onPause, onCancel, onRefresh, onR
     {state.error && <p role="alert" className="queue-error">{state.error}</p>}
     {actionError && <p role="alert" className="queue-error">{actionError}</p>}
     {state.loading && !state.requests.length ? <p role="status">Carregando pedidos…</p>
-      : !state.requests.length && !state.error ? <p className="queue-empty">Nenhum pedido para esta sessão.</p>
-      : <ul aria-label={`Pedidos de ${shortId(sessionId)}`}>{state.requests.map(request => <RequestItem key={request.id} request={request} busy={busy !== null} onCancel={() => void run(request.id, () => onCancel(request.id))} onResolve={onResolve && (() => void run(request.id, () => onResolve(request.id)))}/>)}</ul>}
+      : !state.requests.length && !state.error ? <p className="queue-empty">Nenhum pedido para este card.</p>
+      : <ul aria-label={`Pedidos de ${name}`}>{state.requests.map(request => <RequestItem key={request.id} request={request} agent={state.agent} busy={busy !== null} onCancel={() => void run(request.id, () => onCancel(request.id))} onResolve={onResolve && (action => void run(request.id, () => onResolve(request, action)))}/>)}</ul>}
   </section>
 }

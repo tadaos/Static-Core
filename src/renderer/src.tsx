@@ -45,6 +45,9 @@ function App() {
     workspacesRef.current = replace(workspacesRef.current)
     setWorkspaces(replace)
   }
+  // Dev only: whether this run may collect a delivery fixture (the card's Dev menu).
+  const [capture, setCapture] = useState(false)
+  useEffect(() => { void api.captureAvailable().then(setCapture, () => {}) }, [])
   const follow = (progress: AutoResumeProgress) => { merge(progress); void adopt(progress).catch(() => {}) }
   useEffect(() => {
     const unsubscribe = api.onAutoResume(follow)
@@ -124,7 +127,7 @@ function App() {
     <main><Toolbar cwd={current?.cwd}/>
     {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Fechar</button></div>}
     {current ? <Context.Provider value={{ workspace: active, error: setError, rename, reopen, remove, links, noteSaved, options: nodeId => setOptions({ workspaceId: active, nodeId }),
-      autoResume: nodeId => resumes[`${active}/${nodeId}`], cancelAutoResume: nodeId => api.cancelAutoResume(active, nodeId).then(() => {}, error => setError(String(error))) }}>
+      capture, autoResume: nodeId => resumes[`${active}/${nodeId}`], cancelAutoResume: nodeId => api.cancelAutoResume(active, nodeId).then(() => {}, error => setError(String(error))) }}>
       <EdgeContext.Provider value={edgeActions}><Canvas key={active} layout={current.layout} onChange={update} connect={connect} create={(tool, area) => tool === 'note' ? addNote(area) : setOptions({ workspaceId: active, area })}/></EdgeContext.Provider>
       {options?.workspaceId === active && <CardOptions target={options} workspaceCwd={current.cwd} layouts={layouts} warn={setError} onClose={() => setOptions(null)}/>}
       <div className="canvas-hint">Conectar concede as permissões do par; ajuste ou revogue no rótulo da conexão</div>
