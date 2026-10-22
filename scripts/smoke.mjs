@@ -244,7 +244,7 @@ try {
   const restarted = new DatabaseSync(resolve(directory, 'workspace.sqlite'), { readOnly: true })
   const rows = restarted.prepare("SELECT delivery_state, outcome, reason FROM agent_requests WHERE body='x' ORDER BY delivery_state").all()
   restarted.close()
-  if (JSON.stringify(rows.map(row => [row.delivery_state, row.outcome, row.reason])) !== '[["injected_unconfirmed","unknown","app_restarted"],["queued","failed","app_restarted"]]') throw new Error('Pedidos pendentes sem app_restarted: ' + JSON.stringify(rows))
+  if (JSON.stringify(rows.map(row => [row.delivery_state, row.outcome, row.reason])) !== '[["injected_unconfirmed","unknown","app_restarted"],["queued","failed","target_exited"]]') throw new Error('Pedidos pendentes sem app_restarted/target_exited: ' + JSON.stringify(rows))
   // L4.4 F3: "Continuar conversa" on that Terminal pre-types its remembered command with the conversation; "Reabrir" on
   // the legacy card, the user's choice, turns it into a Terminal with `codex ` pre-typed and its conversation kept.
   // Nothing runs: the last prompt keeps the text. Keyboard activation: the cards overlap.

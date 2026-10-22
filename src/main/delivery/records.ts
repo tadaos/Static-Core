@@ -26,7 +26,34 @@ export class DeliveryRecords {
     this.db.prepare('UPDATE agent_requests SET target_binding=? WHERE id=?').run(JSON.stringify(binding),id)
   }
   list(workspaceId:string,nodeId:string): Request[] {
-    return this.db.prepare("SELECT * FROM agent_requests WHERE json_extract(target_binding,'$.workspaceId')=? AND json_extract(target_binding,'$.nodeId')=? ORDER BY created_at,rowid").all(workspaceId,nodeId) as Request[]
+    return this.db.prepare("SELECT * FROM agent_requests WHERE json_extract(target_binding,'$.workspaceId')=? AND json_extract(target_binding,'$.nodeId')=? ORDER BY created_at DESC,rowid DESC LIMIT 200").all(workspaceId,nodeId) as Request[]
+  }
+  cardNode(workspaceId:string,cardId:string): string | undefined {
+    const nodes = this.db.prepare(`SELECT json_extract(n.value,'$.id') AS id FROM workspaces w,
+      json_each(w.layout,'$.nodes') n WHERE w.id=? AND json_extract(n.value,'$.type')='terminal'
+      AND json_extract(n.value,'$.data.sessionId')=?`).all(workspaceId,cardId)
+    if (nodes.length === 1) return String(nodes[0].id)
+    if (nodes.length > 1) return undefined
+    const bindings = this.db.prepare(`SELECT DISTINCT json_extract(target_binding,'$.nodeId') AS id
+      FROM agent_requests WHERE json_extract(target_binding,'$.workspaceId')=?
+      AND json_extract(target_binding,'$.cardId')=?`).all(workspaceId,cardId)
+    return bindings.length === 1 ? String(bindings[0].id) : undefined
+  }
+  backfillLegacy(): void {
+    const nodes = this.db.prepare(`SELECT w.id AS workspaceId, json_extract(n.value,'$.id') AS nodeId,
+      json_extract(n.value,'$.data.sessionId') AS target FROM workspaces w,json_each(w.layout,'$.nodes') n
+      WHERE json_extract(n.value,'$.type')='terminal' AND
+      COALESCE(json_extract(n.value,'$.data.program'),json_extract(n.value,'$.data.title')) IN ('claude','codex')`).all() as {workspaceId:string;nodeId:string;target:string}[]
+    const byTarget = new Map<string, typeof nodes>()
+    for (const node of nodes) byTarget.set(node.target,[...(byTarget.get(node.target)??[]),node])
+    const update = this.db.prepare('UPDATE agent_requests SET target_binding=? WHERE target=? AND target_binding IS NULL')
+    for (const [target,matches] of byTarget) {
+      if (matches.length !== 1) continue
+      const node = matches[0]
+      // v4 did not save the execution generation: 0 denotes an archived binding, never a live execution.
+      const binding = DeliveryBinding.safeParse({workspaceId:node.workspaceId,nodeId:node.nodeId,cardId:target,agentId:target,generation:0})
+      if (binding.success) update.run(JSON.stringify(binding.data),target)
+    }
   }
   blockedBy(workspaceId:string,nodeId:string): string[] {
     return this.db.prepare("SELECT id FROM agent_requests WHERE json_extract(target_binding,'$.workspaceId')=? AND json_extract(target_binding,'$.nodeId')=? AND delivery_phase='unknown' AND operator_resolved_at IS NULL AND outcome NOT IN ('replied','cancelled') ORDER BY created_at,rowid").all(workspaceId,nodeId).map(row=>String(row.id))
@@ -51,7 +78,8 @@ export class DeliveryRecords {
     const input=ResolveDelivery.parse(raw)
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      const row=this.requests.get(input.requestId)
+      const row=this.db.prepare('SELECT * FROM agent_requests WHERE id=?').get(input.requestId) as Request | undefined
+      if (!row) throw new Error('unknown_request')
       if(input.binding.workspaceId!==authority.workspaceId || (authority.source==='cli' && row.origin!==authority.actor))throw new Error('request_forbidden')
       if(!sameBinding(readJson(row.target_binding),input.binding))throw new Error('binding_mismatch')
       // Schema parsing fixes key order before serialization, independent of wire property order.
@@ -66,7 +94,9 @@ export class DeliveryRecords {
       let replacement:string|null=null
       if(input.action==='resend') {
         if(input.newRequestId===row.id)throw new Error('request_id_conflict')
-        if(!sameBinding(authority.currentTarget?.()??null,input.expectedTarget))throw new Error('agent_changed')
+        const currentTarget = authority.currentTarget?.()
+        if (!currentTarget) throw new Error('target_unavailable')
+        if (!sameBinding(currentTarget,input.expectedTarget)) throw new Error('agent_changed')
         if(input.expectedTarget.workspaceId!==authority.workspaceId)throw new Error('request_forbidden')
         if(!this.requests.permits(row.origin,input.expectedTarget.agentId,'ask'))throw new Error('permission_denied')
         if(this.db.prepare('SELECT 1 FROM agent_requests WHERE id=?').get(input.newRequestId))throw new Error('request_id_conflict')

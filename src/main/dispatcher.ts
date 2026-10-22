@@ -67,7 +67,7 @@ export class Dispatcher {
   }
   resolveDelivery(input:unknown, authority:{actor:string;workspaceId:string;source:'cli'|'desktop'}) {
     const parsed=ResolveDelivery.parse(input)
-    return this.requests.delivery.resolve(parsed,{...authority,currentTarget:()=>{
+    const result = this.requests.delivery.resolve(parsed,{...authority,currentTarget:()=>{
       if(parsed.action!=='resend')return undefined
       const nodes=this.names?.(authority.workspaceId)??[]
       const cardId=nodes.find(n=>n.nodeId===parsed.expectedTarget.nodeId && n.type==='terminal')?.sessionId
@@ -79,6 +79,16 @@ export class Dispatcher {
       if(!origin?.active)throw new Error('target_unavailable')
       return this.binding(agent.id)
     }})
+    const targets = new Set([parsed.binding.agentId])
+    if (parsed.action === 'resend') targets.add(parsed.expectedTarget.agentId)
+    const cardId = this.names?.(authority.workspaceId).find(n => n.nodeId === parsed.binding.nodeId && n.type === 'terminal')?.sessionId
+    const card = cardId ? this.registry.list(authority.workspaceId).find(s => s.id === cardId) : undefined
+    const current = card ? this.registry.agentForCard(card.id) : undefined
+    if (current) targets.add(current.id)
+    for (const target of targets) {
+      if (this.registry.list(authority.workspaceId).some(s => s.id === target && s.active)) void this.pump(target)
+    }
+    return result
   }
   private listing(session: ManagedSession) {
     const nodes = this.names?.(session.workspaceId) ?? []
@@ -131,7 +141,10 @@ export class Dispatcher {
       } })
       if(!s.active || s.generation!==generation || !this.registry.invocationEligible(id))return
       if(!s.providerChanged)s.deliveryReason=result.reason??null
-      if(result.state==='failed')this.requests.failDelivery(row.id,result.reason??'delivery_failed')
+      if (result.state === 'failed') {
+        if (attempted) this.requests.uncertain(row.id, result.reason ?? 'delivery_failed_after_attempt')
+        else this.requests.failDelivery(row.id, result.reason ?? 'delivery_failed')
+      }
       if (result.state === 'unknown' || (attempted && result.state === 'not_ready')) this.requests.uncertain(row.id, result.reason ?? 'delivery_uncertain')
     } catch { if (attempted) this.requests.uncertain(row.id, 'delivery_error') }
     finally { this.busy.delete(id) }

@@ -6,6 +6,7 @@ import { migrate } from '../database'
 import { DeliveryQueueSnapshot } from '../../../packages/protocol/delivery'
 import { Dispatcher } from '../dispatcher'
 import { SessionRegistry } from '../session-registry'
+import { agentQueue } from '../agent-queue'
 const databases:DatabaseSync[]=[]
 afterEach(()=>databases.splice(0).forEach(db=>db.close()))
 function fixture(){
@@ -119,4 +120,133 @@ it('migrates v4 records with results intact and does not rerun the migration',()
     PRAGMA user_version=4`)
   migrate(db);migrate(db)
   expect(db.prepare('SELECT delivery_phase,result FROM agent_requests ORDER BY created_at').all()).toEqual([{delivery_phase:'unknown',result:'result'},{delivery_phase:'confirmed',result:'answer'}])
+})
+it.each(['replied','cancelled'] as const)('recovery and target exit preserve %s without a confirmation hook or blocker',outcome=>{
+  const f=fixture()
+  f.requests.delivery.transition(f.row.id,'prepare')
+  f.requests.delivery.transition(f.row.id,'write')
+  if (outcome === 'replied') f.requests.reply(f.agent.id,f.row.id,'answer without hook')
+  else f.requests.cancel(f.origin.id,f.row.id)
+  const recovered=new Requests(f.db)
+  expect(recovered.get(f.row.id)).toMatchObject({delivery_phase:'unknown',outcome})
+  expect(recovered.delivery.blockedBy(f.workspaceId,f.nodeId)).toEqual([])
+  recovered.targetExited(f.agent.id)
+  expect(recovered.get(f.row.id).outcome).toBe(outcome)
+  expect(recovered.delivery.blockedBy(f.workspaceId,f.nodeId)).toEqual([])
+})
+it.each(['replied','cancelled'] as const)('targetExited preserves %s directly from attempted',outcome=>{
+  const f=fixture()
+  f.requests.attempted(f.row.id)
+  if (outcome === 'replied') f.requests.reply(f.agent.id,f.row.id,'answer without hook')
+  else f.requests.cancel(f.origin.id,f.row.id)
+  f.requests.targetExited(f.agent.id)
+  expect(f.requests.get(f.row.id)).toMatchObject({delivery_phase:'unknown',outcome})
+  expect(f.requests.delivery.blockedBy(f.workspaceId,f.nodeId)).toEqual([])
+})
+it('records target_exited for queued recovery and backfills only unequivocal direct legacy cards',()=>{
+  const f=fixture()
+  f.db.prepare('INSERT INTO workspaces VALUES(?,?,?,?)').run(f.workspaceId,'legacy',process.cwd(),JSON.stringify({nodes:[
+    {id:f.nodeId,type:'terminal',data:{program:'codex',sessionId:f.agent.id}},
+    {id:randomUUID(),type:'terminal',data:{program:'pwsh',sessionId:f.shell.id}}
+  ],edges:[]}))
+  f.db.prepare('UPDATE agent_requests SET target_binding=NULL WHERE id=?').run(f.row.id)
+  const raw=f.requests.send(f.origin.id,f.agent.id,'uncertain legacy')
+  f.requests.attempted(raw.id)
+  const unmapped=f.requests.send(f.origin.id,f.agent.id,'unmapped')
+  f.db.prepare('UPDATE agent_requests SET target=? WHERE id=?').run(randomUUID(),unmapped.id)
+  const recovered=new Requests(f.db)
+  expect(recovered.get(f.row.id)).toMatchObject({delivery_phase:'failed',reason:'target_exited'})
+  expect(JSON.parse(recovered.get(raw.id).target_binding!)).toMatchObject({workspaceId:f.workspaceId,nodeId:f.nodeId,agentId:f.agent.id,generation:0})
+  expect(recovered.delivery.blockedBy(f.workspaceId,f.nodeId)).toEqual([raw.id])
+  expect(recovered.get(unmapped.id).target_binding).toBeNull()
+})
+it('recovers legacy writers that only set delivery_state on an already-v5 database',()=>{
+  const f=fixture()
+  f.db.prepare("UPDATE agent_requests SET delivery_state='injected_unconfirmed' WHERE id=?").run(f.row.id)
+  const recovered=new Requests(f.db)
+  expect(recovered.get(f.row.id)).toMatchObject({delivery_phase:'unknown',outcome:'unknown',reason:'app_restarted'})
+  expect(recovered.delivery.blockedBy(f.workspaceId,f.nodeId)).toEqual([f.row.id])
+})
+it('does not guess a legacy binding when the same target occurs in two cards',()=>{
+  const f=fixture()
+  f.db.prepare('UPDATE agent_requests SET target_binding=NULL WHERE id=?').run(f.row.id)
+  f.db.prepare('INSERT INTO workspaces VALUES(?,?,?,?)').run(f.workspaceId,'ambiguous',process.cwd(),JSON.stringify({nodes:[
+    {id:f.nodeId,type:'terminal',data:{program:'codex',sessionId:f.agent.id}},
+    {id:randomUUID(),type:'terminal',data:{program:'codex',sessionId:f.agent.id}}
+  ],edges:[]}))
+  expect(new Requests(f.db).get(f.row.id).target_binding).toBeNull()
+})
+it('shows and resolves a previous execution blocker in the current v4 Fila of a replacement PTY',async()=>{
+  const f=fixture()
+  f.prepare()
+  f.registry.revoke(f.shell.id)
+  const replacement=f.registry.create(f.workspaceId,'claude')
+  replacement.bootstrapped=true
+  f.db.prepare('INSERT INTO workspaces VALUES(?,?,?,?)').run(f.workspaceId,'same node',process.cwd(),JSON.stringify({nodes:[
+    {id:f.nodeId,type:'terminal',data:{program:'claude',sessionId:replacement.id}}
+  ],edges:[]}))
+  const queue=agentQueue({registry:f.registry,requests:f.requests,delivery:()=>({enabled:true,reason:null})})
+  expect(queue.snapshot(replacement.id)).toMatchObject({agent:{invocationId:replacement.id},requests:[{id:f.row.id}],delivery:{enabled:false,reason:'delivery_unknown'}})
+  expect(()=>queue.row(replacement.id,f.agent.id,f.row.id)).toThrow('agent_changed')
+  const other=f.registry.create(f.workspaceId,'claude')
+  expect(()=>queue.row(other.id,other.id,f.row.id)).toThrow('Pedido não pertence')
+  const row=queue.row(replacement.id,replacement.id,f.row.id)
+  f.requests.resolveUnknown(row.id)
+  expect(queue.snapshot(replacement.id)).toMatchObject({requests:[],delivery:{enabled:true}})
+  f.requests.grant(f.origin.id,replacement.id,'ask')
+  const pending=f.requests.send(f.origin.id,replacement.id,'next')
+  let attempts=0
+  const dispatcher=new Dispatcher(f.registry,f.requests,{claude:async input=>{input.onAttempt();attempts++;return{state:'attempted'}}},undefined,
+    ()=>[{nodeId:f.nodeId,title:'same node',type:'terminal',sessionId:replacement.id}])
+  await dispatcher.pump(replacement.id)
+  expect(attempts).toBe(1)
+  expect(f.requests.get(pending.id).delivery_phase).toBe('attempted')
+  await dispatcher.close()
+})
+it('limits delivery history to the newest 200 while returning every unresolved blocker',()=>{
+  const f=fixture()
+  const insert=f.db.prepare("INSERT INTO agent_requests(id,origin,target,body,body_hash,created_at,delivery_phase,target_binding,outcome) VALUES(?,?,?,'x','x',?,'unknown',?,'unknown')")
+  for(let i=0;i<205;i++)insert.run(randomUUID(),f.origin.id,f.agent.id,i,JSON.stringify(f.binding))
+  expect(f.requests.delivery.list(f.workspaceId,f.nodeId)).toHaveLength(200)
+  expect(f.requests.delivery.blockedBy(f.workspaceId,f.nodeId)).toHaveLength(205)
+})
+it('returns stable errors for a missing request or a target that no longer has an agent',async()=>{
+  const f=fixture()
+  await expect(f.dispatcher.rpc(f.origin,'delivery.resolve',{...f.input,requestId:randomUUID()})).rejects.toThrow('unknown_request')
+  f.prepare()
+  f.registry.revoke(f.agent.id)
+  await expect(f.dispatcher.rpc(f.origin,'delivery.resolve',{...f.input,action:'resend',acknowledgeDuplicateRisk:true,newRequestId:randomUUID(),expectedTarget:f.binding})).rejects.toThrow('target_unavailable')
+  expect(f.requests.delivery.blockedBy(f.workspaceId,f.nodeId)).toEqual([f.row.id])
+})
+it('turns failed after onAttempt into resolvable uncertainty instead of a pending injection',async()=>{
+  const f=fixture()
+  f.agent.bootstrapped=true
+  f.agent.providerConfirmed=true
+  const dispatcher=new Dispatcher(f.registry,f.requests,{codex:async input=>{
+    input.onAttempt()
+    return {state:'failed',reason:'target_spawn_failed'}
+  }},undefined,()=>[{nodeId:f.nodeId,title:'target',type:'terminal',sessionId:f.shell.id}])
+  await dispatcher.pump(f.agent.id)
+  expect(f.requests.get(f.row.id)).toMatchObject({delivery_phase:'unknown',outcome:'unknown',reason:'target_spawn_failed'})
+  expect(f.requests.resolveUnknown(f.row.id).operator_resolved_at).toBeTruthy()
+  await dispatcher.close()
+})
+it.each(['mark_delivered','cancel','resend'] as const)('%s resolution schedules delivery immediately without the interval',async action=>{
+  const f=fixture()
+  f.prepare()
+  f.agent.bootstrapped=true
+  f.agent.providerConfirmed=true
+  const pending=action==='resend'?null:f.requests.send(f.origin.id,f.agent.id,'next')
+  let attempts=0
+  const dispatcher=new Dispatcher(f.registry,f.requests,{codex:async input=>{
+    input.onAttempt()
+    attempts++
+    return {state:'attempted'}
+  }},undefined,()=>[{nodeId:f.nodeId,title:'target',type:'terminal',sessionId:f.shell.id}])
+  const input=action==='mark_delivered'?f.input:action==='cancel'?{...f.input,action,acknowledgeMayHaveBeenDelivered:true}:
+    {...f.input,action,acknowledgeDuplicateRisk:true,newRequestId:randomUUID(),expectedTarget:f.binding}
+  const result=await dispatcher.rpc(f.origin,'delivery.resolve',input) as {replacementRequestId:string|null}
+  expect(attempts).toBe(1)
+  expect(f.requests.get(pending?.id??result.replacementRequestId!).delivery_phase).toBe('attempted')
+  await dispatcher.close()
 })

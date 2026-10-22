@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { migrate } from './database'
 import { DeliveryRecords } from './delivery/records'
+import { migrateDelivery } from './delivery/states'
 import type { DeliveryState } from '../../packages/protocol/delivery'
 export const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 export type Delivery = 'queued' | 'injected_unconfirmed' | 'submitted'
@@ -21,9 +22,18 @@ export class Requests {
   constructor(private db: DatabaseSync) {
     migrate(db)
     this.delivery=new DeliveryRecords(db,this)
+    // Compatibility with v4 writers that insert only delivery_state (including the desktop smoke).
+    const legacy = db.prepare("SELECT id,delivery_state,outcome FROM agent_requests WHERE delivery_phase='queued' AND delivery_state!='queued'").all() as {id:string;delivery_state:string;outcome:string}[]
+    const updatePhase = db.prepare('UPDATE agent_requests SET delivery_phase=? WHERE id=?')
+    for (const row of legacy) updatePhase.run(migrateDelivery(row.delivery_state,row.outcome),row.id)
     // Processes do not survive app shutdown. Never resume uncertain delivery on restart.
-    db.exec("UPDATE agent_requests SET outcome=CASE WHEN delivery_state='queued' THEN 'failed' ELSE 'unknown' END,reason='app_restarted' WHERE outcome='pending'")
-    db.exec("UPDATE agent_requests SET delivery_phase='unknown',outcome='unknown',reason='app_restarted' WHERE delivery_phase IN ('attempting','attempted'); UPDATE agent_requests SET delivery_phase='failed' WHERE delivery_phase='queued' AND outcome='failed'")
+    db.exec(`UPDATE agent_requests SET
+      outcome=CASE WHEN delivery_phase='queued' THEN 'failed' ELSE 'unknown' END,
+      reason=CASE WHEN delivery_phase='queued' THEN 'target_exited' ELSE 'app_restarted' END
+      WHERE outcome IN ('pending','unknown');
+      UPDATE agent_requests SET delivery_phase='unknown' WHERE delivery_phase IN ('attempting','attempted');
+      UPDATE agent_requests SET delivery_phase='failed' WHERE delivery_phase='queued' AND outcome='failed'`)
+    this.delivery.backfillLegacy()
   }
   get(id: string): Request { const row = this.db.prepare('SELECT * FROM agent_requests WHERE id=?').get(id) as Request | undefined; if (!row) throw new Error('Pedido inexistente'); return row }
   list(actor?: string): Request[] { return this.db.prepare(actor ? 'SELECT * FROM agent_requests WHERE origin=? OR target=? ORDER BY created_at DESC LIMIT 200' : 'SELECT * FROM agent_requests ORDER BY created_at DESC LIMIT 200').all(...(actor ? [actor, actor] : [])) as Request[] }
@@ -96,7 +106,7 @@ export class Requests {
     return this.get(id)
   }
   targetExited(target: string) {
-    this.db.prepare("UPDATE agent_requests SET outcome=CASE WHEN delivery_state='queued' THEN 'failed' ELSE 'unknown' END,reason='target_exited' WHERE target=? AND outcome IN ('pending','unknown')").run(target)
-    this.db.prepare("UPDATE agent_requests SET delivery_phase=CASE WHEN delivery_phase='queued' THEN 'failed' WHEN delivery_phase IN ('attempting','attempted') THEN 'unknown' ELSE delivery_phase END WHERE target=?").run(target)
+    this.db.prepare("UPDATE agent_requests SET outcome=CASE WHEN delivery_phase='queued' THEN 'failed' ELSE 'unknown' END,reason='target_exited' WHERE target=? AND outcome IN ('pending','unknown')").run(target)
+    this.db.prepare("UPDATE agent_requests SET delivery_phase=CASE WHEN delivery_phase='queued' AND outcome='failed' THEN 'failed' WHEN delivery_phase IN ('attempting','attempted') THEN 'unknown' ELSE delivery_phase END WHERE target=?").run(target)
   }
 }
