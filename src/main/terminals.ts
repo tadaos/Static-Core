@@ -1,6 +1,7 @@
 import * as pty from 'node-pty'
 import headless from '@xterm/headless'
 import serializer from '@xterm/addon-serialize'
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { delimiter, isAbsolute, join } from 'node:path'
@@ -122,6 +123,18 @@ export class Terminals {
     })
     await s.pending
   }
-  stop(id: string) { const s = this.get(id); if (!s.exited) s.pty.kill() }
-  close() { for (const s of this.sessions.values()) { if (!s.exited) { try { s.pty.kill() } catch {} } } }
+  // Ends the whole process tree; a missing session still throws synchronously.
+  stop(id: string): Promise<void> { const s = this.get(id); return s.exited ? Promise.resolve() : end(s) }
+  close() { return Promise.all([...this.sessions.values()].filter(s => !s.exited).map(end)).then(() => {}) }
+}
+// Closing the pseudoconsole ends only the processes attached to it; descendants with a console of their own
+// (Start-Process, detached servers) survive. taskkill /T walks the tree by parent pid, so it runs while the shell is
+// still alive, and only from that pid down.
+function end(s: Session) {
+  return killTree(s.pty.pid).then(() => { try { s.pty.kill() } catch {} })
+}
+function killTree(pid: number) {
+  if (process.platform !== 'win32') return Promise.resolve()
+  const taskkill = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe')
+  return new Promise<void>(resolve => { execFile(taskkill, ['/PID', String(pid), '/T', '/F'], { shell: false, windowsHide: true, timeout: 5000 }, () => resolve()) })
 }

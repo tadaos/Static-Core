@@ -45,4 +45,6 @@ export interface DesktopApi {
   authorizeEdge(workspace: string, edgeId: string, capabilities: Capability[]): Promise<Capability[]>
   revokeEdge(workspace: string, edgeId: string): Promise<void>
   onTerminal(callback: (event: TerminalEvent) => void): () => void
+  // Shutdown (L3.1): main waits for the returned promise (bounded) before closing the db.
+  onFlush(callback: () => Promise<unknown>): () => void
 }

@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 const directory = mkdtempSync(resolve('.cache/smoke-'))
 const project = resolve(directory, 'projeto com espaço'); mkdirSync(project)
 const db = new DatabaseSync(resolve(directory, 'workspace.sqlite'))
@@ -130,7 +131,43 @@ try {
   await page.getByRole('button', { name: 'Encerrar', exact: true }).press('Enter')
   await page.locator('.card.terminal').getByRole('button', { name: 'Remover', exact: true }).press('Enter')
   await until('card e conexão removidos', () => page.evaluate(async () => { const { layout } = (await window.stcore.workspaces())[0]; return layout.nodes.length === 1 && layout.edges.length === 0 }))
+  // L3.1: the window's X ends every PTY with its whole process tree (a ping attached to the pseudoconsole and one with
+  // a console of its own), saves the last layout change, and the next run marks pending requests app_restarted.
+  await page.getByRole('button', { name: '+ pwsh', exact: true }).click()
+  await page.getByText('Ativo', { exact: true }).waitFor()
+  const last = await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal').data.sessionId)
+  const lastScreen = () => page.evaluate(id => window.stcore.snapshot(id), last).then(snapshot => snapshot.data)
+  await until('prompt do pwsh final', async () => (await lastScreen()).includes('PS '))
+  await page.evaluate(async id => { await window.stcore.input(id, "'PID_' + $PID; Start-Process -WindowStyle Hidden ping.exe '-t 127.0.0.1'; ping.exe -t 127.0.0.1\r") }, last)
+  await until('pid do pwsh final', async () => /PID_\d+/.test(await lastScreen()))
+  const shell = Number(/PID_(\d+)/.exec(await lastScreen())[1])
+  const processes = () => JSON.parse(execFileSync('pwsh.exe', ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Json -Compress']).toString())
+  const descendants = root => { const rows = processes(), found = []; const walk = parent => { for (const row of rows) if (row.ParentProcessId === parent) { found.push(row); walk(row.ProcessId) } }; walk(root); return found }
+  let tree = []
+  await until('dois ping na árvore do pwsh', async () => (tree = descendants(shell)).filter(row => /^ping\.exe$/i.test(row.Name)).length === 2)
+  const pids = [shell, ...tree.map(row => row.ProcessId)]
+  await page.getByRole('button', { name: 'Renomear pwsh', exact: true }).press('Enter')
+  await page.getByRole('textbox', { name: 'Nome do card' }).fill('Último nome')
+  await page.keyboard.press('Enter')
+  const exited = new Promise(resolve => application.process().once('exit', resolve))
+  await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close()).catch(() => {})
+  await Promise.race([exited, new Promise((_, reject) => setTimeout(() => reject(new Error('App não encerrou após o X')), 20000))])
+  const listed = new Set(execFileSync('tasklist.exe', ['/FO', 'CSV', '/NH']).toString().split(/\r?\n/).map(line => Number(line.split('","')[1])))
+  const survivors = tree.filter(row => listed.has(row.ProcessId)).concat(listed.has(shell) ? [{ ProcessId: shell, Name: 'pwsh.exe' }] : [])
+  if (survivors.length) throw new Error('Processos sobreviveram ao fechamento: ' + JSON.stringify({ survivors, pids }))
+  // Two requests left pending by a run that ended (one queued, one written without confirmation).
+  const store = new DatabaseSync(resolve(directory, 'workspace.sqlite'))
+  for (const [id, state] of [[randomUUID(), 'queued'], [randomUUID(), 'injected_unconfirmed']]) store.prepare("INSERT INTO agent_requests(id,origin,target,body,body_hash,delivery_state,outcome,created_at) VALUES(?,?,?,'x','x',?,'pending',?)").run(id, randomUUID(), randomUUID(), state, Date.now())
+  store.close()
+  application = await start(); page = await application.firstWindow(); page.on('pageerror', error => errors.push(String(error)))
+  await page.getByText('Sessão de uma execução anterior', { exact: true }).waitFor()
+  const titles = await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.map(node => node.data.title).sort().join())
+  if (titles !== 'Plano do dia,Último nome') throw new Error('Layout não salvo antes do fechamento: ' + titles)
+  const restarted = new DatabaseSync(resolve(directory, 'workspace.sqlite'), { readOnly: true })
+  const rows = restarted.prepare("SELECT delivery_state, outcome, reason FROM agent_requests WHERE body='x' ORDER BY delivery_state").all()
+  restarted.close()
+  if (JSON.stringify(rows.map(row => [row.delivery_state, row.outcome, row.reason])) !== '[["injected_unconfirmed","unknown","app_restarted"],["queued","failed","app_restarted"]]') throw new Error('Pedidos pendentes sem app_restarted: ' + JSON.stringify(rows))
   if (errors.length) throw new Error(errors.join('\n'))
-  writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'reopen after restart with remembered edge', 'remove ended card', 'workspace switch', 'renderer reload', 'terminal stop'], errors }, null, 2))
+  writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'reopen after restart with remembered edge', 'remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted'], errors }, null, 2))
   console.log(`SMOKE PASS ${directory}`)
 } finally { await application.close() }

@@ -217,11 +217,25 @@ else void app.whenReady().then(() => {
     event.preventDefault()
     if (shuttingDown) return
     shuttingDown = true
-    // Pending deliveries may still record an uncertain outcome: wait for them before closing the pipe and the db.
-    void Promise.resolve(dispatcher.close()).catch(() => {}).then(() => pipe?.close()).catch(() => {}).finally(() => {
-      registry.close(); terminals.close(); store.close()
-      closed = true; app.quit()
-    })
+    // Layout saves the renderer already sent land first. Pending deliveries may still record an uncertain outcome: wait
+    // for them before closing the pipe and the db. Terminals end with their whole process tree before the db closes.
+    void flushLayout().then(() => dispatcher.close()).catch(() => {}).then(() => pipe?.close()).catch(() => {})
+      .then(() => { registry.close(); return terminals.close() }).catch(() => {}).finally(() => {
+        store.close()
+        closed = true; app.quit()
+      })
+  })
+  // The window's X goes through the same ordered shutdown, with the renderer still alive to flush its saves.
+  window.on('close', event => { if (!closed) { event.preventDefault(); app.quit() } })
+  // A renderer that does not answer (crashed, still loading) is not waited for.
+  const flushLayout = () => window.isDestroyed() ? Promise.resolve() : new Promise<void>(resolve => {
+    const done = (event?: Electron.IpcMainEvent) => {
+      if (event && event.sender !== window.webContents) return
+      ipcMain.removeListener('app:flushed', done); clearTimeout(timer); resolve()
+    }
+    const timer = setTimeout(done, 2000)
+    ipcMain.on('app:flushed', done)
+    window.webContents.send('app:flush')
   })
   if (process.env.ELECTRON_RENDERER_URL) void window.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void window.loadFile(join(__dirname, '../renderer/index.html'))

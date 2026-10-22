@@ -136,6 +136,7 @@ function App() {
   const [availableRoles, setAvailableRoles] = useState<RoleInfo[]>([])
   const [role, setRole] = useState('')
   const saveQueue = useRef(Promise.resolve())
+  useEffect(() => api.onFlush(() => saveQueue.current), [])
   const current = workspaces.find(w => w.id === active)
   const [edgeStatus, setEdgeStatus] = useState<Record<string, EdgeStatus>>({})
   const refreshEdges = useCallback(async () => { if (active) setEdgeStatus(await api.edgeStatus(active).catch(() => ({}))) }, [active])

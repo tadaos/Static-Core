@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto'
 import { Store } from './store'
 import { Requests } from './requests'
 import { mkdtempSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, parse } from 'node:path'
+import { execFileSync, spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 async function until(predicate: () => Promise<boolean>, timeout = 10000) {
@@ -52,7 +53,8 @@ describe('terminal supervisor', () => {
     // after ConPTY's DA1 sentinel as typed text.
     const terminals = new Terminals(() => {})
     try {
-      const { id } = terminals.launch(randomUUID(), 'pwsh', process.cwd(), ['-NoProfile'])
+      // A short cwd: a long one wraps the prompt line and the assertion below would read the wrong row.
+      const { id } = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ['-NoProfile'])
       await until(async () => (await terminals.inspect(id)).lines.some(line => line.startsWith('PS ')))
       terminals.write(id, "[Console]::Write([char]27 + '[>q' + [char]27 + '[?u' + [char]27 + '[14t'); Write-Output QUERIES_SENT\r")
       await until(async () => (await terminals.inspect(id)).lines.some(line => line === 'QUERIES_SENT'))
@@ -62,6 +64,31 @@ describe('terminal supervisor', () => {
       expect(screen.lastHumanInputAt).toBe(null)
     } finally { terminals.close() }
   }, 20000)
+  it('ends the whole process tree on close, including descendants with their own console, and nothing outside it', async () => {
+    const descendants = (root: number) => {
+      const rows = JSON.parse(execFileSync('pwsh.exe', ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Json -Compress']).toString()) as { ProcessId: number; ParentProcessId: number; Name: string }[]
+      const found: { pid: number; name: string }[] = []
+      const walk = (parent: number) => { for (const row of rows) if (row.ParentProcessId === parent) { found.push({ pid: row.ProcessId, name: row.Name }); walk(row.ProcessId) } }
+      walk(root); return found
+    }
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
+    const outsider = spawn('ping.exe', ['-t', '127.0.0.1'], { stdio: 'ignore', windowsHide: true })
+    const terminals = new Terminals(() => {})
+    try {
+      const { id } = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ['-NoProfile'])
+      await until(async () => (await terminals.inspect(id)).lines.some(line => line.startsWith('PS ')))
+      // One ping attached to the pseudoconsole, one with a console of its own (pty.kill alone leaves that one running).
+      terminals.write(id, "'PID_' + $PID; Start-Process -WindowStyle Hidden ping.exe '-t 127.0.0.1'; ping.exe -t 127.0.0.1\r")
+      await until(async () => (await terminals.inspect(id)).lines.some(line => /^PID_\d+$/.test(line)))
+      const shell = Number((await terminals.inspect(id)).lines.find(line => /^PID_\d+$/.test(line))!.slice(4))
+      let tree: { pid: number; name: string }[] = []
+      await until(async () => (tree = descendants(shell)).filter(p => /^ping\.exe$/i.test(p.name)).length === 2, 15000)
+      const pids = [shell, ...tree.map(p => p.pid)]
+      await terminals.close()
+      await until(async () => pids.every(pid => !alive(pid)), 5000).catch(() => { throw new Error('Sobreviventes: ' + JSON.stringify(tree.filter(p => alive(p.pid)))) })
+      expect(alive(outsider.pid!)).toBe(true)
+    } finally { await terminals.close(); outsider.kill() }
+  }, 40000)
   it('retains a bounded number of exited sessions with their final screen', async () => {
     const terminals = new Terminals(() => {}, () => {}, { live: 12, retainedExited: 2 })
     try {
