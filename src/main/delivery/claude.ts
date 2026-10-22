@@ -1,0 +1,90 @@
+import { claudeLayoutReadiness } from '../claude-readiness'
+import { normalizePrompt } from '../requests'
+import type { AttemptContext, ConfirmationInput, DeliveryAdapter, DeliveryScreen, Evidence, PasteEvidence } from './adapter'
+
+const tolerated = new Set(['input-not-empty', 'idle-not-positively-recognized', 'cursor-not-in-input', 'cursor-not-at-start'])
+function composer(screen: DeliveryScreen, pasted: boolean) {
+  const verdict = claudeLayoutReadiness(screen)
+  if (!verdict.box) return { reason: 'no_input_box', box: null }
+  const reasons = pasted ? verdict.reasons.filter(reason => !tolerated.has(reason) && !reason.startsWith('multiline-input')) : verdict.reasons
+  if (reasons.length) return { reason: reasons.join(','), box: verdict.box }
+  if (screen.styled.length !== screen.rows) return { reason: 'styles_unavailable', box: verdict.box }
+  if (screen.styled.some(row => row.cells.some(run => run.inverse))) return { reason: 'selection_or_popup', box: verdict.box }
+  // A non-default background can be a modal or a selected completion even without inverse video.
+  // Themes with colored panels need their own captured fixture before this rule can be relaxed.
+  if (screen.styled.some(row => row.cells.some(run => run.text.trim() && run.bg !== -1))) {
+    return { reason: 'overlay_style_unrecognized', box: verdict.box }
+  }
+  // Slash/@ menus and permission dialogs can draw above the composer without moving its cursor.
+  if (screen.lines.some(line => /(?:^|\s)(?:esc to cancel|enter to select|suggestions|autocomplete)\b/i.test(line))) {
+    return { reason: 'overlay', box: verdict.box }
+  }
+  return { reason: null, box: verdict.box }
+}
+
+function inputLines(screen: DeliveryScreen, top: number, bottom: number): string[] | null {
+  const lines = screen.lines.slice(top + 1, bottom)
+  if (!/^❯[ \u00a0]/.test(lines[0] ?? '')) return null
+  return lines.map((line, index) => index === 0 ? line.slice(2) : line.startsWith('  ') ? line.slice(2) : line)
+}
+
+// submitValidated is a reviewed fixture capability, never an inference from a version string.
+// Text captures without styles are insufficient to validate the new styled detector.
+export function createClaudeAdapter(options: { submitValidated?: boolean } = {}): DeliveryAdapter {
+  return {
+    preset: 'claude',
+    validation: options.submitValidated ? 'submit-validated' : 'paste-only',
+    ready(screen) {
+      const found = composer(screen, false)
+      if (found.reason || !found.box) return { ready: false, reason: found.reason }
+      const row = found.box.top + 1
+      const content = (screen.lines[row] ?? '').slice(2)
+      if (content) {
+        // Cursor alone cannot distinguish a user's draft from an unstyled prediction.
+        // Require an explicitly styled prediction; unknown themes stay queued.
+        const runs = screen.styled.find(line => line.row === row)?.cells
+        const placeholder = runs?.filter(run => run.text.trim() && !/^❯\s*$/.test(run.text))
+        if (!placeholder?.length || !placeholder.every(run => (run.dim || run.italic) && !run.inverse)) {
+          return { ready: false, reason: 'placeholder_style_unrecognized' }
+        }
+      }
+      return { ready: true, reason: null }
+    },
+    async paste(context) {
+      context.writePaste(context.envelope)
+    },
+    verify(screen, context): PasteEvidence {
+      const no = (reason: string): PasteEvidence => ({ ok: false, proof: null, reason, seq: screen.seq })
+      const found = composer(screen, true)
+      if (found.reason || !found.box) return no(found.reason ?? 'no_input_box')
+      const { top, bottom } = found.box
+      if (screen.cursor.y <= top || screen.cursor.y >= bottom) return no('cursor_not_in_input')
+      if (screen.seq <= context.baseline.seq) return no('paste_not_redrawn')
+      const input = inputLines(screen, top, bottom)
+      if (!input) return no('unknown_input_layout')
+      // Preserve LF and all content whitespace. A substring/hash/whitespace-squashed match is not proof.
+      if (input.join('\n') === context.envelope) {
+        return { ok: true, proof: 'full-text', reason: null, seq: screen.seq }
+      }
+      const extraLines = context.envelope.split('\n').length - 1
+      const match = input.length === 1 ? /^\[Pasted text #(\d+) \+(\d+) lines?\]$/.exec(input[0]) : null
+      const old = context.baseline.lines.join('\n')
+      // The M0 Claude capture defines K as extra LF, not total lines. Never accept an old marker.
+      if (context.hooks && extraLines > 0 && match && Number(match[2]) === extraLines && !old.includes(input[0])) {
+        return { ok: true, proof: 'collapsed-marker', reason: null, seq: screen.seq }
+      }
+      return no('paste_mismatch')
+    },
+    async submit(context) {
+      context.writeEnter()
+    },
+    confirm(evidence: ConfirmationInput, context: AttemptContext): Evidence {
+      // No captured styled post-Enter transcript boundary yet. Empty input or a spinner is not evidence.
+      if (evidence.kind === 'screen') return { ok: false, reason: 'screen_confirmation_unvalidated', seq: evidence.afterEnter.seq }
+      const ok = context.hooks && evidence.event === 'UserPromptSubmit' && evidence.agentId === context.binding.agentId &&
+        evidence.generation === context.binding.generation && !!evidence.providerId && !!evidence.turnId &&
+        normalizePrompt('claude', evidence.prompt) === context.envelope
+      return { ok, reason: ok ? null : 'hook_mismatch', seq: context.baseline.seq }
+    }
+  }
+}

@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vitest'
+import { createClaudeAdapter } from './claude'
+import { deliveryScreen } from './host'
+import { context, envelope, hook, inspection, pasted } from './test-screens'
+import metadata from '../fixtures/delivery/claude/metadata.json'
+
+const adapter = createClaudeAdapter()
+const screen = (raw = inspection()) => deliveryScreen(raw, 0, null)
+describe('Claude v5 positive styled recognition', () => {
+  it('does not promote synthetic evidence to real submit validation', () => {
+    expect(adapter.validation).toBe(metadata.validation)
+    expect(adapter.ready(screen())).toEqual({ ready: true, reason: null })
+  })
+  it('requires styles and rejects inverse selections, human drafts and permission pickers', () => {
+    expect(adapter.ready(screen(inspection(undefined, { styled: undefined }))).ready).toBe(false)
+    const inverse = inspection()
+    inverse.styled![0].runs[0].inverse = true
+    expect(adapter.ready(screen(inverse)).reason).toBe('selection_or_popup')
+    const colored = inspection()
+    colored.styled![0].runs[0] = { text: 'selected completion', fg: 15, bg: 4, dim: false, italic: false, inverse: false }
+    expect(adapter.ready(screen(colored)).reason).toBe('overlay_style_unrecognized')
+    expect(adapter.ready(screen(pasted('human draft'))).ready).toBe(false)
+    const modal = inspection()
+    modal.lines[0] = '❯ 1. Yes'
+    expect(adapter.ready(screen(modal)).reason).toContain('numbered-choice')
+  })
+  it('distinguishes dim prediction from identical plain user text', () => {
+    const raw = inspection()
+    raw.lines[29] = ' ▐▛███▛█   Claude Code v99.0.0'
+    raw.lines[32] = '❯ Try "write a test"'
+    raw.styled![32].runs = [
+      { text: '❯ ', fg: -1, bg: -1, dim: false, italic: false, inverse: false },
+      { text: 'Try "write a test"', fg: -1, bg: -1, dim: true, italic: false, inverse: false }
+    ]
+    expect(adapter.ready(screen(raw)).ready).toBe(true)
+    raw.styled![32].runs[1].dim = false
+    expect(adapter.ready(screen(raw)).reason).toBe('placeholder_style_unrecognized')
+  })
+  it('rejects slash and @ overlays outside the input box', () => {
+    for (const label of ['Suggestions for @file', 'Enter to select /command']) {
+      const raw = inspection()
+      raw.lines[0] = label
+      expect(adapter.ready(screen(raw)).ready).toBe(false)
+    }
+  })
+  it('proves exact full text without deleting whitespace or losing LF', () => {
+    expect(adapter.verify(screen(pasted()), context()).proof).toBe('full-text')
+    for (const text of [envelope.replace('  ', ' '), envelope.replace('\n', ''), envelope.slice(0, -1), envelope + ' extra']) {
+      expect(adapter.verify(screen(pasted(text)), context()).ok).toBe(false)
+    }
+  })
+  it('accepts only a new compatible collapsed marker when hooks exist', () => {
+    const collapsed = screen(pasted('[Pasted text #2 +1 lines]'))
+    expect(adapter.verify(collapsed, context()).proof).toBe('collapsed-marker')
+    expect(adapter.verify(collapsed, { ...context(), hooks: false }).ok).toBe(false)
+    expect(adapter.verify(screen(pasted('[Pasted text #2 +2 lines]')), context()).ok).toBe(false)
+    const ctx = context()
+    ctx.baseline.lines[0] = '[Pasted text #2 +1 lines]'
+    expect(adapter.verify(collapsed, ctx).ok).toBe(false)
+    expect(adapter.verify(screen(pasted(undefined, { seq: 1 })), context()).ok).toBe(false)
+  })
+  it('confirms only exact correlated hooks; an empty composer proves nothing', () => {
+    expect(adapter.confirm(hook(), context()).ok).toBe(true)
+    for (const bad of [hook({ prompt: envelope + 'x' }), hook({ generation: 2 }), hook({ turnId: '' }), hook({ agentId: 'another-agent' })]) {
+      expect(adapter.confirm(bad, context()).ok).toBe(false)
+    }
+    expect(adapter.confirm(hook({ prompt: '<pasted_content id="p1">\n' + envelope + '\n</pasted_content id="p1">' }), context()).ok).toBe(true)
+    expect(adapter.confirm({ kind: 'screen', beforeEnter: screen(pasted()), afterEnter: screen() }, context()).ok).toBe(false)
+  })
+})

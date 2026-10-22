@@ -1,0 +1,245 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { performance } from 'node:perf_hooks'
+import type { DeliveryBinding } from '../../../packages/protocol/delivery'
+import type { Inspection } from '../terminals'
+import type { AttemptContext, ConfirmationInput, DeliveryAdapter, DeliveryScreen, PasteEvidence } from './adapter'
+
+export type LaunchBaseline = { promptRevision: number; promptSeq: number }
+export type HostAttempt = {
+  binding: DeliveryBinding
+  requestId: string
+  envelope: string
+  signal: AbortSignal
+  launch: LaunchBaseline
+  hooks: boolean
+  // Synchronous checks of identity, lifecycle, permissions, pause and persistent blockers.
+  eligible(): string | null
+  // These are durable operations. A failure must prevent the corresponding PTY write.
+  prepare(): void
+  written(): void
+  confirmed(input: ConfirmationInput): void
+  unknown(reason: string): void
+}
+export type HostResult = { state: 'not_ready' | 'confirmed' | 'unknown' | 'failed'; reason?: string }
+export type HostDependencies = {
+  inspect(id: string, options: { styled: number[] }): Promise<Inspection>
+  write(id: string, data: string): void
+  now?: () => number
+  sleep?: (ms: number) => Promise<void>
+  pollMs?: number
+  quietMs?: number
+  pasteTimeoutMs?: number
+  confirmationTimeoutMs?: number
+}
+type Running = { input: HostAttempt; adapter: DeliveryAdapter; context: AttemptContext; confirmed: boolean; wrote: boolean }
+
+export function deliveryScreen(screen: Inspection, parsedAt: number, lastTypedAt: number | null): DeliveryScreen {
+  return {
+    ...screen,
+    parsedAt,
+    lastTypedAt,
+    styled: (screen.styled ?? []).map(row => ({ row: row.row, cells: row.runs }))
+  }
+}
+
+// One shared host owns serialization, guards and writes for every provider. Adapters never own PTYs.
+export class DeliveryHost {
+  private cards = new Set<string>()
+  private running = new Map<string, Running>()
+  private typing = new Map<string, { revision: number; at: number | null }>()
+  private now: () => number
+  private sleep: (ms: number) => Promise<void>
+  private pollMs: number
+  constructor(private deps: HostDependencies) {
+    this.now = deps.now ?? (() => performance.now())
+    this.sleep = deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)))
+    this.pollMs = Math.max(1, deps.pollMs ?? 150)
+  }
+
+  // Call only after authenticating the root hook and confirming SessionStart/provider identity.
+  // Dispatcher also persists late exact hooks after the attempt has timed out.
+  confirm(evidence: ConfirmationInput): boolean {
+    if (evidence.kind !== 'hook') return false
+    const active = this.running.get(evidence.agentId)
+    if (!active?.wrote || active.input.signal.aborted || active.input.eligible()) return false
+    if (!active.adapter.confirm(evidence, active.context).ok) return false
+    try {
+      active.input.confirmed(evidence)
+    } catch {
+      return false
+    }
+    active.confirmed = true
+    return true
+  }
+
+  forget(agentId: string): void {
+    for (const key of this.typing.keys()) {
+      if (key.startsWith(agentId + ':')) this.typing.delete(key)
+    }
+  }
+
+  private async inspect(input: HostAttempt): Promise<DeliveryScreen> {
+    // Request every viewport row: a popup need not overlap the composer itself.
+    const size = await this.deps.inspect(input.binding.agentId, { styled: [] })
+    const raw = await this.deps.inspect(input.binding.agentId, { styled: Array.from({ length: size.rows }, (_, i) => i) })
+    if (raw.generation !== input.binding.generation) throw new Error('generation_changed')
+    if (raw.rows !== size.rows || raw.cols !== size.cols) throw new Error('geometry_changed')
+    const key = `${input.binding.agentId}:${input.binding.generation}`
+    const before = this.typing.get(key)
+    const at = !before ? (raw.humanInputRevision ? this.now() : null) :
+      before.revision === raw.humanInputRevision ? before.at : this.now()
+    this.typing.set(key, { revision: raw.humanInputRevision, at })
+    return deliveryScreen(raw, this.now(), at)
+  }
+
+  private guard(input: HostAttempt, screen: DeliveryScreen, baseline?: DeliveryScreen): string | null {
+    if (input.signal.aborted) return 'cancelled'
+    const ineligible = input.eligible()
+    if (ineligible) return ineligible
+    if (screen.exited) return 'target_exited'
+    if (screen.promptRevision !== input.launch.promptRevision || screen.promptSeq !== input.launch.promptSeq) return 'shell_prompt_changed'
+    if (!screen.bracketedPaste) return 'no_bracketed_paste'
+    if (screen.styled.length !== screen.rows || new Set(screen.styled.map(row => row.row)).size !== screen.rows) return 'styles_unavailable'
+    if (screen.lastTypedAt !== null && this.now() - screen.lastTypedAt < (this.deps.quietMs ?? 15000)) return 'human_control'
+    if (baseline) {
+      if (screen.humanInputRevision !== baseline.humanInputRevision) return 'human_input'
+      if (screen.cols !== baseline.cols || screen.rows !== baseline.rows || screen.altScreen !== baseline.altScreen) return 'geometry_changed'
+      if (screen.seq < baseline.seq) return 'screen_rewound'
+    }
+    return null
+  }
+
+  async attempt(adapter: DeliveryAdapter, input: HostAttempt): Promise<HostResult> {
+    const card = input.binding.cardId
+    if (this.cards.has(card)) return { state: 'not_ready', reason: 'card_busy' }
+    if (!input.envelope || Buffer.byteLength(input.envelope) > 65536 || /[\x00-\x09\x0b-\x1f\x7f]/.test(input.envelope)) {
+      return { state: 'failed', reason: 'unsafe_envelope' }
+    }
+    this.cards.add(card)
+    let wrote = false
+    let prepared = false
+    let entered = false
+    let active: Running | undefined
+    const uncertain = (reason: string): HostResult => {
+      if (active?.confirmed) return { state: 'confirmed' }
+      try {
+        input.unknown(reason)
+      } catch {
+        // A durable attempting/attempted intent remains recoverable as unknown at boot.
+        return { state: 'unknown', reason: 'unknown_not_recorded' }
+      }
+      return { state: 'unknown', reason }
+    }
+    try {
+      const first = await this.inspect(input)
+      let reason = this.guard(input, first) ?? adapter.ready(first).reason
+      if (reason || !adapter.ready(first).ready) return { state: 'not_ready', reason: reason ?? 'not_ready' }
+      await this.sleep(Math.max(150, this.pollMs))
+      const second = await this.inspect(input)
+      reason = this.guard(input, second, first)
+      if (reason) return { state: 'not_ready', reason }
+      if (!adapter.ready(second).ready) return { state: 'not_ready', reason: adapter.ready(second).reason ?? 'not_ready' }
+      if (second.cursor.x !== first.cursor.x || second.cursor.y !== first.cursor.y || JSON.stringify(second.styled) !== JSON.stringify(first.styled)) {
+        return { state: 'not_ready', reason: 'screen_unstable' }
+      }
+      let latest = second
+      let pasteEvidence: PasteEvidence | undefined
+      let writeWindow: 'paste' | 'enter' | null = null
+      const context: AttemptContext = {
+        binding: input.binding,
+        requestId: input.requestId,
+        attemptId: randomUUID(),
+        envelope: input.envelope,
+        envelopeHash: createHash('sha256').update(input.envelope).digest('hex'),
+        signal: input.signal,
+        baseline: second,
+        humanInputRevision: second.humanInputRevision,
+        hooks: input.hooks,
+        writePaste: text => {
+          if (writeWindow !== 'paste' || wrote || text !== input.envelope) throw new Error('invalid_paste')
+          const stop = this.guard(input, latest, second)
+          if (stop) throw new Error(stop)
+          if (!adapter.ready(latest).ready) throw new Error('not_ready')
+          input.prepare()
+          prepared = true
+          // A cancelled synchronous persistence callback cannot authorize a write.
+          const changed = this.guard(input, latest, second)
+          if (changed) throw new Error(changed)
+          wrote = true
+          active!.wrote = true
+          input.written()
+          this.deps.write(input.binding.agentId, '\x1b[200~' + text + '\x1b[201~')
+        },
+        writeEnter: () => {
+          const stop = this.guard(input, latest, second)
+          if (stop) throw new Error(stop)
+          if (writeWindow !== 'enter' || active?.confirmed || !wrote || entered || adapter.validation !== 'submit-validated' || !pasteEvidence?.ok) throw new Error('enter_without_proof')
+          const proof = adapter.verify(latest, context)
+          if (!proof.ok || proof.proof !== pasteEvidence.proof) throw new Error('paste_changed')
+          entered = true
+          this.deps.write(input.binding.agentId, '\r')
+        }
+      }
+      active = { input, adapter, context, confirmed: false, wrote: false }
+      this.running.set(input.binding.agentId, active)
+      // No asynchronous adapter continuation may write using an old inspection.
+      writeWindow = 'paste'
+      const paste = adapter.paste(context)
+      writeWindow = null
+      await paste
+      if (!wrote) throw new Error('adapter_did_not_paste')
+      const pasteDeadline = this.now() + (this.deps.pasteTimeoutMs ?? 3000)
+      while (this.now() < pasteDeadline) {
+        if (active.confirmed) return { state: 'confirmed' }
+        await this.sleep(this.pollMs)
+        if (active.confirmed) return { state: 'confirmed' }
+        latest = await this.inspect(input)
+        reason = this.guard(input, latest, second)
+        if (reason) return uncertain(reason)
+        pasteEvidence = adapter.verify(latest, context)
+        if (pasteEvidence.ok) break
+      }
+      if (!pasteEvidence?.ok) return uncertain('paste_not_verified')
+      if (adapter.validation !== 'submit-validated') return uncertain('paste_only_manual_submit')
+      latest = await this.inspect(input)
+      if (active.confirmed) return { state: 'confirmed' }
+      reason = this.guard(input, latest, second)
+      if (reason) return uncertain(reason)
+      pasteEvidence = adapter.verify(latest, context)
+      if (!pasteEvidence.ok) return uncertain('paste_changed_before_enter')
+      const beforeEnter = latest
+      writeWindow = 'enter'
+      const submit = adapter.submit(context)
+      writeWindow = null
+      await submit
+      if (!entered) return uncertain('adapter_did_not_submit')
+      const deadline = this.now() + (this.deps.confirmationTimeoutMs ?? 10000)
+      while (this.now() < deadline) {
+        if (active.confirmed) return { state: 'confirmed' }
+        await this.sleep(this.pollMs)
+        if (active.confirmed) return { state: 'confirmed' }
+        latest = await this.inspect(input)
+        reason = this.guard(input, latest, second)
+        if (reason) return uncertain(reason)
+        if (pasteEvidence.proof === 'full-text') {
+          const evidence: ConfirmationInput = { kind: 'screen', beforeEnter, afterEnter: latest }
+          if (adapter.confirm(evidence, context).ok) {
+            input.confirmed(evidence)
+            active.confirmed = true
+            return { state: 'confirmed' }
+          }
+        }
+      }
+      return uncertain('confirmation_timeout')
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'delivery_error'
+      if (active?.confirmed) return { state: 'confirmed' }
+      if (wrote) return uncertain(reason)
+      // Prepared but not written is safe to defer; the dispatcher restores queued durably.
+      return { state: 'not_ready', reason: prepared ? 'prepared_without_write:' + reason : reason }
+    } finally {
+      this.cards.delete(card)
+      if (this.running.get(input.binding.agentId) === active) this.running.delete(input.binding.agentId)
+    }
+  }
+}

@@ -4,7 +4,7 @@ export type Verdict = { ready: boolean; reason: string | null }
 export type Evidence = { ok: boolean; reason: string | null; seq: number }
 export type PasteEvidence = Evidence & { proof: 'full-text' | 'collapsed-marker' | null }
 export type StyledCell = { text: string; fg: number; bg: number; dim: boolean; italic: boolean; inverse: boolean }
-// Deliberately independent of Terminals.inspect until A1c supplies its new fields.
+// Styled rows use Terminals' runs without expanding wide/combining glyphs into fake columns.
 export type DeliveryScreen = {
   seq: number; parsedAt: number; lines: string[]; styled: { row: number; cells: StyledCell[] }[]
   cursor: { x: number; y: number }; cols: number; rows: number
@@ -14,6 +14,7 @@ export type DeliveryScreen = {
 export type AttemptContext = {
   binding: DeliveryBinding; requestId: string; attemptId: string; envelope: string; envelopeHash: string
   signal: AbortSignal; baseline: DeliveryScreen; humanInputRevision: number
+  hooks: boolean
   writePaste(text: string): void; writeEnter(): void
 }
 export type ConfirmationInput =

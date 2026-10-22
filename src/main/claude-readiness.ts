@@ -36,6 +36,11 @@ function findBox(lines: string[]): InputBox | null {
 
 export function claudeReadiness(screen: ClaudeScreen, version: string | null): Readiness {
   if (!version || !CLAUDE_VERSIONS.includes(version)) return { ready: false, reasons: ['unknown-version'], box: null }
+  return claudeLayoutReadiness(screen)
+}
+
+// v5 uses positive layout recognition; version/trust are diagnostic metadata only.
+export function claudeLayoutReadiness(screen: ClaudeScreen): Readiness {
   if (screen.exited) return { ready: false, reasons: ['exited'], box: null }
   const { lines, cursor } = screen, reasons: string[] = []
   const text = lines.join('\n')
