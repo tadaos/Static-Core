@@ -106,6 +106,12 @@ describe('terminal supervisor', () => {
       const prefilled = terminals.prefill(focused, 'claude ')
       terminals.input(focused, '\x1b[I')
       expect(await prefilled).toBe(true)
+      // A program run from the shell that draws a lookalike prompt and waits on stdin: no prompt mark, no prefill.
+      const fake = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ISOLATED_SHELL).id
+      await until(async () => (await terminals.inspect(fake)).lines.some(line => line.startsWith('PS ')))
+      terminals.write(fake, `& '${process.execPath}' -e "process.stdout.write('FAKE_READY\\nPS C:\\\\> '); process.stdin.resume()"\r`)
+      await until(async () => { const screen = await terminals.inspect(fake); return screen.lines.includes('FAKE_READY') && screen.lines[screen.cursor.y] === 'PS C:\\> ' })
+      expect(await terminals.prefill(fake, 'claude ', { timeout: 1500 })).toBe(false)
       const busy = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ['-NoProfile', '-Command', 'Start-Sleep -Seconds 3']).id
       expect(await terminals.prefill(busy, 'claude ', { timeout: 800 })).toBe(false)
       await until(async () => (await terminals.snapshot(busy)).exited)

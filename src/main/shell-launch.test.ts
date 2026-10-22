@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
-import { AGENT_FUNCTIONS, shellLaunch } from './shell-launch'
+import { AGENT_FUNCTIONS, PROMPT_MARK, shellLaunch } from './shell-launch'
 import { Terminals } from './terminals'
 import { SHELL_ISOLATION } from './test-shell'
 
@@ -14,9 +14,9 @@ async function until(predicate: () => Promise<boolean>, timeout = 10000) {
 }
 
 describe('agent functions in the card shell (L4.4)', () => {
-  it('starts plain when the external Node or the CLI is missing', () => {
-    expect(shellLaunch(undefined, process.execPath)).toEqual({ args: [], env: {} })
-    expect(shellLaunch(process.execPath, join(tmpdir(), 'missing-' + randomUUID(), 'index.cjs'))).toEqual({ args: [], env: {} })
+  it('keeps only the prompt mark when the external Node or the CLI is missing', () => {
+    expect(shellLaunch(undefined, process.execPath)).toEqual({ args: ['-NoExit', '-Command', PROMPT_MARK], env: {} })
+    expect(shellLaunch(process.execPath, join(tmpdir(), 'missing-' + randomUUID(), 'index.cjs'))).toEqual({ args: ['-NoExit', '-Command', PROMPT_MARK], env: {} })
   })
   it('defines claude and codex as functions that pass the typed arguments to `stcore agent` untouched', async () => {
     // A fake CLI: prints the argv it received and the exit code the function returns to pwsh.
@@ -24,13 +24,16 @@ describe('agent functions in the card shell (L4.4)', () => {
     const cli = join(directory, 'index.cjs')
     writeFileSync(cli, "process.stdout.write('ARGV=' + JSON.stringify(process.argv.slice(2)) + '\\n'); process.exitCode = 7\n")
     const launch = shellLaunch(process.execPath, cli)
-    expect(launch).toEqual({ args: ['-NoExit', '-Command', AGENT_FUNCTIONS], env: { STCORE_NODE: process.execPath, STCORE_AGENT: cli } })
+    expect(launch).toEqual({ args: ['-NoExit', '-Command', `${PROMPT_MARK}; ${AGENT_FUNCTIONS}`], env: { STCORE_NODE: process.execPath, STCORE_AGENT: cli } })
     const terminals = new Terminals(() => {})
     try {
-      // The same definitions, after the isolation from the user's history that every test shell gets.
-      const { id } = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, { args: ['-NoProfile', '-NoExit', '-Command', `${SHELL_ISOLATION}; ${AGENT_FUNCTIONS}`], env: launch.env })
+      // The same script, after the isolation from the user's history that every test shell gets and a profile that
+      // aliases claude (an alias outranks a function): the alias is removed, with a line saying so.
+      const { id } = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, { args: ['-NoProfile', '-NoExit', '-Command', `${SHELL_ISOLATION}; Set-Alias claude Write-Output; ${launch.args[2]}`], env: launch.env })
       const screen = async () => (await terminals.inspect(id)).lines.join('\n')
       await until(async () => /PS [^>]*>/.test(await screen()))
+      expect(await screen()).toContain('staticCore: alias claude do perfil desativado neste terminal; claude passa pelo canvas.')
+      expect(await screen()).not.toContain('alias codex')
       terminals.write(id, "(Get-Command claude).CommandType, (Get-Command codex).CommandType -join ','\r")
       await until(async () => (await screen()).includes('Function,Function'))
       // Metacharacters cmd.exe would re-parse, quotes and switches the function must not bind. Known limit: PowerShell

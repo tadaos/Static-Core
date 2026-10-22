@@ -1,0 +1,132 @@
+import { describe, expect, it } from 'vitest'
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { InvocationReserveResultSchema } from '../../packages/protocol/invocations'
+import { invocationPreparer, planClaude, planCodex, type PreparerDeps } from './agent-invocation'
+import { Invocations } from './invocations'
+import { SessionRegistry } from './session-registry'
+import type { ClaudeBinary } from './claude-trust'
+
+const ID = '0199a1b2-c3d4-4e5f-8a6b-7c8d9e0f1a2b'
+const BIN = 'C:\\tools\\agent.exe'
+
+describe('the user argv against staticCore flags (L4.4 F1)', () => {
+  it('Claude: conflicting flags refuse integration; --resume <id> becomes the expected conversation', () => {
+    for (const argv of [['--settings', 'x.json'], ['--settings=x.json'], ['--append-system-prompt-file', 'p.md'], ['-p', 'oi', '--session-id', ID]])
+      expect(() => planClaude(argv)).toThrow(/^invocation_conflict: /)
+    expect(planClaude(['--model', 'opus', 'faça X'])).toEqual({ args: ['--model', 'opus', 'faça X'], unbound: false })
+    expect(planClaude(['--model', 'opus', '--resume', ID])).toEqual({ args: ['--model', 'opus'], resume: ID, unbound: false })
+    expect(planClaude(['-r', ID, '--advisor', 'opus'])).toEqual({ args: ['--advisor', 'opus'], resume: ID, unbound: false })
+    expect(planClaude([`--resume=${ID}`])).toEqual({ args: [], resume: ID, unbound: false })
+  })
+  it('Claude: the user picks the conversation (continue, picker, search, fork) and SessionStart binds it', () => {
+    for (const argv of [['--continue'], ['-c'], ['--resume'], ['-r', 'auth bug'], ['--resume', ID, '--fork-session']])
+      expect(planClaude(argv)).toEqual({ args: argv, unbound: true })
+  })
+  it('Codex: hooks and developer_instructions typed refuse integration, as do non-interactive subcommands', () => {
+    for (const argv of [['-c', 'hooks.Stop=[]'], ['--config', 'developer_instructions="x"'], ['--config=hooks={}'], ['-chooks.Stop=[]'], ['exec', 'faça X'], ['login'], ['queue', ID, 'oi']])
+      expect(() => planCodex(argv)).toThrow(/^invocation_conflict: /)
+    expect(planCodex(['-c', 'model="o3"', '--search'])).toEqual({ args: ['-c', 'model="o3"', '--search'], unbound: false, bootstrap: true })
+  })
+  it('Codex: bootstrap only without a prompt of the user; resume <id> moves ahead; resume/fork pickers bind at SessionStart', () => {
+    expect(planCodex([])).toMatchObject({ bootstrap: true })
+    // Option values and images are not a prompt.
+    expect(planCodex(['-m', 'o3', '-C', 'C:\\repo', '-i', 'a.png', 'b.png', '--add-dir', 'docs'])).toMatchObject({ bootstrap: true })
+    expect(planCodex(['-i', 'a.png', '--search', 'corrija o teste'])).toMatchObject({ bootstrap: false })
+    expect(planCodex(['--model=o3', 'corrija o teste'])).toMatchObject({ bootstrap: false })
+    expect(planCodex(['resume', ID, '-m', 'o3'])).toEqual({ args: ['-m', 'o3'], resume: ID, unbound: false, bootstrap: false })
+    for (const argv of [['resume'], ['resume', '--last'], ['fork', ID]]) expect(planCodex(argv)).toEqual({ args: argv, unbound: true, bootstrap: false })
+  })
+})
+
+function deps(over: Partial<PreparerDeps> = {}) {
+  const resolved: string[][] = []
+  const binaries = new Map<string, ClaudeBinary>()
+  const value: PreparerDeps = {
+    runtimeDir: mkdtempSync(join(tmpdir(), 'stcore-invocation-')),
+    hookCommand: shell => `node stcore hook --shell ${shell}`,
+    primer: () => 'PRIMER',
+    role: () => ({ name: 'revisor', hash: 'f'.repeat(64), source: 'project', path: 'C:\\repo\\.stcore\\roles\\revisor.md', instructions: 'ROLE' }),
+    resolve: (_, args) => { resolved.push(args); return { file: BIN, args } },
+    claudeVersion: async () => '2.1.305',
+    codexVersion: async () => '0.163.0',
+    hash: async () => 'a'.repeat(64),
+    binaries,
+    ...over
+  }
+  return { value, resolved, binaries }
+}
+const registry = () => {
+  const sessions = new SessionRegistry('\\\\.\\pipe\\test')
+  const shell = sessions.create('00000000-0000-4000-8000-000000000001', 'pwsh')
+  return { sessions, shell }
+}
+
+describe('preparing the reserved invocation', () => {
+  it('Claude: final argv = staticCore flags then the user argv; files, version, hash and binary under the invocation id; release removes them', async () => {
+    const { value, resolved, binaries } = deps(), { sessions, shell } = registry()
+    const invocation = sessions.reserveInvocation(shell.id, 'claude', 'C:\\repo')
+    const prepared = await invocationPreparer(value)({ shell, invocation, input: { provider: 'claude', argv: ['--model', 'opus', '--resume', ID], cwd: 'C:\\repo' } })
+    const directory = join(value.runtimeDir, 'claude', invocation.id)
+    expect(resolved).toEqual([['--resume', ID, '--settings', join(directory, 'settings.json'), '--append-system-prompt-file', join(directory, 'instructions.md'), '--model', 'opus']])
+    expect(prepared.launch).toEqual({ file: BIN, args: resolved[0], env: { DISABLE_AUTOUPDATER: '1' }, preparedFiles: [join(directory, 'settings.json'), join(directory, 'instructions.md')], version: '2.1.305', sha256: 'a'.repeat(64) })
+    expect(prepared).toMatchObject({ providerId: ID, role: { name: 'revisor', hash: 'f'.repeat(64) } })
+    expect(prepared.bootstrapPrompt).toBeUndefined()
+    expect(readFileSync(join(directory, 'instructions.md'), 'utf8')).toMatch(/ROLE$/)
+    expect(binaries.get(invocation.id)).toEqual({ version: '2.1.305', sha256: 'a'.repeat(64) })
+    // No credential in what goes back to the wrapper.
+    expect(JSON.stringify(prepared.launch)).not.toContain(invocation.token)
+    prepared.release(); prepared.release()
+    expect(existsSync(directory)).toBe(false)
+    expect(binaries.has(invocation.id)).toBe(false)
+  })
+  it('Claude: a new conversation gets its --session-id; --continue gets none and no expected id', async () => {
+    const { value, resolved } = deps(), { sessions, shell } = registry()
+    const fresh = await invocationPreparer(value)({ shell, invocation: sessions.reserveInvocation(shell.id, 'claude', 'C:\\repo'), input: { provider: 'claude', argv: [], cwd: 'C:\\repo' } })
+    expect(resolved[0].slice(0, 2)).toEqual(['--session-id', fresh.providerId])
+    fresh.release(); sessions.revoke(sessions.activeInvocation(shell.id)!.id)
+    const picked = await invocationPreparer(value)({ shell, invocation: sessions.reserveInvocation(shell.id, 'claude', 'C:\\repo'), input: { provider: 'claude', argv: ['--continue'], cwd: 'C:\\repo' } })
+    expect(resolved[1][0]).toBe('--settings')
+    expect(resolved[1].at(-1)).toBe('--continue')
+    expect(picked.providerId).toBeUndefined()
+    picked.release()
+  })
+  it('Claude: a failure after the files exist removes them; a conflict prepares nothing', async () => {
+    const { value, binaries } = deps({ resolve: () => { throw new Error('claude só disponível via wrapper .cmd') } }), { sessions, shell } = registry()
+    const invocation = sessions.reserveInvocation(shell.id, 'claude', 'C:\\repo')
+    await expect(invocationPreparer(value)({ shell, invocation, input: { provider: 'claude', argv: [], cwd: 'C:\\repo' } })).rejects.toThrow('.cmd')
+    expect(existsSync(join(value.runtimeDir, 'claude', invocation.id))).toBe(false)
+    expect(binaries.size).toBe(0)
+    await expect(invocationPreparer(value)({ shell, invocation, input: { provider: 'claude', argv: ['--settings', 'x'], cwd: 'C:\\repo' } })).rejects.toThrow(/^invocation_conflict: /)
+    expect(existsSync(join(value.runtimeDir, 'claude', invocation.id))).toBe(false)
+  })
+  it('Codex: primer and role, hooks, bootstrap last before the user argv; resume without bootstrap; null hash', async () => {
+    const { value, resolved } = deps(), { sessions, shell } = registry()
+    const fresh = await invocationPreparer(value)({ shell, invocation: sessions.reserveInvocation(shell.id, 'codex', 'C:\\repo'), input: { provider: 'codex', argv: ['-m', 'o3'], cwd: 'C:\\repo' } })
+    expect(resolved[0].slice(0, 2)).toEqual(['-c', 'developer_instructions=' + JSON.stringify('PRIMER\n\nROLE')])
+    expect(resolved[0].slice(-3)).toEqual([fresh.bootstrapPrompt, '-m', 'o3'])
+    expect(fresh.launch).toMatchObject({ env: {}, preparedFiles: [], version: '0.163.0', sha256: null })
+    expect(fresh.providerId).toBeUndefined()
+    sessions.revoke(sessions.activeInvocation(shell.id)!.id)
+    const resumed = await invocationPreparer(value)({ shell, invocation: sessions.reserveInvocation(shell.id, 'codex', 'C:\\repo'), input: { provider: 'codex', argv: ['resume', ID, 'continue'], cwd: 'C:\\repo' } })
+    expect(resolved[1].slice(-3)).toEqual(['resume', ID, 'continue'])
+    expect(resumed).toMatchObject({ providerId: ID })
+    expect(resumed.bootstrapPrompt).toBeUndefined()
+  })
+  it('answers a real reservation through the invocation service: valid result, metadata installed, conflict passed on', async () => {
+    const { value } = deps(), { sessions, shell } = registry()
+    const service = new Invocations(sessions, { targetExited: () => {} }, invocationPreparer(value))
+    const connection = service.connection()
+    const result = InvocationReserveResultSchema.parse(await connection.rpc(shell, 'invocation.reserve', { provider: 'claude', argv: ['--resume', ID], cwd: 'C:\\repo' }))
+    const invocation = sessions.activeInvocation(shell.id)!
+    expect(result.invocationId).toBe(invocation.id)
+    expect(invocation).toMatchObject({ providerId: ID, version: '2.1.305', role: { name: 'revisor' } })
+    connection.close()
+    expect(existsSync(join(value.runtimeDir, 'claude', invocation.id))).toBe(false)
+    const other = service.connection()
+    await expect(other.rpc(shell, 'invocation.reserve', { provider: 'codex', argv: ['exec', 'x'], cwd: 'C:\\repo' })).rejects.toThrow(/^invocation_conflict: codex exec/)
+    expect(sessions.activeInvocation(shell.id)).toBeUndefined()
+    service.close()
+  })
+})

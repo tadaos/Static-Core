@@ -15,7 +15,9 @@ import { Dispatcher, type WorkspaceName } from './dispatcher'
 import { createClaudeDelivery } from './claude-delivery'
 import { CLAUDE_VERSIONS } from './claude-readiness'
 import { ClaudeTrust, hashBinary, type ClaudeBinary } from './claude-trust'
-import { prepareClaudeLaunch, releaseClaudeLaunch } from './claude-launch'
+import { detectClaudeVersion, prepareClaudeLaunch, releaseClaudeLaunch } from './claude-launch'
+import { Invocations } from './invocations'
+import { invocationPreparer } from './agent-invocation'
 import { createCodexDelivery } from './codex-delivery'
 import { prepareCodexLaunch, detectCodexVersion, codexVersionInfo } from './codex-launch'
 import { preferredRole, sessionServices } from './session-services'
@@ -61,6 +63,20 @@ else void app.whenReady().then(() => {
   })
   // Codex delivery (queue/bootstrap) stays disabled until its adapter lands.
   const roleList = (workspace: string) => roles(store.workspace(id.parse(workspace)).cwd, join(homedir(), '.stcore', 'roles'))
+  // `claude`/`codex` typed in a Terminal card (L4.4): the pipe reserves the invocation with the shell's credentials and
+  // main prepares the real launch. The role is the project's default for the provider, as for "+ claude".
+  const invocations = new Invocations(registry, requests, invocationPreparer({
+    runtimeDir, hookCommand, primer: primerText, binaries: claudeBinaries, hash: hashBinary,
+    role: (workspaceId, provider) => {
+      const name = preferredRole(store, workspaceId, provider)
+      const role = name ? roleList(workspaceId).find(role => role.name === name) : undefined
+      if (name && !role) throw new Error(`Role ${name} não encontrada`)
+      return role
+    },
+    resolve: (provider, args) => resolveCommand(provider, process.env, args),
+    claudeVersion: () => detectClaudeVersion(resolveCommand('claude')),
+    codexVersion: () => detectCodexVersion()
+  }))
   // Card names for `stcore` targets, read from the saved layout of the caller's workspace only (Plano §16, L1.2).
   const workspaceNames = (workspaceId: string): WorkspaceName[] => store.workspace(workspaceId).layout.nodes.flatMap(node =>
     node.type === 'terminal' || node.type === 'note' ? [{ nodeId: node.id, title: node.data.title, type: node.type, ...(node.data.sessionId ? { sessionId: node.data.sessionId } : {}) }] : [])
@@ -89,7 +105,7 @@ else void app.whenReady().then(() => {
     if (layout.nodes.some(node => node.data.sessionId === session.id && node.data.providerId !== session.providerId)) store.saveLayout(session.workspaceId, withProviderIds(session.workspaceId, layout))
   }
   let pipe: { close(): Promise<void> } | null = null, pipeError: string | null = null
-  void startPipe({ pipe: pipeName, registry, applyAcl: () => applySandboxAcl(pipeName, aclHelper), handler: async (session, method, params) => {
+  void startPipe({ pipe: pipeName, registry, invocations, applyAcl: () => applySandboxAcl(pipeName, aclHelper), handler: async (session, method, params) => {
     const result = await dispatcher.rpc(session, method, params)
     if (method === 'hook.event' && (params as { event?: unknown }).event === 'SessionStart' && session.providerConfirmed) rememberProvider(session)
     return result
@@ -240,7 +256,7 @@ else void app.whenReady().then(() => {
     // for them before closing the pipe and the db. Terminals end with their whole process tree before the db closes.
     // Launches in flight either spawn before terminals.close (and are ended with the rest) or are refused by it.
     const launched = Promise.race([Promise.allSettled([...launching]), new Promise(resolve => setTimeout(resolve, 10000))])
-    void flushLayout().then(() => launched).then(() => dispatcher.close()).catch(() => {}).then(() => pipe?.close()).catch(() => {})
+    void flushLayout().then(() => launched).then(() => dispatcher.close()).catch(() => {}).then(() => invocations.close()).catch(() => {}).then(() => pipe?.close()).catch(() => {})
       .then(() => { registry.close(); return terminals.close() }).catch(() => {}).finally(() => {
         store.close()
         closed = true; app.quit()
