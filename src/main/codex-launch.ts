@@ -17,7 +17,7 @@ export async function detectCodexVersion(command?: { file: string; args: string[
     const resolved = command
     return await new Promise<string | null>(done => {
       execFile(resolved.file, [...resolved.args, '--version'], { timeout: options.timeoutMs ?? 5000, maxBuffer: 4096, windowsHide: true, shell: false, env: options.env ?? agentEnvironment(process.env) }, (error, stdout) => {
-        done(error ? null : /^codex-cli (\d+\.\d+\.\d+)\s*$/.exec(String(stdout))?.[1] ?? null)
+        done(error ? null : /^codex-cli (\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)\s*$/.exec(String(stdout))?.[1] ?? null)
       })
     })
   } catch { return null }

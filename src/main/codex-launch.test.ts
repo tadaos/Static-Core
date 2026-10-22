@@ -5,6 +5,9 @@ const fake = (script: string) => ({file:process.execPath,args:['-e',script,'--']
 it('detects Codex versions with bounded direct execution and fails safely',async()=>{
   expect(await detectCodexVersion(fake('console.log("codex-cli 0.163.0")'))).toBe('0.163.0')
   expect(await detectCodexVersion(fake('console.log("codex-cli 9.0.0")'))).toBe('9.0.0')
+  const prerelease=await detectCodexVersion(fake('console.log("codex-cli 0.164.0-alpha.1")'))
+  expect(prerelease).toBe('0.164.0-alpha.1')
+  expect(codexVersionInfo(prerelease)).toEqual({version:'0.164.0-alpha.1',state:'untested'})
   for(const script of ['console.log("unexpected")','process.exit(1)','console.log("x".repeat(8192))'])
     expect(await detectCodexVersion(fake(script))).toBeNull()
   expect(await detectCodexVersion(fake('setTimeout(()=>{},10000)'),{timeoutMs:50})).toBeNull()

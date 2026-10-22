@@ -6,11 +6,8 @@ import { join, resolve } from 'node:path'
 import { build } from 'vite'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
-import { runCommand } from './commands'
-import { errorExitCode } from './errors'
-import type { RpcCall } from '../hooks/dispatch'
 
-it.skipIf(process.platform !== 'win32')('classifies a nonexistent pipe through the real .NET helper as pre-write, including send/ask',async()=>{
+it.skipIf(process.platform !== 'win32')('classifies a nonexistent pipe through the real .NET helper as pre-write',async()=>{
   // Bundle exactly as production does so __dirname finds the sibling PowerShell helper.
   const directory=mkdtempSync(join(tmpdir(),'stcore-dotnet-'))
   try {
@@ -18,16 +15,16 @@ it.skipIf(process.platform !== 'win32')('classifies a nonexistent pipe through t
     copyFileSync('src/cli/pipe-client.ps1',join(directory,'pipe-client.ps1'))
     const {windowsExchange}=createRequire(import.meta.url)(join(directory,'client.cjs'))
     const credentials={pipe:'\\\\.\\pipe\\stcore-missing-'+randomUUID(),sessionId:randomUUID(),generation:1,token:'test-secret'}
-    const call:RpcCall=async()=>windowsExchange(credentials.pipe,'{}\n',5000)
-    for(const command of ['send','ask']) {
-      const error=await runCommand([command,'peer','hello'],credentials,call,{readStdin:async()=>''}).catch(error=>error)
-      expect(error).toMatchObject({mayHaveBeenSent:false})
+    // Inspect the actual bundled transport error directly; the bundle owns its Error subclass.
+    {
+      const error=await windowsExchange(credentials.pipe,'{}\n',10000).catch((error:unknown)=>error)
+      expect(error).toMatchObject({name:'RpcTransportError',mayHaveBeenSent:false})
       if(!(error instanceof Error))throw new Error('Expected transport error')
-      expect(error.message).toContain('verifique se o aplicativo está aberto')
+      expect(error.name).not.toBe('TimeoutError') // Proves helper exit 2, rather than the parent's deadline.
+      expect(error.message).toContain('aplicativo fechado, acesso negado ao pipe ou helper lento; nada foi enviado')
       expect(error.message).not.toMatch(/unconfirmed|requestId|test-secret/)
-      expect(errorExitCode(error)).toBe(1)
     }
-    await expect(windowsExchange(credentials.pipe,'{}\n',1)).rejects.toMatchObject({mayHaveBeenSent:false})
+    await expect(windowsExchange(credentials.pipe,'{}\n',1)).rejects.toMatchObject({name:'TimeoutError',mayHaveBeenSent:false})
     const pipe='\\\\.\\pipe\\stcore-live-'+randomUUID()
     let received=''
     const server=createServer(socket=>{socket.setEncoding('utf8');socket.on('data',data=>{received+=data;if(received.includes('\n'))socket.end('{"ok":true}\n')})})

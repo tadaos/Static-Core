@@ -10,6 +10,7 @@ $client = [System.IO.Pipes.NamedPipeClientStream]::new('.', $PipePath.Substring(
 try {
   try {
     # Reserve time for the helper to report a definitive pre-write failure before the parent deadline.
+    # .NET Framework Connect(timeout) busy-spins for TimeoutMs/2 when the pipe is absent.
     $client.Connect([Math]::Max(1,[int]($TimeoutMs / 2)))
   } catch {
     # Exit 2 is a private transport contract: no request bytes have been written.
