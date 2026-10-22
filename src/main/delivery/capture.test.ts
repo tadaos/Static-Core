@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FixtureCapture } from './capture'
-import { DeliveryCaptureFixture, DeliveryCaptureSaveInput } from '../../../packages/protocol/delivery-capture'
+import { DeliveryCaptureFixture, DeliveryCaptureSaveInput, DeliveryCaptureResult, DeliveryCaptureSaveResult } from '../../../packages/protocol/delivery-capture'
 import { binding, inspection } from './test-screens'
 import { codexInspection } from './codex.test-screens'
 import type { Inspection } from '../terminals'
@@ -38,6 +38,10 @@ async function harness(preset: 'claude' | 'codex' = 'codex', change?: (screen: I
 it.each(['claude', 'codex'] as const)('captures %s geometry/styles without conversation, paths, credentials or identifying metadata', async preset => {
   const h = await harness(preset)
   const result = await h.collector.capture(h.input)
+  expect(DeliveryCaptureResult.safeParse(result).success).toBe(true)
+  expect(DeliveryCaptureResult.safeParse({ ...result, token: 'secret' }).success).toBe(false)
+  expect(DeliveryCaptureSaveResult.safeParse({ filename: 'real-0.163.0.json' }).success).toBe(true)
+  expect(DeliveryCaptureSaveResult.safeParse({ filename: '', token: 'secret' }).success).toBe(false)
   const json = JSON.stringify(result.fixture)
   expect(json).not.toMatch(/secret|private|conversation|workspaceId|agentId|timestamp/)
   expect(result.fixture.lines[0]).toBe('')

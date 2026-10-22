@@ -3,6 +3,37 @@ import { DeliveryHost } from './host'
 import { createClaudeAdapter } from './claude'
 import { binding, inspection } from './test-screens'
 
+it('waits for started before inspecting and reports shutdown cancellation', async () => {
+  let started = false
+  let inspections = 0
+  const adapter = createClaudeAdapter()
+  const host = new DeliveryHost({
+    write() {},
+    sleep: async () => { started = true },
+    inspect: async () => {
+      expect(started).toBe(true)
+      inspections++
+      return inspection()
+    },
+    resolveResume: () => ({ binding, adapter, launch: { promptRevision: 1, promptSeq: 1 }, state: started ? undefined : 'not_started' })
+  })
+  expect((await host.observeResumeReady(binding, new AbortController().signal)).ready).toBe(true)
+  expect(inspections).toBe(4)
+  const controller = new AbortController()
+  controller.abort('shutdown')
+  expect((await host.observeResumeReady(binding, controller.signal)).reason).toBe('shutdown')
+  const duringInspect = new AbortController()
+  const closingHost = new DeliveryHost({
+    write() {},
+    inspect: async () => {
+      duringInspect.abort('shutdown')
+      throw new Error('terminal closed')
+    },
+    resolveResume: () => ({ binding, adapter, launch: { promptRevision: 1, promptSeq: 1 } })
+  })
+  expect((await closingHost.observeResumeReady(binding, duringInspect.signal)).reason).toBe('shutdown')
+})
+
 it('observes two stable screens without typing quiet, bracketed paste, permissions or writes', async () => {
   let time = 0
   let writes = 0

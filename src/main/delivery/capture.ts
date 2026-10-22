@@ -20,6 +20,8 @@ export type CaptureDependencies = {
 }
 type Pending = { input: CaptureInput; preset: 'claude' | 'codex'; json: string; digest: string; expires: number }
 const placeholder = new Set(['Try "write a test for <filepath>"', 'Try "fix lint errors"'])
+// Chrome allowlist is Claude-only pending a real sanitized Codex fixture.
+// Unknown Codex chrome deliberately fails capture_unrecognized_text; do not widen from guesses.
 function safeLine(text: string): boolean {
   const trimmed = text.trim()
   return !trimmed || /^─{20,}$/.test(trimmed) || trimmed === '❯' || trimmed === '›' ||

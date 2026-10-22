@@ -40,12 +40,12 @@ export class Dispatcher {
         const agent = this.registry.get(binding.agentId)
         const current = this.binding(agent.id)
         if (!agent.active || !current || !sameBinding(current, binding)) return undefined
-        if (agent.shellId && (!this.registry.get(agent.shellId).active || this.registry.activeInvocation(agent.shellId) !== agent || agent.invocationState !== 'running')) return undefined
+        if (agent.shellId && (!this.registry.get(agent.shellId).active || this.registry.activeInvocation(agent.shellId) !== agent)) return undefined
         const launch = agent.launchBaseline ?? deps.deliveryLaunchBaseline(agent.id)
         if (!launch) return undefined
         const preset = deps.preset(agent)
         const adapter = preset?.detector ? deps.adapters?.[preset.detector] ?? builtins[preset.detector] ?? null : null
-        return { binding: current, adapter, launch }
+        return { binding: current, adapter, launch, state: agent.invocationState === 'reserved' ? 'not_started' : undefined }
       } catch {
         return undefined
       }
@@ -174,7 +174,7 @@ export class Dispatcher {
     ]
   }
   start() { if (!this.timer) { this.timer = setInterval(() => { for (const s of this.registry.list()) if (s.active) void this.pump(s.id) }, 500); this.timer.unref() } }
-  async close() { this.abort.abort(); clearInterval(this.timer); this.timer = undefined; await Promise.allSettled([...this.tasks]) }
+  async close() { this.abort.abort('shutdown'); clearInterval(this.timer); this.timer = undefined; await Promise.allSettled([...this.tasks]) }
   pause(id: string, paused: boolean) { this.registry.get(id).paused = paused; if (!paused) void this.pump(id) }
   pauseCard(cardId:string, expectedAgentId:string, paused:boolean) { this.pause(this.registry.requireAgent(cardId,expectedAgentId).id,paused) }
   pump(id: string): Promise<void> {

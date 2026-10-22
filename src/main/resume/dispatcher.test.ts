@@ -33,6 +33,7 @@ it('exposes observational readiness through the existing dispatcher without deli
     expect((await dispatcher.observeResumeReady(binding, new AbortController().signal)).reason).toBe('generation_changed')
   } finally {
     await dispatcher.close()
+    expect((await dispatcher.observeResumeReady(binding, new AbortController().signal)).reason).toBe('shutdown')
     db.close()
   }
 })

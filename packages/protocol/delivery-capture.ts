@@ -33,3 +33,10 @@ export const DeliveryCaptureFixture = z.object({
   }
 })
 export type DeliveryCaptureFixture = z.infer<typeof DeliveryCaptureFixture>
+export const DeliveryCaptureResult = z.object({
+  captureId: z.string().uuid(),
+  digest: z.string().regex(/^[0-9a-f]{64}$/),
+  fixture: DeliveryCaptureFixture,
+  preview: z.string().max(1000000)
+}).strict()
+export const DeliveryCaptureSaveResult = z.object({ filename: z.string().min(1).max(2048) }).strict()

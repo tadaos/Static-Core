@@ -10,6 +10,20 @@ export class SessionRegistry {
   private associations = new Map<string, Association>()
   private associationOwners = new Map<string, string>()
   private rawNodes = new Map<string, string>()
+  private associationListeners = new Set<(cardId: string, association: Association) => void>()
+  onAssociation(listener: (cardId: string, association: Association) => void) {
+    this.associationListeners.add(listener)
+    return () => { this.associationListeners.delete(listener) }
+  }
+  private publishAssociation(cardId: string, association: Association): void {
+    const previous = this.associations.get(cardId)
+    this.associations.set(cardId, association)
+    if (JSON.stringify(previous) === JSON.stringify(association)) return
+    for (const listener of this.associationListeners) {
+      const copy = association.state === 'confirmed' ? { ...association, agent: { ...association.agent } } : { ...association }
+      listener(cardId, copy)
+    }
+  }
   associationForCard(cardId: string): Association {
     const card = this.card(cardId)
     const last = card.provider === 'pwsh' ? this.lastInvocations.get(cardId) : cardId
@@ -19,25 +33,25 @@ export class SessionRegistry {
     }
     const association = this.associations.get(cardId)
     const current = this.agentForCard(cardId)
-    if (association?.state === 'confirmed' && current && (this.associationOwners.get(cardId) !== current.id || !current.cwd)) return { state: 'unchanged' }
+    if (association?.state === 'confirmed' && current && current.invocationState !== 'reserved' && (this.associationOwners.get(cardId) !== current.id || !current.cwd)) return { state: 'unchanged' }
     return association?.state === 'confirmed' ? { state: 'confirmed', agent: { ...association.agent } } : association ? { ...association } : { state: 'unchanged' }
   }
   invalidateAssociation(cardId: string): void {
     this.card(cardId)
-    this.associations.set(cardId, { state: 'invalidated', reason: 'revoked' })
+    this.publishAssociation(cardId, { state: 'invalidated', reason: 'revoked' })
   }
   private rememberAssociation(agent: ManagedSession): void {
     const cardId = agent.shellId ?? agent.id
     const result = associate({ provider: agent.rawPreset ?? agent.provider, providerId: agent.providerId, cwd: agent.cwd, authenticatedRoot: agent.providerConfirmed === true && !agent.providerChanged, current: true })
     if (result.state !== 'unchanged') {
-      this.associations.set(cardId, result)
       this.associationOwners.set(cardId, agent.id)
+      this.publishAssociation(cardId, result)
     }
   }
   private launchingAssociation(cardId: string, provider: string): void {
     const prior = this.associations.get(cardId)
     const result = associate({ previous: prior?.state === 'confirmed' ? prior.agent : undefined, provider, authenticatedRoot: false, current: true, launched: true })
-    if (result.state !== 'unchanged') this.associations.set(cardId, result)
+    if (result.state !== 'unchanged') this.publishAssociation(cardId, result)
   }
   setExecutionCwd(agentId: string, generation: number, cwd: string): void {
     const agent = this.get(agentId)
@@ -53,8 +67,8 @@ export class SessionRegistry {
     agent.providerId = result.providerId
     agent.providerConfirmed = true
     this.lastInvocations.set(agent.shellId, agent.id)
-    this.associations.set(agent.shellId, association)
     this.associationOwners.set(agent.shellId, agent.id)
+    this.publishAssociation(agent.shellId, association)
     return true
   }
   private lastInvocations = new Map<string, string>()
@@ -65,6 +79,7 @@ export class SessionRegistry {
   invocationStarted(id:string) {
     const agent = this.get(id)
     if (!agent.active || !agent.shellId || this.activeInvocation(agent.shellId) !== agent) throw new Error('agent_changed')
+    this.launchingAssociation(agent.shellId, agent.rawPreset ?? agent.provider)
     this.lastInvocations.set(agent.shellId, id)
     if (agent.providerConfirmed) this.rememberAssociation(agent)
   }
@@ -152,7 +167,6 @@ export class SessionRegistry {
     if (!shell.active || shell.provider!=='pwsh') throw new Error('shell_ending: shell unavailable')
     if(this.activeInvocation(shellId))throw new Error('invocation_active: an agent already owns this shell')
     const invocation=this.create(shell.workspaceId,provider)
-    this.launchingAssociation(shellId, provider)
     invocation.shellId=shellId; invocation.cwd=cwd; invocation.invocationState='reserved'; this.invocations.set(shellId,invocation.id)
     return invocation
   }

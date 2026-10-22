@@ -24,7 +24,7 @@ export type HostAttempt = {
 }
 export type HostResult = { state: 'not_ready' | 'confirmed' | 'unknown' | 'failed'; reason?: string }
 export type HostDependencies = {
-  resolveResume?(binding: DeliveryBinding): { binding: DeliveryBinding; adapter: DeliveryAdapter | null; launch: LaunchBaseline } | undefined
+  resolveResume?(binding: DeliveryBinding): { binding: DeliveryBinding; adapter: DeliveryAdapter | null; launch: LaunchBaseline; state?: 'not_started' } | undefined
   inspect(id: string, options: { styled: number[] }): Promise<Inspection>
   write(id: string, data: string): void
   now?: () => number
@@ -105,6 +105,11 @@ export class DeliveryHost {
     while (!signal.aborted) {
       const resolved = this.deps.resolveResume?.(binding)
       if (!resolved || !same(resolved.binding)) return { ready: false, reason: 'generation_changed', detailCode: null }
+      if (resolved.state === 'not_started') {
+        previous = undefined
+        await this.sleep(Math.max(150, this.pollMs))
+        continue
+      }
       if (!resolved.adapter) return { ready: false, reason: 'detector_unavailable', detailCode: 'adapter_absent' }
       initial ??= { ...resolved.launch }
       if (initial.promptRevision !== resolved.launch.promptRevision || initial.promptSeq !== resolved.launch.promptSeq) return { ready: false, reason: 'generation_changed', detailCode: null }
@@ -112,11 +117,17 @@ export class DeliveryHost {
       try {
         screen = await this.inspect({ binding })
       } catch {
+        if (signal.aborted) break
         return { ready: false, reason: 'generation_changed', detailCode: null }
       }
       if (signal.aborted) break
       // Re-resolve after the asynchronous inspection; a replacement must never inherit readiness.
       const current = this.deps.resolveResume?.(binding)
+      if (current && same(current.binding) && current.state === 'not_started') {
+        previous = undefined
+        await this.sleep(Math.max(150, this.pollMs))
+        continue
+      }
       if (!current || !same(current.binding) || current.adapter !== resolved.adapter || current.launch.promptRevision !== initial.promptRevision || current.launch.promptSeq !== initial.promptSeq) return { ready: false, reason: 'generation_changed', detailCode: null }
       if (screen.seq < initial.promptSeq) return { ready: false, reason: 'generation_changed', detailCode: null }
       if (screen.exited || screen.promptRevision !== initial.promptRevision || screen.promptSeq !== initial.promptSeq) return { ready: false, reason: 'target_exited', detailCode: null }
@@ -125,7 +136,7 @@ export class DeliveryHost {
       previous = ready ? screen : undefined
       await this.sleep(Math.max(150, this.pollMs))
     }
-    return { ready: false, reason: 'superseded', detailCode: null }
+    return { ready: false, reason: signal.reason === 'shutdown' ? 'shutdown' : 'superseded', detailCode: null }
   }
 
   private guard(input: HostAttempt, screen: DeliveryScreen, baseline?: DeliveryScreen): string | null {
