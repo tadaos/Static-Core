@@ -49,7 +49,7 @@ try {
     .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await geometry())}`) })
   // Queue IPC without launching any agent: a plain shell never gets automatic delivery.
   const queue = await page.evaluate(async id => { const before = await window.stcore.queue(id); await window.stcore.pauseQueue(id, true); const paused = await window.stcore.queue(id); await window.stcore.pauseQueue(id, false); return { before, paused } }, id)
-  if (queue.before.paused || !queue.paused.paused || queue.before.requests.length || queue.before.delivery.enabled || !queue.before.delivery.reason) throw new Error('Fila inconsistente: ' + JSON.stringify(queue))
+  if (queue.before.paused || !queue.paused.paused || queue.before.requests.length || queue.before.delivery.enabled || !queue.before.delivery.reason || 'codexVersion' in queue.before.delivery) throw new Error('Fila inconsistente: ' + JSON.stringify(queue))
   await page.evaluate(async id => { await window.stcore.input(id, 'Write-Output ("ENV_" + [bool]$env:STCORE_SESSION + "_" + ($env:STCORE_TOKEN.Length))\r') }, id)
   await until('credenciais STCORE_ no ambiente', async () => (await screen()).includes('ENV_True_64'))
   // CLI on PATH -> named pipe (ACL applied) -> token auth -> registry, from inside the session.

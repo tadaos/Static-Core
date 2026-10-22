@@ -19,6 +19,8 @@
 .queue-error{background:#532a32}
 .queue-notice{background:#232c3f;color:#c9d2e3}
 .queue-empty{color:#9ba8bd}
+.queue>p.queue-version{padding:4px 14px;color:#9ba8bd;font-size:11px;border:0}
+.queue>p.queue-version.tone-warn{color:#f2cf7c}
 .queue h4{font-size:11px;margin:8px 0 4px;color:#9ba8bd}
 .queue pre{margin:4px 0 0;white-space:pre-wrap;word-break:break-word;background:#10131a;padding:8px;border-radius:6px;font:12px/1.5 Consolas,monospace}
 .queue summary{cursor:pointer;margin-top:6px;color:#a9b6ca}

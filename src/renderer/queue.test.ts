@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describeRequest, QueuePanel, type QueueRequest, type QueueState } from './queue'
+import { codexVersionLabel, describeRequest, QueuePanel, type QueueRequest, type QueueState } from './queue'
 
 const SESSION = '7d1c5a52-3f0e-4a8e-9a0c-2b3c4d5e6f70'
 const request = (over: Partial<QueueRequest> = {}): QueueRequest => ({ id: 'a1b2c3d4-0000-4000-8000-000000000001', origin: 'origin-0000-4000', target: SESSION, deliveryState: 'queued', outcome: 'pending', reason: null, createdAt: Date.UTC(2026, 9, 21, 14), result: null, lateResult: null, candidate: null, ...over })
@@ -90,5 +90,23 @@ describe('Claude version opt-in', () => {
   })
   it('shows nothing without an opt-in handler', () => {
     expect(panel('available', undefined)).not.toContain('Confiar')
+  })
+})
+
+describe('Codex version label', () => {
+  const panel = (codexVersion?: QueueState['codexVersion']) => render({ codexVersion, notice: 'Entrega automática desligada' })
+  it('labels known, untested and undetected versions', () => {
+    expect(codexVersionLabel({ state: 'known', version: '0.163.0' })).toBe('Codex 0.163.0')
+    expect(codexVersionLabel({ state: 'untested', version: '0.170.0' })).toBe('Codex 0.170.0, versão não testada')
+    expect(codexVersionLabel({ state: 'unavailable', version: null })).toBe('Versão do Codex não detectada')
+    expect(panel({ state: 'known', version: '0.163.0' })).toContain('<p class="queue-version">Codex 0.163.0</p>')
+    expect(panel({ state: 'untested', version: '0.170.0' })).toContain('<p class="queue-version tone-warn">Codex 0.170.0, versão não testada</p>')
+    expect(panel({ state: 'unavailable', version: null })).toContain('Versão do Codex não detectada')
+  })
+  it('is informative only: no action, and absent for Claude and pwsh', () => {
+    const buttons = (html: string) => html.match(/<button/g)?.length
+    expect(buttons(panel({ state: 'untested', version: '0.170.0' }))).toBe(buttons(panel()))
+    expect(panel()).not.toContain('queue-version')
+    expect(panel()).not.toContain('Codex')
   })
 })

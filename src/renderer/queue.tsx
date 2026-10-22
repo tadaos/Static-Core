@@ -4,14 +4,14 @@
 // queued+pending only and never takes back what was already written. No retry action exists. Releasing an uncertain
 // request only unblocks the queue; it keeps the outcome and needs an explicit confirmation.
 import React, { useState } from 'react'
-import type { ClaudeTrustOffer, QueueRequest } from '../../packages/protocol'
+import type { ClaudeTrustOffer, CodexVersionInfo, QueueRequest } from '../../packages/protocol'
 import './queue.css'
 
 export type { QueueRequest }
 export type DeliveryState = QueueRequest['deliveryState']
 export type Outcome = QueueRequest['outcome']
 // notice: why automatic delivery is off for this session, when it is.
-export type QueueState = { paused: boolean; requests: QueueRequest[]; loading: boolean; error?: string; notice?: string | null; trust?: ClaudeTrustOffer }
+export type QueueState = { paused: boolean; requests: QueueRequest[]; loading: boolean; error?: string; notice?: string | null; trust?: ClaudeTrustOffer; codexVersion?: CodexVersionInfo }
 export type QueuePanelProps = { sessionId: string; state: QueueState; onPause(paused: boolean): Promise<void>; onCancel(requestId: string): Promise<void>; onRefresh(): Promise<void>; onResolve?(requestId: string): Promise<void>; onTrust?(trusted: boolean): Promise<void> }
 export type Tone = 'neutral' | 'progress' | 'ok' | 'warn' | 'error' | 'muted'
 export type RequestView = { status: string; tone: Tone; reason: string | null; notes: string[]; canCancel: boolean; canResolve: boolean; answer: string | null; late: string | null; diagnostic: string | null }
@@ -33,6 +33,11 @@ const PENDING: Record<DeliveryState, [string, Tone]> = {
   submitted: ['Submissão observada, aguardando reply', 'progress'],
 }
 export const shortId = (id: string) => id.slice(0, 8)
+// Informative only (L3.2): an untested or undetected Codex version never blocks delivery, so the label offers no action.
+export function codexVersionLabel(info: CodexVersionInfo): string {
+  if (info.state === 'unavailable' || info.version === null) return 'Versão do Codex não detectada'
+  return info.state === 'known' ? `Codex ${info.version}` : `Codex ${info.version}, versão não testada`
+}
 
 export function describeRequest(request: QueueRequest): RequestView {
   const reason = request.reason ? REASONS[request.reason] ?? request.reason : null
@@ -116,6 +121,7 @@ export function QueuePanel({ sessionId, state, onPause, onCancel, onRefresh, onR
     </header>
     {state.paused && <p role="status" className="queue-paused">Entregas pausadas. Pausar não cancela pedidos nem interrompe o alvo.</p>}
     {state.notice && <p role="status" className="queue-notice">{state.notice}</p>}
+    {state.codexVersion && <p className={`queue-version${state.codexVersion.state === 'known' ? '' : ' tone-warn'}`}>{codexVersionLabel(state.codexVersion)}</p>}
     {state.trust && onTrust && <TrustVersion offer={state.trust} busy={busy !== null} onTrust={trusted => void run('trust', () => onTrust(trusted))}/>}
     {state.error && <p role="alert" className="queue-error">{state.error}</p>}
     {actionError && <p role="alert" className="queue-error">{actionError}</p>}
