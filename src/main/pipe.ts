@@ -17,7 +17,8 @@ export async function startPipe(options: { pipe: string; registry: SessionRegist
   const lifecycles = new Map<Socket, InvocationConnection>()
   const server = createServer(socket => {
     if (sockets.size >= 64) { socket.destroy(); return }
-    const cleanup = () => { lifecycles.get(socket)?.close(); lifecycles.delete(socket) }
+    let prepareDeadline: ReturnType<typeof setTimeout> | undefined
+    const cleanup = () => { clearTimeout(prepareDeadline); lifecycles.get(socket)?.close(); lifecycles.delete(socket) }
     sockets.add(socket); socket.once('close', () => { cleanup(); sockets.delete(socket) }); socket.on('end', cleanup); socket.on('error', cleanup); socket.setTimeout(4000, () => socket.destroy())
     // The ACL helper itself connects before the server accepts RPC traffic.
     if (!ready) { socket.on('data', () => socket.destroy()); return }
@@ -38,9 +39,11 @@ export async function startPipe(options: { pipe: string; registry: SessionRegist
           if (!lifecycle && frame.method.startsWith('invocation.') && options.invocations) {
             lifecycle = options.invocations.connection(); lifecycles.set(socket,lifecycle)
             // Preparation is bounded separately; a successful reservation has no idle timeout.
-            socket.setTimeout(30000)
+            socket.setTimeout(0)
+            prepareDeadline = setTimeout(() => { cleanup(); socket.destroy() },30000)
           }
           const result = lifecycle ? await lifecycle.rpc(session,frame.method,frame.params) : await options.handler(session,frame.method,frame.params)
+          clearTimeout(prepareDeadline); prepareDeadline = undefined
           if(socket.destroyed)break
           const response = JSON.stringify({ jsonrpc: '2.0', id, result: result ?? null }) + '\n'
           if (Buffer.byteLength(response) > MAX_FRAME) throw new Error('Response too large')

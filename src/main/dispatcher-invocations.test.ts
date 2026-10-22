@@ -1,0 +1,106 @@
+import { expect, it, vi } from 'vitest'
+import { randomUUID } from 'node:crypto'
+import { Store } from './store'
+import { Requests, renderEnvelope } from './requests'
+import { SessionRegistry } from './session-registry'
+import { Invocations } from './invocations'
+import { Dispatcher, type Deliver } from './dispatcher'
+import { edgeCapabilities } from './capabilities'
+import { InvocationReserveResultSchema } from '../../packages/protocol/invocations'
+
+async function fixture(deliver?: Deliver) {
+  const store = new Store(':memory:'), workspace = store.create('test', process.cwd()), registry = new SessionRegistry('pipe'), requests = new Requests(store.db)
+  const origin = registry.create(workspace.id, 'claude'), shell = registry.create(workspace.id, 'pwsh'), node = randomUUID(), from = randomUUID()
+  const names = [{ nodeId: from, title: 'Origin', type: 'terminal' as const, sessionId: origin.id }, { nodeId: node, title: 'User title', type: 'terminal' as const, sessionId: shell.id }]
+  const service = new Invocations(registry, requests, () => ({ launch: { file: process.execPath, args: [], env: {}, preparedFiles: [], version: 'fake', sha256: null }, release() {} }))
+  const owner = service.connection(), result = InvocationReserveResultSchema.parse(await owner.rpc(shell, 'invocation.reserve', { provider: 'claude', argv: [], cwd: process.cwd() }))
+  const invocation = registry.get(result.invocationId)
+  const dispatcher = new Dispatcher(registry, requests, { claude: deliver }, undefined, () => names)
+  const hook = (event: string, extra = {}) => dispatcher.hook(invocation, { event, payload: { session_id: provider, ...extra } })
+  const provider = randomUUID()
+  const close = async () => { await dispatcher.close(); service.close(); store.close() }
+  return { store, workspace, registry, requests, origin, shell, node, from, names, service, owner, invocation, dispatcher, hook, close }
+}
+it('resolves names/card/shell to the active agent, lists only the card, and requires started AND SessionStart', async () => {
+  const deliver = vi.fn<Deliver>(async input => { input.onAttempt(); return { state: 'attempted' } }), f = await fixture(deliver)
+  try {
+    f.requests.grant(f.origin.id, f.invocation.id, 'ask')
+    for (const target of [f.node, f.shell.id, 'User title']) {
+      const row = await f.dispatcher.rpc(f.origin, 'send', { target, body: target, requestId: randomUUID() }) as { id: string; target: string }
+      expect(row.target).toBe(f.invocation.id)
+    }
+    f.hook('SessionStart'); await f.dispatcher.pump(f.invocation.id)
+    expect(deliver).not.toHaveBeenCalled()
+    let list = await f.dispatcher.rpc(f.origin, 'list', {}) as Array<Record<string, any>>
+    expect(list).toHaveLength(2)
+    expect(list.find(s => s.id === f.shell.id)).toMatchObject({ title: 'User title', program: 'pwsh', agent: { provider: 'claude', invocationId: f.invocation.id, state: 'starting' }, state: 'starting', capabilities: ['ask'] })
+    expect(JSON.stringify(list)).not.toContain(f.invocation.token)
+    await f.owner.rpc(f.shell, 'invocation.started', { invocationId: f.invocation.id, pid: 42 })
+    await f.dispatcher.pump(f.invocation.id)
+    expect(deliver).toHaveBeenCalledTimes(1)
+    const first = f.requests.pendingTarget(f.invocation.id)[0]
+    expect(first.delivery_state).toBe('injected_unconfirmed')
+    f.hook('UserPromptSubmit', { prompt: renderEnvelope(first), prompt_id: 'request' })
+    expect(f.requests.get(first.id).delivery_state).toBe('submitted')
+    list = await f.dispatcher.rpc(f.origin, 'list', {}) as Array<Record<string, any>>
+    expect(list.find(s => s.id === f.shell.id)).toMatchObject({ agent: { state: 'active' }, state: 'ready' })
+    f.owner.close()
+    list = await f.dispatcher.rpc(f.origin, 'list', {}) as Array<Record<string, any>>
+    expect(list).toHaveLength(2); expect(list.find(s => s.id === f.shell.id)).toMatchObject({ agent: null, capabilities: [] })
+    await expect(f.dispatcher.rpc(f.origin, 'send', { target: f.shell.id, body: 'no', requestId: randomUUID() })).rejects.toThrow('Target unavailable')
+    await expect(f.dispatcher.rpc(f.origin, 'send', { target: f.invocation.id, body: 'old', requestId: randomUUID() })).rejects.toThrow('Target unavailable')
+  } finally { await f.close() }
+})
+it('never treats a grant to the shell as a grant to its invocation', async () => {
+  const f = await fixture()
+  try {
+    f.requests.grant(f.origin.id, f.shell.id, 'ask')
+    const list = await f.dispatcher.rpc(f.origin, 'list', {}) as Array<Record<string, any>>
+    expect(list.find(s => s.id === f.shell.id)?.capabilities).toEqual([])
+    await expect(f.dispatcher.rpc(f.origin, 'send', { target: 'User title', body: 'test', requestId: randomUUID() })).rejects.toThrow('User title')
+  } finally { await f.close() }
+})
+it('rechecks the invocation after an await; a stale adapter cannot write into the surviving shell', async () => {
+  let entered!: () => void, resume!: () => void
+  const ready = new Promise<void>(r => { entered = r }), resumed = new Promise<void>(r => { resume = r }), writes = vi.fn()
+  const f = await fixture(async input => { entered(); await resumed; input.onAttempt(); writes(); return { state: 'attempted' } })
+  try {
+    f.requests.grant(f.origin.id, f.invocation.id, 'ask')
+    const row = f.requests.send(f.origin.id, f.invocation.id, 'test')
+    await f.owner.rpc(f.shell, 'invocation.started', { invocationId: f.invocation.id, pid: 42 })
+    f.hook('SessionStart'); await ready
+    f.owner.close(); resume(); await f.dispatcher.close()
+    expect(writes).not.toHaveBeenCalled()
+    expect(f.requests.get(row.id)).toMatchObject({ outcome: 'failed', reason: 'target_exited', delivery_state: 'queued' })
+    expect(f.shell.active).toBe(true)
+  } finally { resume(); await f.close() }
+})
+it('preserves target_exited classification when a late adapter reports failure after disconnect', async () => {
+  let entered!: () => void, resume!: () => void
+  const ready = new Promise<void>(r => { entered = r }), resumed = new Promise<void>(r => { resume = r })
+  const f = await fixture(async input => { input.onAttempt(); entered(); await resumed; return { state: 'failed', reason: 'late_failure' } })
+  try {
+    f.requests.grant(f.origin.id, f.invocation.id, 'ask'); const row = f.requests.send(f.origin.id, f.invocation.id, 'test')
+    await f.owner.rpc(f.shell, 'invocation.started', { invocationId: f.invocation.id, pid: 42 })
+    f.hook('SessionStart'); await ready; f.owner.close(); resume(); await f.dispatcher.close()
+    expect(f.requests.get(row.id)).toMatchObject({ outcome: 'unknown', reason: 'target_exited' })
+  } finally { resume(); await f.close() }
+})
+it('authorizes/revokes the concrete active pair and does not silently grant the next invocation', async () => {
+  const f = await fixture()
+  try {
+    f.store.saveLayout(f.workspace.id, { nodes: f.names.map(n => ({ id: n.nodeId, type: n.type, schemaVersion: 1, position: { x: 0, y: 0 }, data: { title: n.title, sessionId: n.sessionId } })), edges: [{ id: 'edge', source: f.from, target: f.node }] })
+    const caps = edgeCapabilities(f.store, f.registry, f.requests)
+    expect(caps.authorize(f.workspace.id, 'edge', ['ask'])).toEqual(['ask'])
+    expect(f.requests.permits(f.origin.id, f.invocation.id, 'ask')).toBe(true)
+    expect(f.requests.permits(f.origin.id, f.shell.id, 'ask')).toBe(false)
+    f.owner.close()
+    const next = InvocationReserveResultSchema.parse(await f.service.connection().rpc(f.shell, 'invocation.reserve', { provider: 'codex', argv: [], cwd: process.cwd() }))
+    expect(caps.status(f.workspace.id).edge).toMatchObject({ granted: [], allowed: ['ask'] })
+    caps.revoke(f.workspace.id, 'edge')
+    expect(f.requests.permits(f.origin.id, f.invocation.id, 'ask')).toBe(false)
+    expect(f.requests.permits(f.origin.id, next.invocationId, 'ask')).toBe(false)
+    caps.authorize(f.workspace.id, 'edge', ['ask'])
+    expect(f.requests.permits(f.origin.id, next.invocationId, 'ask')).toBe(true)
+  } finally { await f.close() }
+})

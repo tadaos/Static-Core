@@ -23,17 +23,18 @@ export class Dispatcher {
       if (!node.sessionId) throw new Error('Target unavailable')
       const peer = this.registry.get(node.sessionId)
       if (peer.workspaceId !== session.workspaceId) throw new Error('Target unavailable')
-      return peer.id
+      return this.registry.activeInvocation(peer.id)?.id ?? peer.id
     }
     // Preserve direct session IDs even before a newly launched card is saved.
     if (type === 'terminal') {
       const peer = this.registry.list(session.workspaceId).find(s => s.id === value)
-      if (peer) return peer.id
+      if (peer) return this.registry.activeInvocation(peer.id)?.id ?? peer.id
     }
     if (!this.names && type === 'note') return z.string().uuid().parse(value)
     throw new Error('Unknown target in workspace')
   }
   private cardName(session: ManagedSession, target: string) {
+    target = this.registry.list(session.workspaceId).find(s=>s.id===target)?.shellId ?? target
     return this.names?.(session.workspaceId).find(n=>n.nodeId===target || n.sessionId===target)?.title ?? target
   }
   private missingAsk(session: ManagedSession, target: string) {
@@ -43,7 +44,13 @@ export class Dispatcher {
     const nodes = this.names?.(session.workspaceId) ?? []
     const sessions = this.registry.list(session.workspaceId)
     return [
-      ...sessions.map(s => ({ ...s, title: nodes.find(n=>n.type==='terminal' && n.sessionId===s.id)?.title ?? s.id, type: 'terminal', state: !s.active?'exited':s.paused?'paused':s.bootstrapped?'ready':s.provider==='codex'?'awaiting_human_turn':'starting', capabilities: this.requests.permits(session.id,s.id,'ask')?['ask']:[] })),
+      ...sessions.filter(s=>!s.shellId).map(s => {
+        const invocation = this.registry.activeInvocation(s.id), effective = invocation ?? s
+        const agent = invocation ? { provider: invocation.provider, invocationId: invocation.id, state: this.registry.invocationEligible(invocation.id) ? 'active' : 'starting' } : null
+        return { ...s, ...(s.provider==='pwsh'?{ program:'pwsh', agent }:{}), title: nodes.find(n=>n.type==='terminal' && n.sessionId===s.id)?.title ?? s.id, type: 'terminal',
+          state: !s.active?'exited':s.paused||effective.paused?'paused':effective.bootstrapped&&this.registry.invocationEligible(effective.id)?'ready':effective.provider==='codex'&&!effective.shellId?'awaiting_human_turn':'starting',
+          capabilities: effective.provider!=='pwsh'&&effective.active&&this.requests.permits(session.id,effective.id,'ask')?['ask']:[] }
+      }),
       ...nodes.filter(n=>n.type==='note').flatMap(n=>{
         const capabilities = ['read-note','edit-note'].filter(c=>this.requests.permits(session.id,n.nodeId,c as 'read-note'|'edit-note'))
         return capabilities.length ? [{id:n.nodeId,nodeId:n.nodeId,title:n.title,type:'note',state:'available',capabilities}] : []
@@ -62,7 +69,8 @@ export class Dispatcher {
   private async runPump(id: string) {
     if (this.busy.has(id) || this.abort.signal.aborted) return
     const s = this.registry.get(id)
-    if (!s.active || s.paused || !s.bootstrapped || s.provider === 'pwsh') return
+    if (!s.active || s.paused || !s.bootstrapped || s.provider === 'pwsh' || !this.registry.invocationEligible(id)) return
+    const generation = s.generation
     const deliver = this.delivery[s.provider]; if (!deliver) return
     // An uncertain attempt blocks subsequent writes until explicit operator resolution.
     const all = this.requests.pendingTarget(id)
@@ -74,9 +82,10 @@ export class Dispatcher {
     try {
       const result = await deliver({ sessionId: id, generation: s.generation, envelope: renderEnvelope(row), signal: this.abort.signal, onAttempt: () => {
         const current = this.requests.get(row.id)
-        if (!s.active || s.paused || s.providerChanged || !s.bootstrapped || this.abort.signal.aborted || current.outcome !== 'pending' || current.delivery_state !== 'queued') throw new Error('Delivery no longer eligible')
+        if (!s.active || s.generation!==generation || !this.registry.invocationEligible(id) || s.paused || s.providerChanged || !s.bootstrapped || this.abort.signal.aborted || current.outcome !== 'pending' || current.delivery_state !== 'queued') throw new Error('Delivery no longer eligible')
         this.requests.attempted(row.id); attempted = true
       } })
+      if(!s.active || s.generation!==generation || !this.registry.invocationEligible(id))return
       if(!s.providerChanged)s.deliveryReason=result.reason??null
       if(result.state==='failed')this.requests.failDelivery(row.id,result.reason??'delivery_failed')
       if (result.state === 'unknown' || (attempted && result.state === 'not_ready')) this.requests.uncertain(row.id, result.reason ?? 'delivery_uncertain')
@@ -84,6 +93,7 @@ export class Dispatcher {
     finally { this.busy.delete(id) }
   }
   hook(session: ManagedSession, input: unknown) {
+    if(!session.active)throw new Error('Session ended')
     if(session.providerChanged) throw new Error('Provider session changed; start a new terminal')
     const { event, payload } = HookSchema.parse(input)
     if (payload.hook_event_name !== undefined && payload.hook_event_name !== event) throw new Error('Hook event mismatch')
@@ -116,7 +126,7 @@ export class Dispatcher {
       const p = z.object({ target: z.string().min(1).max(200), body: z.string(), requestId: z.string() }).parse(input)
       p.target = this.resolve(session,p.target,'terminal')
       const target = this.registry.get(p.target)
-      if (!target.active || target.workspaceId !== session.workspaceId) throw new Error('Target unavailable')
+      if (!target.active || target.provider==='pwsh' || target.workspaceId !== session.workspaceId) throw new Error('Target unavailable')
       let row
       try { row = this.requests.send(session.id, p.target, p.body, p.requestId) }
       catch(error) { if(error instanceof Error && error.message==='Edge não concede ask') throw this.missingAsk(session,p.target); throw error }
