@@ -29,6 +29,16 @@ Contrato L1.3: o nó guarda `data.providerId` (gravado pelo main quando o Sessio
 
 Contrato L2.2: `primerText(program: 'claude'|'codex'): string` exportado de `src/main/primer.ts` (Claude #2); `prepareCodexLaunch` recebe `roleText` já composto pelo `index.ts` (primer + role) ou um campo `primer` separado, a combinar; a role continua opcional e o hash exibido continua sendo só da role.
 
+## Lote 3: robustez do §12 (aberto em 2026-10-21; origem: objetivo do §16, não dor nova)
+
+| # | Item | Dono | Revisor | Status |
+|---|---|---|---|---|
+| L3.1 | Shutdown limpo: fechar o app (X da janela ou quit) encerra todas as PTYs **e a árvore de filhos** (pwsh com um filho vivo, sem agente pago), fecha dispatcher → pipe → registry → terminais → banco nessa ordem e salva o layout; na execução seguinte os pedidos pendentes aparecem com `app_restarted`. Teste com harness pwsh (sem Electron) + passo no smoke. De carona: `terminals.test` 'passed-through terminal query' deixa de depender do comprimento do cwd (hoje falha no export do `checkout-index`) | Claude Code #2 | Codex #2 | ⬜ |
+| L3.2 | Versão do Codex: `codex --version` detectada no launch (mesmo padrão do `detectVersion` do Claude: execFile, timeout, nunca via .cmd/shell), lista `CODEX_VERSIONS` testadas em `codex-launch.ts`, estado `known`/`untested`/`unavailable` exposto ao card pelo mesmo caminho em que o estado de trust do Claude chega hoje. Versão não testada só avisa no rótulo, nunca bloqueia (a entrega via `codex queue` não injeta no PTY). Contrato escrito em `progress/m2/codex-version.md` antes do rótulo | Codex #2 (launch/registry/protocol) · Claude Code #2 (rótulo no card) | cruzado | ⬜ |
+| L3.3 | P2b do L2.1: fallback .NET classifica pipe ausente (app fechado) como falha **antes** da escrita, com mensagem "app não está aberto", nunca "possivelmente enviado" | Codex #2 | Claude Code #2 | ⬜ |
+
+Fora do lote 3 (sem dor): reconexão além do reattach do renderer já aceito no M1; detector dim; whoami no hook; corrida paste/Enter; gate §8.
+
 ## Adiado (decisão do coordenador, 2026-10-21)
 - Gate de revisão com card de evidência (§8, listado no §11): não entregue no M1; fica para quando doer no uso. Começa manual, como o §8 previa.
 
@@ -54,3 +64,4 @@ Registro em `DORES.md`: cada dor vira item só depois de anotada.
 - 2026-10-21: P1/P2a do L2.1 corrigidos em b5651f9 (172/172). Smoke do Fable na árvore de 3031770: PASS. Codex revisa 3031770; Claude re-revisa b5651f9.
 - 2026-10-21: Codex aprovou 3031770 com uma limitação de compatibilidade (primer não entra em conversas Claude anteriores ao lote 2 até compactar; `claude --help` confirma o snapshot `on` por padrão). Registrada, sem mudança de código.
 - 2026-10-21: Claude aprovou b5651f9. **Lote 2 fechado.** Pacote regerado para o usuário rodar `npm run install:stable` (mesmo caminho da CLI, hooks sem novo trust).
+- 2026-10-21: lote 3 (robustez do §12: shutdown limpo, versão do Codex, P2b) definido. Codex #2 recebe L3.3 e L3.2; Claude #2 recebe L3.1 e o rótulo do L3.2 quando a caixa de entrada dele estiver livre (há texto do usuário não enviado).
