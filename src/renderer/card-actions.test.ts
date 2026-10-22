@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Layout, ReopenResult } from '../../packages/protocol'
-import { removeCard, reopenCard, type Layouts } from './card-actions'
+import { connectCards, plannedEdges, removeCard, reopenCard, type Layouts } from './card-actions'
 
 const A = 'workspace-a', B = 'workspace-b', NODE = '00000000-0000-4000-8000-000000000001', NOTE = '00000000-0000-4000-8000-000000000002', OTHER = '00000000-0000-4000-8000-000000000003'
 const node = (id: string, type: string, data: Record<string, unknown>) => ({ id, type, schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title: 'x', ...data } })
@@ -46,6 +46,48 @@ describe('card actions bound to their workspace', () => {
   it('a failed reopen writes nothing', async () => {
     const { writes, layouts } = workspaces()
     await expect(reopenCard({ reopen: async () => { throw new Error('ainda está ativo') } }, layouts, A, NODE, false)).rejects.toThrow('ativo')
+    expect(writes).toEqual([])
+  })
+})
+
+describe('connecting is permitting (L4.2)', () => {
+  const CLAUDE = '00000000-0000-4000-8000-00000000000a', CODEX = '00000000-0000-4000-8000-00000000000b', SHELL = '00000000-0000-4000-8000-00000000000c', PAD = '00000000-0000-4000-8000-00000000000d', LEGACY = '00000000-0000-4000-8000-00000000000e'
+  const canvas = (): Layout => ({ nodes: [node(CLAUDE, 'terminal', { program: 'claude', sessionId: 's1' }), node(CODEX, 'terminal', { program: 'codex', sessionId: 's2' }), node(SHELL, 'terminal', { program: 'pwsh', sessionId: 's3' }), node(PAD, 'note', {}), node(LEGACY, 'terminal', { title: 'pwsh', sessionId: 's4' })], edges: [] })
+  const pairs = (planned: ReturnType<typeof plannedEdges>) => 'error' in planned ? planned : planned.map(edge => `${edge.source.slice(-1)}>${edge.target.slice(-1)}:${edge.capabilities.join('+')}`)
+  it('grants every capability that applies, in each direction that has one', () => {
+    expect(pairs(plannedEdges(canvas(), CLAUDE, CODEX))).toEqual(['a>b:ask', 'b>a:ask'])
+    expect(pairs(plannedEdges(canvas(), CLAUDE, PAD))).toEqual(['a>d:read-note+edit-note'])
+    // Dragged from the note: the terminal's edge to it.
+    expect(pairs(plannedEdges(canvas(), PAD, CODEX))).toEqual(['b>d:read-note+edit-note'])
+    // A shell may ask an agent; nothing goes to a shell, also a legacy one named only by its title.
+    expect(pairs(plannedEdges(canvas(), CLAUDE, SHELL))).toEqual(['c>a:ask'])
+    expect(pairs(plannedEdges(canvas(), SHELL, CODEX))).toEqual(['c>b:ask'])
+    expect(pairs(plannedEdges(canvas(), CLAUDE, LEGACY))).toEqual(['e>a:ask'])
+  })
+  it('refuses pairs with nothing to grant and skips directions that already have an edge', () => {
+    expect(plannedEdges(canvas(), SHELL, LEGACY)).toHaveProperty('error')
+    expect(plannedEdges(canvas(), CLAUDE, CLAUDE)).toHaveProperty('error')
+    expect(plannedEdges(canvas(), PAD, PAD)).toHaveProperty('error')
+    const layout = { ...canvas(), edges: [{ id: 'e', source: CODEX, target: CLAUDE, data: { capabilities: [] } }] }
+    expect(pairs(plannedEdges(layout, CLAUDE, CODEX))).toEqual(['a>b:ask'])
+    expect(plannedEdges({ ...layout, edges: [...layout.edges, { id: 'f', source: CLAUDE, target: CODEX }] }, CODEX, CLAUDE)).toEqual([])
+  })
+  it('saves the edges with the set remembered before authorizing them, and keeps it when an end is not live', async () => {
+    let saved = canvas()
+    const settled: string[] = [], calls: string[] = []
+    const layouts: Layouts = { get: () => saved, set: (_, layout) => { settled.push('set'); saved = layout }, settled: async () => { settled.push('settled') } }
+    await connectCards({ authorizeEdge: async (workspace, edgeId, capabilities) => {
+      calls.push(`${workspace}:${saved.edges.some(edge => edge.id === edgeId)}:${capabilities.join('+')}`)
+      if (calls.length === 2) throw new Error('Sessão de destino encerrada')
+      return capabilities
+    } }, layouts, A, CODEX, CLAUDE)
+    expect(settled).toEqual(['settled', 'set', 'settled'])
+    expect(calls).toEqual([`${A}:true:ask`, `${A}:true:ask`])
+    expect(saved.edges.map(edge => `${edge.source.slice(-1)}>${edge.target.slice(-1)}:${edge.data?.capabilities.join('+')}`)).toEqual(['b>a:ask', 'a>b:ask'])
+  })
+  it('throws the refusal without touching the layout', async () => {
+    const { writes, layouts } = workspaces()
+    await expect(connectCards({ authorizeEdge: async () => [] }, layouts, B, OTHER, OTHER)).rejects.toThrow('si mesmo')
     expect(writes).toEqual([])
   })
 })

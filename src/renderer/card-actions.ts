@@ -1,4 +1,4 @@
-import type { DesktopApi, Layout } from '../../packages/protocol'
+import type { CanvasNode, Capability, DesktopApi, Layout } from '../../packages/protocol'
 
 // Card actions that wait on the main process. Each one is bound to the workspace it started in: after an await it
 // reads that workspace's latest layout and writes only to it, whatever workspace is on screen by then.
@@ -24,4 +24,38 @@ export async function removeCard(api: Pick<DesktopApi, 'revokeEdge'>, layouts: L
   const layout = layouts.get(workspaceId)
   if (!layout) return
   layouts.set(workspaceId, { nodes: layout.nodes.filter(node => node.id !== nodeId), edges: layout.edges.filter(edge => edge.source !== nodeId && edge.target !== nodeId) })
+}
+
+// Connecting is permitting (L4.2, the user's change to Plano §4.4): an edge gets by default every capability that
+// applies to its pair. A terminal reads and edits a note; it sends requests to an agent, never to a plain shell.
+export function defaultCapabilities(source: CanvasNode | undefined, target: CanvasNode | undefined): Capability[] {
+  if (source?.type !== 'terminal' || !target || target.id === source.id) return []
+  if (target.type === 'note') return ['read-note', 'edit-note']
+  // Cards from before data.program carry the program only in their title.
+  if (target.type === 'terminal') return String(target.data.program ?? target.data.title) === 'pwsh' ? [] : ['ask']
+  return []
+}
+
+// The edges one connection creates: each direction of the pair that grants something (two agents: ask both ways;
+// a note dragged onto a terminal: the terminal's edge to it), skipping a direction that already has an edge.
+export function plannedEdges(layout: Layout, source: string, target: string): { error: string } | { source: string; target: string; capabilities: Capability[] }[] {
+  const find = (id: string) => layout.nodes.find(node => node.id === id)
+  const directions = [[source, target], [target, source]].map(([from, to]) => ({ source: from, target: to, capabilities: defaultCapabilities(find(from), find(to)) })).filter(edge => edge.capabilities.length)
+  if (!directions.length) return { error: source === target ? 'Um card não se liga a si mesmo.' : 'Esses cards não têm o que conceder um ao outro: ligue um terminal a um agente ou a uma nota (shell comum não recebe pedidos).' }
+  return directions.filter(edge => !layout.edges.some(other => other.source === edge.source && other.target === edge.target))
+}
+
+// The edges are saved first (main authorizes against the saved layout), then granted. An end that is not live keeps
+// the set as remembered, as after a restart: the label says it needs authorization and Reabrir grants it.
+export async function connectCards(api: Pick<DesktopApi, 'authorizeEdge'>, layouts: Layouts, workspaceId: string, source: string, target: string) {
+  await layouts.settled()
+  const layout = layouts.get(workspaceId)
+  if (!layout) return
+  const planned = plannedEdges(layout, source, target)
+  if ('error' in planned) throw new Error(planned.error)
+  const added = planned.map(edge => ({ id: crypto.randomUUID(), source: edge.source, target: edge.target, data: { capabilities: edge.capabilities } }))
+  if (!added.length) return
+  layouts.set(workspaceId, { ...layout, edges: [...layout.edges, ...added] })
+  await layouts.settled()
+  for (const edge of added) await api.authorizeEdge(workspaceId, edge.id, edge.data.capabilities).catch(() => {})
 }

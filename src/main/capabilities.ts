@@ -1,6 +1,7 @@
-// Capabilities granted through canvas connections (Plano §4.4): a visual edge grants nothing. The user picks
-// capabilities explicitly per edge (default none) and only this renderer IPC path applies them; layout saves,
-// the CLI and role frontmatter never do. Grants bind the live sessions of this run; removing the edge revokes.
+// Capabilities granted through canvas connections (Plano §4.4, changed in L4.2): connecting in the UI authorizes every
+// capability that applies to the pair, and the edge label narrows or revokes it. Only this renderer IPC path applies
+// them; layout saves, the CLI and role frontmatter never do. Grants bind the live sessions of this run; removing the
+// edge revokes.
 import type { Store } from './store'
 import type { Requests } from './requests'
 import type { SessionRegistry } from './session-registry'

@@ -7,7 +7,7 @@ import type { CanvasNode, Capability, DesktopApi, EdgeStatus, Layout, Snapshot, 
 import { forwardHumanInput } from './human-input'
 import { QueuePanel, type QueueState } from './queue'
 import { CardMenu, CardTitle, normalizeTitle, renamedData } from './card-title'
-import { reopenCard, removeCard, type Layouts } from './card-actions'
+import { connectCards, reopenCard, removeCard, type Layouts } from './card-actions'
 import '@xyflow/react/dist/style.css'
 import '@xterm/xterm/css/xterm.css'
 import './style.css'
@@ -105,7 +105,8 @@ function Unknown({ data }: NodeProps) { return <article className="card"><header
 // Internal registry only; no external plugin execution.
 const nodeTypes = { terminal: TerminalCard, note: Note, unknown: Unknown }
 
-// A connection grants nothing until the user picks capabilities here; only this IPC path authorizes.
+// A connection made in the UI grants what applies to its pair (connectCards); the label shows it and narrows or revokes
+// it. Only these renderer IPC paths authorize; a layout save never does.
 const EdgeContext = createContext<{ status: Record<string, EdgeStatus>; authorize(edgeId: string, selection: Capability[]): Promise<void>; remove(edgeId: string): Promise<void> }>({ status: {}, async authorize() {}, async remove() {} })
 const CAPABILITY_LABELS: Record<Capability, string> = { ask: 'Enviar pedidos (ask)', 'read-note': 'Ler a nota', 'edit-note': 'Editar a nota' }
 function CapabilityEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, markerEnd, data }: EdgeProps) {
@@ -119,7 +120,7 @@ function CapabilityEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition
     <EdgeLabelRenderer><div className="edge-label nodrag nopan" style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}>
       <button aria-expanded={open} title={status?.problem ?? undefined} onClick={() => { setSelection(granted); setOpen(value => !value) }}>{label}</button>
       {open && <div role="group" aria-label="Permissões da conexão" className="edge-panel">
-        <p>Conectar não concede nada. Marque o que a origem pode fazer neste destino; vale só para as sessões atuais.</p>
+        <p>Ao conectar, a origem recebe tudo o que se aplica a este destino. Desmarque o que não quiser e aplique; vale para as sessões atuais e o Reabrir concede de novo.</p>
         {status?.problem && <p role="alert">{status.problem}</p>}
         {(status?.allowed ?? []).map(capability => <label key={capability}><input type="checkbox" checked={selection.includes(capability)} onChange={event => setSelection(current => event.target.checked ? [...current, capability] : current.filter(item => item !== capability))}/> {CAPABILITY_LABELS[capability]}</label>)}
         <div><button disabled={working || !status?.allowed.length} onClick={() => void act(() => edges.authorize(id, selection))}>Aplicar</button><button disabled={working} onClick={() => void act(() => edges.remove(id))}>Remover conexão</button></div>
@@ -179,12 +180,7 @@ function App() {
   }
   const connect = (source: string | null, target: string | null) => {
     if (!current || !source || !target) return
-    const kind = (nodeId: string) => current.layout.nodes.find(node => node.id === nodeId)?.type
-    if (kind(source) !== 'terminal') return setError('A conexão começa num terminal: ele é quem recebe a permissão.')
-    if (kind(target) !== 'terminal' && kind(target) !== 'note') return setError('O destino precisa ser um terminal ou uma nota.')
-    if (source === target || current.layout.edges.some(edge => edge.source === source && edge.target === target)) return
-    update({ ...current.layout, edges: [...current.layout.edges, { id: crypto.randomUUID(), source, target, data: { capabilities: [] } }] })
-    void saveQueue.current.then(refreshEdges)
+    void connectCards(api, layouts, active, source, target).catch(error => setError(error instanceof Error ? error.message : String(error))).then(refreshEdges)
   }
   const rename = (nodeId: string, input: string) => {
     const layout = layouts.get(active)
@@ -226,7 +222,7 @@ function App() {
         onNodesChange={changes => update({ ...current.layout, nodes: applyNodeChanges(changes, current.layout.nodes) as CanvasNode[] })}
         onConnect={connection => connect(connection.source, connection.target)}>
         <Background gap={24} color="#2c3447"/><Controls/>
-      </ReactFlow></EdgeContext.Provider><div className="canvas-hint">Conexões não concedem nada até você marcar as permissões no rótulo</div>
+      </ReactFlow></EdgeContext.Provider><div className="canvas-hint">Conectar concede as permissões do par; ajuste ou revogue no rótulo da conexão</div>
     </Context.Provider> : <div className="empty"><h2>Um canvas para cada projeto</h2><p>Abra uma pasta e adicione terminais ou notas.</p></div>}
   </main></div>
 }
