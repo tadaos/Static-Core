@@ -3,14 +3,71 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { Credentials } from '../cli/client'
 import type { StartupLifecycle, RawReservation } from './startup-launch'
 import type { ShellPrompt, PrefillTicket } from './terminals'
+import { associate, validCwd, type Association } from './resume/identity'
+import type { DiscoveryResult, DiscoveryScope } from './resume/discovery'
 export type ManagedSession = { id: string; generation: number; token: string; workspaceId: string; provider: 'claude'|'codex'|'pwsh'; providerId: string|null; providerConfirmed?: boolean; version: string|null; active: boolean; paused: boolean; role?: {name:string;hash:string;source:string;path:string}; deliveryReason?: string|null; providerChanged?:boolean; shellId?:string; invocationState?:'reserved'|'running'|'ended'; cwd?:string; rawPreset?: 'opencode'|'antigravity'; launchBaseline?: {promptRevision:number;promptSeq:number} }
 export class SessionRegistry {
+  private associations = new Map<string, Association>()
+  private associationOwners = new Map<string, string>()
+  private rawNodes = new Map<string, string>()
+  associationForCard(cardId: string): Association {
+    const card = this.card(cardId)
+    const last = card.provider === 'pwsh' ? this.lastInvocations.get(cardId) : cardId
+    const agent = last ? this.get(last) : undefined
+    if (!this.associations.has(cardId) && agent?.providerConfirmed && !agent.providerChanged && agent.providerId && agent.cwd && (!agent.active || !agent.shellId || agent.invocationState === 'running')) {
+      this.rememberAssociation(agent)
+    }
+    const association = this.associations.get(cardId)
+    const current = this.agentForCard(cardId)
+    if (association?.state === 'confirmed' && current && (this.associationOwners.get(cardId) !== current.id || !current.cwd)) return { state: 'unchanged' }
+    return association?.state === 'confirmed' ? { state: 'confirmed', agent: { ...association.agent } } : association ? { ...association } : { state: 'unchanged' }
+  }
+  invalidateAssociation(cardId: string): void {
+    this.card(cardId)
+    this.associations.set(cardId, { state: 'invalidated', reason: 'revoked' })
+  }
+  private rememberAssociation(agent: ManagedSession): void {
+    const cardId = agent.shellId ?? agent.id
+    const result = associate({ provider: agent.rawPreset ?? agent.provider, providerId: agent.providerId, cwd: agent.cwd, authenticatedRoot: agent.providerConfirmed === true && !agent.providerChanged, current: true })
+    if (result.state !== 'unchanged') {
+      this.associations.set(cardId, result)
+      this.associationOwners.set(cardId, agent.id)
+    }
+  }
+  private launchingAssociation(cardId: string, provider: string): void {
+    const prior = this.associations.get(cardId)
+    const result = associate({ previous: prior?.state === 'confirmed' ? prior.agent : undefined, provider, authenticatedRoot: false, current: true, launched: true })
+    if (result.state !== 'unchanged') this.associations.set(cardId, result)
+  }
+  setExecutionCwd(agentId: string, generation: number, cwd: string): void {
+    const agent = this.get(agentId)
+    if (!agent.active || agent.generation !== generation || (agent.cwd && agent.cwd !== cwd) || !validCwd(cwd)) throw new Error('execution_changed')
+    agent.cwd = cwd
+  }
+  confirmDiscovered(scope: DiscoveryScope, result: DiscoveryResult): boolean {
+    if (!scope.agentId) return false
+    const agent = this.get(scope.agentId)
+    if (!agent.rawPreset || scope.provider !== agent.rawPreset || scope.workspaceId !== agent.workspaceId || scope.cardId !== agent.shellId || scope.nodeId !== this.rawNodes.get(agent.id) || scope.cwd !== agent.cwd || !agent.active || agent.generation !== scope.generation || agent.invocationState !== 'running' || !agent.shellId || this.activeInvocation(agent.shellId) !== agent || !this.get(agent.shellId).active || result.kind !== 'confirmed' || !result.evidenceKey) return false
+    const association = associate({ provider: agent.rawPreset, providerId: result.providerId, cwd: agent.cwd, authenticatedRoot: true, current: true })
+    if (association.state !== 'confirmed') return false
+    agent.providerId = result.providerId
+    agent.providerConfirmed = true
+    this.lastInvocations.set(agent.shellId, agent.id)
+    this.associations.set(agent.shellId, association)
+    this.associationOwners.set(agent.shellId, agent.id)
+    return true
+  }
   private lastInvocations = new Map<string, string>()
   // A card is a shell or a direct legacy agent; an invocation only belongs to its shell's card.
   private card(cardId:string) { const card=this.get(cardId); if(card.shellId)throw new Error('Session is not a card'); return card }
   agentForCard(cardId:string) { const card=this.card(cardId); return card.active ? (card.provider==='pwsh'?this.activeInvocation(cardId):card) : undefined }
   requireAgent(cardId:string, expectedAgentId:string): ManagedSession { const agent=this.agentForCard(cardId); if(!agent || (agent.provider==='pwsh' && !agent.rawPreset) || agent.id!==expectedAgentId)throw new Error('agent_changed'); return agent }
-  invocationStarted(id:string) { const agent=this.get(id); if(!agent.active || !agent.shellId || this.activeInvocation(agent.shellId)!==agent)throw new Error('agent_changed'); this.lastInvocations.set(agent.shellId,id) }
+  invocationStarted(id:string) {
+    const agent = this.get(id)
+    if (!agent.active || !agent.shellId || this.activeInvocation(agent.shellId) !== agent) throw new Error('agent_changed')
+    this.lastInvocations.set(agent.shellId, id)
+    if (agent.providerConfirmed) this.rememberAssociation(agent)
+  }
   lastAgent(cardId:string) {
     const card=this.card(cardId), lastId=card.provider==='pwsh'?this.lastInvocations.get(cardId):cardId
     const agent=lastId?this.get(lastId):undefined
@@ -22,13 +79,14 @@ export class SessionRegistry {
   activeInvocation(shellId:string) { const id=this.invocations.get(shellId); const s=id?this.sessions.get(id):undefined; return s?.active?s:undefined }
   shellFor(id:string) { const s=this.get(id); return s.shellId?this.get(s.shellId):undefined }
   invocationEligible(id:string) { const s=this.get(id); return !s.shellId || (s.invocationState==='running' && (s.rawPreset!==undefined || s.providerConfirmed===true) && this.activeInvocation(s.shellId)===s && this.get(s.shellId).active) }
-  // Raw launches carry no hook credentials and never become remembered conversations.
+  // Raw launches carry no hook credentials; only validated discovery can remember a conversation.
   startupLifecycle(targetExited: (id:string) => unknown, baseline:(shellId:string,ticket:PrefillTicket)=>{promptRevision:number;promptSeq:number}): StartupLifecycle {
     const reservations = new Map<string, {reservation:RawReservation;agent:ManagedSession;shellGeneration:number}>()
     const finish = (launchId:string) => {
       const entry = reservations.get(launchId)
       if (!entry) return
       reservations.delete(launchId)
+      this.rawNodes.delete(entry.agent.id)
       this.revoke(entry.agent.id)
       try { targetExited(entry.agent.id) } catch { /* Cleanup must not escape a terminal event. */ }
     }
@@ -64,7 +122,9 @@ export class SessionRegistry {
         agent.rawPreset = card.preset
         agent.invocationState = 'reserved'
         agent.launchBaseline = { ...launch }
+        this.launchingAssociation(shell.id, card.preset)
         this.invocations.set(shell.id, agent.id)
+        this.rawNodes.set(agent.id, card.nodeId)
         const reservation = { launchId: randomUUID(), binding: { workspaceId: card.workspaceId, nodeId: card.nodeId, cardId: shell.id, agentId: agent.id, generation: agent.generation } }
         reservations.set(reservation.launchId, { reservation, agent, shellGeneration: shell.generation })
         return reservation
@@ -92,6 +152,7 @@ export class SessionRegistry {
     if (!shell.active || shell.provider!=='pwsh') throw new Error('shell_ending: shell unavailable')
     if(this.activeInvocation(shellId))throw new Error('invocation_active: an agent already owns this shell')
     const invocation=this.create(shell.workspaceId,provider)
+    this.launchingAssociation(shellId, provider)
     invocation.shellId=shellId; invocation.cwd=cwd; invocation.invocationState='reserved'; this.invocations.set(shellId,invocation.id)
     return invocation
   }
@@ -116,8 +177,11 @@ export class SessionRegistry {
   }
   bind(id: string, providerId: string) {
     const s = this.get(id)
-    if (s.providerChanged || !/^[0-9a-f-]{36}$/i.test(providerId) || !s.active || (s.providerId && s.providerId !== providerId) || [...this.sessions.values()].some(other => other.id !== id && other.active && other.providerId === providerId)) {s.providerChanged=true;s.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')}
-    s.providerId = providerId; s.providerConfirmed = true; return s
+    if (s.providerChanged || !z.string().uuid().safeParse(providerId).success || !s.active || (s.shellId && this.activeInvocation(s.shellId) !== s) || (s.providerId && s.providerId !== providerId) || [...this.sessions.values()].some(other => other.id !== id && other.active && other.providerId === providerId)) {s.providerChanged=true;s.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')}
+    s.providerId = providerId
+    s.providerConfirmed = true
+    if (!s.shellId || s.invocationState === 'running') this.rememberAssociation(s)
+    return s
   }
   revoke(id: string) { const s = this.get(id); if(!s.active)return; s.active = false; s.token = randomBytes(32).toString('hex'); s.generation++; if(s.shellId){s.invocationState='ended'; if(this.invocations.get(s.shellId)===id)this.invocations.delete(s.shellId)}; for(const listener of this.revoked)listener(id); const child=this.activeInvocation(id); if(child)this.revoke(child.id) }
   close() { for (const s of this.sessions.values()) if (s.active) this.revoke(s.id) }

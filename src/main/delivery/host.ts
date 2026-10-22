@@ -3,6 +3,7 @@ import { performance } from 'node:perf_hooks'
 import type { DeliveryBinding } from '../../../packages/protocol/delivery'
 import type { Inspection } from '../terminals'
 import type { AttemptContext, ConfirmationInput, DeliveryAdapter, DeliveryScreen, PasteEvidence } from './adapter'
+import type { AutoResumeReadyResult } from '../../../packages/protocol/auto-resume'
 
 export type LaunchBaseline = { promptRevision: number; promptSeq: number }
 export type HostAttempt = {
@@ -23,6 +24,7 @@ export type HostAttempt = {
 }
 export type HostResult = { state: 'not_ready' | 'confirmed' | 'unknown' | 'failed'; reason?: string }
 export type HostDependencies = {
+  resolveResume?(binding: DeliveryBinding): { binding: DeliveryBinding; adapter: DeliveryAdapter | null; launch: LaunchBaseline } | undefined
   inspect(id: string, options: { styled: number[] }): Promise<Inspection>
   write(id: string, data: string): void
   now?: () => number
@@ -80,7 +82,7 @@ export class DeliveryHost {
     }
   }
 
-  private async inspect(input: HostAttempt): Promise<DeliveryScreen> {
+  private async inspect(input: Pick<HostAttempt, 'binding'>): Promise<DeliveryScreen> {
     // Request every viewport row: a popup need not overlap the composer itself.
     const size = await this.deps.inspect(input.binding.agentId, { styled: [] })
     const raw = await this.deps.inspect(input.binding.agentId, { styled: Array.from({ length: size.rows }, (_, i) => i) })
@@ -94,6 +96,36 @@ export class DeliveryHost {
       before.revision === raw.humanInputRevision ? before.at : this.now()
     this.typing.set(key, { revision: raw.humanInputRevision, at })
     return deliveryScreen(raw, this.now(), at)
+  }
+
+  async observeResumeReady(binding: DeliveryBinding, signal: AbortSignal): Promise<AutoResumeReadyResult> {
+    const same = (other: DeliveryBinding) => other.workspaceId === binding.workspaceId && other.nodeId === binding.nodeId && other.cardId === binding.cardId && other.agentId === binding.agentId && other.generation === binding.generation
+    let previous: DeliveryScreen | undefined
+    let initial: LaunchBaseline | undefined
+    while (!signal.aborted) {
+      const resolved = this.deps.resolveResume?.(binding)
+      if (!resolved || !same(resolved.binding)) return { ready: false, reason: 'generation_changed', detailCode: null }
+      if (!resolved.adapter) return { ready: false, reason: 'detector_unavailable', detailCode: 'adapter_absent' }
+      initial ??= { ...resolved.launch }
+      if (initial.promptRevision !== resolved.launch.promptRevision || initial.promptSeq !== resolved.launch.promptSeq) return { ready: false, reason: 'generation_changed', detailCode: null }
+      let screen: DeliveryScreen
+      try {
+        screen = await this.inspect({ binding })
+      } catch {
+        return { ready: false, reason: 'generation_changed', detailCode: null }
+      }
+      if (signal.aborted) break
+      // Re-resolve after the asynchronous inspection; a replacement must never inherit readiness.
+      const current = this.deps.resolveResume?.(binding)
+      if (!current || !same(current.binding) || current.adapter !== resolved.adapter || current.launch.promptRevision !== initial.promptRevision || current.launch.promptSeq !== initial.promptSeq) return { ready: false, reason: 'generation_changed', detailCode: null }
+      if (screen.seq < initial.promptSeq) return { ready: false, reason: 'generation_changed', detailCode: null }
+      if (screen.exited || screen.promptRevision !== initial.promptRevision || screen.promptSeq !== initial.promptSeq) return { ready: false, reason: 'target_exited', detailCode: null }
+      const ready = screen.styled.length === screen.rows && new Set(screen.styled.map(row => row.row)).size === screen.rows && resolved.adapter.ready(screen).ready
+      if (ready && previous && screen.humanInputRevision === previous.humanInputRevision && screen.seq >= previous.seq && screen.cols === previous.cols && screen.rows === previous.rows && screen.altScreen === previous.altScreen && screen.cursor.x === previous.cursor.x && screen.cursor.y === previous.cursor.y && JSON.stringify(screen.styled) === JSON.stringify(previous.styled)) return { ready: true, reason: null, detailCode: null }
+      previous = ready ? screen : undefined
+      await this.sleep(Math.max(150, this.pollMs))
+    }
+    return { ready: false, reason: 'superseded', detailCode: null }
   }
 
   private guard(input: HostAttempt, screen: DeliveryScreen, baseline?: DeliveryScreen): string | null {

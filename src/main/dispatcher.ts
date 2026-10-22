@@ -8,6 +8,7 @@ import { createClaudeAdapter } from './delivery/claude'
 import { createCodexAdapter } from './delivery/codex'
 import type { DeliveryAdapter } from './delivery/adapter'
 import { readJson, sameBinding } from './delivery/records'
+import type { AutoResumeReadyResult } from '../../packages/protocol/auto-resume'
 export type TuiDelivery = {
   terminal: HostDependencies
   deliveryLaunchBaseline(agentId:string): LaunchBaseline | undefined
@@ -33,9 +34,28 @@ export class Dispatcher {
   useTuiDelivery(deps:TuiDelivery): void {
     if (this.tasks.size || this.host) throw new Error('delivery_already_started')
     this.tui = deps
-    this.host = new DeliveryHost(deps.terminal)
+    const builtins: Record<string, DeliveryAdapter> = { claude: createClaudeAdapter(), codex: createCodexAdapter() }
+    this.host = new DeliveryHost({ ...deps.terminal, resolveResume: binding => {
+      try {
+        const agent = this.registry.get(binding.agentId)
+        const current = this.binding(agent.id)
+        if (!agent.active || !current || !sameBinding(current, binding)) return undefined
+        if (agent.shellId && (!this.registry.get(agent.shellId).active || this.registry.activeInvocation(agent.shellId) !== agent || agent.invocationState !== 'running')) return undefined
+        const launch = agent.launchBaseline ?? deps.deliveryLaunchBaseline(agent.id)
+        if (!launch) return undefined
+        const preset = deps.preset(agent)
+        const adapter = preset?.detector ? deps.adapters?.[preset.detector] ?? builtins[preset.detector] ?? null : null
+        return { binding: current, adapter, launch }
+      } catch {
+        return undefined
+      }
+    } })
     // The v5 host replaces, rather than races, any legacy transport supplied by main.
     this.delivery = {}
+  }
+  observeResumeReady(binding: DeliveryBinding, signal: AbortSignal): Promise<AutoResumeReadyResult> {
+    if (!this.host) return Promise.resolve({ ready: false, reason: 'detector_unavailable', detailCode: 'adapter_absent' })
+    return this.host.observeResumeReady(binding, AbortSignal.any([signal, this.abort.signal]))
   }
   deliveryStatus(agentId:string): {enabled:boolean;reason:string|null} {
     const agent = this.registry.get(agentId)
