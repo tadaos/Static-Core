@@ -8,6 +8,33 @@ import { InvocationReserveResultSchema } from '../../packages/protocol/invocatio
 
 const input = { provider: 'claude', argv: ['--model', 'opus'], cwd: process.cwd() }
 const launch = { file: process.execPath, args: ['--version'], env: {}, preparedFiles: [], version: 'test', sha256: null }
+it('contains targetExited and release failures, closes every entry and unsubscribes', async () => {
+  const f = fixture(), unsubscribe = vi.fn()
+  const original = f.registry.onRevoke.bind(f.registry)
+  const onRevoke = vi.spyOn(f.registry, 'onRevoke')
+  onRevoke.mockImplementation(listener => { const off = original(listener); return () => { unsubscribe(); off() } })
+  const release = vi.fn(() => { throw new Error('EPERM private/settings.json') })
+  const targetExited = vi.fn(() => { throw new Error('sqlite unavailable') })
+  const service = new Invocations(f.registry, { targetExited }, () => ({ launch, release }))
+  const owners = [service.connection(), service.connection()]
+  const shells = [f.shell, f.registry.create('w', 'pwsh')]
+  for (let i = 0; i < 2; i++) await owners[i].rpc(shells[i], 'invocation.reserve', input)
+  expect(() => owners[0].close()).not.toThrow()
+  expect(() => service.close()).not.toThrow()
+  expect(() => owners[1].close()).not.toThrow()
+  expect(targetExited).toHaveBeenCalledTimes(2); expect(release).toHaveBeenCalledTimes(2)
+  expect(unsubscribe).toHaveBeenCalledTimes(1)
+  for (const shell of shells) expect(f.registry.activeInvocation(shell.id)).toBeUndefined()
+  f.service.close(); onRevoke.mockRestore()
+})
+it('preserves the classified prepare error when releasing invalid prepared files throws', async () => {
+  const release = vi.fn(() => { throw new Error('EPERM private/settings.json') })
+  const f = fixture(() => ({ launch: { ...launch, env: { NODE_OPTIONS: 'bad' } } as never, release }))
+  f.targetExited.mockImplementation(() => { throw new Error('sqlite unavailable') })
+  await expect(f.reserve()).rejects.toThrow(/^invocation_prepare: could not prepare agent$/)
+  expect(release).toHaveBeenCalledTimes(1)
+  expect(() => f.service.close()).not.toThrow()
+})
 function fixture(prepare?: PrepareInvocation) {
   const registry = new SessionRegistry('pipe'), shell = registry.create('w', 'pwsh'), targetExited = vi.fn(), release = vi.fn()
   const service = new Invocations(registry, { targetExited }, prepare ?? (() => ({ launch, release })))

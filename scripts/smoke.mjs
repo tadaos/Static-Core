@@ -22,9 +22,9 @@ try {
   await page.getByRole('textbox', { name: 'Conteúdo da nota' }).fill('ação 🙂 persistida')
   await page.getByRole('button', { name: 'Salvar', exact: true }).click()
   await page.getByText('Salva', { exact: true }).waitFor()
-  await page.getByRole('button', { name: '+ pwsh', exact: true }).click()
+  await page.getByRole('button', { name: '+ Terminal', exact: true }).click()
   await page.getByText('Ativo', { exact: true }).waitFor()
-  const id = await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal').data.sessionId)
+  const id =await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal').data.sessionId)
   // waitForFunction treats an async predicate's Promise as truthy; poll from Node instead.
   const until = async (label, predicate, timeout = 15000) => {
     for (const start = Date.now(); Date.now() - start < timeout; await page.waitForTimeout(200)) if (await predicate()) return
@@ -57,7 +57,7 @@ try {
   await until('credenciais STCORE_ no ambiente', async () => (await screen()).includes('ENV_True_64'))
   // CLI on PATH -> named pipe (ACL applied) -> token auth -> registry, from inside the session.
   // The JSON must never carry a session token, own or other.
-  await page.evaluate(async id => { await window.stcore.input(id, "$l = stcore list; $j = $l | ConvertFrom-Json; 'LIST_' + $j[0].provider + '_' + $j[0].active + '_TOKEN_' + ($l -match $env:STCORE_TOKEN -or $l -match 'token')\r") }, id)
+  await page.evaluate(async id => { await window.stcore.input(id, "$l = stcore list; $j = $l | ConvertFrom-Json; 'LIST_' + $j[0].program + '_' + ($j[0].state -ne 'exited') + '_TOKEN_' + ($l -match $env:STCORE_TOKEN -or $l -match 'token')\r") }, id)
   await until('stcore list pelo pipe, sem token', async () => (await screen()).includes('LIST_pwsh_True_TOKEN_False'), 20000)
   // Card names (L1.2), renamed in the UI and persisted in the layout. Before the edge below, which is saved through
   // IPC behind the renderer's back: a later layout save from the UI would drop it.
@@ -73,7 +73,7 @@ try {
   }
   // The double click must not also reach the canvas's double-click zoom.
   const viewport = () => page.locator('.react-flow__viewport').evaluate(element => element.style.transform)
-  for (const [way, from, to] of [['pencil', 'Nota', 'Rascunho'], ['doubleClick', 'Rascunho', 'Lista'], ['menu', 'Lista', 'Plano do dia'], ['menu', 'pwsh', 'Tela'], ['doubleClick', 'Tela', 'Servidor']]) {
+  for (const [way, from, to] of [['pencil', 'Nota', 'Rascunho'], ['doubleClick', 'Rascunho', 'Lista'], ['menu', 'Lista', 'Plano do dia'], ['menu', 'Terminal', 'Tela'], ['doubleClick', 'Tela', 'Servidor']]) {
     const before = await viewport()
     await ways[way](from)
     await page.waitForTimeout(600)
@@ -149,16 +149,37 @@ try {
   await until('card e conexão removidos', () => page.evaluate(async () => { const { layout } = (await window.stcore.workspaces())[0]; return layout.nodes.length === 1 && layout.edges.length === 0 }))
   // L3.1: the window's X ends every PTY with its whole process tree (a ping attached to the pseudoconsole and one with
   // a console of its own), saves the last layout change, and the next run marks pending requests app_restarted.
-  await page.getByRole('button', { name: '+ pwsh', exact: true }).click()
+  // L4.4: "Terminal com codex" opens a Terminal with `codex ` pre-typed, not run; the card's chip does the same for
+  // claude. Each line is cleared with Ctrl+C before the next step. Only the text up to the cursor counts: PSReadLine
+  // may show a prediction after it.
+  await page.getByRole('button', { name: 'Terminal com agente', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Terminal com codex', exact: true }).click()
   await page.getByText('Ativo', { exact: true }).waitFor()
   const last = await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal').data.sessionId)
   const lastScreen = () => page.evaluate(id => window.stcore.snapshot(id), last).then(snapshot => snapshot.data)
   await until('prompt do pwsh final', async () => (await lastScreen()).includes('PS '))
+  // The rows from the last prompt to the end (a long path wraps it), without spaces: wrapped rows come trimmed.
+  const typedLine = () => page.locator('.card.terminal .xterm-rows').evaluate(rows => {
+    const lines = [...rows.children].map(row => row.textContent.replace(/\s/g, ''))
+    return lines.slice(lines.findLastIndex(line => line.startsWith('PS'))).join('')
+  })
+  for (const [agent, choose] of [['codex', async () => {}], ['claude', () => card('Terminal').getByRole('button', { name: 'claude', exact: true }).dispatchEvent('click')]]) {
+    await choose()
+    const typed = new RegExp(`^PS[^>]*>${agent}`)
+    await until(`${agent} pré-digitado`, async () => typed.test(await typedLine()))
+      .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ line: await typedLine(), alert: await page.locator('.card-hint, [role=alert]').allInnerTexts(), raw: (await lastScreen()).slice(-400) })}`) })
+    await page.waitForTimeout(800)
+    // Not run: the last prompt still carries the text (a run would print and show a new prompt), and no hint.
+    if (!typed.test(await typedLine()) || await page.locator('.card-hint, [role=alert]').count()) throw new Error(`${agent} pré-digitado foi executado ou recusado: ${JSON.stringify(await typedLine())}`)
+    await page.evaluate(async id => { await window.stcore.input(id, '\x03') }, last)
+    await until(`linha de ${agent} limpa`, async () => /^PS[^>]*>$/.test(await typedLine()))
+  }
+  if (await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal').data.title) !== 'Terminal') throw new Error('Título padrão do card não é Terminal')
   // L4.3 + L4.2: connecting without the small handles grants what applies to the pair. First a real drag from the
   // shell's handle dropped on the note's header (off its handles), then "Ligar a…" in the card menu, which by then
   // shows the pair as already linked.
   const edges = () => page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0], status = await window.stcore.edgeStatus(workspace.id); return workspace.layout.edges.map(edge => ({ ...edge, granted: status[edge.id]?.granted ?? [] })) })
-  const shellCard = card('pwsh'), noteCard = card('Plano do dia')
+  const shellCard = card('Terminal'), noteCard = card('Plano do dia')
   const handle = await shellCard.locator('.react-flow__handle.source').boundingBox(), header = await noteCard.locator('header').boundingBox()
   await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2)
   await page.mouse.down()
@@ -169,14 +190,14 @@ try {
   await until('arrastar até o corpo do card liga e concede', async () => await summary() === linked)
   await noteCard.getByRole('button', { name: 'Menu do card' }).press('Enter')
   await noteCard.getByRole('menuitem', { name: 'Ligar a…' }).press('Enter')
-  if (!await noteCard.getByRole('menuitem', { name: /^pwsh/ }).isDisabled()) throw new Error('Ligar a… oferece um par já ligado')
+  if (!await noteCard.getByRole('menuitem', { name: /^Terminal/ }).isDisabled()) throw new Error('Ligar a… oferece um par já ligado')
   await page.keyboard.press('Escape')
   await page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0]; for (const edge of workspace.layout.edges) await window.stcore.revokeEdge(workspace.id, edge.id); await window.stcore.saveLayout(workspace.id, { ...workspace.layout, edges: [] }) })
   await page.reload()
   await page.getByText('Ativo', { exact: true }).waitFor()
   await noteCard.getByRole('button', { name: 'Menu do card' }).press('Enter')
   await noteCard.getByRole('menuitem', { name: 'Ligar a…' }).press('Enter')
-  await noteCard.getByRole('menuitem', { name: /^pwsh/ }).press('Enter')
+  await noteCard.getByRole('menuitem', { name: /^Terminal/ }).press('Enter')
   await until('Ligar a… liga e concede sem arrastar', async () => await summary() === linked)
   await page.evaluate(async id => { await window.stcore.input(id, "'PID_' + $PID; Start-Process -WindowStyle Hidden ping.exe '-t 127.0.0.1'; ping.exe -t 127.0.0.1\r") }, last)
   await until('pid do pwsh final', async () => /PID_\d+/.test(await lastScreen()))
@@ -186,7 +207,7 @@ try {
   let tree = []
   await until('dois ping na árvore do pwsh', async () => (tree = descendants(shell)).filter(row => /^ping\.exe$/i.test(row.Name)).length === 2)
   const pids = [shell, ...tree.map(row => row.ProcessId)]
-  await page.getByRole('button', { name: 'Renomear pwsh', exact: true }).press('Enter')
+  await page.getByRole('button', { name: 'Renomear Terminal', exact: true }).press('Enter')
   await page.getByRole('textbox', { name: 'Nome do card' }).fill('Último nome')
   await page.keyboard.press('Enter')
   const exited = new Promise(resolve => application.process().once('exit', resolve))

@@ -8,6 +8,7 @@ import { forwardHumanInput } from './human-input'
 import { DeliveryBadge, QueuePanel, type QueueState } from './queue'
 import { CardMenu, CardTitle, normalizeTitle, renamedData, type CardMenuItem } from './card-title'
 import { connectCards, linkTargets, reopenCard, removeCard, type Layouts } from './card-actions'
+import { AGENTS, AgentChips, prefillAgent, type Agent } from './agent-chips'
 import '@xyflow/react/dist/style.css'
 import '@xterm/xterm/css/xterm.css'
 import './style.css'
@@ -61,9 +62,11 @@ function TerminalCard({ id, data }: NodeProps) {
   // Exited in this run or from an earlier run: the card offers Reabrir / Continuar conversa / Remover.
   const [ended, setEnded] = useState(false), [working, setWorking] = useState(false)
   const sessionId = String(data.sessionId)
+  const xterm = useRef<Terminal | null>(null)
   useEffect(() => {
     setState('Conectando…'); setEnded(false)
     const terminal = new Terminal({ fontSize: 13, scrollback: 2000, theme: { background: '#10131a' } })
+    xterm.current = terminal
     const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(container.current!)
     let disposed = false, attached = false, seq = 0, syncing = false
     let buffer: TerminalEvent[] = []
@@ -97,7 +100,7 @@ function TerminalCard({ id, data }: NodeProps) {
     try { input = forwardHumanInput(terminal, text => { void api.input(sessionId, text).catch(error => context.error(String(error))) }) }
     catch (error) { context.error(String(error)) }
     void attach()
-    return () => { disposed = true; clearTimeout(resizeTimer); observer.disconnect(); input.dispose(); unsubscribe(); terminal.dispose() }
+    return () => { disposed = true; xterm.current = null; clearTimeout(resizeTimer); observer.disconnect(); input.dispose(); unsubscribe(); terminal.dispose() }
   }, [sessionId])
   const role = data.role as RoleInfo | undefined
   // Cards from before titles were editable carry the program only in the title.
@@ -117,9 +120,12 @@ function TerminalCard({ id, data }: NodeProps) {
     return () => { cancelled = true; clearInterval(timer) }
   }, [sessionId, agent, ended])
   const dropTarget = useDropTarget(id)
+  // The xterm takes the focus first: the user's next keys follow the pre-typed text, and a key before it lands cancels it.
+  const [hint, setHint] = useState('')
+  const pick = (agent: Agent) => { setHint(''); xterm.current?.focus(); void prefillAgent(api, sessionId, agent).then(message => setHint(message ?? ''), error => context.error(String(error))) }
   return <article className={`card terminal${dropTarget ? ' drop-target' : ''}`}><header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>{role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}<small>{state}</small>{ended
     ? <><button className="nodrag" disabled={working} onClick={() => void act(() => context.reopen(id, false))}>Reabrir</button>{program !== 'pwsh' && <button className="nodrag" disabled={working} title="Retoma a conversa anterior do agente" onClick={() => void act(() => context.reopen(id, true))}>Continuar conversa</button>}<button className="nodrag" disabled={working} onClick={() => void act(() => context.remove(id))}>Remover</button></>
-    : <>{program !== 'pwsh' && <button className="nodrag" aria-expanded={showQueue} onClick={() => setShowQueue(open => !open)}>Fila</button>}<button className="nodrag" onClick={() => void api.stop(sessionId).catch(error => context.error(String(error)))}>Encerrar</button></>}<CardMenu items={cardMenu(context, id, setRenaming)}/></header>{agent && !ended && <DeliveryBadge delivery={delivery} onTrust={async trusted => { await api.trustClaude(sessionId, trusted).catch(error => context.error(String(error))); await readDelivery() }}/>}<Ports/><div className="terminal-body nodrag nowheel" ref={container}/>{showQueue && !ended && <QueueContainer sessionId={sessionId}/>}</article>
+    : <>{program === 'pwsh' && <AgentChips onPick={pick}/>}{program !== 'pwsh' && <button className="nodrag" aria-expanded={showQueue} onClick={() => setShowQueue(open => !open)}>Fila</button>}<button className="nodrag" onClick={() => void api.stop(sessionId).catch(error => context.error(String(error)))}>Encerrar</button></>}<CardMenu items={cardMenu(context, id, setRenaming)}/></header>{hint && !ended && <p className="card-hint" role="status">{hint}</p>}{agent && !ended && <DeliveryBadge delivery={delivery} onTrust={async trusted => { await api.trustClaude(sessionId, trusted).catch(error => context.error(String(error))); await readDelivery() }}/>}<Ports/><div className="terminal-body nodrag nowheel" ref={container}/>{showQueue && !ended && <QueueContainer sessionId={sessionId}/>}</article>
 }
 function Unknown({ data }: NodeProps) { return <article className="card"><header>{String(data.title)}</header><p>Módulo indisponível. Configuração preservada.</p><Ports/></article> }
 // Internal registry only; no external plugin execution.
@@ -222,7 +228,8 @@ function App() {
     await removeCard(api, layouts, active, nodeId)
     await saveQueue.current; await refreshEdges()
   }
-  const add = async (type: 'note' | 'pwsh' | 'claude' | 'codex') => {
+  // A shell card is a "Terminal" (L4.4); with an agent chosen, its command is pre-typed once the prompt is idle.
+  const add = async (type: 'note' | 'pwsh' | 'claude' | 'codex', agent?: Agent) => {
     if (!current || busy) return
     setBusy(true)
     try {
@@ -230,15 +237,19 @@ function App() {
       const session = type === 'note' ? null : await api.launch({ workspaceId, program: type, ...(type === 'pwsh' || role === '' ? {} : { role: role === NO_ROLE ? null : role }) })
       const layout = layouts.get(workspaceId)
       if (!layout) return
-      const node: CanvasNode = { id: crypto.randomUUID(), type: type === 'note' ? 'note' : 'terminal', schemaVersion: 1, position: { x: 70 + layout.nodes.length * 40, y: 70 + layout.nodes.length * 50 }, data: { title: type === 'note' ? 'Nota' : type, ...(session ? { program: type, sessionId: session.id, ...(session.role ? { role: session.role } : {}) } : { content: '', revision: 0 }) } }
+      const node: CanvasNode = { id: crypto.randomUUID(), type: type === 'note' ? 'note' : 'terminal', schemaVersion: 1, position: { x: 70 + layout.nodes.length * 40, y: 70 + layout.nodes.length * 50 }, data: { title: type === 'note' ? 'Nota' : type === 'pwsh' ? 'Terminal' : type, ...(session ? { program: type, sessionId: session.id, ...(session.role ? { role: session.role } : {}) } : { content: '', revision: 0 }) } }
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
+      if (session && agent) void prefillAgent(api, session.id, agent).then(message => { if (message) setError(message) }, error => setError(String(error)))
     } catch (error) { setError(String(error)) } finally { setBusy(false) }
   }
   return <div className="app"><aside><h1>staticCore <small>dev · M1</small></h1><p>Seus projetos, no mesmo lugar.</p>
     <button onClick={() => void api.createWorkspace().then(workspace => { if (workspace) { setWorkspaces(rows => [...rows, workspace]); setActive(workspace.id) } }).catch(error => setError(String(error)))}>+ Abrir projeto</button>
     <nav>{workspaces.map(w => <button className={active === w.id ? 'active' : ''} key={w.id} onClick={() => setActive(w.id)} title={w.cwd}>{w.name}</button>)}</nav>
     <small>Fechar o app encerra os terminais.<br/>Recarregar a interface mantém as sessões.</small>
-  </aside><main><div className="toolbar"><span title={current?.cwd}>{current?.cwd ?? 'Abra uma pasta para começar'}</span><select aria-label="Role para novos agentes" value={role} onChange={event => setRole(event.target.value)}><option value="">Role padrão do projeto</option><option value={NO_ROLE}>Sem role</option>{availableRoles.map(role => <option key={role.name} value={role.name}>{role.name} ({role.source})</option>)}</select>{(['pwsh', 'claude', 'codex', 'note'] as const).map(type => <button disabled={!current || busy} key={type} onClick={() => void add(type)}>+ {type === 'note' ? 'Nota' : type}</button>)}</div>
+  </aside><main><div className="toolbar"><span title={current?.cwd}>{current?.cwd ?? 'Abra uma pasta para começar'}</span><select aria-label="Role para novos agentes" value={role} onChange={event => setRole(event.target.value)}><option value="">Role padrão do projeto</option><option value={NO_ROLE}>Sem role</option>{availableRoles.map(role => <option key={role.name} value={role.name}>{role.name} ({role.source})</option>)}</select><span className="toolbar-group"><button disabled={!current || busy} onClick={() => void add('pwsh')}>+ Terminal</button>
+      <CardMenu label="▾" name="Terminal com agente" hint="Abre um terminal com o comando do agente já digitado, sem Enter" disabled={!current || busy} items={AGENTS.map(agent => ({ label: `Terminal com ${agent}`, onSelect: () => void add('pwsh', agent) }))}/></span>
+      {/* Agent cards launched directly stay until F3 moves delivery to the invocation in a Terminal. */}
+      {(['claude', 'codex', 'note'] as const).map(type => <button disabled={!current || busy} key={type} onClick={() => void add(type)}>+ {type === 'note' ? 'Nota' : type}</button>)}</div>
     {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Fechar</button></div>}
     {current ? <Context.Provider value={{ workspace: active, error: setError, rename, reopen, remove, links, noteSaved: (id, content, revision) => setWorkspaces(rows => rows.map(w => w.id === active ? { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, content, revision } } : n) } } : w)) }}>
       <EdgeContext.Provider value={edgeActions}>

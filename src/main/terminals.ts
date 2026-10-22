@@ -41,7 +41,7 @@ export type Inspection = {
   bracketedPaste: boolean; altScreen: boolean
   lastOutputAt: number | null; lastHumanInputAt: number | null
 }
-type Session = { id: string; workspaceId: string; generation: number; pty: pty.IPty; terminal: InstanceType<typeof headless.Terminal>; serialize: InstanceType<typeof serializer.SerializeAddon>; seq: number; parsed: number; pending: Promise<void>; exited: boolean; exit: Promise<void>; ending: Promise<void> | null; queuedBytes: number; paused: boolean; lastOutputAt: number | null; lastHumanInputAt: number | null; program: 'pwsh' | 'claude' | 'codex'; prefilling: boolean }
+type Session = { id: string; workspaceId: string; generation: number; pty: pty.IPty; terminal: InstanceType<typeof headless.Terminal>; serialize: InstanceType<typeof serializer.SerializeAddon>; seq: number; parsed: number; pending: Promise<void>; exited: boolean; exit: Promise<void>; ending: Promise<void> | null; queuedBytes: number; paused: boolean; lastOutputAt: number | null; lastHumanInputAt: number | null; lastTypedAt: number | null; program: 'pwsh' | 'claude' | 'codex'; prefilling: boolean }
 export class Terminals {
   private sessions = new Map<string, Session>()
   private retained: string[] = []
@@ -69,7 +69,7 @@ export class Terminals {
       })
     } catch (error) { terminal.dispose(); throw error }
     let exit!: () => void
-    const s: Session = { id, workspaceId, generation, pty: child, terminal, serialize, seq: 0, parsed: 0, pending: Promise.resolve(), exited: false, exit: new Promise<void>(resolve => { exit = resolve }), ending: null, queuedBytes: 0, paused: false, lastOutputAt: null, lastHumanInputAt: null, program, prefilling: false }
+    const s: Session = { id, workspaceId, generation, pty: child, terminal, serialize, seq: 0, parsed: 0, pending: Promise.resolve(), exited: false, exit: new Promise<void>(resolve => { exit = resolve }), ending: null, queuedBytes: 0, paused: false, lastOutputAt: null, lastHumanInputAt: null, lastTypedAt: null, program, prefilling: false }
     this.sessions.set(s.id, s)
     // The headless emulator is the single responder to terminal queries; the renderer forwards only human input.
     terminal.onData(data => { if (!s.exited) { try { child.write(data) } catch {} } })
@@ -119,12 +119,18 @@ export class Terminals {
     }
   }
   // Human keystrokes from the renderer; they hand control of the session to the human.
-  input(id: string, data: string) { const s = this.get(id); if (s.exited) throw new Error('Terminal encerrado'); s.lastHumanInputAt = performance.now(); s.pty.write(data) }
+  // A focus report (the human focusing the card, with focus reporting on) is not typing: it does not cancel a prefill.
+  input(id: string, data: string) {
+    const s = this.get(id); if (s.exited) throw new Error('Terminal encerrado')
+    s.lastHumanInputAt = performance.now()
+    if (data !== '\x1b[I' && data !== '\x1b[O') s.lastTypedAt = s.lastHumanInputAt
+    s.pty.write(data)
+  }
   // Supervisor-originated writes (delivery); never counted as human input.
   write(id: string, data: string) { const s = this.get(id); if (s.exited) throw new Error('Terminal encerrado'); s.pty.write(data) }
   // Pre-types a fixed command at the shell's idle prompt, without Enter (L4.4): only on a pwsh card, once its last line
-  // is a bare `PS <path>> ` with the cursor right after it and no output for `quiet` ms. Gives up (false) on human
-  // input after the request, on exit or after `timeout`; it never writes over a line the user is editing.
+  // is a bare `PS <path>> ` with the cursor right after it and no output for `quiet` ms. Gives up (false) when the
+  // human types after the request, on exit or after `timeout`; it never writes over a line the user is editing.
   async prefill(id: string, text: string, { timeout = 10000, quiet = 300 } = {}): Promise<boolean> {
     const s = this.get(id)
     if (!/^[^\p{Cc}\p{Cf}]{1,512}$/u.test(text)) throw new Error('Texto pré-digitado recusado')
@@ -134,7 +140,7 @@ export class Terminals {
     try {
       for (const deadline = requested + timeout; performance.now() < deadline; await new Promise(resolve => setTimeout(resolve, 50))) {
         await s.pending
-        if (s.exited || (s.lastHumanInputAt ?? -Infinity) >= requested) return false
+        if (s.exited || (s.lastTypedAt ?? -Infinity) >= requested) return false
         if (s.lastOutputAt !== null && performance.now() - s.lastOutputAt >= quiet && idlePrompt(s.terminal)) { s.pty.write(text); return true }
       }
       return false

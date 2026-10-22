@@ -101,6 +101,11 @@ describe('terminal supervisor', () => {
       await terminals.input(typed, '\r')
       await until(async () => { const screen = await terminals.inspect(typed); return /^PS .*> ?$/.test(screen.lines[screen.cursor.y]) && screen.lines.includes('TYPED_1') })
       expect(await terminals.prefill(typed, 'codex ')).toBe(true)
+      // Focusing the card (a focus report with focus reporting on) is not typing.
+      const focused = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ISOLATED_SHELL).id
+      const prefilled = terminals.prefill(focused, 'claude ')
+      terminals.input(focused, '\x1b[I')
+      expect(await prefilled).toBe(true)
       const busy = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ['-NoProfile', '-Command', 'Start-Sleep -Seconds 3']).id
       expect(await terminals.prefill(busy, 'claude ', { timeout: 800 })).toBe(false)
       await until(async () => (await terminals.snapshot(busy)).exited)

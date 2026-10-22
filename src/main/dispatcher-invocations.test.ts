@@ -33,6 +33,7 @@ it('resolves names/card/shell to the active agent, lists only the card, and requ
     expect(deliver).not.toHaveBeenCalled()
     let list = await f.dispatcher.rpc(f.origin, 'list', {}) as Array<Record<string, any>>
     expect(list).toHaveLength(2)
+    for (const card of list) expect(Object.keys(card).sort()).toEqual((card.id === f.shell.id ? ['id', 'title', 'type', 'program', 'agent', 'state', 'capabilities'] : ['id', 'title', 'type', 'state', 'capabilities']).sort())
     expect(list.find(s => s.id === f.shell.id)).toMatchObject({ title: 'User title', program: 'pwsh', agent: { provider: 'claude', invocationId: f.invocation.id, state: 'starting' }, state: 'starting', capabilities: ['ask'] })
     expect(JSON.stringify(list)).not.toContain(f.invocation.token)
     await f.owner.rpc(f.shell, 'invocation.started', { invocationId: f.invocation.id, pid: 42 })

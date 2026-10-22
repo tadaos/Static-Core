@@ -24,7 +24,10 @@ export class Invocations {
     this.entries.delete(entry)
     // Invalidate eligibility and credentials before releasing the shell's slot/resources.
     this.registry.revoke(entry.invocation.id)
-    try { this.requests.targetExited(entry.invocation.id) } finally { entry.release?.(); entry.release = undefined }
+    // Cleanup failures must never escape socket callbacks or prevent other entries closing.
+    try { this.requests.targetExited(entry.invocation.id) } catch { /* Database may already be unavailable. */ }
+    const release = entry.release; entry.release = undefined
+    try { release?.() } catch { /* A child may still hold a prepared file open. */ }
   }
   connection(): InvocationConnection {
     let alive = true, entry: Entry | undefined
@@ -54,7 +57,8 @@ export class Invocations {
             current.release = prepared.release
             return result
           } catch (error) {
-            try { this.finish(current) } finally { prepared?.release() }
+            this.finish(current)
+            try { prepared?.release() } catch { /* Preserve the classified error, never expose file paths. */ }
             if (error instanceof Error && /^(invocation_conflict|shutting_down|shell_ending):/.test(error.message)) throw error
             throw new Error('invocation_prepare: could not prepare agent')
           }

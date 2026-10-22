@@ -9,10 +9,23 @@ import { Invocations, type PrepareInvocation } from '../main/invocations'
 import { startPipe, instancePipe } from '../main/pipe'
 import { InvocationClient } from './invocation-client'
 import { InvocationReserveResultSchema } from '../../packages/protocol/invocations'
-import { runAgent } from './agent'
+import { runAgent, invocationEnvironment } from './agent'
 import { rpcCall } from './client'
 
 const input = { provider: 'codex', argv: [], cwd: process.cwd() }
+it('removes Node module and TLS injection settings case-insensitively', () => {
+  const env = invocationEnvironment({ NODE_PATH: 'bad', node_extra_ca_certs: 'bad', NODE_TLS_REJECT_UNAUTHORIZED: '0', PATH: 'keep' }, { pipe: 'pipe', sessionId: 'id', generation: 1, token: 'token' }, {})
+  expect(env).toEqual({ PATH: 'keep', STCORE_PIPE: 'pipe', STCORE_SESSION: 'id', STCORE_GENERATION: '1', STCORE_TOKEN: 'token' })
+})
+it('preserves a normal child exit code if the lifecycle fails before ended is acknowledged', async () => {
+  const f = await fixture(), original = InvocationClient.prototype.rpc
+  const rpc = vi.spyOn(InvocationClient.prototype, 'rpc').mockImplementation(function (this: InvocationClient, method, params, timeout) {
+    if (method === 'invocation.ended') { this.close(); return Promise.reject(new Error('transport lost')) }
+    return original.call(this, method, params, timeout)
+  })
+  try { expect(await runAgent(['codex'], f.credentials)).toBe(7) }
+  finally { rpc.mockRestore(); await f.close() }
+})
 async function fixture(prepare?: PrepareInvocation) {
   const pipe = instancePipe('invocations'), registry = new SessionRegistry(pipe), shell = registry.create('w', 'pwsh'), release = vi.fn(), targetExited = vi.fn()
   const service = new Invocations(registry, { targetExited }, prepare ?? (() => ({ launch: { file: process.execPath, args: ['-e', 'process.exit(7)'], env: {}, preparedFiles: [], version: 'fake', sha256: null }, release })))

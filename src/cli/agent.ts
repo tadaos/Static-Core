@@ -4,7 +4,7 @@ import type { Credentials } from './client'
 import { InvocationClient } from './invocation-client'
 
 export function invocationEnvironment(source: NodeJS.ProcessEnv, credentials: Credentials, extra: Record<string, string>) {
-  const env = Object.fromEntries(Object.entries(source).filter(([key, value]) => value !== undefined && (['CODEX_HOME', 'CLAUDE_CONFIG_DIR'].includes(key.toUpperCase()) || !/^(CLAUDE|MAESTRI_|CODEX_|STCORE_|ELECTRON_|NODE_OPTIONS$)/i.test(key))))
+  const env = Object.fromEntries(Object.entries(source).filter(([key, value]) => value !== undefined && (['CODEX_HOME', 'CLAUDE_CONFIG_DIR'].includes(key.toUpperCase()) || !/^(CLAUDE|MAESTRI_|CODEX_|STCORE_|ELECTRON_|NODE_OPTIONS$|NODE_PATH$|NODE_EXTRA_CA_CERTS$|NODE_TLS_REJECT_UNAUTHORIZED$)/i.test(key))))
   return { ...env, ...extra, STCORE_PIPE: credentials.pipe, STCORE_SESSION: credentials.sessionId, STCORE_GENERATION: String(credentials.generation), STCORE_TOKEN: credentials.token }
 }
 
@@ -40,9 +40,11 @@ export async function runAgent(argv: string[], credentials: Credentials, options
       catch (error) { if (alive) child!.kill(); await exit; throw error }
     }
     const result = await exit
-    if (!client.closed) await client.rpc('invocation.ended', { invocationId, exitCode: result.code, signal: result.signal })
+    try {
+      if (!client.closed) await client.rpc('invocation.ended', { invocationId, exitCode: result.code, signal: result.signal })
+    } catch (error) { if (spawnError || result.code === null) throw error }
     if (spawnError) throw new Error('Could not start prepared agent')
-    if (lost) throw new Error('staticCore lifecycle connection lost; agent ended without relaunch')
+    if (lost && result.code === null) throw new Error('staticCore lifecycle connection lost; agent ended without relaunch')
     return result.code ?? 1
   } finally {
     if (alive) child?.kill()

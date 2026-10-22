@@ -36,14 +36,14 @@ function TitleField({ title, onClose }: { title: string; onClose(draft: string |
 
 // An item either acts or opens a list of its own (children, computed when opened), with a way back.
 export type CardMenuItem = { label: string; onSelect?(): void; children?(): CardMenuItem[]; disabled?: boolean; hint?: string }
-// The card's "⋯" menu; closes on choosing, Esc or focus leaving it.
-export function CardMenu({ items }: { items: CardMenuItem[] }) {
+// The card's "⋯" menu (also the toolbar's "▾"); closes on choosing, Esc or focus leaving it.
+export function CardMenu({ items, label = '⋯', name = 'Menu do card', hint = 'Mais ações', disabled }: { items: CardMenuItem[]; label?: string; name?: string; hint?: string; disabled?: boolean }) {
   const [open, setOpen] = useState(false)
   const [sub, setSub] = useState<{ label: string; items: CardMenuItem[] } | null>(null)
   const close = () => { setOpen(false); setSub(null) }
   const shown = sub ? sub.items : items
   return <div className="card-menu nodrag" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close() }} onKeyDown={event => { if (event.key === 'Escape') close() }}>
-    <button aria-label="Menu do card" title="Mais ações" aria-haspopup="menu" aria-expanded={open} onClick={() => open ? close() : setOpen(true)}>⋯</button>
+    <button aria-label={name} title={hint} aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => open ? close() : setOpen(true)}>{label}</button>
     {open && <div role="menu" aria-label={sub?.label}>
       {sub && <button role="menuitem" className="card-menu-back" onClick={() => setSub(null)}>← {sub.label}</button>}
       {sub && !shown.length && <p>Nenhum outro card neste projeto.</p>}

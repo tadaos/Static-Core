@@ -47,7 +47,7 @@ export class Dispatcher {
       ...sessions.filter(s=>!s.shellId).map(s => {
         const invocation = this.registry.activeInvocation(s.id), effective = invocation ?? s
         const agent = invocation ? { provider: invocation.provider, invocationId: invocation.id, state: this.registry.invocationEligible(invocation.id) ? 'active' : 'starting' } : null
-        return { ...s, ...(s.provider==='pwsh'?{ program:'pwsh', agent }:{}), title: nodes.find(n=>n.type==='terminal' && n.sessionId===s.id)?.title ?? s.id, type: 'terminal',
+        return { id: s.id, ...(s.provider==='pwsh'?{ program:'pwsh', agent }:{}), title: nodes.find(n=>n.type==='terminal' && n.sessionId===s.id)?.title ?? s.id, type: 'terminal',
           state: !s.active?'exited':s.paused||effective.paused?'paused':effective.bootstrapped&&this.registry.invocationEligible(effective.id)?'ready':effective.provider==='codex'&&!effective.shellId?'awaiting_human_turn':'starting',
           capabilities: effective.provider!=='pwsh'&&effective.active&&this.requests.permits(session.id,effective.id,'ask')?['ask']:[] }
       }),
