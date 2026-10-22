@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "variant": "webview",
+  "electron": "44.9.2",
+  "platform": "win32",
+  "nativeClipStrategy": "intersect-bounds-resizes-viewport",
+  "metrics": {
+    "frames": 5486,
+    "slowFrames": 1859,
+    "boundsCalls": 0,
+    "boundsCallsPerFrame": 0,
+    "latencyP50": 0.7999999970197678,
+    "latencyP95": 1.800000011920929,
+    "xtermChars": 100,
+    "expectedChars": 100,
+    "missingChars": 0,
+    "unexpectedFocus": 0,
+    "devicePixelRatio": 1,
+    "portals": 2,
+    "durationMs": 91868.59999999404,
+    "pendingFrames": 0
+  },
+  "counts": {
+    "permission_check_denied": 2,
+    "frames_with_0_bounds_calls": 5486,
+    "download_denied": 2,
+    "permission_request_denied": 4,
+    "navigation_denied": 2,
+    "devtools_shortcut_denied": 4,
+    "devtools_api_attempt": 2,
+    "devtools_api_denied": 2
+  },
+  "events": [
+    {
+      "event": "permission_check_denied",
+      "portal": 0
+    },
+    {
+      "event": "permission_check_denied",
+      "portal": 0
+    },
+    {
+      "event": "download_denied",
+      "portal": 0
+    },
+    {
+      "event": "download_denied",
+      "portal": 0
+    },
+    {
+      "event": "permission_request_denied",
+      "portal": 0
+    },
+    {
+      "event": "permission_request_denied",
+      "portal": 0
+    },
+    {
+      "event": "permission_request_denied",
+      "portal": 0
+    },
+    {
+      "event": "permission_request_denied",
+      "portal": 0
+    },
+    {
+      "event": "navigation_denied",
+      "portal": 0
+    },
+    {
+      "event": "navigation_denied",
+      "portal": 0
+    },
+    {
+      "event": "devtools_shortcut_denied",
+      "portal": 0
+    },
+    {
+      "event": "devtools_shortcut_denied",
+      "portal": 0
+    },
+    {
+      "event": "devtools_shortcut_denied",
+      "portal": 0
+    },
+    {
+      "event": "devtools_shortcut_denied",
+      "portal": 0
+    },
+    {
+      "event": "devtools_api_attempt",
+      "portal": 0
+    },
+    {
+      "event": "devtools_api_denied",
+      "portal": 0
+    },
+    {
+      "event": "devtools_api_attempt",
+      "portal": 0
+    },
+    {
+      "event": "devtools_api_denied",
+      "portal": 0
+    }
+  ]
+}

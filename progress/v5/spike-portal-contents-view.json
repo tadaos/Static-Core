@@ -1,0 +1,151 @@
+{
+  "schemaVersion": 1,
+  "variant": "contents-view",
+  "electron": "44.9.2",
+  "platform": "win32",
+  "nativeClipStrategy": "intersect-bounds-resizes-viewport",
+  "metrics": {
+    "frames": 6014,
+    "slowFrames": 2051,
+    "boundsCalls": 8440,
+    "boundsCallsPerFrame": 1.4033920851346857,
+    "latencyP50": 1.8999999910593033,
+    "latencyP95": 5.5,
+    "xtermChars": 100,
+    "expectedChars": 100,
+    "missingChars": 0,
+    "unexpectedFocus": 0,
+    "devicePixelRatio": 1,
+    "portals": 2,
+    "durationMs": 100431.5,
+    "pendingFrames": 0
+  },
+  "counts": {
+    "frames_with_1_bounds_calls": 3170,
+    "portal_focus": 8,
+    "permission_check_denied": 2,
+    "frames_with_0_bounds_calls": 209,
+    "frames_with_2_bounds_calls": 2635,
+    "popup_denied": 2,
+    "download_denied": 2,
+    "permission_request_denied": 4,
+    "navigation_denied": 2,
+    "devtools_shortcut_denied": 4,
+    "devtools_api_attempt": 2,
+    "devtools_api_denied": 2
+  },
+  "events": [
+    {
+      "event": "portal_focus",
+      "portal": 1
+    },
+    {
+      "event": "portal_focus",
+      "portal": 2
+    },
+    {
+      "event": "permission_check_denied",
+      "portal": 0
+    },
+    {
+      "event": "permission_check_denied",
+      "portal": 0
+    },
+    {
+      "event": "portal_focus",
+      "portal": 1
+    },
+    {
+      "event": "portal_focus",
+      "portal": 1
+    },
+    {
+      "event": "portal_focus",
+      "portal": 1
+    },
+    {
+      "event": "portal_focus",
+      "portal": 1
+    },
+    {
+      "event": "popup_denied",
+      "portal": 2
+    },
+    {
+      "event": "popup_denied",
+      "portal": 1
+    },
+    {
+      "event": "download_denied",
+      "portal": 0
+    },
+    {
+      "event": "download_denied",
+      "portal": 0
+    },
+    {
+      "event": "permission_request_denied",
+      "portal": 0
+    },
+    {
+      "event": "permission_request_denied",
+      "portal": 0
+    },
+    {
+      "event": "permission_request_denied",
+      "portal": 0
+    },
+    {
+      "event": "permission_request_denied",
+      "portal": 0
+    },
+    {
+      "event": "navigation_denied",
+      "portal": 2
+    },
+    {
+      "event": "navigation_denied",
+      "portal": 1
+    },
+    {
+      "event": "portal_focus",
+      "portal": 2
+    },
+    {
+      "event": "devtools_shortcut_denied",
+      "portal": 2
+    },
+    {
+      "event": "devtools_shortcut_denied",
+      "portal": 2
+    },
+    {
+      "event": "portal_focus",
+      "portal": 1
+    },
+    {
+      "event": "devtools_shortcut_denied",
+      "portal": 1
+    },
+    {
+      "event": "devtools_shortcut_denied",
+      "portal": 1
+    },
+    {
+      "event": "devtools_api_attempt",
+      "portal": 0
+    },
+    {
+      "event": "devtools_api_denied",
+      "portal": 0
+    },
+    {
+      "event": "devtools_api_attempt",
+      "portal": 0
+    },
+    {
+      "event": "devtools_api_denied",
+      "portal": 0
+    }
+  ]
+}
