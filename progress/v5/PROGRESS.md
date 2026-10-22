@@ -1,0 +1,3 @@
+# Plano v5: ledger
+
+- 2026-10-22: usuário reiniciou o planejamento com o briefing de produto (`briefing.md`) e três decisões (digitação como base, componentes em iframe com ponte, auto-resume para todos). Pareceres de viabilidade do Claude #2 (renderer/UX) e do Codex #2 (backend/entrega) incorporados em `plano-v5.md`. Divergência do Portal (webview vs WebContentsView) resolvida por spike. Decisões do Fable: `startup` verbatim como configuração, presets como dados, checkpoint 0 de refatoração, Portal antes dos componentes customizados, grade por último. **Plano aguarda aprovação do usuário; nenhum código do v5 começa antes.** Pacote estável atual: b209fce (L4.4 F3).
