@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { DesktopApi, TerminalEvent } from '../../packages/protocol'
+import type { AutoResumeProgress, DesktopApi, TerminalEvent } from '../../packages/protocol'
 const api: DesktopApi = {
   workspaces: () => ipcRenderer.invoke('workspace:list'),
   createWorkspace: () => ipcRenderer.invoke('workspace:create'),
@@ -26,6 +26,12 @@ const api: DesktopApi = {
   authorizeEdge: (workspace, edgeId, capabilities) => ipcRenderer.invoke('edge:authorize', workspace, edgeId, capabilities),
   revokeEdge: (workspace, edgeId) => ipcRenderer.invoke('edge:revoke', workspace, edgeId),
   onFlush: callback => { const listener = () => { void Promise.resolve().then(callback).catch(() => {}).finally(() => ipcRenderer.send('app:flushed')) }; ipcRenderer.on('app:flush', listener); return () => ipcRenderer.removeListener('app:flush', listener) },
-  onTerminal: callback => { const listener = (_event: unknown, event: TerminalEvent) => callback(event); ipcRenderer.on('terminal:event', listener); return () => ipcRenderer.removeListener('terminal:event', listener) }
+  onTerminal: callback => { const listener = (_event: unknown, event: TerminalEvent) => callback(event); ipcRenderer.on('terminal:event', listener); return () => ipcRenderer.removeListener('terminal:event', listener) },
+  captureAvailable: () => ipcRenderer.invoke('delivery:capture:available'),
+  captureDelivery: input => ipcRenderer.invoke('delivery:capture', input),
+  saveDeliveryCapture: input => ipcRenderer.invoke('delivery:capture:save', input),
+  autoResumeState: workspace => ipcRenderer.invoke('auto-resume:state', workspace),
+  cancelAutoResume: (workspace, node) => ipcRenderer.invoke('auto-resume:cancel', workspace, node),
+  onAutoResume: callback => { const listener = (_event: unknown, progress: AutoResumeProgress) => callback(progress); ipcRenderer.on('auto-resume:progress', listener); return () => ipcRenderer.removeListener('auto-resume:progress', listener) }
 }
 contextBridge.exposeInMainWorld('stcore', api)

@@ -4,7 +4,8 @@
 // is live. The card reopens as a Terminal (pwsh) in its effective cwd and runs its startup command with Enter
 // (launchStartup): Reabrir the startup as saved, Continuar the startup with the resume of the conversation its
 // SessionStart confirmed (resumeLine), or the startup alone when that is indeterminate, with the reason. A card from
-// before v5 is migrated first (§5); its requests and grants are not carried over.
+// before v5 is migrated first (§5); its requests and grants are not carried over. The boot's auto-resume (§6.5 §3)
+// reopens through here too; enter false (autoResume off) only types the line.
 import type { Capability, Layout, Preset, ReopenResult } from '../../packages/protocol'
 import { migrateTerminal } from './card-data'
 import { effectiveCwd, presetFor, resumeLine, type ResumeLine } from './presets'
@@ -25,10 +26,11 @@ export type ReopenDeps = {
   isDirectory?(path: string): boolean
 }
 
+export type ReopenOptions = { resume: boolean; enter?: boolean }
 export function cardReopener(deps: ReopenDeps) {
   // One reopen per card at a time: a second click while the first launch is pending would start a second session.
   const inFlight = new Set<string>()
-  async function reopen(workspaceId: string, nodeId: string, resume: boolean): Promise<ReopenResult> {
+  async function reopen(workspaceId: string, nodeId: string, { resume, enter }: ReopenOptions): Promise<ReopenResult> {
     const node = deps.layout(workspaceId).nodes.find(node => node.id === nodeId)
     if (node?.type !== 'terminal') throw new Error('Card de terminal inexistente')
     const before = node.data.sessionId
@@ -65,13 +67,14 @@ export function cardReopener(deps: ReopenDeps) {
       // its agent (granted again at its SessionStart). The label shows what is in effect.
       try { granted[edge.id] = deps.authorize(workspaceId, edge.id, remembered) } catch {}
     }
-    const result = await deps.launchStartup({ workspaceId, nodeId, sessionId: session.id, preset: preset.id }, line.line)
-    return { session, program: 'pwsh', granted, startup: result, ...(resume ? { resume: { resume: line.resume, ...(line.reason ? { reason: line.reason } : {}) } } : {}) }
+    const result = await deps.launchStartup({ workspaceId, nodeId, sessionId: session.id, preset: preset.id }, line.line, { enter })
+    const { line: _, ...info } = line
+    return { session, program: 'pwsh', granted, startup: result, ...(resume ? { resume: info } : {}) }
   }
-  return async (workspaceId: string, nodeId: string, resume: boolean) => {
+  return async (workspaceId: string, nodeId: string, options: ReopenOptions) => {
     const key = `${workspaceId}/${nodeId}`
     if (inFlight.has(key)) throw new Error('Este card já está sendo reaberto')
     inFlight.add(key)
-    try { return await reopen(workspaceId, nodeId, resume) } finally { inFlight.delete(key) }
+    try { return await reopen(workspaceId, nodeId, options) } finally { inFlight.delete(key) }
   }
 }

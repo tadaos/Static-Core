@@ -50,31 +50,32 @@ describe('resume appended to the startup (§6.1 §3)', () => {
     expect(resumeLine('C:\\bin\\Claude.EXE --model opus', preset('claude'), agent(), CWD).resume).toBe('exact')
     if (process.platform === 'win32') expect(resumeLine('claude', preset('claude'), agent('claude', 'c:\\Projetos\\APP\\'), CWD).resume).toBe('exact')
   })
-  it('is none without a startup or resume kind, and indeterminate (the startup alone, with the reason) otherwise', () => {
+  it('is none without a startup or resume kind, and indeterminate (the startup alone, with closed codes) otherwise', () => {
     expect(resumeLine('', preset('claude'), agent(), CWD)).toEqual({ line: '', resume: 'none' })
     expect(resumeLine('pwsh -NoLogo', preset('shell'), agent(), CWD)).toEqual({ line: 'pwsh -NoLogo', resume: 'none' })
-    const cases: [string, string, ReturnType<typeof agent> | undefined, string][] = [
-      ['claude; calc', 'claude', agent(), 'linha composta'],
-      ['claude | Out-File x', 'claude', agent(), 'linha composta'],
-      ['claude > out.txt', 'claude', agent(), 'linha composta'],
-      ['claude "$(calc)"', 'claude', agent(), 'linha composta'],
-      ['claude @(1)', 'claude', agent(), 'linha composta'],
-      ['npx claude', 'claude', agent(), 'binário diferente'],
-      ['claude --resume x', 'claude', agent(), 'resume já no comando'],
-      ['claude --resume=x', 'claude', agent(), 'resume já no comando'],
-      ['claude -c', 'claude', agent(), 'resume já no comando'],
-      ['codex resume --last', 'codex', agent('codex'), 'resume já no comando'],
-      [`codex -m x resume ${ID}`, 'codex', agent('codex'), 'resume já no comando'],
-      ["claude --append 'a b", 'claude', agent(), 'aspa não fechada'],
-      ['claude “a', 'claude', agent(), 'aspa não fechada'],
-      ['opencode --session s1', 'opencode', { provider: 'opencode', providerId: 's1', cwd: CWD }, 'resume já no comando'],
-      ['claude', 'claude', undefined, 'sem conversa registrada'],
-      ['claude', 'claude', agent('codex'), 'sem conversa registrada'],
-      ['claude', 'claude', { provider: 'claude', providerId: 'not-a-uuid', cwd: CWD }, 'sem conversa registrada'],
-      ['claude', 'claude', agent('claude', 'C:\\outro'), 'conversa nasceu em outro diretório'],
-      [`claude ${'x'.repeat(470)}`, 'claude', agent(), 'comando longo demais para retomar']
+    const cases: [string, string, Record<string, unknown> | undefined, string, string | undefined][] = [
+      ['claude; calc', 'claude', agent(), 'indeterminate', 'compound_command'],
+      ['claude | Out-File x', 'claude', agent(), 'indeterminate', 'compound_command'],
+      ['claude > out.txt', 'claude', agent(), 'indeterminate', 'compound_command'],
+      ['claude "$(calc)"', 'claude', agent(), 'indeterminate', 'compound_command'],
+      ['claude @(1)', 'claude', agent(), 'indeterminate', 'compound_command'],
+      ['npx claude', 'claude', agent(), 'indeterminate', 'binary_mismatch'],
+      ['claude --resume x', 'claude', agent(), 'indeterminate', 'resume_already_present'],
+      ['claude --resume=x', 'claude', agent(), 'indeterminate', 'resume_already_present'],
+      ['claude -c', 'claude', agent(), 'indeterminate', 'resume_already_present'],
+      ['codex resume --last', 'codex', agent('codex'), 'indeterminate', 'resume_already_present'],
+      [`codex -m x resume ${ID}`, 'codex', agent('codex'), 'indeterminate', 'resume_already_present'],
+      ["claude --append 'a b", 'claude', agent(), 'indeterminate', 'unclosed_quote'],
+      ['claude “a', 'claude', agent(), 'indeterminate', 'unclosed_quote'],
+      ['opencode --session s1', 'opencode', { provider: 'opencode', providerId: 's1', cwd: CWD }, 'indeterminate', 'resume_already_present'],
+      ['claude', 'claude', undefined, 'indeterminate', 'no_saved_agent'],
+      ['claude', 'claude', agent('codex'), 'indeterminate', 'provider_mismatch'],
+      ['claude', 'claude', { provider: 'claude', providerId: 'not-a-uuid', cwd: CWD }, 'invalid_id', undefined],
+      ['claude', 'claude', { provider: 'claude', providerId: ID }, 'cwd_changed', 'missing_cwd'],
+      ['claude', 'claude', agent('claude', 'C:\\outro'), 'cwd_changed', undefined],
+      [`claude ${'x'.repeat(470)}`, 'claude', agent(), 'indeterminate', 'command_too_long']
     ]
-    for (const [startup, id, owner, reason] of cases) expect(resumeLine(startup, preset(id), owner, CWD), startup).toEqual({ line: startup, resume: 'indeterminate', reason })
+    for (const [startup, id, owner, reason, detailCode] of cases) expect(resumeLine(startup, preset(id), owner, CWD), startup).toEqual({ line: startup, resume: 'indeterminate', reason, ...(detailCode ? { detailCode } : {}) })
     // Codex's -c is a config override, not continue; quoted operators are text.
     expect(resumeLine("codex -c 'a=b;c'", preset('codex'), agent('codex'), CWD)).toEqual({ line: `codex resume ${ID} -c 'a=b;c'`, resume: 'exact' })
   })

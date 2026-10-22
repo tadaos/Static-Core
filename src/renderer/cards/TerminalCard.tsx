@@ -5,7 +5,9 @@ import { api } from '../api'
 import { AGENT_CHANGED, DeliveryBadge, agentChanged, agentLabel } from '../queue'
 import { CardTitle } from '../card-title'
 import { AgentChips, prefillAgent, type Agent } from '../agent-chips'
+import { autoResumeStatus } from '../auto-resume'
 import { CardToolbar } from '../menus/CardToolbar'
+import { CaptureDialog } from '../menus/CaptureDialog'
 import { Context, Ports, Shield, useDropTarget, type CardBodyProps } from './context'
 import { QueueContainer, useCardQueue } from './use-card-queue'
 import { useTerminalView } from './use-terminal-view'
@@ -46,6 +48,13 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
   // The xterm takes the focus first: the user's next keys follow the pre-typed text, and a key before it lands cancels it.
   const [hint, setHint] = useState('')
   const pick = (choice: Agent) => { setHint(''); xterm.current?.focus(); void prefillAgent(api, sessionId, choice).then(message => setHint(message ?? ''), error => context.error(String(error))) }
+  // The boot's auto-resume of this card (§6.5): while it runs (Parar cancels it, the process stays), "aguardando você"
+  // and a resume left out; only for the card's session that the boot opened, not after Fechar or a later Reabrir.
+  const resumed = context.autoResume(id)
+  const resumeStatus = resumed && (resumed.cardId === null || (resumed.cardId === sessionId && !ended)) ? autoResumeStatus(resumed) : null
+  // Dev only: a real delivery fixture from the agent's screen as it is now (the binding the user sees).
+  const [capturing, setCapturing] = useState(false)
+  const dev = context.capture && agent && !ended ? [{ label: 'Capturar fixture de entrega', onSelect: () => setCapturing(true) }] : []
   const trust = async (trusted: boolean) => { await api.trustClaude(sessionId, agent!.invocationId, trusted).catch(error => context.error(agentChanged(error) ? AGENT_CHANGED : String(error))); await queue.refresh() }
   const actions = ended
     ? <><button className="nodrag" disabled={working} title="Abre o terminal de novo e roda o seu comando de inicialização" onClick={() => void act(() => context.reopen(id, false))}>Reabrir</button>
@@ -58,11 +67,13 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
     ? { label: 'Remover' as const, run: () => void act(() => context.remove(id)) }
     : { label: 'Fechar' as const, run: () => void api.stop(sessionId).catch(error => context.error(String(error))) }
   return <article className={`card terminal${dropTarget ? ' drop-target' : ''}`}>
-    <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)}/>
+    <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)} dev={dev}/>
+    {capturing && agent && <CaptureDialog binding={{ workspaceId: context.workspace, nodeId: id, cardId: sessionId, agentId: agent.invocationId, generation: agent.generation }} onClose={() => setCapturing(false)}/>}
     <header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
       {role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}
       <small>{state}</small>{actions}</header>
     {hint && !ended && !agent && <p className="card-hint" role="status">{hint}</p>}
+    {resumeStatus && <p className="card-hint auto-resume" role="status">{resumeStatus.text}{resumeStatus.running && <button className="nodrag" onClick={() => void context.cancelAutoResume(id)}>Parar</button>}</p>}
     {agent && !ended && <DeliveryBadge delivery={queue.snapshot!.delivery} onTrust={trust}/>}
     {ports}<div className="card-body"><div className="terminal-body nodrag nowheel" ref={container}/><Shield active={active}/></div>
     {showQueue && !ended && agent && <QueueContainer key={agent.invocationId} cardId={sessionId} agent={agent} snapshot={queue.snapshot!} error={queue.error} refresh={queue.refresh}/>}

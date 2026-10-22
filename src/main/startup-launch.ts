@@ -27,12 +27,14 @@ export type StartupDeps = {
 }
 export function startupLauncher(deps: StartupDeps) {
   const echo = deps.echo ?? { timeout: 3000, interval: 50 }
-  return async function launchStartup(card: StartupCard, command: string): Promise<StartupResult> {
+  // enter false (a card restored at boot with autoResume off, §6.5 §3): typed only, nothing reserved.
+  return async function launchStartup(card: StartupCard, command: string, options: { enter?: boolean } = {}): Promise<StartupResult> {
     if (command === '') return { prefilled: false, submitted: false, reason: 'empty' }
     let prefilled
     try { prefilled = await deps.terminals.prefill(card.sessionId, command, deps.prefill) } catch { return { prefilled: false, submitted: false, reason: 'rejected' } }
     if (!prefilled.ok) return { prefilled: false, submitted: false, reason: prefilled.reason }
     if (deps.noAutorun) return { prefilled: true, submitted: false, reason: 'no_autorun' }
+    if (options.enter === false) return { prefilled: true, submitted: false, reason: 'opt_out' }
     const { ticket } = prefilled
     const preset = deps.presets().find(preset => preset.id === card.preset)
     const raw = !!deps.lifecycle && !!preset && !preset.hooks && preset.delivery === 'tui' && startsPreset(command, preset.binary)

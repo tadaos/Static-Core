@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import type { AutoResumeCancelResult, AutoResumeDetailCode, AutoResumeProgress, AutoResumeReason, AutoResumeSnapshot } from './auto-resume'
+import type { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, DeliveryCaptureSaveResult } from './delivery-capture'
 export * from './invocations'
 export * from './delivery'
 export * from './auto-resume'
@@ -68,14 +70,15 @@ export type Capability = z.infer<typeof CapabilitySchema>
 // binding: the concrete ends the grants are bound to (a note's node id, an agent's invocation id), null while none is.
 export type EdgeStatus = { granted: Capability[]; allowed: Capability[]; problem: string | null; binding: { originId: string; targetId: string } | null }
 // The card's startup command typed with Enter (§6.1 §4); submitted false/unknown carries why, shown on the card.
-// no_autorun: STCORE_NO_AUTORUN=1, the command was typed without Enter.
+// no_autorun: STCORE_NO_AUTORUN=1, the command was typed without Enter. opt_out: typed without Enter on purpose (a card
+// with autoResume off, restored at boot, §6.5 §3).
 export type StartupResult =
   | { prefilled: true; submitted: true; seq: number }
-  | { prefilled: true; submitted: false; reason: 'no_autorun' | 'human_typed' | 'changed' | 'prompt_changed' | 'generation_changed' | 'exited' | 'reserve_failed' }
+  | { prefilled: true; submitted: false; reason: 'no_autorun' | 'opt_out' | 'human_typed' | 'changed' | 'prompt_changed' | 'generation_changed' | 'exited' | 'reserve_failed' }
   | { prefilled: true; submitted: 'unknown'; reason: 'write_failed' }
   | { prefilled: false; submitted: false; reason: 'empty' | 'busy' | 'timeout' | 'exited' | 'rejected' | 'human_typed' }
-// How Continuar composed its line (§6.1 §3); indeterminate ran the startup alone, for `reason`.
-export type ResumeInfo = { resume: 'exact' | 'none' | 'indeterminate'; reason?: string }
+// How Continuar composed its line (§6.1 §3); indeterminate ran the startup alone, for `reason` (closed codes, §6.5 §5).
+export type ResumeInfo = { resume: 'exact' | 'none' | 'indeterminate'; reason?: AutoResumeReason; detailCode?: AutoResumeDetailCode }
 // Result of "Reabrir"/"Continuar conversa": the new session, the remembered edge capabilities granted again, and the
 // card's startup (Continuar: with the resume) run in it.
 export type ReopenResult = { session: { id: string; generation: number; version?: string | null; role?: RoleInfo }; program: 'pwsh' | 'claude' | 'codex'; granted: Record<string, Capability[]>; startup: StartupResult; resume?: ResumeInfo }
@@ -115,6 +118,16 @@ export interface DesktopApi {
   authorizeEdge(workspace: string, edgeId: string, capabilities: Capability[]): Promise<Capability[]>
   revokeEdge(workspace: string, edgeId: string): Promise<void>
   onTerminal(callback: (event: TerminalEvent) => void): () => void
+  // The boot's auto-resume (§6.5 §5): the last state of each card of the workspace, its events (subscribe first, then
+  // read the snapshot) and the cancel of a card's item (it waits for the item; a launched process stays).
+  autoResumeState(workspace: string): Promise<z.infer<typeof AutoResumeSnapshot>>
+  cancelAutoResume(workspace: string, node: string): Promise<z.infer<typeof AutoResumeCancelResult>>
+  onAutoResume(callback: (progress: AutoResumeProgress) => void): () => void
+  // Dev only (6.2): whether this run may collect a real delivery fixture (an unpackaged run with a writable checkout),
+  // the sanitized capture of a card's agent screen, and its save once the user confirmed that preview.
+  captureAvailable(): Promise<boolean>
+  captureDelivery(input: z.infer<typeof DeliveryCaptureInput>): Promise<z.infer<typeof DeliveryCaptureResult>>
+  saveDeliveryCapture(input: z.infer<typeof DeliveryCaptureSaveInput>): Promise<z.infer<typeof DeliveryCaptureSaveResult>>
   // Shutdown (L3.1): main waits for the returned promise (bounded) before closing the db.
   onFlush(callback: () => Promise<unknown>): () => void
 }

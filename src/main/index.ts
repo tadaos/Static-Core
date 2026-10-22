@@ -1,10 +1,11 @@
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
-import { existsSync, mkdirSync } from 'node:fs'
+import { accessSync, constants, existsSync, mkdirSync } from 'node:fs'
 import { basename, delimiter, isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { CapabilitySchema, CardAreaSchema, LayoutSchema, LaunchSchema, TerminalOptionsSchema, type Layout, type QueueSnapshot, type ReopenResult, type StartupResult } from '../../packages/protocol'
+import { performance } from 'node:perf_hooks'
+import { AutoResumeCancelInput, AutoResumeSnapshotInput, CapabilitySchema, DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, CardAreaSchema, LayoutSchema, LaunchSchema, TerminalOptionsSchema, type DeliveryBinding, type Layout, type QueueSnapshot, type ReopenResult, type StartupResult } from '../../packages/protocol'
 import { Store } from './store'
 import { Terminals, resolveCommand } from './terminals'
 import { Requests } from './requests'
@@ -16,9 +17,11 @@ import { ClaudeTrust, hashBinary, type ClaudeBinary } from './claude-trust'
 import { detectClaudeVersion, prepareClaudeLaunch, releaseClaudeLaunch } from './claude-launch'
 import { Invocations } from './invocations'
 import { invocationPreparer, type AgentCommand } from './agent-invocation'
-import { configureTerminal, migrateLayout, withMainData } from './card-data'
+import { configureTerminal, migrateLayout, migrateTerminal, withMainData } from './card-data'
 import { checkStartup, effectiveCwd, isDirectory, loadPresets, presetFor, secretWarning } from './presets'
-import { startupLauncher, type LaunchStartup } from './startup-launch'
+import { startupLauncher, type LaunchStartup, type StartupLifecycle } from './startup-launch'
+import { AutoResume } from './auto-resume'
+import { FixtureCapture } from './delivery/capture'
 import { launchBaselines } from './launch-baselines'
 import type { LaunchBaseline } from './delivery/host'
 import { onConfirmedStart } from './invocation-started'
@@ -68,6 +71,8 @@ else void app.whenReady().then(() => {
   const requests = new Requests(store.db)
   // §6.1 §5: Terminal cards from before v5 get their preset and startup, once, before any launch.
   for (const workspace of store.list()) { const { layout, changed } = migrateLayout(workspace.layout, workspace.cwd); if (changed) store.saveLayout(workspace.id, layout) }
+  // §6.5 §3: the Terminal cards the boot restores, in the saved order of workspaces and nodes, taken before any launch.
+  const bootCards = store.list().flatMap(workspace => workspace.layout.nodes.filter(node => node.type === 'terminal').map(node => ({ workspaceId: workspace.id, nodeId: node.id })))
   const window = new BrowserWindow({ width: 1450, height: 950, backgroundColor: '#12151d', title: `staticCore · ${instance}`, webPreferences: { preload: join(__dirname, '../preload/index.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false } })
   let shuttingDown = false, closed = false
   const id = z.string().uuid()
@@ -99,14 +104,41 @@ else void app.whenReady().then(() => {
   // §6.1 §4: the cards' startup commands run with Enter, except under STCORE_NO_AUTORUN=1 (read once, here).
   // lifecycle: the raw-execution reservation of presets without hooks (§6.2 §7), its baseline the prompt the ticket
   // was typed at (never ticket.seq, which counts any output). Once it runs, the card's remembered edges bind to it.
-  const lifecycle = registry.startupLifecycle(agentId => requests.targetExited(agentId), (shellId, ticket) => {
+  const rawLifecycle = registry.startupLifecycle(agentId => requests.targetExited(agentId), (shellId, ticket) => {
     const prompt = shellPrompts.get(shellId)
     if (!prompt || prompt.generation !== ticket.generation) throw new Error('shell_prompt_unknown')
     return { promptRevision: prompt.promptRevision, promptSeq: prompt.promptSeq }
   })
-  const startup = startupLauncher({ terminals, noAutorun: process.env.STCORE_NO_AUTORUN === '1', presets: () => loadPresets(app.getPath('userData')).presets, lifecycle })
-  const launchStartup: LaunchStartup = async (card, command) => {
-    const result = await startup(card, command)
+  // §6.5 §1: the provider each card really launched last in this run; another one than the saved conversation's ends
+  // it (card-data.ts), written at once.
+  const launchedProviders = new Map<string, string>()
+  const launchedIn = (shellId: string, provider: string) => {
+    launchedProviders.set(shellId, provider)
+    try { persistCardData(registry.get(shellId).workspaceId) } catch (error) { console.error('staticCore: card data not saved', error) }
+  }
+  // A raw execution runs in the card's effective cwd, recorded with it before the Enter (§6.5 §2): a failure there
+  // cancels the reservation, and no Enter is written.
+  const rawPresets = new Map<string, string>()
+  const lifecycle: StartupLifecycle = {
+    reserve: (card, ticket) => {
+      const reservation = rawLifecycle.reserve(card, ticket)
+      try { registry.setExecutionCwd(reservation.binding.agentId, reservation.binding.generation, shellCwds.get(card.sessionId) ?? store.workspace(card.workspaceId).cwd) }
+      catch (error) { rawLifecycle.cancelled(reservation, { reason: 'reserve_failed', mayHaveBeenSent: false }); throw error }
+      rawPresets.set(reservation.launchId, card.preset)
+      return reservation
+    },
+    submitted: (reservation, info) => {
+      rawLifecycle.submitted(reservation, info)
+      const preset = rawPresets.get(reservation.launchId)
+      rawPresets.delete(reservation.launchId)
+      if (preset) launchedIn(reservation.binding.cardId, preset)
+    },
+    cancelled: (reservation, info) => { rawPresets.delete(reservation.launchId); rawLifecycle.cancelled(reservation, info) }
+  }
+  const noAutorun = process.env.STCORE_NO_AUTORUN === '1'
+  const startup = startupLauncher({ terminals, noAutorun, presets: () => loadPresets(app.getPath('userData')).presets, lifecycle })
+  const launchStartup: LaunchStartup = async (card, command, options) => {
+    const result = await startup(card, command, options)
     if (result.submitted === true && registry.activeInvocation(card.sessionId)) regrant(card.sessionId)
     return result
   }
@@ -145,14 +177,15 @@ else void app.whenReady().then(() => {
     }
   })
   const capabilities = edgeCapabilities(store, registry, requests)
-  // Card data owned by main (card-data.ts): the conversations SessionStart confirmed in this run and the Terminals'
-  // last agent commands, else what is saved for the node.
-  const withProviderIds = (workspaceId: string, layout: Layout) => withMainData(layout, store.workspace(workspaceId).layout, {
+  // Card data owned by main (card-data.ts): the session ids main set, the registry's association for each card's
+  // conversation (§6.5 §1) and the Terminals' last agent commands, else what is saved for the node.
+  const withProviderIds = (workspaceId: string, layout: Layout, sessions: 'saved' | 'layout' = 'saved') => withMainData(layout, store.workspace(workspaceId).layout, {
     providerId: sessionId => { try { const session = registry.get(sessionId); return session.providerConfirmed && session.providerId ? session.providerId : undefined } catch { return undefined } },
-    // The conversation was born in the cwd its shell started in (the card's effective cwd then).
-    agent: sessionId => { try { const shell = registry.get(sessionId), last = shell.provider === 'pwsh' ? registry.lastAgent(sessionId) : undefined; return last?.providerId ? { provider: last.provider, providerId: last.providerId, cwd: shellCwds.get(sessionId) ?? store.workspace(shell.workspaceId).cwd } : undefined } catch { return undefined } },
+    // A session of an earlier run (or not a card) is unknown to the registry: what is saved stays.
+    agent: sessionId => { try { return registry.associationForCard(sessionId) } catch { return { state: 'unchanged' } } },
+    launched: sessionId => launchedProviders.get(sessionId),
     command: sessionId => agentCommands.get(sessionId)
-  })
+  }, sessions)
   // Written when it changes (SessionStart, a new agent command), in case the renderer does not save the layout again;
   // a card not saved yet gets it on its first save through withProviderIds.
   const persistCardData = (workspaceId: string) => {
@@ -172,6 +205,20 @@ else void app.whenReady().then(() => {
   })
   // A SessionStart that came before `invocation.started`: the card's conversation is persisted once it started.
   onConfirmedStart(invocations, registry, shell => persistCardData(shell.workspaceId))
+  // §6.5 §1: a confirmed or invalidated conversation is written at once, before anything else reads the card.
+  registry.onAssociation(cardId => {
+    try { persistCardData(registry.get(cardId).workspaceId) } catch (error) { console.error('staticCore: card conversation not saved', error) }
+  })
+  // An agent typed in a card really launched once it started (its process runs), not when it was reserved.
+  const lifecycleOf = invocations.connection.bind(invocations)
+  invocations.connection = () => {
+    const connection = lifecycleOf()
+    return { ...connection, rpc: async (shell, method, input) => {
+      const result = await connection.rpc(shell, method, input)
+      if (method === 'invocation.started') { const agent = registry.activeInvocation(shell.id); if (agent?.invocationState === 'running') launchedIn(shell.id, agent.provider) }
+      return result
+    } }
+  }
   let pipe: { close(): Promise<void> } | null = null, pipeError: string | null = null
   void startPipe({ pipe: pipeName, registry, invocations, applyAcl: () => applySandboxAcl(pipeName, aclHelper), handler: async (session, method, params) => {
     const result = await dispatcher.rpc(session, method, params)
@@ -183,6 +230,7 @@ else void app.whenReady().then(() => {
     return result
   } })
     .then(server => { if (shuttingDown) void server.close(); else { pipe = server; dispatcher.start() } }, error => { pipeError = String(error instanceof Error ? error.message : error) })
+    .then(() => { if (!shuttingDown) void autoResume.start(bootCards) })
   const handle = (name: string, handler: (...args: any[]) => unknown) => ipcMain.handle(name, (event, ...args) => {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Origem IPC recusada')
     return handler(...args)
@@ -303,7 +351,8 @@ else void app.whenReady().then(() => {
   }
   const reopen = cardReopener({
     layout: workspaceId => store.workspace(workspaceId).layout,
-    save: (workspaceId, layout) => store.saveLayout(workspaceId, withProviderIds(workspaceId, layout)),
+    // Reopen sets the card's new session: main's own write.
+    save: (workspaceId, layout) => store.saveLayout(workspaceId, withProviderIds(workspaceId, layout, 'layout')),
     sessions: workspaceId => registry.list(workspaceId),
     launch: (workspaceId, program, roleName, cwd) => launch(workspaceId, program, roleName, undefined, cwd),
     stop: sessionId => terminals.stop(sessionId),
@@ -312,7 +361,72 @@ else void app.whenReady().then(() => {
     launchStartup,
     authorize: (workspaceId, edgeId, selection) => capabilities.authorize(workspaceId, edgeId, selection)
   })
-  handle('terminal:reopen', (workspace, node, resume): Promise<ReopenResult> => reopen(id.parse(workspace), id.parse(node), z.boolean().parse(resume)))
+  // Reabrir/Continuar cancel the card's boot item and wait for it first (§6.5 §3); never a second Enter beside it.
+  handle('terminal:reopen', async (workspace, node, resume): Promise<ReopenResult> => {
+    const workspaceId = id.parse(workspace), nodeId = id.parse(node), options = { resume: z.boolean().parse(resume) }
+    await autoResume.cancel(workspaceId, nodeId)
+    return reopen(workspaceId, nodeId, options)
+  })
+  // §6.5 §3: the boot's serial queue, through reopen only. It starts once the pipe settled (an agent typed in a card
+  // reserves its invocation through it).
+  const waitBinding = async (workspaceId: string, nodeId: string, cardId: string, signal: AbortSignal): Promise<DeliveryBinding | null> => {
+    while (!signal.aborted) {
+      try {
+        if (!registry.get(cardId).active) return null
+        const agent = registry.activeInvocation(cardId)
+        if (agent?.invocationState === 'running') return { workspaceId, nodeId, cardId, agentId: agent.id, generation: agent.generation }
+      } catch { return null }
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    return null
+  }
+  const autoResume = new AutoResume({
+    clock: { now: () => performance.now(), wallNow: () => Date.now() },
+    deadline: (at, parent) => AbortSignal.any([parent, AbortSignal.timeout(Math.max(0, Math.ceil(at - performance.now())))]),
+    noAutorun,
+    card: (workspaceId, nodeId) => {
+      try {
+        const workspace = store.workspace(workspaceId), node = workspace.layout.nodes.find(node => node.id === nodeId)
+        if (node?.type !== 'terminal' || registry.list(workspaceId).some(session => session.id === node.data.sessionId && session.active)) return undefined
+        const data = migrateTerminal(node.data, workspace.cwd)
+        return { preset: String(data.preset), startup: typeof data.startup === 'string' ? data.startup : '', autoResume: data.autoResume === true, agent: Boolean(data.agent) }
+      } catch { return undefined }
+    },
+    reopen: (workspaceId, nodeId, { resume, enter }) => reopen(workspaceId, nodeId, { resume, enter }),
+    waitBinding,
+    observeReady: (binding, signal) => dispatcher.observeResumeReady(binding, signal),
+    providers: preset => { const { detector } = presetFor(loadPresets(app.getPath('userData')).presets, preset); return { detector: detector === 'claude' || detector === 'codex' } },
+    association: cardId => { try { return registry.associationForCard(cardId).state } catch { return 'unchanged' } },
+    emit: progress => { if (!window.isDestroyed()) window.webContents.send('auto-resume:progress', progress) }
+  })
+  handle('auto-resume:state', workspace => autoResume.snapshot(AutoResumeSnapshotInput.parse({ workspaceId: workspace }).workspaceId))
+  handle('auto-resume:cancel', (workspace, node) => { const input = AutoResumeCancelInput.parse({ workspaceId: workspace, nodeId: node }); return autoResume.cancel(input.workspaceId, input.nodeId) })
+  // Dev only (6.2): a real delivery fixture from a card's agent screen, sanitized by FixtureCapture. Main fixes where it
+  // goes (the checkout's fixtures, never a path from the renderer) and offers it only in an unpackaged run whose
+  // checkout is writable. The card's binding is resolved from main's layout (node.sessionId -> its card -> its current
+  // agent), checked before and after each read; the save takes only the preview's id and digest, once confirmed.
+  const fixtures = join(app.getAppPath(), 'src', 'main', 'fixtures')
+  const captureAvailable = () => { if (app.isPackaged) return false; try { accessSync(fixtures, constants.W_OK); return true } catch { return false } }
+  const capture = new FixtureCapture({
+    fixturesRoot: join(fixtures, 'delivery'),
+    inspect: (agentId, options) => agentScreens.inspect(agentId, options),
+    resolve: input => {
+      const node = store.workspace(input.workspaceId).layout.nodes.find(node => node.id === input.nodeId && node.type === 'terminal')
+      const cardId = node?.data.sessionId, agent = cardId ? registry.agentForCard(cardId) : undefined
+      if (!cardId || !agent || agent.workspaceId !== input.workspaceId || (agent.provider !== 'claude' && agent.provider !== 'codex')) return undefined
+      return { binding: { workspaceId: input.workspaceId, nodeId: input.nodeId, cardId, agentId: agent.id, generation: agent.generation }, preset: agent.provider }
+    }
+  })
+  handle('delivery:capture:available', () => captureAvailable())
+  handle('delivery:capture', async input => {
+    if (!captureAvailable()) throw new Error('capture_unavailable')
+    return DeliveryCaptureResult.parse(await capture.capture(DeliveryCaptureInput.parse(input)))
+  })
+  handle('delivery:capture:save', async input => {
+    if (!captureAvailable()) throw new Error('capture_unavailable')
+    const { captureId, confirmed, digest } = DeliveryCaptureSaveInput.parse(input)
+    return capture.save(captureId, { confirmed, digest })
+  })
   handle('terminal:snapshot', session => terminals.snapshot(id.parse(session)))
   handle('terminal:input', (session, data) => terminals.input(id.parse(session), z.string().max(65536).parse(data)))
   // Pre-typed agent command (L4.4): written at the shell's idle prompt, never with Enter; false when it gave up.
@@ -359,7 +473,9 @@ else void app.whenReady().then(() => {
     // Layout saves the renderer already sent land first. Pending deliveries may still record an uncertain outcome: wait
     // for them before closing the pipe and the db. Terminals end with their whole process tree before the db closes.
     // Launches in flight either spawn before terminals.close (and are ended with the rest) or are refused by it.
-    const launched = Promise.race([Promise.allSettled([...launching]), new Promise(resolve => setTimeout(resolve, 10000))])
+    // The boot's queue and its observers stop first (§6.5 §3); an item in a launch ends with it, bounded.
+    const resumed = Promise.race([autoResume.close(), new Promise(resolve => setTimeout(resolve, 5000))])
+    const launched = resumed.then(() => Promise.race([Promise.allSettled([...launching]), new Promise(resolve => setTimeout(resolve, 10000))]))
     void flushLayout().then(() => launched).then(() => dispatcher.close()).catch(() => {}).then(() => invocations.close()).catch(() => {}).then(() => pipe?.close()).catch(() => {})
       .then(() => { registry.close(); return terminals.close() }).catch(() => {}).finally(() => {
         store.close()

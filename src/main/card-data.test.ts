@@ -4,7 +4,7 @@ import type { Layout } from '../../packages/protocol'
 
 const node = (id: string, type: string, data: Record<string, unknown>) => ({ id, type, schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title: id, ...data } })
 const ID = '0199a1b2-c3d4-4e5f-8a6b-7c8d9e0f1a2b', OTHER = '7d1c5a52-3f0e-4a8e-9a0c-2b3c4d5e6f70'
-const none: LiveCardData = { providerId: () => undefined, agent: () => undefined, command: () => undefined }
+const none: LiveCardData = { providerId: () => undefined, agent: () => ({ state: 'unchanged' }), launched: () => undefined, command: () => undefined }
 const clone = (layout: Layout): Layout => JSON.parse(JSON.stringify(layout))
 
 describe('card data owned by main (L1.3, L4.4)', () => {
@@ -14,15 +14,38 @@ describe('card data owned by main (L1.3, L4.4)', () => {
     Object.assign(planted.nodes[0].data, { agent: { provider: 'codex', providerId: OTHER }, agentCommand: { provider: 'codex', argv: ['x'] }, providerId: OTHER })
     Object.assign(planted.nodes[1].data, { agent: { provider: 'codex', providerId: OTHER } })
     expect(withMainData(clone(planted), saved, none).nodes.map(node => node.data)).toEqual(saved.nodes.map(node => node.data))
-    const live: LiveCardData = { providerId: () => OTHER, agent: () => ({ provider: 'codex', providerId: OTHER }), command: () => ({ provider: 'codex', argv: ['-m', 'o3'] }) }
-    expect(withMainData(clone(planted), saved, live).nodes[0].data).toEqual({ title: 't', program: 'pwsh', sessionId: 's', agent: { provider: 'codex', providerId: OTHER }, agentCommand: { provider: 'codex', argv: ['-m', 'o3'] } })
+    const live: LiveCardData = { ...none, providerId: () => OTHER, agent: () => ({ state: 'confirmed', agent: { provider: 'codex', providerId: OTHER, cwd: CWD } }), command: () => ({ provider: 'codex', argv: ['-m', 'o3'] }) }
+    expect(withMainData(clone(planted), saved, live).nodes[0].data).toEqual({ title: 't', program: 'pwsh', sessionId: 's', agent: { provider: 'codex', providerId: OTHER, cwd: CWD }, agentCommand: { provider: 'codex', argv: ['-m', 'o3'] } })
   })
   it('a legacy card keeps data.providerId; only main turns it into a Terminal', () => {
     const saved: Layout = { nodes: [node('t', 'terminal', { program: 'codex', sessionId: 'old', providerId: ID })], edges: [] }
     expect(withMainData(clone(saved), saved, none).nodes[0].data).toEqual(saved.nodes[0].data)
     const sent = clone(saved)
     sent.nodes[0].data = { ...sent.nodes[0].data, program: 'pwsh', sessionId: 'new' }
-    expect(withMainData(sent, saved, none).nodes[0].data).toEqual({ title: 't', program: 'codex', sessionId: 'new', providerId: ID })
+    expect(withMainData(sent, saved, none).nodes[0].data).toEqual({ title: 't', program: 'codex', sessionId: 'old', providerId: ID })
+  })
+  it('the session id is main’s (§6.5 §1): a save keeps the saved one; only main’s own write sets a new one', () => {
+    const saved: Layout = { nodes: [node('t', 'terminal', { program: 'pwsh', sessionId: 'current', preset: 'shell', startup: '', autoResume: false }), node('u', 'terminal', { program: 'pwsh', preset: 'shell', startup: '', autoResume: false })], edges: [] }
+    const stale = clone(saved)
+    stale.nodes[0].data.sessionId = 'old'
+    stale.nodes[1].data.sessionId = 'planted'
+    stale.nodes.push(node('new', 'terminal', { program: 'pwsh', sessionId: 'planted' }))
+    expect(withMainData(clone(stale), saved, none).nodes.map(node => node.data.sessionId)).toEqual(['current', undefined, undefined])
+    expect(withMainData(clone(stale), saved, none, 'layout').nodes.map(node => node.data.sessionId)).toEqual(['old', 'planted', 'planted'])
+  })
+  it('the conversation follows the registry’s association (§6.5 §1): unchanged keeps, confirmed replaces, invalidated removes', () => {
+    const saved: Layout = { nodes: [node('t', 'terminal', { program: 'pwsh', sessionId: 's', preset: 'claude', startup: 'claude', autoResume: true, agent: { provider: 'claude', providerId: ID, cwd: CWD } })], edges: [] }
+    const agentWith = (live: Partial<LiveCardData>) => withMainData(clone(saved), saved, { ...none, ...live }).nodes[0].data.agent
+    expect(agentWith({})).toEqual({ provider: 'claude', providerId: ID, cwd: CWD })
+    expect(agentWith({ agent: () => ({ state: 'invalidated', reason: 'revoked' }) })).toBe(undefined)
+    expect(agentWith({ agent: () => ({ state: 'confirmed', agent: { provider: 'opencode', providerId: 'ses_1', cwd: 'C:\\x' } }) })).toEqual({ provider: 'opencode', providerId: 'ses_1', cwd: 'C:\\x' })
+    // An earlier run's conversation ends when another provider really launched in the card; the same one keeps it.
+    expect(agentWith({ launched: () => 'codex' })).toBe(undefined)
+    expect(agentWith({ launched: () => 'claude' })).toEqual({ provider: 'claude', providerId: ID, cwd: CWD })
+    // A saved id the provider would not take is dropped.
+    const invalid = clone(saved)
+    invalid.nodes[0].data.agent = { provider: 'claude', providerId: 'not-a-uuid', cwd: CWD }
+    expect(withMainData(clone(invalid), invalid, none).nodes[0].data.agent).toBe(undefined)
   })
   it('a v5 Terminal keeps its program and main fields whatever program or title a save sends', () => {
     const fields = { preset: 'claude', startup: 'claude', autoResume: true, agent: { provider: 'claude', providerId: ID, cwd: CWD } }
@@ -46,7 +69,7 @@ describe('card data owned by main (L1.3, L4.4)', () => {
     expect(result.nodes[1].data).toEqual({ title: 'new', program: 'pwsh', preset: 'shell', startup: '', autoResume: false })
     expect(result.nodes[2].data).toEqual({ title: 'n' })
     // A conversation confirmed in this run carries the cwd its session started in.
-    const live: LiveCardData = { ...none, agent: () => ({ provider: 'claude', providerId: OTHER, cwd: 'C:\\novo' }) }
+    const live: LiveCardData = { ...none, agent: () => ({ state: 'confirmed', agent: { provider: 'claude', providerId: OTHER, cwd: 'C:\\novo' } }) }
     expect(withMainData(clone(saved), saved, live).nodes[0].data.agent).toEqual({ provider: 'claude', providerId: OTHER, cwd: 'C:\\novo' })
   })
 })

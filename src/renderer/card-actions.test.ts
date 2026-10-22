@@ -53,12 +53,13 @@ describe('card actions bound to their workspace', () => {
     const result = (startup: ReopenResult['startup'], resume?: ReopenResult['resume']): ReopenResult => ({ session: { id: 'new', generation: 1 }, program: 'pwsh', granted: {}, startup, ...(resume ? { resume } : {}) })
     expect(await reopenCard({ reopen: async () => result({ prefilled: true, submitted: true, seq: 3 }, { resume: 'exact' }) }, layouts, A, NODE, true)).toBe(null)
     expect(rows.get(A)!.nodes[0].data).toEqual({ title: 'x', program: 'pwsh', sessionId: 'new' })
-    expect(await reopenCard({ reopen: async () => result({ prefilled: true, submitted: true, seq: 3 }, { resume: 'indeterminate', reason: 'linha composta' }) }, layouts, A, NODE, true)).toBe('Retomada indeterminada (linha composta): rodou só o comando de inicialização.')
+    expect(await reopenCard({ reopen: async () => result({ prefilled: true, submitted: true, seq: 3 }, { resume: 'indeterminate', reason: 'indeterminate', detailCode: 'compound_command' }) }, layouts, A, NODE, true)).toBe('Retomada indeterminada (linha composta): rodou só o comando de inicialização.')
+    expect(await reopenCard({ reopen: async () => result({ prefilled: true, submitted: true, seq: 3 }, { resume: 'indeterminate', reason: 'cwd_changed' }) }, layouts, A, NODE, true)).toBe('Retomada indeterminada (a conversa nasceu em outra pasta): rodou só o comando de inicialização.')
     expect(await reopenCard({ reopen: async () => result({ prefilled: false, submitted: false, reason: 'timeout' }) }, layouts, A, NODE, false)).toBe('O terminal não estava livre: o comando de inicialização não foi digitado.')
     expect(await reopenCard({ reopen: async () => result({ prefilled: true, submitted: false, reason: 'human_typed' }) }, layouts, A, NODE, false)).toBe('O comando de inicialização ficou digitado, sem Enter: você digitou no terminal antes.')
     expect(await reopenCard({ reopen: async () => result({ prefilled: true, submitted: 'unknown', reason: 'write_failed' }) }, layouts, A, NODE, false)).toMatch('confira o terminal')
-    // Nothing to run (a Shell), or typed without Enter on purpose (STCORE_NO_AUTORUN): nothing to say.
-    for (const startup of [{ prefilled: false, submitted: false, reason: 'empty' }, { prefilled: true, submitted: false, reason: 'no_autorun' }] as const) expect(await reopenCard({ reopen: async () => result(startup) }, layouts, A, NODE, false)).toBe(null)
+    // Nothing to run (a Shell), or typed without Enter on purpose (STCORE_NO_AUTORUN, autoResume off): nothing to say.
+    for (const startup of [{ prefilled: false, submitted: false, reason: 'empty' }, { prefilled: true, submitted: false, reason: 'no_autorun' }, { prefilled: true, submitted: false, reason: 'opt_out' }] as const) expect(await reopenCard({ reopen: async () => result(startup) }, layouts, A, NODE, false)).toBe(null)
   })
 })
 

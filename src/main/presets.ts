@@ -3,7 +3,7 @@
 // renderer gets the resolved list (presets:list).
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
-import { ConversationIdSchema, PresetSchema, PresetsFileSchema, StartupSchema, type Preset } from '../../packages/protocol'
+import { ConversationIdSchema, PresetSchema, PresetsFileSchema, StartupSchema, type AutoResumeDetailCode, type AutoResumeReason, type Preset } from '../../packages/protocol'
 
 export const DEFAULT_PRESETS: readonly Preset[] = [
   { id: 'claude', label: 'Claude', defaultName: 'Claude', startup: 'claude', binary: 'claude', delivery: 'tui', resume: { kind: 'flag', template: '--resume {id}', last: '--continue' }, hooks: true, detector: 'claude' },
@@ -99,30 +99,33 @@ export function startsPreset(command: string, binary: string | null) {
   return !!binary && !compound && !unclosed && runsBinary(tokens, binary)
 }
 const RESUME_FLAGS =new Set(['--resume', '-r', '--continue', '--session', '--conversation'])
-export type ResumeLine = { line: string; resume: 'exact' | 'none' | 'indeterminate'; reason?: string }
-// The line Continuar (and the A3 boot) types for a card (§3). Indeterminate: the startup alone, with the reason shown
-// on the card. `last` is never appended.
+export type ResumeLine = { line: string; resume: 'exact' | 'none' | 'indeterminate'; reason?: AutoResumeReason; detailCode?: AutoResumeDetailCode }
+// The line Continuar (and the A3 boot) types for a card (§3). Indeterminate: the startup alone, with why as closed
+// codes (§6.5 §5) the renderer words. `last` is never appended.
 export function resumeLine(startup: string, preset: Preset, agent: { provider?: unknown; providerId?: unknown; cwd?: unknown } | undefined, cwd: string): ResumeLine {
   const { kind, template } = preset.resume
   if (startup === '' || kind === 'none' || !template || !preset.binary) return { line: startup, resume: 'none' }
-  const indeterminate = (reason: string): ResumeLine => ({ line: startup, resume: 'indeterminate', reason })
+  const indeterminate = (detailCode: AutoResumeDetailCode | null, reason: AutoResumeReason = 'indeterminate'): ResumeLine => ({ line: startup, resume: 'indeterminate', reason, ...(detailCode ? { detailCode } : {}) })
   const { tokens, compound, unclosed } = splitCommand(startup)
-  if (compound) return indeterminate('linha composta')
-  if (unclosed) return indeterminate('aspa não fechada')
-  if (!runsBinary(tokens, preset.binary)) return indeterminate('binário diferente')
+  if (compound) return indeterminate('compound_command')
+  if (unclosed) return indeterminate('unclosed_quote')
+  if (!runsBinary(tokens, preset.binary)) return indeterminate('binary_mismatch')
   // A subcommand may come after global options (`codex -m x resume ID`): the word anywhere counts as asked.
   const flag = template.split(' ')[0].toLowerCase()
   const asked = tokens.slice(1).some(({ value }) => {
     const name = value.split('=')[0].toLowerCase()
     return RESUME_FLAGS.has(name) || name === flag || (name === '-c' && preset.id === 'claude') || (name === 'resume' && kind === 'subcommand')
   })
-  if (asked) return indeterminate('resume já no comando')
-  if (!agent || agent.provider !== preset.id || !validProviderId(preset.id, agent.providerId)) return indeterminate('sem conversa registrada')
-  if (typeof agent.cwd !== 'string' || !samePath(agent.cwd, cwd)) return indeterminate('conversa nasceu em outro diretório')
+  if (asked) return indeterminate('resume_already_present')
+  if (!agent) return indeterminate('no_saved_agent')
+  if (agent.provider !== preset.id) return indeterminate('provider_mismatch')
+  if (!validProviderId(preset.id, agent.providerId)) return indeterminate(null, 'invalid_id')
+  if (typeof agent.cwd !== 'string' || !agent.cwd) return indeterminate('missing_cwd', 'cwd_changed')
+  if (!samePath(agent.cwd, cwd)) return indeterminate(null, 'cwd_changed')
   const resume = template.replace('{id}', agent.providerId)
   const rest = startup.slice(tokens[0].end).trim()
   const line = kind === 'flag' ? `${startup} ${resume}` : `${startup.slice(0, tokens[0].end)} ${resume}${rest ? ' ' + rest : ''}`
-  return StartupSchema.safeParse(line).success ? { line, resume: 'exact' } : indeterminate('comando longo demais para retomar')
+  return StartupSchema.safeParse(line).success ? { line, resume: 'exact' } : indeterminate('command_too_long')
 }
 
 export const SECRET_WARNING = 'Este comando parece conter um segredo; ele será salvo em disco como está.'

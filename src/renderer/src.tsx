@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { CanvasNode, Capability, EdgeStatus, Layout, Workspace } from '../../packages/protocol'
+import type { AutoResumeProgress, CanvasNode, Capability, EdgeStatus, Layout, Workspace } from '../../packages/protocol'
 import { api } from './api'
 import { normalizeTitle, renamedData, type CardMenuItem } from './card-title'
 import { connectCards, linkTargets, reopenCard, removeCard, type Layouts } from './card-actions'
@@ -26,9 +26,34 @@ function App() {
   const refreshEdges = useCallback(async () => { if (active) setEdgeStatus(await api.edgeStatus(active).catch(() => ({}))) }, [active])
   // Terminals may exit at any time; grants and problems are re-read from the main process.
   useEffect(() => { void refreshEdges(); const timer = setInterval(() => void refreshEdges(), 3000); return () => clearInterval(timer) }, [refreshEdges])
-  useEffect(() => { void api.workspaces().then(rows => { setWorkspaces(rows); setActive(rows[0]?.id ?? '') }).catch(error => setError(String(error))) }, [])
   // Workspaces as of the latest change, also between renders: async actions read and write through it (card-actions).
   const workspacesRef = useRef(workspaces); workspacesRef.current = workspaces
+  // The boot's auto-resume (§6.5 §5): each card's last state, by workspace and node, from the events (subscribed first)
+  // and each workspace's snapshot, merged by operation and seq. A card main reopened has a new session: the card takes
+  // it from main's layout (main owns it), never from a save of its own.
+  const [resumes, setResumes] = useState<Record<string, AutoResumeProgress>>({})
+  const merge = (progress: AutoResumeProgress) => setResumes(rows => {
+    const key = `${progress.workspaceId}/${progress.nodeId}`, known = rows[key]
+    return known && known.operationId === progress.operationId && known.seq >= progress.seq ? rows : { ...rows, [key]: progress }
+  })
+  const adopt = async ({ workspaceId, nodeId, cardId }: AutoResumeProgress) => {
+    const local = workspacesRef.current.find(w => w.id === workspaceId)?.layout.nodes.find(node => node.id === nodeId)
+    if (!cardId || !local || local.data.sessionId === cardId) return
+    const saved = (await api.workspaces()).find(w => w.id === workspaceId)?.layout.nodes.find(node => node.id === nodeId)
+    if (saved?.data.sessionId !== cardId) return
+    const replace = (rows: Workspace[]) => rows.map(w => w.id !== workspaceId ? w : { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(node => node.id === nodeId ? { ...node, data: { ...node.data, program: saved.data.program, sessionId: cardId } } : node) } })
+    workspacesRef.current = replace(workspacesRef.current)
+    setWorkspaces(replace)
+  }
+  const follow = (progress: AutoResumeProgress) => { merge(progress); void adopt(progress).catch(() => {}) }
+  useEffect(() => {
+    const unsubscribe = api.onAutoResume(follow)
+    void api.workspaces().then(async rows => {
+      workspacesRef.current = rows; setWorkspaces(rows); setActive(rows[0]?.id ?? '')
+      for (const workspace of rows) for (const progress of (await api.autoResumeState(workspace.id)).items) follow(progress)
+    }).catch(error => setError(String(error)))
+    return unsubscribe
+  }, [])
   const updateIn = (workspaceId: string, layout: Layout) => {
     workspacesRef.current = workspacesRef.current.map(w => w.id === workspaceId ? { ...w, layout } : w)
     setWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout } : w))
@@ -98,7 +123,8 @@ function App() {
   return <div className="app"><WorkspaceNav workspaces={workspaces} active={active} onSelect={setActive} onCreate={createWorkspace}/>
     <main><Toolbar cwd={current?.cwd}/>
     {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Fechar</button></div>}
-    {current ? <Context.Provider value={{ workspace: active, error: setError, rename, reopen, remove, links, noteSaved, options: nodeId => setOptions({ workspaceId: active, nodeId }) }}>
+    {current ? <Context.Provider value={{ workspace: active, error: setError, rename, reopen, remove, links, noteSaved, options: nodeId => setOptions({ workspaceId: active, nodeId }),
+      autoResume: nodeId => resumes[`${active}/${nodeId}`], cancelAutoResume: nodeId => api.cancelAutoResume(active, nodeId).then(() => {}, error => setError(String(error))) }}>
       <EdgeContext.Provider value={edgeActions}><Canvas key={active} layout={current.layout} onChange={update} connect={connect} create={(tool, area) => tool === 'note' ? addNote(area) : setOptions({ workspaceId: active, area })}/></EdgeContext.Provider>
       {options?.workspaceId === active && <CardOptions target={options} workspaceCwd={current.cwd} layouts={layouts} warn={setError} onClose={() => setOptions(null)}/>}
       <div className="canvas-hint">Conectar concede as permissões do par; ajuste ou revogue no rótulo da conexão</div>

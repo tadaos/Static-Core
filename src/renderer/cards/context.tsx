@@ -1,10 +1,13 @@
 import { createContext, type ReactNode } from 'react'
 import { Handle, Position, useConnection } from '@xyflow/react'
+import type { AutoResumeProgress } from '../../../packages/protocol'
 import type { CardMenuItem } from '../card-title'
 
-// links: the cards this one can be connected to (L4.3, Conectar); options: opens the card's options modal (A1b).
-export type CardContext = { workspace: string; noteSaved: (id: string, text: string, revision: number) => void; rename: (id: string, title: string) => void; reopen: (id: string, resume: boolean) => Promise<void>; remove: (id: string) => Promise<void>; error: (message: string) => void; links: (id: string) => CardMenuItem[]; options: (id: string) => void }
-export const Context = createContext<CardContext>({ workspace: '', noteSaved() {}, rename() {}, async reopen() {}, async remove() {}, error() {}, links: () => [], options() {} })
+// links: the cards this one can be connected to (L4.3, Conectar); options: opens the card's options modal (A1b);
+// autoResume: the card's item in the boot's auto-resume (§6.5), and its cancel; capture: this run may collect a
+// delivery fixture (dev only).
+export type CardContext = { capture?: boolean; workspace: string; noteSaved: (id: string, text: string, revision: number) => void; rename: (id: string, title: string) => void; reopen: (id: string, resume: boolean) => Promise<void>; remove: (id: string) => Promise<void>; error: (message: string) => void; links: (id: string) => CardMenuItem[]; options: (id: string) => void; autoResume: (id: string) => AutoResumeProgress | undefined; cancelAutoResume: (id: string) => Promise<void> }
+export const Context = createContext<CardContext>({ workspace: '', noteSaved() {}, rename() {}, async reopen() {}, async remove() {}, error() {}, links: () => [], options() {}, autoResume: () => undefined, async cancelAutoResume() {} })
 // An inactive card's body is covered (A2a): the first click activates the card instead of reaching the terminal or the
 // note, and the wheel over it moves the canvas.
 export function Shield({ active }: { active: boolean }) { return active ? null : <div className="card-shield" aria-hidden="true"/> }

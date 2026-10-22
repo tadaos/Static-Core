@@ -181,13 +181,14 @@ try {
   await activate('Servidor')
   await actions('Servidor').getByRole('button', { name: 'Fechar', exact: true }).click()
   await page.getByText(/^Encerrado/).waitFor()
-  // L1.3: after an app restart the card offers Reabrir (no Continuar conversa for a shell). The new session takes over
-  // the card, and the read-note the user last chose on its edge is granted again.
+  // §6.5 (A3): after an app restart the boot reopens every Terminal card through Reabrir's path; a Shell is back at its
+  // prompt with nothing typed (skipped). The new session takes over the card, and the read-note the user last chose on
+  // its edge is granted again.
   await application.close()
   application = await start(); page = await application.firstWindow(); page.on('pageerror', error => errors.push(String(error)))
-  await page.getByText('Sessão de uma execução anterior', { exact: true }).waitFor()
-  if (await page.getByRole('button', { name: 'Continuar conversa' }).count()) throw new Error('Shell comum oferece continuar conversa')
-  await page.getByRole('button', { name: 'Reabrir', exact: true }).press('Enter')
+  const boot = () => page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0]; return (await window.stcore.autoResumeState(workspace.id)).items })
+  await until('Shell restaurado pelo boot', async () => (await boot()).some(item => item.state === 'skipped' && item.reason === 'empty'), 20000)
+    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await boot())}`) })
   await page.getByText('Ativo', { exact: true }).waitFor().catch(async error => {
     const saved = await page.evaluate(async () => { const node = (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal'); return { data: node.data, screen: await window.stcore.snapshot(node.data.sessionId).then(snapshot => ({ exited: snapshot.exited, tail: snapshot.data.slice(-300) }), String) } })
     throw new Error(`${error.message}: ${JSON.stringify({ alert: await page.locator('[role=alert]').allInnerTexts(), state: await page.locator('.card.terminal header small').allInnerTexts(), saved })}`)
@@ -201,6 +202,13 @@ try {
   await until('prompt do pwsh reaberto', async () => (await fresh()).includes('PS '))
   await page.evaluate(async id => { await window.stcore.input(id, "$r = stcore note read 'Plano do dia' 2>&1; 'REOPENED_' + ([string]$r -match 'persistida')\r") }, reopened.sessionId)
   await until('nota lida pela sessão reaberta', async () => (await fresh()).includes('REOPENED_True'), 20000)
+  // L1.3: an ended card offers Reabrir (no Continuar conversa for a shell), which runs again in a new session.
+  await activate('Servidor')
+  await actions('Servidor').getByRole('button', { name: 'Fechar', exact: true }).click()
+  await page.getByText(/^Encerrado/).waitFor()
+  if (await page.getByRole('button', { name: 'Continuar conversa' }).count()) throw new Error('Shell comum oferece continuar conversa')
+  await page.getByRole('button', { name: 'Reabrir', exact: true }).press('Enter')
+  await page.getByText('Ativo', { exact: true }).waitFor()
   // Remover: only once the terminal ended (Fechar, then Remover in the same menu); the card's connection goes with it.
   await activate('Servidor')
   await actions('Servidor').getByRole('button', { name: 'Fechar', exact: true }).click()
@@ -239,19 +247,35 @@ try {
   // shows the pair as already linked.
   const edges = () => page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0], status = await window.stcore.edgeStatus(workspace.id); return workspace.layout.edges.map(edge => ({ ...edge, granted: status[edge.id]?.granted ?? [] })) })
   const shellCard = card('Terminal'), noteCard = card('Plano do dia')
-  const handle = await shellCard.locator('.react-flow__handle.source').boundingBox(), header = await noteCard.locator('header').boundingBox()
-  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2)
-  await page.mouse.down()
-  await page.mouse.move(header.x + 40, header.y + header.height / 2, { steps: 12 })
-  await page.mouse.up()
+  // The drag starts only once the handle stopped moving (the card may still be settling), and is tried once more when
+  // it created nothing.
+  const dragToNote = async () => {
+    let handle = null
+    await until('alça parada', async () => { const box = await shellCard.locator('.react-flow__handle.source').boundingBox(); const still = box && handle && box.x === handle.x && box.y === handle.y; handle = box; return still }, 5000)
+    const header = await noteCard.locator('header').boundingBox()
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(header.x + 40, header.y + header.height / 2, { steps: 12 })
+    await page.mouse.up()
+  }
+  await dragToNote()
   const linked = JSON.stringify([{ capabilities: ['read-note', 'edit-note'], granted: ['read-note', 'edit-note'] }])
   const summary = async () => JSON.stringify((await edges()).map(edge => ({ capabilities: edge.data?.capabilities, granted: edge.granted })))
-  await until('arrastar até o corpo do card liga e concede', async () => await summary() === linked)
-  // A2b: Conectar in the active card's menu lists the other cards.
+  await until('arrastar até o corpo do card liga e concede', async () => await summary() === linked, 5000).catch(async () => {
+    if (await summary() === '[]') await dragToNote()
+    await until('arrastar até o corpo do card liga e concede', async () => await summary() === linked)
+  })
+  // A2b: Conectar in the active card's menu lists the other cards. The menu's keys are its own: arrows do not move the
+  // card and Escape closes the menu, the card staying active.
   const connectMenu = async () => { await activate('Plano do dia'); await actions('Plano do dia').getByRole('button', { name: 'Conectar', exact: true }).click() }
   await connectMenu()
   if (!await actions('Plano do dia').getByRole('menuitem', { name: /^Terminal/ }).isDisabled()) throw new Error('Conectar oferece um par já ligado')
+  const placed = () => page.locator('.react-flow__node.selected').evaluateAll(nodes => nodes.map(node => node.style.transform))
+  const before = await placed()
+  for (const key of ['ArrowLeft', 'ArrowDown']) await page.keyboard.press(key)
   await page.keyboard.press('Escape')
+  await page.waitForTimeout(300)
+  if (await actions('Plano do dia').getByRole('menu').count() || JSON.stringify(await placed()) !== JSON.stringify(before) || before.length !== 1) throw new Error('Teclas no menu Conectar mexeram ou desativaram o card: ' + JSON.stringify({ before, after: await placed() }))
   await page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0]; for (const edge of workspace.layout.edges) await window.stcore.revokeEdge(workspace.id, edge.id); await window.stcore.saveLayout(workspace.id, { ...workspace.layout, edges: [] }) })
   await page.reload()
   await page.getByText('Ativo', { exact: true }).waitFor()
@@ -290,29 +314,31 @@ try {
   store.prepare('UPDATE workspaces SET layout=? WHERE id=?').run(JSON.stringify(plantedLayout), workspaceRow.id)
   store.close()
   application = await start(); page = await application.firstWindow(); page.on('pageerror', error => errors.push(String(error)))
-  await page.getByText('Sessão de uma execução anterior', { exact: true }).first().waitFor()
   if (savedTitles !== 'Plano do dia,Último nome') throw new Error('Layout não salvo antes do fechamento: ' + savedTitles)
   const restarted = new DatabaseSync(resolve(directory, 'workspace.sqlite'), { readOnly: true })
   const rows = restarted.prepare("SELECT delivery_state, outcome, reason FROM agent_requests WHERE body='x' ORDER BY delivery_state").all()
   restarted.close()
   if (JSON.stringify(rows.map(row => [row.delivery_state, row.outcome, row.reason])) !== '[["injected_unconfirmed","unknown","app_restarted"],["queued","failed","target_exited"]]') throw new Error('Pedidos pendentes sem app_restarted/target_exited: ' + JSON.stringify(rows))
-  // L4.4 F3 + A1c: "Continuar conversa" on that Terminal runs its migrated startup with the conversation's resume;
-  // "Reabrir" on the legacy card, migrated at boot to a Terminal with startup `codex` and its conversation kept, runs
-  // that. Under STCORE_NO_AUTORUN=1 nothing is entered: the last prompt keeps the text. Keyboard activation: the cards
-  // overlap.
+  // §6.5 (A3) + L4.4 F3: the boot restores both cards in the saved order, each through Reabrir's path with its
+  // migrated startup and the conversation's resume: the Terminal whose claude ran, and the legacy card, migrated to a
+  // Terminal with startup `codex` and its conversation kept. Under STCORE_NO_AUTORUN=1 each line is typed, never
+  // entered (prefilled/no_autorun), and nothing waits for an agent.
   const titled = name => page.locator('.card', { has: page.getByRole('button', { name: `Renomear ${name}`, exact: true }) })
   const promptLine = name => titled(name).locator('.xterm-rows').evaluate(rows => {
     const lines = [...rows.children].map(row => row.textContent.replace(/\s/g, ''))
     return lines.slice(lines.findLastIndex(line => line.startsWith('PS'))).join('')
   })
-  for (const [name, button, typed] of [['Último nome', 'Continuar conversa', `claude--modelopus--resume${conversation}`], ['Legado', 'Reabrir', 'codex']]) {
-    await titled(name).getByRole('button', { name: button, exact: true }).press('Enter')
+  const restored = async () => { const titles = Object.fromEntries((await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes)).map(node => [node.id, node.data.title])); return (await boot()).map(item => ({ title: titles[item.nodeId], state: item.state, reason: item.reason, resume: item.resume, association: item.association })) }
+  const expectedBoot = JSON.stringify([{ title: 'Último nome', state: 'prefilled', reason: 'no_autorun', resume: 'exact', association: 'saved' }, { title: 'Legado', state: 'prefilled', reason: 'no_autorun', resume: 'exact', association: 'saved' }])
+  await until('boot restaurou os dois cards sem Enter', async () => JSON.stringify(await restored()) === expectedBoot, 30000)
+    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await restored())}`) })
+  for (const [name, typed] of [['Último nome', `claude--modelopus--resume${conversation}`], ['Legado', `codexresume${legacyConversation}`]]) {
     // No end anchor: PSReadLine may show a prediction after the cursor.
     const expected = new RegExp(`^PS[^>]*>${typed}`)
-    await until(`${button} pré-digitado em ${name}`, async () => expected.test(await promptLine(name)), 20000)
+    await until(`boot pré-digitou em ${name}`, async () => expected.test(await promptLine(name)), 20000)
       .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ line: await promptLine(name), alert: await page.locator('[role=alert]').allInnerTexts(), saved: await page.evaluate(async title => { const node = (await window.stcore.workspaces())[0].layout.nodes.find(node => node.data.title === title); return { data: node.data, screen: await window.stcore.snapshot(node.data.sessionId).then(snapshot => snapshot.data.slice(-300), String) } }, name) })}`) })
     await page.waitForTimeout(800)
-    if (!expected.test(await promptLine(name))) throw new Error(`${button} executou o comando: ${await promptLine(name)}`)
+    if (!expected.test(await promptLine(name))) throw new Error(`O boot executou o comando de ${name}: ${await promptLine(name)}`)
   }
   // A1a: choosing a component makes the canvas its drawing tool; the drawn area becomes the card, at the drawn size, and
   // its options open. Esc leaves the tool (a drag pans again); a rectangle below the minimum is discarded.
@@ -425,5 +451,5 @@ try {
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'reopen after restart with remembered edge', 'remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)','real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)','real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)

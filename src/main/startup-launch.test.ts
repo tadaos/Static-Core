@@ -61,6 +61,13 @@ describe('launchStartup (§6.1 §4)', () => {
     expect(calls.submit).toBe(0)
     expect(calls.events).toEqual([])
   })
+  it('enter false (autoResume off at boot) types without Enter and reserves nothing; STCORE_NO_AUTORUN still says so', async () => {
+    const { terminals, calls, lifecycle } = fake(ok)
+    expect(await launcher(terminals, { lifecycle: lifecycle() })(card('opencode'), 'opencode', { enter: false })).toEqual({ prefilled: true, submitted: false, reason: 'opt_out' })
+    expect(calls.submit).toBe(0)
+    expect(calls.events).toEqual([])
+    expect(await launcher(fake(ok).terminals, { noAutorun: true })(card('claude'), 'claude', { enter: false })).toEqual({ prefilled: true, submitted: false, reason: 'no_autorun' })
+  })
   it('waits for the echo (changed) without writing; any other refusal is final; the echo has a deadline', async () => {
     const changed: SubmitResult = { submitted: false, reason: 'changed' }
     const waited = fake(ok, [changed, changed, 'enter'])

@@ -1,6 +1,10 @@
 // Card data that belongs to main (L1.3, L4.4): whatever the renderer sends for these fields is ignored.
+// - data.sessionId (§6.5 §1): the card's PTY. Only main sets it (creating or reopening the card); a save keeps the
+//   saved one, so a late save from the renderer never brings an old session back.
 // - data.providerId: a legacy agent card's conversation, confirmed by its SessionStart ("Continuar conversa").
-// - data.agent: a Terminal's last agent and the conversation its SessionStart confirmed ({ provider, providerId }).
+// - data.agent (§6.5 §1): a Terminal's conversation { provider, providerId, cwd }. The registry's association for the
+//   card (this run) replaces it when confirmed and removes it when invalidated; unchanged keeps the saved one, unless
+//   another provider really launched in the card since.
 // - data.agentCommand: a Terminal's last agent command, the user's options only ({ provider, argv }, "Reabrir").
 // Each comes from this run when known, else from the saved node. A legacy card becomes a Terminal only through main
 // (the boot migration, Reabrir/Continuar), which carries its conversation over as data.agent.
@@ -8,33 +12,40 @@
 // - data.preset, data.startup, data.cwd, data.autoResume (§6.1 §1): what runs by itself when the card opens. Only
 //   card:configure changes them; a save keeps the saved values, and a Terminal new to main starts as a Shell.
 import { isAbsolute } from 'node:path'
-import type { Layout, TerminalOptions } from '../../packages/protocol'
+import { PresetIdSchema, type Layout, type TerminalOptions } from '../../packages/protocol'
 import { agentCommandLine, type AgentCommand } from './agent-invocation'
+import { validProviderId } from './presets'
+import { associate, type Association } from './resume/identity'
 
-// cwd: the card's effective cwd when its agent's conversation was confirmed (§6.1 §1); absent on older records.
-export type CardAgent = { provider: 'claude' | 'codex'; providerId: string; cwd?: string }
+// cwd: the cwd the confirmed execution ran in (§6.5 §1); absent on older records.
+export type CardAgent = { provider: string; providerId: string; cwd?: string }
 const MAIN_FIELDS = ['preset', 'startup', 'cwd', 'autoResume'] as const
 export type LiveCardData = {
   // Keyed by the node's data.sessionId (the PTY's id).
   providerId(sessionId: string): string | undefined
-  agent(sessionId: string): CardAgent | undefined
+  agent(sessionId: string): Association
+  // The provider of the last execution that really launched in the card in this run, if any.
+  launched(sessionId: string): string | undefined
   command(sessionId: string): AgentCommand | undefined
 }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const programOf = (data: Record<string, unknown>) => String(data.program ?? data.title)
 const isAgent = (value: unknown): value is CardAgent => {
   const agent = value as Partial<CardAgent> | undefined
-  return !!agent && (agent.provider === 'claude' || agent.provider === 'codex') && typeof agent.providerId === 'string' && UUID.test(agent.providerId) && (agent.cwd === undefined || typeof agent.cwd === 'string')
+  return !!agent && PresetIdSchema.safeParse(agent.provider).success && validProviderId(agent.provider!, agent.providerId) && (agent.cwd === undefined || typeof agent.cwd === 'string')
 }
 const isCommand = (value: unknown): value is AgentCommand => {
   const command = value as Partial<AgentCommand> | undefined
   return !!command && (command.provider === 'claude' || command.provider === 'codex') && Array.isArray(command.argv) && command.argv.every(arg => typeof arg === 'string')
 }
 
-export function withMainData(layout: Layout, saved: Layout, live: LiveCardData): Layout {
+// sessions 'layout': main's own write (a create or reopen that set the node's new session); otherwise the saved one.
+export function withMainData(layout: Layout, saved: Layout, live: LiveCardData, sessions: 'saved' | 'layout' = 'saved'): Layout {
   const before = new Map(saved.nodes.map(node => [node.id, node.data as Record<string, unknown>]))
   for (const node of layout.nodes) {
-    const previous = before.get(node.id), sessionId = node.data.sessionId
+    const previous = before.get(node.id)
+    if (sessions === 'saved') { if (typeof previous?.sessionId === 'string') node.data.sessionId = previous.sessionId; else delete node.data.sessionId }
+    const sessionId = node.data.sessionId
     delete node.data.providerId; delete node.data.agent; delete node.data.agentCommand
     for (const key of MAIN_FIELDS) delete node.data[key]
     if (node.type !== 'terminal') continue
@@ -48,7 +59,11 @@ export function withMainData(layout: Layout, saved: Layout, live: LiveCardData):
     }
     if (typeof previous?.preset === 'string') { for (const key of MAIN_FIELDS) if (previous[key] !== undefined) node.data[key] = previous[key] }
     else if (!previous) Object.assign(node.data, SHELL)
-    const agent = (sessionId ? live.agent(sessionId) : undefined) ?? previous?.agent
+    const association: Association = sessionId ? live.agent(sessionId) : { state: 'unchanged' }
+    let agent = association.state === 'confirmed' ? association.agent : association.state === 'invalidated' ? undefined : previous?.agent
+    // A saved conversation the registry does not know (an earlier run's) ends when another provider launched here.
+    const launched = association.state === 'unchanged' && sessionId ? live.launched(sessionId) : undefined
+    if (launched && isAgent(agent) && associate({ previous: { ...agent, cwd: agent.cwd ?? '' }, provider: launched, authenticatedRoot: false, current: true, launched: true }).state === 'invalidated') agent = undefined
     const command = (sessionId ? live.command(sessionId) : undefined) ?? previous?.agentCommand
     if (isAgent(agent)) node.data.agent = { provider: agent.provider, providerId: agent.providerId, ...(typeof agent.cwd === 'string' ? { cwd: agent.cwd } : {}) }
     if (isCommand(command)) node.data.agentCommand = { provider: command.provider, argv: [...command.argv] }
