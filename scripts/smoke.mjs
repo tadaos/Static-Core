@@ -48,11 +48,13 @@ try {
   })
   await until('grade do xterm inteira no card e PTY do mesmo tamanho', async () => { const g = await geometry(), s = await page.evaluate(id => window.stcore.snapshot(id), id); return g.inside && g.rows === s.rows }, 5000)
     .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await geometry())}`) })
-  // Queue IPC without launching any agent: a plain shell never gets automatic delivery.
-  const queue = await page.evaluate(async id => { const before = await window.stcore.queue(id); await window.stcore.pauseQueue(id, true); const paused = await window.stcore.queue(id); await window.stcore.pauseQueue(id, false); return { before, paused } }, id)
-  if (queue.before.paused || !queue.paused.paused || queue.before.requests.length || queue.before.delivery.enabled || !queue.before.delivery.reason || 'codexVersion' in queue.before.delivery) throw new Error('Fila inconsistente: ' + JSON.stringify(queue))
-  // L4.1: the "Entrega desligada" badge is for agents; a plain shell's card shows none, as it has no Fila either.
-  if (await page.locator('.card.terminal .delivery-off').count()) throw new Error('Selo de entrega num card pwsh')
+  // Queue IPC without launching any agent (L4.4 F3): an idle Terminal has no agent, its normal state; the actions name
+  // an agent and are refused (agent_changed) while none holds the card.
+  const queue = await page.evaluate(async id => { const before = await window.stcore.queue(id); const pause = await window.stcore.pauseQueue(id, crypto.randomUUID(), true).then(() => 'accepted', error => String(error)); return { before, pause, after: await window.stcore.queue(id) } }, id)
+  if (queue.before.agent !== null || queue.before.paused || queue.after.paused || queue.before.requests.length || queue.before.delivery.enabled || queue.before.delivery.reason !== 'Nenhum agente ativo neste terminal.' || 'codexVersion' in queue.before.delivery || !/agent_changed/.test(queue.pause)) throw new Error('Fila inconsistente: ' + JSON.stringify(queue))
+  // L4.1: the agent and "Entrega desligada" badges and the Fila follow the agent; an idle Terminal shows the chips.
+  if (await page.locator('.card.terminal .delivery-off, .card.terminal .agent-badge').count() || await page.locator('.card.terminal').getByRole('button', { name: 'Fila', exact: true }).count()) throw new Error('Selo ou Fila num Terminal ocioso')
+  await page.locator('.card.terminal').getByRole('button', { name: 'claude', exact: true }).waitFor()
   await page.evaluate(async id => { await window.stcore.input(id, 'Write-Output ("ENV_" + [bool]$env:STCORE_SESSION + "_" + ($env:STCORE_TOKEN.Length))\r') }, id)
   await until('credenciais STCORE_ no ambiente', async () => (await screen()).includes('ENV_True_64'))
   // CLI on PATH -> named pipe (ACL applied) -> token auth -> registry, from inside the session.

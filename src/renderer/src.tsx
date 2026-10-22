@@ -3,9 +3,9 @@ import { createRoot } from 'react-dom/client'
 import { ReactFlow, Background, Controls, Handle, Position, ConnectionMode, useConnection, applyNodeChanges, BaseEdge, EdgeLabelRenderer, getBezierPath, MarkerType, type EdgeProps, type NodeProps } from '@xyflow/react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import type { CanvasNode, Capability, DesktopApi, EdgeStatus, Layout, QueueSnapshot, Snapshot, TerminalEvent, Workspace, RoleInfo } from '../../packages/protocol'
+import type { CanvasNode, Capability, DesktopApi, EdgeStatus, Layout, QueueAgent, QueueSnapshot, Snapshot, TerminalEvent, Workspace, RoleInfo } from '../../packages/protocol'
 import { forwardHumanInput } from './human-input'
-import { DeliveryBadge, QueuePanel, type QueueState } from './queue'
+import { AGENT_CHANGED, DeliveryBadge, QueuePanel, agentChanged, agentLabel, type QueueState } from './queue'
 import { CardMenu, CardTitle, normalizeTitle, renamedData, type CardMenuItem } from './card-title'
 import { connectCards, linkTargets, reopenCard, removeCard, type Layouts } from './card-actions'
 import { AGENTS, AgentChips, prefillAgent, type Agent } from './agent-chips'
@@ -40,19 +40,38 @@ function Note({ id, data }: NodeProps) {
     <footer><button className="nodrag" disabled={saving} onClick={async () => { setSaving(true); try { const result = await api.saveNote(context.workspace, id, text, revision); setRevision(result.revision); context.noteSaved(id, text, result.revision); setMessage('Salva'); setConflict(false) } catch (error) { setMessage(String(error)); setConflict(true) } finally { setSaving(false) } }}>Salvar</button><small>{message}</small>{conflict && <button className="nodrag" onClick={async () => { try { const rows = await api.workspaces(); const saved = rows.find(w => w.id === context.workspace)?.layout.nodes.find(n => n.id === id); if (saved) { setRevision(Number(saved.data.revision ?? 0)); setMessage(`Salva no servidor: ${String(saved.data.content ?? '')}. Seu rascunho foi preservado; revise antes de salvar.`) } } catch (error) { setMessage(String(error)) } }}>Ler revisão atual</button>}</footer>
   </article>
 }
-// The integration owns refresh: poll only while the panel is open.
-function QueueContainer({ sessionId }: { sessionId: string }) {
-  const [state, setState] = useState<QueueState>({ paused: false, requests: [], loading: true })
+// The card's agent, Fila and delivery state (L4.4 F3), polled while the card is live: one snapshot drives the chips or
+// the agent badge, the Fila and the delivery badge. A reply that lands after a newer request was made is dropped.
+function useCardQueue(cardId: string, live: boolean) {
+  const [snapshot, setSnapshot] = useState<QueueSnapshot | null>(null)
+  const [error, setError] = useState('')
+  const latest = useRef(0)
   const refresh = useCallback(async () => {
-    try { const snapshot = await api.queue(sessionId); setState({ paused: snapshot.paused, requests: snapshot.requests, loading: false, notice: snapshot.delivery.reason, trust: snapshot.delivery.trust, codexVersion: snapshot.delivery.codexVersion }) }
-    catch (error) { setState(previous => ({ ...previous, loading: false, error: String(error) })) }
-  }, [sessionId])
-  useEffect(() => { void refresh(); const timer = setInterval(() => void refresh(), 2000); return () => clearInterval(timer) }, [refresh])
-  return <QueuePanel sessionId={sessionId} state={state} onRefresh={refresh}
-    onPause={async paused => { await api.pauseQueue(sessionId, paused); await refresh() }}
-    onCancel={async requestId => { await api.cancelRequest(sessionId, requestId); await refresh() }}
-    onResolve={async requestId => { await api.resolveRequest(sessionId, requestId); await refresh() }}
-    onTrust={async trusted => { await api.trustClaude(sessionId, trusted); await refresh() }}/>
+    const request = ++latest.current
+    try { const next = await api.queue(cardId); if (request === latest.current) { setSnapshot(next); setError('') } }
+    catch (error) { if (request === latest.current) setError(String(error)) }
+  }, [cardId])
+  useEffect(() => {
+    setSnapshot(null); setError('')
+    if (!live) return
+    void refresh(); const timer = setInterval(() => void refresh(), 2000)
+    return () => { clearInterval(timer); latest.current++ }
+  }, [refresh, live])
+  return { snapshot, error, refresh }
+}
+// Keyed by the agent, so another agent in the card starts with a clean panel. The actions name the agent shown; once
+// another one holds the card they are refused (agent_changed) and the panel refreshes instead.
+function QueueContainer({ cardId, agent, snapshot, error, refresh }: { cardId: string; agent: QueueAgent; snapshot: QueueSnapshot; error: string; refresh(): Promise<void> }) {
+  const state: QueueState = { paused: snapshot.paused, requests: snapshot.requests, loading: false, ...(error ? { error } : {}), notice: snapshot.delivery.reason, trust: snapshot.delivery.trust, codexVersion: snapshot.delivery.codexVersion }
+  const act = async (action: () => Promise<void>) => {
+    try { await action() } catch (error) { await refresh(); throw agentChanged(error) ? new Error(AGENT_CHANGED) : error }
+    await refresh()
+  }
+  return <QueuePanel sessionId={agent.invocationId} state={state} onRefresh={refresh}
+    onPause={paused => act(() => api.pauseQueue(cardId, agent.invocationId, paused))}
+    onCancel={requestId => act(() => api.cancelRequest(cardId, agent.invocationId, requestId))}
+    onResolve={requestId => act(() => api.resolveRequest(cardId, agent.invocationId, requestId))}
+    onTrust={trusted => act(() => api.trustClaude(cardId, agent.invocationId, trusted))}/>
 }
 function TerminalCard({ id, data }: NodeProps) {
   const [showQueue, setShowQueue] = useState(false)
@@ -107,25 +126,17 @@ function TerminalCard({ id, data }: NodeProps) {
   const program = String(data.program ?? data.title)
   const act = async (action: () => Promise<void>) => { setWorking(true); try { await action() } finally { setWorking(false) } }
   const [renaming, setRenaming] = useState(false)
-  // Delivery state for the card's badge, polled only for a live agent (a plain shell never receives requests).
-  const [delivery, setDelivery] = useState<QueueSnapshot['delivery'] | null>(null)
-  const agent = program !== 'pwsh'
-  const readDelivery = useCallback(() => api.queue(sessionId).then(snapshot => setDelivery(snapshot.delivery)).catch(() => {}), [sessionId])
-  useEffect(() => {
-    setDelivery(null)
-    if (!agent || ended) return
-    let cancelled = false
-    const read = () => void api.queue(sessionId).then(snapshot => { if (!cancelled) setDelivery(snapshot.delivery) }).catch(() => {})
-    read(); const timer = setInterval(read, 3000)
-    return () => { cancelled = true; clearInterval(timer) }
-  }, [sessionId, agent, ended])
+  // The agent holding the card (an invocation typed in its shell, or a legacy agent card): badge, Fila and delivery
+  // badge follow it; without one, a shell shows the chips. No agent is a shell's normal state, not an error.
+  const queue = useCardQueue(sessionId, !ended)
+  const agent = queue.snapshot?.agent ?? null
   const dropTarget = useDropTarget(id)
   // The xterm takes the focus first: the user's next keys follow the pre-typed text, and a key before it lands cancels it.
   const [hint, setHint] = useState('')
-  const pick = (agent: Agent) => { setHint(''); xterm.current?.focus(); void prefillAgent(api, sessionId, agent).then(message => setHint(message ?? ''), error => context.error(String(error))) }
+  const pick = (choice: Agent) => { setHint(''); xterm.current?.focus(); void prefillAgent(api, sessionId, choice).then(message => setHint(message ?? ''), error => context.error(String(error))) }
   return <article className={`card terminal${dropTarget ? ' drop-target' : ''}`}><header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>{role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}<small>{state}</small>{ended
     ? <><button className="nodrag" disabled={working} onClick={() => void act(() => context.reopen(id, false))}>Reabrir</button>{program !== 'pwsh' && <button className="nodrag" disabled={working} title="Retoma a conversa anterior do agente" onClick={() => void act(() => context.reopen(id, true))}>Continuar conversa</button>}<button className="nodrag" disabled={working} onClick={() => void act(() => context.remove(id))}>Remover</button></>
-    : <>{program === 'pwsh' && <AgentChips onPick={pick}/>}{program !== 'pwsh' && <button className="nodrag" aria-expanded={showQueue} onClick={() => setShowQueue(open => !open)}>Fila</button>}<button className="nodrag" onClick={() => void api.stop(sessionId).catch(error => context.error(String(error)))}>Encerrar</button></>}<CardMenu items={cardMenu(context, id, setRenaming)}/></header>{hint && !ended && <p className="card-hint" role="status">{hint}</p>}{agent && !ended && <DeliveryBadge delivery={delivery} onTrust={async trusted => { await api.trustClaude(sessionId, trusted).catch(error => context.error(String(error))); await readDelivery() }}/>}<Ports/><div className="terminal-body nodrag nowheel" ref={container}/>{showQueue && !ended && <QueueContainer sessionId={sessionId}/>}</article>
+    : <>{!agent && program === 'pwsh' && <AgentChips onPick={pick}/>}{agent && <small className="agent-badge" title={`Agente ativo neste terminal\nInvocação ${agent.invocationId}`}>{agentLabel(agent)}</small>}{agent && <button className="nodrag" aria-expanded={showQueue} onClick={() => setShowQueue(open => !open)}>Fila</button>}<button className="nodrag" onClick={() => void api.stop(sessionId).catch(error => context.error(String(error)))}>Encerrar</button></>}<CardMenu items={cardMenu(context, id, setRenaming)}/></header>{hint && !ended && !agent && <p className="card-hint" role="status">{hint}</p>}{agent && !ended && <DeliveryBadge delivery={queue.snapshot!.delivery} onTrust={async trusted => { await api.trustClaude(sessionId, agent.invocationId, trusted).catch(error => context.error(agentChanged(error) ? AGENT_CHANGED : String(error))); await queue.refresh() }}/>}<Ports/><div className="terminal-body nodrag nowheel" ref={container}/>{showQueue && !ended && agent && <QueueContainer key={agent.invocationId} cardId={sessionId} agent={agent} snapshot={queue.snapshot!} error={queue.error} refresh={queue.refresh}/>}</article>
 }
 function Unknown({ data }: NodeProps) { return <article className="card"><header>{String(data.title)}</header><p>Módulo indisponível. Configuração preservada.</p><Ports/></article> }
 // Internal registry only; no external plugin execution.

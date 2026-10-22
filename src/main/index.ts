@@ -22,6 +22,7 @@ import { createCodexDelivery } from './codex-delivery'
 import { prepareCodexLaunch, detectCodexVersion, codexVersionInfo } from './codex-launch'
 import { preferredRole, sessionServices } from './session-services'
 import { edgeCapabilities } from './capabilities'
+import { agentQueue, agentTerminal } from './agent-queue'
 import { cardReopener } from './reopen'
 import { primerText } from './primer'
 import { shellLaunch } from './shell-launch'
@@ -80,11 +81,13 @@ else void app.whenReady().then(() => {
   // Card names for `stcore` targets, read from the saved layout of the caller's workspace only (Plano §16, L1.2).
   const workspaceNames = (workspaceId: string): WorkspaceName[] => store.workspace(workspaceId).layout.nodes.flatMap(node =>
     node.type === 'terminal' || node.type === 'note' ? [{ nodeId: node.id, title: node.data.title, type: node.type, ...(node.data.sessionId ? { sessionId: node.data.sessionId } : {}) }] : [])
+  // Adapters and `stcore check` address the agent (invocation id); its screen is its shell's PTY (agentTerminal).
+  const agentScreens = agentTerminal(registry, terminals)
   // Codex delivery needs a bound provider id and a bootstrapped session; no hooks or bootstrap are triggered yet.
   const dispatcher = new Dispatcher(registry, requests, {
-    claude: createClaudeDelivery({ terminals, version: id => claudeTrust.rules(claudeBinaries.get(id)) }),
-    codex: createCodexDelivery({ registry, inspect: id => terminals.inspect(id) })
-  }, sessionServices(store, requests, roleList, id => terminals.inspect(id)), workspaceNames)
+    claude: createClaudeDelivery({ terminals: agentScreens, version: id => claudeTrust.rules(claudeBinaries.get(id)) }),
+    codex: createCodexDelivery({ registry, inspect: id => agentScreens.inspect(id) })
+  }, sessionServices(store, requests, roleList, id => agentScreens.inspect(id)), workspaceNames)
   const capabilities = edgeCapabilities(store, registry, requests)
   // data.providerId belongs to main (L1.3, "Continuar conversa"): the id the session's SessionStart confirmed in this
   // run, else the one already saved for the node. Whatever the renderer sends is ignored.
@@ -200,48 +203,39 @@ else void app.whenReady().then(() => {
   handle('terminal:prefill', (session, text) => terminals.prefill(id.parse(session), z.string().max(512).parse(text)))
   handle('terminal:resize', (session, cols, rows) => terminals.resize(id.parse(session), z.number().int().min(10).max(400).parse(cols), z.number().int().min(3).max(200).parse(rows)))
   handle('terminal:stop', session => terminals.stop(id.parse(session)))
-  // Why automatic delivery to this session is off, if it is; shown next to its queue.
-  const deliveryStatus = (sessionId: string): QueueSnapshot['delivery'] => {
-    const session = registry.get(sessionId)
+  // Why automatic delivery to this agent is off, if it is; shown next to its queue. Binary and trust are the agent's
+  // own (an invocation's id), never its shell's.
+  const deliveryStatus = (session: ManagedSession): QueueSnapshot['delivery'] => {
     if (!session.active) return { enabled: false, reason: 'Sessão encerrada.' }
     if (session.deliveryReason === 'provider_session_changed') return { enabled: false, reason: 'A sessão do agente mudou (/clear, fork ou resume): abra um novo terminal para voltar a receber pedidos.' }
     if (pipeError) return { enabled: false, reason: `Pipe do CLI indisponível: ${pipeError}` }
     if (!pipe) return { enabled: false, reason: 'Pipe do CLI ainda não está pronto.' }
     if (session.provider === 'pwsh') return { enabled: false, reason: 'Shell comum não recebe pedidos de LLM.' }
+    if (session.shellId && session.invocationState !== 'running') return { enabled: false, reason: 'O agente ainda está iniciando.' }
     if (session.provider === 'codex') return session.bootstrapped && session.providerId ? { enabled: true, reason: null } : { enabled: false, reason: session.bootstrapPrompt ? 'Aguardando o turno automático de inicialização do Codex (hooks revisados pelo usuário).' : 'Aguardando o primeiro turno humano no Codex retomado (hooks revisados pelo usuário).' }
     if (!session.version) return { enabled: false, reason: 'Versão do Claude desconhecida: entrega automática desligada.' }
-    const binary = claudeBinaries.get(sessionId), trust = claudeTrust.state(binary)
+    const binary = claudeBinaries.get(session.id), trust = claudeTrust.state(binary)
     const offer = binary?.sha256 && (trust === 'available' || trust === 'trusted') ? { state: trust, version: session.version, sha256: binary.sha256 } : undefined
     if (trust === 'available') return { enabled: false, reason: `Claude ${session.version} não está entre as versões testadas (${CLAUDE_VERSIONS.join(', ')}): entrega automática desligada. Confie nesta versão só depois de rodar a suíte T3 contra ela.`, trust: offer }
     if (trust !== 'known' && trust !== 'trusted') return { enabled: false, reason: `Claude ${session.version}: binário não identificado, entrega automática desligada.` }
     if (!session.bootstrapped) return { enabled: false, reason: 'Aguardando o hook SessionStart da sessão.', trust: offer }
     return { enabled: true, reason: session.deliveryReason ? `Última tentativa adiada: ${session.deliveryReason}` : null, trust: offer }
   }
-  handle('queue:state', (session): QueueSnapshot => {
-    const sessionId = id.parse(session)
-    const rows = requests.list(sessionId).filter(row => row.target === sessionId)
-    return {
-      paused: registry.get(sessionId).paused,
-      delivery: { ...deliveryStatus(sessionId), ...(registry.get(sessionId).provider === 'codex' ? { codexVersion: codexVersionInfo(registry.get(sessionId).version) } : {}) },
-      requests: rows.map(row => ({ id: row.id, origin: row.origin, target: row.target, deliveryState: row.delivery_state, outcome: row.outcome, reason: row.reason, createdAt: row.created_at, result: row.result, lateResult: row.late_result, candidate: row.candidate, operatorResolvedAt: row.operator_resolved_at ?? null }))
-    }
-  })
+  // By card (L4.4 F3): the card's current agent, captured once; the actions name the agent the user saw.
+  const queues = agentQueue({ registry, requests, delivery: agent => ({ ...deliveryStatus(agent), ...(agent.provider === 'codex' ? { codexVersion: codexVersionInfo(agent.version) } : {}) }) })
+  handle('queue:state', (card): QueueSnapshot => queues.snapshot(id.parse(card)))
   // Opt-in per binary + version + adapter, only from the renderer; it never skips readiness checks.
-  handle('claude:trust', (session, trusted) => {
-    const sessionId = id.parse(session), binary = claudeBinaries.get(sessionId)
-    if (registry.get(sessionId).provider !== 'claude' || !binary) throw new Error('Sessão sem binário do Claude identificado')
+  handle('claude:trust', (card, expected, trusted) => {
+    const agent = queues.agent(id.parse(card), id.parse(expected)), binary = claudeBinaries.get(agent.id)
+    if (agent.provider !== 'claude' || !binary) throw new Error('Sessão sem binário do Claude identificado')
     if (z.boolean().parse(trusted)) claudeTrust.grant(binary); else claudeTrust.revoke(binary)
   })
-  handle('queue:pause', (session, paused) => dispatcher.pause(id.parse(session), z.boolean().parse(paused)))
-  const queueRow = (session: unknown, requestId: unknown) => {
-    const row = requests.get(z.string().max(80).parse(requestId))
-    if (row.target !== id.parse(session)) throw new Error('Pedido não pertence a esta fila')
-    return row
-  }
+  handle('queue:pause', (card, expected, paused) => dispatcher.pauseCard(id.parse(card), id.parse(expected), z.boolean().parse(paused)))
+  const queueRow = (card: unknown, expected: unknown, requestId: unknown) => queues.row(id.parse(card), id.parse(expected), z.string().max(80).parse(requestId))
   // Atomic in SQL: only queued+pending rows are withdrawn; the dispatcher revalidates the same state in onAttempt.
-  handle('queue:cancel', (session, requestId) => { requests.operatorCancel(queueRow(session, requestId).id) })
+  handle('queue:cancel', (card, expected, requestId) => { requests.operatorCancel(queueRow(card, expected, requestId).id) })
   // Releases the queue blocked by an uncertain request; outcome and evidence stay, nothing is resent or interrupted.
-  handle('queue:resolve', (session, requestId) => { const row = queueRow(session, requestId); requests.resolveUnknown(row.id); void dispatcher.pump(row.target) })
+  handle('queue:resolve', (card, expected, requestId) => { const row = queueRow(card, expected, requestId); requests.resolveUnknown(row.id); void dispatcher.pump(row.target) })
   handle('edge:status', workspace => capabilities.status(id.parse(workspace)))
   handle('edge:authorize', (workspace, edgeId, selection) => capabilities.authorize(id.parse(workspace), z.string().max(200).parse(edgeId), z.array(CapabilitySchema).max(3).parse(selection)))
   handle('edge:revoke', (workspace, edgeId) => capabilities.revoke(id.parse(workspace), z.string().max(200).parse(edgeId)))

@@ -4,7 +4,7 @@
 // queued+pending only and never takes back what was already written. No retry action exists. Releasing an uncertain
 // request only unblocks the queue; it keeps the outcome and needs an explicit confirmation.
 import React, { useState } from 'react'
-import type { ClaudeTrustOffer, CodexVersionInfo, QueueRequest, QueueSnapshot } from '../../packages/protocol'
+import type { ClaudeTrustOffer, CodexVersionInfo, QueueAgent, QueueRequest, QueueSnapshot } from '../../packages/protocol'
 import './queue.css'
 
 export type { QueueRequest }
@@ -33,6 +33,13 @@ const PENDING: Record<DeliveryState, [string, Tone]> = {
   submitted: ['Submissão observada, aguardando reply', 'progress'],
 }
 export const shortId = (id: string) => id.slice(0, 8)
+// The card's agent badge (L4.4), in place of the chips while an agent holds the card.
+export function agentLabel(agent: QueueAgent): string {
+  return `${agent.provider}${agent.version ? ` ${agent.version}` : ''}${agent.state === 'starting' ? ' · iniciando' : ''}`
+}
+// An action refused because the card's agent changed since the snapshot the user acted on (agent_changed).
+export const agentChanged = (error: unknown) => /\bagent_changed\b/.test(String(error))
+export const AGENT_CHANGED = 'O agente deste terminal mudou; a fila foi atualizada.'
 // Informative only (L3.2): an untested or undetected Codex version never blocks delivery, so the label offers no action.
 export function codexVersionLabel(info: CodexVersionInfo): string {
   if (info.state === 'unavailable' || info.version === null) return 'Versão do Codex não detectada'

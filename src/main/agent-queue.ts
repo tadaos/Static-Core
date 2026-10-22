@@ -1,0 +1,65 @@
+// The Fila by card (L4.4 F3, contract in progress/m2/terminal-primeiro.md): a card's queue is its current agent's, the
+// invocation typed in its shell or a legacy agent card itself, captured once per snapshot. The actions name the agent
+// the user saw and are refused (agent_changed) once another one, or none, holds the card.
+import type { QueueSnapshot } from '../../packages/protocol'
+import type { Request, Requests } from './requests'
+import type { ManagedSession, SessionRegistry } from './session-registry'
+import type { Inspection, Terminals } from './terminals'
+
+export const NO_AGENT = 'Nenhum agente ativo neste terminal.'
+export type AgentQueueDeps = {
+  registry: SessionRegistry
+  requests: Pick<Requests, 'list' | 'get'>
+  // Why delivery to this agent is off, if it is; pipe, provider and trust gates (index.ts).
+  delivery(agent: ManagedSession): QueueSnapshot['delivery']
+}
+export function agentQueue({ registry, requests, delivery }: AgentQueueDeps) {
+  return {
+    snapshot(cardId: string): QueueSnapshot {
+      const agent = registry.agentForCard(cardId)
+      if (!agent || agent.provider === 'pwsh') return { agent: null, paused: false, requests: [], delivery: { enabled: false, reason: registry.get(cardId).active ? NO_AGENT : 'Sessão encerrada.' } }
+      const provider = agent.provider
+      // Identity confirmed: started (an invocation) and its SessionStart; delivery has gates of its own.
+      const confirmed = agent.providerConfirmed === true && (!agent.shellId || agent.invocationState === 'running')
+      let status = delivery(agent)
+      if (status.enabled && !registry.invocationEligible(agent.id)) status = { ...status, enabled: false, reason: 'Aguardando o hook SessionStart do agente.' }
+      if (status.enabled && agent.paused) status = { ...status, enabled: false, reason: 'Entregas pausadas.' }
+      return {
+        agent: { invocationId: agent.id, generation: agent.generation, provider, state: confirmed ? 'active' : 'starting', version: agent.version },
+        paused: agent.paused,
+        delivery: status,
+        // Only this agent's: an earlier agent of the card keeps its history in the database, out of this Fila.
+        requests: requests.list(agent.id).filter(row => row.target === agent.id).map(row => ({ id: row.id, origin: row.origin, target: row.target, deliveryState: row.delivery_state, outcome: row.outcome, reason: row.reason, createdAt: row.created_at, result: row.result, lateResult: row.late_result, candidate: row.candidate, operatorResolvedAt: row.operator_resolved_at ?? null }))
+      }
+    },
+    agent: (cardId: string, expectedAgentId: string) => registry.requireAgent(cardId, expectedAgentId),
+    // A request of the expected agent's Fila.
+    row(cardId: string, expectedAgentId: string, requestId: string): Request {
+      const agent = registry.requireAgent(cardId, expectedAgentId), row = requests.get(requestId)
+      if (row.target !== agent.id) throw new Error('Pedido não pertence a esta fila')
+      return row
+    }
+  }
+}
+
+// The screen of an agent for delivery and `stcore check`. A legacy agent card is its own PTY. An invocation is shown in
+// its shell's PTY only while it is the shell's current one, with its own generation in place of the PTY's, so the
+// adapters' generation guard sees an ended or replaced invocation, also across the await.
+export function agentTerminal(registry: SessionRegistry, terminals: Pick<Terminals, 'inspect' | 'write'>): Pick<Terminals, 'inspect' | 'write'> {
+  const current = (agent: ManagedSession) => agent.active && registry.activeInvocation(agent.shellId!) === agent
+  const pty = (agentId: string) => {
+    const agent = registry.get(agentId)
+    if (agent.shellId && !current(agent)) throw new Error('agent_changed')
+    return { agent, pty: agent.shellId ?? agentId }
+  }
+  return {
+    async inspect(agentId: string): Promise<Inspection> {
+      const { agent, pty: shellId } = pty(agentId)
+      const screen = await terminals.inspect(shellId)
+      if (!agent.shellId) return screen
+      const live = current(agent) && screen.generation === registry.get(shellId).generation
+      return { ...screen, sessionId: agent.id, generation: live ? agent.generation : -1, exited: screen.exited || !live }
+    },
+    write(agentId: string, data: string) { terminals.write(pty(agentId).pty, data) }
+  }
+}

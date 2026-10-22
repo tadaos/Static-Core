@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { codexVersionLabel, DeliveryBadge, describeRequest, QueuePanel, type QueueRequest, type QueueState } from './queue'
+import { agentChanged, agentLabel, codexVersionLabel, DeliveryBadge, describeRequest, QueuePanel, type QueueRequest, type QueueState } from './queue'
 
 const SESSION = '7d1c5a52-3f0e-4a8e-9a0c-2b3c4d5e6f70'
 const request = (over: Partial<QueueRequest> = {}): QueueRequest => ({ id: 'a1b2c3d4-0000-4000-8000-000000000001', origin: 'origin-0000-4000', target: SESSION, deliveryState: 'queued', outcome: 'pending', reason: null, createdAt: Date.UTC(2026, 9, 21, 14), result: null, lateResult: null, candidate: null, ...over })
@@ -126,5 +126,15 @@ describe('delivery badge on the card (L4.1)', () => {
     expect(badge(null)).toBe('')
     expect(badge({ enabled: true, reason: null, trust: { state: 'trusted', version: '2.1.308', sha256: 'ab'.repeat(32) } })).toBe('')
     expect(badge({ enabled: true, reason: 'Última tentativa adiada: claude_not_ready:busy-spinner' })).toBe('')
+  })
+})
+
+describe('the card\'s agent (L4.4 F3)', () => {
+  it('badge names provider, version and a pending start; agent_changed is recognized through the IPC error', () => {
+    const agent = { invocationId: SESSION, generation: 1, provider: 'claude' as const, state: 'active' as const, version: '2.1.308' }
+    expect(agentLabel(agent)).toBe('claude 2.1.308')
+    expect(agentLabel({ ...agent, provider: 'codex', state: 'starting', version: null })).toBe('codex · iniciando')
+    expect(agentChanged(new Error("Error invoking remote method 'queue:pause': Error: agent_changed"))).toBe(true)
+    expect(agentChanged(new Error('Pedido não pertence a esta fila'))).toBe(false)
   })
 })

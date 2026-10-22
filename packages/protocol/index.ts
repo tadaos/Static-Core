@@ -19,9 +19,14 @@ export type QueueRequest = { id: string; origin: string; target: string; deliver
 // trust: the "trust this version" opt-in for a Claude binary outside the tested versions (Plano §5), when it applies.
 export type ClaudeTrustOffer = { state: 'available' | 'trusted'; version: string; sha256: string }
 export type CodexVersionInfo = { state: 'known' | 'untested' | 'unavailable'; version: string | null }
-export type QueueSnapshot = { paused: boolean; requests: QueueRequest[]; delivery: { enabled: boolean; reason: string | null; trust?: ClaudeTrustOffer; codexVersion?: CodexVersionInfo } }
+// The card's current agent (L4.4 F3): the invocation typed in its shell, or a legacy agent card itself (invocationId =
+// its session id). starting until the agent started and its SessionStart confirmed it; active does not mean delivery.
+export type QueueAgent = { invocationId: string; generation: number; provider: 'claude' | 'codex'; state: 'starting' | 'active' | 'exited'; version: string | null }
+// agent null: no agent in the card (an idle shell, its normal state), with no requests and delivery off.
+export type QueueSnapshot = { agent: QueueAgent | null; paused: boolean; requests: QueueRequest[]; delivery: { enabled: boolean; reason: string | null; trust?: ClaudeTrustOffer; codexVersion?: CodexVersionInfo } }
 export type Capability = z.infer<typeof CapabilitySchema>
-export type EdgeStatus = { granted: Capability[]; allowed: Capability[]; problem: string | null }
+// binding: the concrete ends the grants are bound to (a note's node id, an agent's invocation id), null while none is.
+export type EdgeStatus = { granted: Capability[]; allowed: Capability[]; problem: string | null; binding: { originId: string; targetId: string } | null }
 // Result of "Reabrir"/"Continuar conversa": the new session and the remembered edge capabilities granted again.
 export type ReopenResult = { session: { id: string; generation: number; version?: string | null; role?: RoleInfo }; program: 'pwsh' | 'claude' | 'codex'; granted: Record<string, Capability[]> }
 export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number }
@@ -39,11 +44,13 @@ export interface DesktopApi {
   resize(id: string, cols: number, rows: number): Promise<void>
   stop(id: string): Promise<void>
   reopen(workspace: string, node: string, resume: boolean): Promise<ReopenResult>
-  queue(session: string): Promise<QueueSnapshot>
-  pauseQueue(session: string, paused: boolean): Promise<void>
-  cancelRequest(session: string, requestId: string): Promise<void>
-  resolveRequest(session: string, requestId: string): Promise<void>
-  trustClaude(session: string, trusted: boolean): Promise<void>
+  // By card (its PTY's session id). The actions name the agent the user saw (QueueAgent.invocationId); another one in
+  // the card by then refuses them with agent_changed.
+  queue(card: string): Promise<QueueSnapshot>
+  pauseQueue(card: string, expectedAgentId: string, paused: boolean): Promise<void>
+  cancelRequest(card: string, expectedAgentId: string, requestId: string): Promise<void>
+  resolveRequest(card: string, expectedAgentId: string, requestId: string): Promise<void>
+  trustClaude(card: string, expectedAgentId: string, trusted: boolean): Promise<void>
   edgeStatus(workspace: string): Promise<Record<string, EdgeStatus>>
   authorizeEdge(workspace: string, edgeId: string, capabilities: Capability[]): Promise<Capability[]>
   revokeEdge(workspace: string, edgeId: string): Promise<void>

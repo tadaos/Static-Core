@@ -63,7 +63,7 @@ try {
 
   const offer = await until('oferta de opt-in do Claude', async () => (await queue(a)).delivery.trust, 600000)
   step('claude trust offer', { offer })
-  if (offer.state === 'available') await page.evaluate(id => window.stcore.trustClaude(id, true), a)
+  if (offer.state === 'available') await page.evaluate(async id => window.stcore.trustClaude(id, (await window.stcore.queue(id)).agent.invocationId, true), a)
   await until('entrega ao Claude habilitada', async () => (await queue(a)).delivery.enabled, 600000)
   step('claude deliverable', { delivery: (await queue(a)).delivery })
   await until('entrega ao Codex habilitada (hooks entregues)', async () => (await queue(b)).delivery.enabled, 900000)
