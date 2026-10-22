@@ -104,6 +104,7 @@ export function rememberedArgv(provider: 'claude' | 'codex', argv: string[]): st
     // Codex -c KEY=V in every form clap takes, normalized to `-c KEY=V` when the key is listed.
     if (provider === 'codex' && (token === '-c' || token === '--config' || token.startsWith('--config=') || (token.startsWith('-c') && !token.startsWith('--')))) {
       const separate = token === '-c' || token === '--config'
+      if (separate && next?.startsWith('-')) continue
       const setting = separate ? next : token.startsWith('--config=') ? token.slice('--config='.length) : token.slice(2).replace(/^=/, '')
       if (separate) index++
       if (setting?.includes('=') && CODEX_CONFIG_KEYS.has(setting.split('=')[0].trim())) kept.push('-c', setting)
@@ -112,7 +113,8 @@ export function rememberedArgv(provider: 'claude' | 'codex', argv: string[]): st
     const inline = token.startsWith('--') && token.includes('='), name = inline ? token.slice(0, token.indexOf('=')) : token
     if (forgetFlag.has(name)) continue
     if (forget.has(name)) { if (!inline && next !== undefined && !next.startsWith('-')) index++; continue }
-    if (value.has(name)) { kept.push(token); if (!inline && next !== undefined) kept.push(argv[++index]); continue }
+    // A token starting with '-' is never taken as a value: it goes through its own filter, and this option keeps none.
+    if (value.has(name)) { kept.push(token); if (!inline && next !== undefined && !next.startsWith('-')) kept.push(argv[++index]); continue }
     if (variadic.has(name)) { kept.push(token); if (!inline) while (argv[index + 1] !== undefined && !argv[index + 1].startsWith('-')) kept.push(argv[++index]); continue }
     // A short option with something attached (-mo3, or flags run together): kept only as a listed option's value.
     if (!token.startsWith('--') && token.length > 2) { if (value.has(token.slice(0, 2))) kept.push(token); continue }

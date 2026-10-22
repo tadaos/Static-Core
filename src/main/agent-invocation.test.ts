@@ -70,6 +70,14 @@ describe('the command a card remembers for Reabrir (L4.4 F3)', () => {
     expect(codex).toEqual(['--new-option', '-c', 'model="o3"', '-c', 'sandbox_mode="workspace-write"', '-mo3'])
     expect(JSON.stringify([claude, codex])).not.toContain('SEGREDO')
   })
+  it('a listed option never takes the next option as its value: that one goes through its own filter', () => {
+    const SECRET = 'sk-SEGREDO-123'
+    expect(rememberedArgv('claude', ['--model', `--mcp-config={"token":"${SECRET}"}`])).toEqual(['--model'])
+    expect(rememberedArgv('claude', ['--model', '--mcp-config', `{"token":"${SECRET}"}`, '--model', '--model', 'opus', '--advisor', `--settings=${SECRET}`])).toEqual(['--model', '--model', '--model', 'opus', '--advisor'])
+    expect(rememberedArgv('codex', ['-m', `--remote=${SECRET}`])).toEqual(['-m'])
+    expect(rememberedArgv('codex', ['-m', `--config=mcp_servers.x.env.TOKEN=${SECRET}`, '-m', '-m', 'o3', '-s', `-cmodel_providers.y.env_key=${SECRET}`])).toEqual(['-m', '-m', '-m', 'o3', '-s'])
+    expect(rememberedArgv('codex', ['-c', `--remote=${SECRET}`, '-c', '-c', 'model="o3"'])).toEqual(['-c', 'model="o3"'])
+  })
   it('the pre-typed line quotes for PowerShell and falls back to the provider when it does not fit the prefill', () => {
     expect(agentCommandLine({ provider: 'claude', argv: ['--model', 'opus'] })).toBe('claude --model opus ')
     expect(agentCommandLine({ provider: 'claude', argv: ['--add-dir', 'C:\\a b', "it's", 'a,b', '--', '$x', 'it’s'] }, ID)).toBe(`claude --add-dir 'C:\\a b' 'it''s' 'a,b' '--' '$x' 'it’’s' --resume ${ID} `)
