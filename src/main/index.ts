@@ -4,7 +4,7 @@ import { basename, delimiter, isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { CapabilitySchema, CardAreaSchema, LayoutSchema, LaunchSchema, TerminalOptionsSchema, type Layout, type QueueSnapshot, type ReopenResult } from '../../packages/protocol'
+import { CapabilitySchema, CardAreaSchema, LayoutSchema, LaunchSchema, TerminalOptionsSchema, type Layout, type QueueSnapshot, type ReopenResult, type StartupResult } from '../../packages/protocol'
 import { Store } from './store'
 import { Terminals, resolveCommand } from './terminals'
 import { Requests } from './requests'
@@ -19,7 +19,7 @@ import { detectClaudeVersion, prepareClaudeLaunch, releaseClaudeLaunch } from '.
 import { Invocations } from './invocations'
 import { invocationPreparer, type AgentCommand } from './agent-invocation'
 import { configureTerminal, migrateLayout, withMainData } from './card-data'
-import { checkStartup, effectiveCwd, loadPresets, secretWarning } from './presets'
+import { checkStartup, effectiveCwd, isDirectory, loadPresets, secretWarning } from './presets'
 import { startupLauncher } from './startup-launch'
 import { onConfirmedStart } from './invocation-started'
 import { createCodexDelivery } from './codex-delivery'
@@ -53,9 +53,10 @@ else void app.whenReady().then(() => {
   mkdirSync(app.getPath('userData'), { recursive: true })
   const runtimeDir = join(app.getPath('userData'), 'runtime')
   const store = new Store(join(app.getPath('userData'), 'workspace.sqlite'))
+  // Its delivery backfill reads v4 claude/codex cards as they were saved, so it runs before the migration below.
+  const requests = new Requests(store.db)
   // §6.1 §5: Terminal cards from before v5 get their preset and startup, once, before any launch.
   for (const workspace of store.list()) { const { layout, changed } = migrateLayout(workspace.layout, workspace.cwd); if (changed) store.saveLayout(workspace.id, layout) }
-  const requests = new Requests(store.db)
   const window = new BrowserWindow({ width: 1450, height: 950, backgroundColor: '#12151d', title: `staticCore · ${instance}`, webPreferences: { preload: join(__dirname, '../preload/index.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false } })
   let shuttingDown = false, closed = false
   const id = z.string().uuid()
@@ -173,7 +174,7 @@ else void app.whenReady().then(() => {
     const cwd = options.cwd?.trim() ? options.cwd.trim() : undefined
     // Validated as card:configure does, before anything starts.
     const draft: Layout = { nodes: [{ id: nodeId, type: 'terminal', schemaVersion: 1, position: { x: 0, y: 0 }, data: { title: options.title, program: 'pwsh' } }], edges: [] }
-    configureTerminal(draft, nodeId, options, presets, path => effectiveCwd(path, '') === path)
+    configureTerminal(draft, nodeId, options, presets, isDirectory)
     const session = await launch(workspaceId, 'pwsh', null, undefined, effectiveCwd(cwd, workspaceCwd))
     const pending = creating.get(workspaceId) ?? new Set<string>()
     creating.set(workspaceId, pending.add(nodeId))
@@ -182,14 +183,16 @@ else void app.whenReady().then(() => {
       layout.nodes.push({ id: nodeId, type: 'terminal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { ...draft.nodes[0].data, sessionId: session.id } })
       store.saveLayout(workspaceId, layout)
     } catch (error) { pending.delete(nodeId); void terminals.stop(session.id).catch(() => {}); throw error }
-    const startup = await launchStartup({ workspaceId, nodeId, sessionId: session.id, preset: options.preset }, options.startup)
+    // The node is saved: the renderer must learn it, so a startup that throws is reported as not run.
+    const startup: StartupResult = await launchStartup({ workspaceId, nodeId, sessionId: session.id, preset: options.preset }, options.startup)
+      .catch(() => ({ prefilled: false, submitted: false, reason: 'rejected' }) as const)
     return { nodeId, sessionId: session.id, startup }
   })
   handle('presets:list', () => loadPresets(app.getPath('userData')))
   handle('presets:check', startup => checkStartup(startup))
   handle('card:configure', (workspace, node, options) => {
     const workspaceId = id.parse(workspace), parsed = TerminalOptionsSchema.parse(options)
-    store.saveLayout(workspaceId, configureTerminal(store.workspace(workspaceId).layout, id.parse(node), parsed, loadPresets(app.getPath('userData')).presets, path => effectiveCwd(path, '') === path))
+    store.saveLayout(workspaceId, configureTerminal(store.workspace(workspaceId).layout, id.parse(node), parsed, loadPresets(app.getPath('userData')).presets, isDirectory))
     return { warning: secretWarning(parsed.startup) }
   })
   handle('note:save',(workspace, note, content, revision) => store.saveNote(id.parse(workspace), id.parse(note), z.string().max(65536).parse(content), z.number().int().nonnegative().parse(revision)))

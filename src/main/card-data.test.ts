@@ -17,12 +17,22 @@ describe('card data owned by main (L1.3, L4.4)', () => {
     const live: LiveCardData = { providerId: () => OTHER, agent: () => ({ provider: 'codex', providerId: OTHER }), command: () => ({ provider: 'codex', argv: ['-m', 'o3'] }) }
     expect(withMainData(clone(planted), saved, live).nodes[0].data).toEqual({ title: 't', program: 'pwsh', sessionId: 's', agent: { provider: 'codex', providerId: OTHER }, agentCommand: { provider: 'codex', argv: ['-m', 'o3'] } })
   })
-  it('a legacy card keeps data.providerId; turned into a Terminal (Reabrir/Continuar), its conversation becomes data.agent', () => {
+  it('a legacy card keeps data.providerId; only main turns it into a Terminal', () => {
     const saved: Layout = { nodes: [node('t', 'terminal', { program: 'codex', sessionId: 'old', providerId: ID })], edges: [] }
     expect(withMainData(clone(saved), saved, none).nodes[0].data).toEqual(saved.nodes[0].data)
-    const reopened = clone(saved)
-    reopened.nodes[0].data = { ...reopened.nodes[0].data, program: 'pwsh', sessionId: 'new' }
-    expect(withMainData(reopened, saved, none).nodes[0].data).toEqual({ title: 't', program: 'pwsh', sessionId: 'new', agent: { provider: 'codex', providerId: ID } })
+    const sent = clone(saved)
+    sent.nodes[0].data = { ...sent.nodes[0].data, program: 'pwsh', sessionId: 'new' }
+    expect(withMainData(sent, saved, none).nodes[0].data).toEqual({ title: 't', program: 'codex', sessionId: 'new', providerId: ID })
+  })
+  it('a v5 Terminal keeps its program and main fields whatever program or title a save sends', () => {
+    const fields = { preset: 'claude', startup: 'claude', autoResume: true, agent: { provider: 'claude', providerId: ID, cwd: CWD } }
+    const saved: Layout = { nodes: [node('t', 'terminal', { program: 'pwsh', sessionId: 's', ...fields })], edges: [] }
+    const changed = clone(saved)
+    changed.nodes[0].data = { title: 't', program: 'codex', sessionId: 's', providerId: OTHER }
+    expect(withMainData(changed, saved, none).nodes[0].data).toEqual(saved.nodes[0].data)
+    const untitled = clone(saved)
+    untitled.nodes[0].data = { title: 'codex', sessionId: 's' }
+    expect(withMainData(untitled, saved, none).nodes[0].data).toEqual({ ...saved.nodes[0].data, title: 'codex' })
   })
   it('keeps the saved preset, startup, cwd, autoResume and agent cwd whatever a save sends; a new Terminal is a Shell (§6.1 §1)', () => {
     const options = { preset: 'claude', startup: 'claude --model opus --advisor opus', cwd: 'C:\\outro', autoResume: true }

@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { Preset } from '../../packages/protocol'
-import { DEFAULT_PRESETS, INVALID_FILE, SECRET_WARNING, checkStartup, effectiveCwd, loadPresets, resolvePresets, resumeLine, secretWarning, splitCommand } from './presets'
+import { DEFAULT_PRESETS, INVALID_FILE, SECRET_WARNING, checkStartup, effectiveCwd, loadPresets, resolvePresets, resumeLine, secretWarning, splitCommand, startsPreset } from './presets'
 
 const ID = '0199a1b2-c3d4-4e5f-8a6b-7c8d9e0f1a2b', CWD = 'C:\\projetos\\app'
 const preset = (id: string) => DEFAULT_PRESETS.find(preset => preset.id === id)!
@@ -64,6 +64,9 @@ describe('resume appended to the startup (§6.1 §3)', () => {
       ['claude --resume=x', 'claude', agent(), 'resume já no comando'],
       ['claude -c', 'claude', agent(), 'resume já no comando'],
       ['codex resume --last', 'codex', agent('codex'), 'resume já no comando'],
+      [`codex -m x resume ${ID}`, 'codex', agent('codex'), 'resume já no comando'],
+      ["claude --append 'a b", 'claude', agent(), 'aspa não fechada'],
+      ['claude “a', 'claude', agent(), 'aspa não fechada'],
       ['opencode --session s1', 'opencode', { provider: 'opencode', providerId: 's1', cwd: CWD }, 'resume já no comando'],
       ['claude', 'claude', undefined, 'sem conversa registrada'],
       ['claude', 'claude', agent('codex'), 'sem conversa registrada'],
@@ -76,7 +79,9 @@ describe('resume appended to the startup (§6.1 §3)', () => {
     expect(resumeLine("codex -c 'a=b;c'", preset('codex'), agent('codex'), CWD)).toEqual({ line: `codex resume ${ID} -c 'a=b;c'`, resume: 'exact' })
   })
   it('splits like PowerShell for simple commands, typographic quotes included', () => {
-    expect(splitCommand("claude --append 'a b' “c d” ‘e’’f’")).toEqual({ tokens: [{ value: 'claude', end: 6 }, { value: '--append', end: 15 }, { value: 'a b', end: 21 }, { value: 'c d', end: 27 }, { value: 'e’f', end: 34 }], compound: false })
+    expect(splitCommand("claude --append 'a b' “c d” ‘e’’f’")).toEqual({ tokens: [{ value: 'claude', end: 6 }, { value: '--append', end: 15 }, { value: 'a b', end: 21 }, { value: 'c d', end: 27 }, { value: 'e’f', end: 34 }], compound: false, unclosed: false })
+    expect(splitCommand("claude 'a b").unclosed).toBe(true)
+    expect([startsPreset("claude 'a b", 'claude'), startsPreset("claude 'a b'", 'claude')]).toEqual([false, true])
     expect(splitCommand('claude "`n"').compound).toBe(true)
     expect(splitCommand("claude '$(x) `n'").compound).toBe(false)
   })

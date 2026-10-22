@@ -2,8 +2,9 @@
 // - data.providerId: a legacy agent card's conversation, confirmed by its SessionStart ("Continuar conversa").
 // - data.agent: a Terminal's last agent and the conversation its SessionStart confirmed ({ provider, providerId }).
 // - data.agentCommand: a Terminal's last agent command, the user's options only ({ provider, argv }, "Reabrir").
-// Each comes from this run when known, else from the saved node. A legacy card turned into a Terminal by Reabrir or
-// Continuar (the user's choice, one card at a time) carries its conversation over as data.agent.
+// Each comes from this run when known, else from the saved node. A legacy card becomes a Terminal only through main
+// (the boot migration, Reabrir/Continuar), which carries its conversation over as data.agent.
+// - data.program: a saved card keeps its own; only a card new to main takes the one sent.
 // - data.preset, data.startup, data.cwd, data.autoResume (§6.1 §1): what runs by itself when the card opens. Only
 //   card:configure changes them; a save keeps the saved values, and a Terminal new to main starts as a Shell.
 import { isAbsolute } from 'node:path'
@@ -37,6 +38,9 @@ export function withMainData(layout: Layout, saved: Layout, live: LiveCardData):
     delete node.data.providerId; delete node.data.agent; delete node.data.agentCommand
     for (const key of MAIN_FIELDS) delete node.data[key]
     if (node.type !== 'terminal') continue
+    // The program is main's too (it launched the PTY): a saved card keeps its own, whatever the save says, so the
+    // branch below is the saved card's.
+    if (previous) node.data.program = programOf(previous)
     if (programOf(node.data) !== 'pwsh') {
       const providerId = (sessionId ? live.providerId(sessionId) : undefined) ?? previous?.providerId
       if (typeof providerId === 'string') node.data.providerId = providerId
@@ -44,8 +48,7 @@ export function withMainData(layout: Layout, saved: Layout, live: LiveCardData):
     }
     if (typeof previous?.preset === 'string') { for (const key of MAIN_FIELDS) if (previous[key] !== undefined) node.data[key] = previous[key] }
     else if (!previous) Object.assign(node.data, SHELL)
-    const legacy = previous && (programOf(previous) === 'claude' || programOf(previous) === 'codex') && typeof previous.providerId === 'string' ? { provider: programOf(previous), providerId: previous.providerId } : undefined
-    const agent = (sessionId ? live.agent(sessionId) : undefined) ?? previous?.agent ?? legacy
+    const agent = (sessionId ? live.agent(sessionId) : undefined) ?? previous?.agent
     const command = (sessionId ? live.command(sessionId) : undefined) ?? previous?.agentCommand
     if (isAgent(agent)) node.data.agent = { provider: agent.provider, providerId: agent.providerId, ...(typeof agent.cwd === 'string' ? { cwd: agent.cwd } : {}) }
     if (isCommand(command)) node.data.agentCommand = { provider: command.provider, argv: [...command.argv] }

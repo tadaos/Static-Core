@@ -50,8 +50,9 @@ export function presetFor(presets: readonly Preset[], id: unknown): Preset {
   return presets.find(preset => preset.id === id) ?? { id: String(id), label: String(id), defaultName: String(id), startup: '', binary: null, delivery: 'none', resume: { kind: 'none', template: null, last: null }, hooks: false, detector: null }
 }
 // The card's cwd when it is an existing absolute directory, else the workspace's (§1).
-export function effectiveCwd(cwd: unknown, workspaceCwd: string, isDirectory = (path: string) => { try { return statSync(path).isDirectory() } catch { return false } }) {
-  return typeof cwd === 'string' && cwd && isAbsolute(cwd) && isDirectory(cwd) ? cwd : workspaceCwd
+export const isDirectory = (path: string) => { try { return statSync(path).isDirectory() } catch { return false } }
+export function effectiveCwd(cwd: unknown, workspaceCwd: string, directory = isDirectory) {
+  return typeof cwd === 'string' && cwd && isAbsolute(cwd) && directory(cwd) ? cwd : workspaceCwd
 }
 const samePath = (a: string, b: string) => process.platform === 'win32' ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b)
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -63,8 +64,9 @@ export function validProviderId(provider: string, providerId: unknown): provider
 // PowerShell takes any of each family as the same quote (the typographic ones included).
 const SINGLE = "'‘’‚‛", DOUBLE = '"“”„'
 // PowerShell-like split of a simple command (spaces, single, double and typographic quotes), with each token's end in
-// the text. compound: an operator, redirection, escape or subexpression outside single quotes.
-export function splitCommand(text: string): { tokens: { value: string; end: number }[]; compound: boolean } {
+// the text. compound: an operator, redirection, escape or subexpression outside single quotes. unclosed: a quote left
+// open, whose last token PowerShell would not read as typed.
+export function splitCommand(text: string): { tokens: { value: string; end: number }[]; compound: boolean; unclosed: boolean } {
   const tokens: { value: string; end: number }[] = []
   let value = '', inToken = false, quote: string | null = null, compound = false
   for (let i = 0; i < text.length; i++) {
@@ -85,7 +87,7 @@ export function splitCommand(text: string): { tokens: { value: string; end: numb
     value += char
   }
   if (inToken) tokens.push({ value, end: text.length })
-  return { tokens, compound }
+  return { tokens, compound, unclosed: quote !== null }
 }
 // The command's first token, without path, quotes or .exe/.cmd/.ps1, is `binary` (any case), §3 step 3.
 export function runsBinary(tokens: { value: string }[], binary: string) {
@@ -93,8 +95,8 @@ export function runsBinary(tokens: { value: string }[], binary: string) {
 }
 // A simple command (not compound) that starts with the preset's binary: a run the card can identify (§4).
 export function startsPreset(command: string, binary: string | null) {
-  const { tokens, compound } = splitCommand(command)
-  return !!binary && !compound && runsBinary(tokens, binary)
+  const { tokens, compound, unclosed } = splitCommand(command)
+  return !!binary && !compound && !unclosed && runsBinary(tokens, binary)
 }
 const RESUME_FLAGS =new Set(['--resume', '-r', '--continue', '--session', '--conversation'])
 export type ResumeLine = { line: string; resume: 'exact' | 'none' | 'indeterminate'; reason?: string }
@@ -104,13 +106,15 @@ export function resumeLine(startup: string, preset: Preset, agent: { provider?: 
   const { kind, template } = preset.resume
   if (startup === '' || kind === 'none' || !template || !preset.binary) return { line: startup, resume: 'none' }
   const indeterminate = (reason: string): ResumeLine => ({ line: startup, resume: 'indeterminate', reason })
-  const { tokens, compound } = splitCommand(startup)
+  const { tokens, compound, unclosed } = splitCommand(startup)
   if (compound) return indeterminate('linha composta')
+  if (unclosed) return indeterminate('aspa não fechada')
   if (!runsBinary(tokens, preset.binary)) return indeterminate('binário diferente')
-  const flag = template.split(' ')[0]
-  const asked = tokens.slice(1).some(({ value }, index) => {
+  // A subcommand may come after global options (`codex -m x resume ID`): the word anywhere counts as asked.
+  const flag = template.split(' ')[0].toLowerCase()
+  const asked = tokens.slice(1).some(({ value }) => {
     const name = value.split('=')[0].toLowerCase()
-    return RESUME_FLAGS.has(name) || (flag.startsWith('-') && name === flag.toLowerCase()) || (name === '-c' && preset.id === 'claude') || (index === 0 && name === 'resume' && kind === 'subcommand')
+    return RESUME_FLAGS.has(name) || name === flag || (name === '-c' && preset.id === 'claude') || (name === 'resume' && kind === 'subcommand')
   })
   if (asked) return indeterminate('resume já no comando')
   if (!agent || agent.provider !== preset.id || !validProviderId(preset.id, agent.providerId)) return indeterminate('sem conversa registrada')
