@@ -3,9 +3,9 @@ import { createRoot } from 'react-dom/client'
 import { ReactFlow, Background, Controls, Handle, Position, applyNodeChanges, BaseEdge, EdgeLabelRenderer, getBezierPath, MarkerType, type EdgeProps, type NodeProps } from '@xyflow/react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import type { CanvasNode, Capability, DesktopApi, EdgeStatus, Layout, Snapshot, TerminalEvent, Workspace, RoleInfo } from '../../packages/protocol'
+import type { CanvasNode, Capability, DesktopApi, EdgeStatus, Layout, QueueSnapshot, Snapshot, TerminalEvent, Workspace, RoleInfo } from '../../packages/protocol'
 import { forwardHumanInput } from './human-input'
-import { QueuePanel, type QueueState } from './queue'
+import { DeliveryBadge, QueuePanel, type QueueState } from './queue'
 import { CardMenu, CardTitle, normalizeTitle, renamedData } from './card-title'
 import { connectCards, reopenCard, removeCard, type Layouts } from './card-actions'
 import '@xyflow/react/dist/style.css'
@@ -97,9 +97,21 @@ function TerminalCard({ id, data }: NodeProps) {
   const program = String(data.program ?? data.title)
   const act = async (action: () => Promise<void>) => { setWorking(true); try { await action() } finally { setWorking(false) } }
   const [renaming, setRenaming] = useState(false)
+  // Delivery state for the card's badge, polled only for a live agent (a plain shell never receives requests).
+  const [delivery, setDelivery] = useState<QueueSnapshot['delivery'] | null>(null)
+  const agent = program !== 'pwsh'
+  const readDelivery = useCallback(() => api.queue(sessionId).then(snapshot => setDelivery(snapshot.delivery)).catch(() => {}), [sessionId])
+  useEffect(() => {
+    setDelivery(null)
+    if (!agent || ended) return
+    let cancelled = false
+    const read = () => void api.queue(sessionId).then(snapshot => { if (!cancelled) setDelivery(snapshot.delivery) }).catch(() => {})
+    read(); const timer = setInterval(read, 3000)
+    return () => { cancelled = true; clearInterval(timer) }
+  }, [sessionId, agent, ended])
   return <article className="card terminal"><header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>{role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}<small>{state}</small>{ended
     ? <><button className="nodrag" disabled={working} onClick={() => void act(() => context.reopen(id, false))}>Reabrir</button>{program !== 'pwsh' && <button className="nodrag" disabled={working} title="Retoma a conversa anterior do agente" onClick={() => void act(() => context.reopen(id, true))}>Continuar conversa</button>}<button className="nodrag" disabled={working} onClick={() => void act(() => context.remove(id))}>Remover</button></>
-    : <>{program !== 'pwsh' && <button className="nodrag" aria-expanded={showQueue} onClick={() => setShowQueue(open => !open)}>Fila</button>}<button className="nodrag" onClick={() => void api.stop(sessionId).catch(error => context.error(String(error)))}>Encerrar</button></>}<CardMenu items={[{ label: 'Renomear', onSelect: () => setRenaming(true) }]}/></header><Ports/><div className="terminal-body nodrag nowheel" ref={container}/>{showQueue && !ended && <QueueContainer sessionId={sessionId}/>}</article>
+    : <>{program !== 'pwsh' && <button className="nodrag" aria-expanded={showQueue} onClick={() => setShowQueue(open => !open)}>Fila</button>}<button className="nodrag" onClick={() => void api.stop(sessionId).catch(error => context.error(String(error)))}>Encerrar</button></>}<CardMenu items={[{ label: 'Renomear', onSelect: () => setRenaming(true) }]}/></header>{agent && !ended && <DeliveryBadge delivery={delivery} onTrust={async trusted => { await api.trustClaude(sessionId, trusted).catch(error => context.error(String(error))); await readDelivery() }}/>}<Ports/><div className="terminal-body nodrag nowheel" ref={container}/>{showQueue && !ended && <QueueContainer sessionId={sessionId}/>}</article>
 }
 function Unknown({ data }: NodeProps) { return <article className="card"><header>{String(data.title)}</header><p>Módulo indisponível. Configuração preservada.</p><Ports/></article> }
 // Internal registry only; no external plugin execution.

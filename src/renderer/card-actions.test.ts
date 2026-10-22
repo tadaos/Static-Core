@@ -88,6 +88,15 @@ describe('connecting is permitting (L4.2)', () => {
   it('throws the refusal without touching the layout', async () => {
     const { writes, layouts } = workspaces()
     await expect(connectCards({ authorizeEdge: async () => [] }, layouts, B, OTHER, OTHER)).rejects.toThrow('si mesmo')
+    // e1 already links the terminal to the note, the only direction with something to grant.
+    await expect(connectCards({ authorizeEdge: async () => [] }, layouts, A, NOTE, NODE)).rejects.toThrow('já estão conectados')
     expect(writes).toEqual([])
+  })
+  it('reports an authorization refused for a reason other than a closed end, keeping the edge as remembered', async () => {
+    let saved = canvas()
+    const layouts: Layouts = { get: () => saved, set: (_, layout) => { saved = layout }, settled: async () => {} }
+    await expect(connectCards({ authorizeEdge: async () => { throw new Error("Error invoking remote method 'edge:authorize': Error: Capability ask não se aplica a este destino") } }, layouts, A, SHELL, CLAUDE))
+      .rejects.toThrow('Conexão criada sem permissões: Capability ask não se aplica a este destino')
+    expect(saved.edges.map(edge => edge.data?.capabilities)).toEqual([['ask']])
   })
 })

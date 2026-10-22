@@ -131,7 +131,7 @@ else void app.whenReady().then(() => {
     if (role && program === 'pwsh') throw new Error('Role disponível apenas para agentes')
     if (resume && program === 'pwsh') throw new Error('Shell comum não tem conversa para continuar')
     const sessionId = randomUUID()
-    let options: string[] = [], providerId: string | undefined = resume, version: string | null = null, binary: ClaudeBinary | undefined
+    let options: string[] = [], launchEnv: Record<string, string> = {}, providerId: string | undefined = resume, version: string | null = null, binary: ClaudeBinary | undefined
     // One cleanup for every step up to the spawn. prepareClaudeLaunch removes its own files when it fails; after it
     // succeeds they are released here.
     let prepared = false, registered = false
@@ -139,7 +139,7 @@ else void app.whenReady().then(() => {
       if (program === 'claude') {
         const claude = await prepareClaudeLaunch({ sessionId, cwd: workspace.cwd, roleText: role?.instructions, dispatcherCommand: hookCommand('bash'), runtimeDir, resume })
         prepared = true
-        options = claude.args; providerId = claude.providerId; version = claude.version
+        options = claude.args; launchEnv = claude.env; providerId = claude.providerId; version = claude.version
         binary = { version, sha256: version ? await hashBinary(resolveCommand('claude').file) : null }
       } else if (program === 'codex') {
         // Hooks per invocation; Codex asks the user to review their trust natively. No bootstrap turn is sent:
@@ -153,7 +153,7 @@ else void app.whenReady().then(() => {
       registered = true
       if (role) session.role = { name: role.name, hash: role.hash, source: role.source, path: role.path }
       if (binary) claudeBinaries.set(sessionId, binary)
-      terminals.launch(workspace.id, program, workspace.cwd, { args: options, env: registry.environment(sessionId), id: sessionId, generation: session.generation, pathPrepend: existsSync(cliDirectory) ? [cliDirectory] : [] })
+      terminals.launch(workspace.id, program, workspace.cwd, { args: options, env: { ...launchEnv, ...registry.environment(sessionId) }, id: sessionId, generation: session.generation, pathPrepend: existsSync(cliDirectory) ? [cliDirectory] : [] })
       return { id: sessionId, generation: session.generation, version, ...(role ? { role: { name: role.name, source: role.source, path: role.path, hash: role.hash } } : {}) }
     } catch (error) {
       if (registered) registry.revoke(sessionId)

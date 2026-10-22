@@ -51,6 +51,8 @@ try {
   // Queue IPC without launching any agent: a plain shell never gets automatic delivery.
   const queue = await page.evaluate(async id => { const before = await window.stcore.queue(id); await window.stcore.pauseQueue(id, true); const paused = await window.stcore.queue(id); await window.stcore.pauseQueue(id, false); return { before, paused } }, id)
   if (queue.before.paused || !queue.paused.paused || queue.before.requests.length || queue.before.delivery.enabled || !queue.before.delivery.reason || 'codexVersion' in queue.before.delivery) throw new Error('Fila inconsistente: ' + JSON.stringify(queue))
+  // L4.1: the "Entrega desligada" badge is for agents; a plain shell's card shows none, as it has no Fila either.
+  if (await page.locator('.card.terminal .delivery-off').count()) throw new Error('Selo de entrega num card pwsh')
   await page.evaluate(async id => { await window.stcore.input(id, 'Write-Output ("ENV_" + [bool]$env:STCORE_SESSION + "_" + ($env:STCORE_TOKEN.Length))\r') }, id)
   await until('credenciais STCORE_ no ambiente', async () => (await screen()).includes('ENV_True_64'))
   // CLI on PATH -> named pipe (ACL applied) -> token auth -> registry, from inside the session.
@@ -64,11 +66,18 @@ try {
   const card = name => page.locator('.card', { has: page.getByRole('button', { name: `Renomear ${name}`, exact: true }) })
   const ways = {
     pencil: name => page.getByRole('button', { name: `Renomear ${name}`, exact: true }).press('Enter'),
-    doubleClick: name => card(name).locator('span.card-title').dispatchEvent('dblclick'),
+    // A real double click on the note (on top), so the canvas's zoom handler sees it; a dispatched one on the
+    // terminal, whose header the note covers (it never reaches d3-zoom, so it checks only the rename).
+    doubleClick: name => name === 'Rascunho' ? card(name).locator('span.card-title').dblclick() : card(name).locator('span.card-title').dispatchEvent('dblclick'),
     menu: async name => { await card(name).getByRole('button', { name: 'Menu do card' }).press('Enter'); await card(name).getByRole('menuitem', { name: 'Renomear' }).press('Enter') }
   }
+  // The double click must not also reach the canvas's double-click zoom.
+  const viewport = () => page.locator('.react-flow__viewport').evaluate(element => element.style.transform)
   for (const [way, from, to] of [['pencil', 'Nota', 'Rascunho'], ['doubleClick', 'Rascunho', 'Lista'], ['menu', 'Lista', 'Plano do dia'], ['menu', 'pwsh', 'Tela'], ['doubleClick', 'Tela', 'Servidor']]) {
+    const before = await viewport()
     await ways[way](from)
+    await page.waitForTimeout(600)
+    if (await viewport() !== before) throw new Error(`Renomear por ${way} mexeu no zoom do canvas: ${before} -> ${await viewport()}`)
     await page.getByRole('textbox', { name: 'Nome do card' }).fill(to)
     await page.keyboard.press('Enter')
     await page.getByRole('button', { name: `Renomear ${to}`, exact: true }).waitFor()

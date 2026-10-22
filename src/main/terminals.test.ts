@@ -28,6 +28,7 @@ describe('terminal supervisor', () => {
   it('rejects launch overrides outside the internal STCORE_ namespace and repeated ids', () => {
     const terminals = new Terminals(() => {})
     expect(() => terminals.launch(randomUUID(), 'pwsh', process.cwd(), { env: { PATH: 'evil' } })).toThrow('recusada')
+    expect(() => terminals.launch(randomUUID(), 'pwsh', process.cwd(), { env: { DISABLE_AUTOUPDATER_X: '1' } })).toThrow('recusada')
     expect(() => terminals.launch(randomUUID(), 'pwsh', process.cwd(), { id: 'not-a-uuid' })).toThrow('inválido')
     expect(() => terminals.launch(randomUUID(), 'pwsh', process.cwd(), { pathPrepend: ['relative\bin'] })).toThrow('PATH')
     expect(() => terminals.launch(randomUUID(), 'pwsh', process.cwd(), { pathPrepend: ['C:\a;C:\b'] })).toThrow('PATH')
@@ -38,10 +39,10 @@ describe('terminal supervisor', () => {
     // pwsh itself may put $PSHOME first; the CLI directory must still precede every inherited entry.
     const inherited = (process.env.Path ?? process.env.PATH ?? '').split(';').find(Boolean)!
     try {
-      const { id } = terminals.launch(randomUUID(), 'pwsh', process.cwd(), { args: ['-NoProfile', '-Command', 'Write-Output "S=$env:STCORE_SESSION"; $p = $env:Path.Split(";"); Write-Output ("P=" + [array]::IndexOf($p, "' + bin + '") + "<" + [array]::IndexOf($p, "' + inherited + '"))'], env: { STCORE_SESSION: 'abc' }, pathPrepend: [bin] })
+      const { id } = terminals.launch(randomUUID(), 'pwsh', process.cwd(), { args: ['-NoProfile', '-Command', 'Write-Output "S=$env:STCORE_SESSION U=$env:DISABLE_AUTOUPDATER"; $p = $env:Path.Split(";"); Write-Output ("P=" + [array]::IndexOf($p, "' + bin + '") + "<" + [array]::IndexOf($p, "' + inherited + '"))'], env: { STCORE_SESSION: 'abc', DISABLE_AUTOUPDATER: '1' }, pathPrepend: [bin] })
       await until(async () => (await terminals.snapshot(id)).exited)
       const lines = (await terminals.inspect(id)).lines
-      expect(lines).toContain('S=abc')
+      expect(lines).toContain('S=abc U=1')
       const [, cli, first] = /^P=(-?\d+)<(-?\d+)$/.exec(lines.find(line => line.startsWith('P='))!)!.map(Number)
       expect(cli).toBeGreaterThanOrEqual(0)
       expect(cli).toBeLessThan(first)

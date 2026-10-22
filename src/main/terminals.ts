@@ -30,7 +30,10 @@ export function resolveCommand(program: 'pwsh' | 'claude' | 'codex', source = pr
   }
   throw new Error(`${program} não encontrado no PATH`)
 }
-// pathPrepend: absolute directories placed first on PATH (the stcore CLI); env: internal STCORE_* variables only.
+// Provider switches a launcher may set besides STCORE_*: the Claude auto-updater would replace the binary under an open
+// session, after its version and hash were bound to the delivery rules (L4.1).
+const LAUNCH_SWITCHES = new Set(['DISABLE_AUTOUPDATER'])
+// pathPrepend: absolute directories placed first on PATH (the stcore CLI); env: internal STCORE_* variables and LAUNCH_SWITCHES only.
 export type LaunchOptions = { args?: string[]; env?: Record<string, string>; id?: string; generation?: number; pathPrepend?: string[] }
 export type Inspection = {
   sessionId: string; generation: number; seq: number; exited: boolean
@@ -50,7 +53,7 @@ export class Terminals {
     if (this.closing) throw new Error('O app está encerrando: nenhum terminal novo foi aberto')
     if (!/^[0-9a-f-]{36}$/i.test(id) || this.sessions.has(id)) throw new Error('Id de terminal inválido ou repetido')
     if (!Number.isSafeInteger(generation) || generation < 0) throw new Error('Geração inválida')
-    for (const [key, value] of Object.entries(env)) if (!/^STCORE_[A-Z0-9_]{1,64}$/.test(key) || typeof value !== 'string' || value.includes('\0') || value.length > 4096) throw new Error(`Variável interna recusada: ${key}`)
+    for (const [key, value] of Object.entries(env)) if (!(/^STCORE_[A-Z0-9_]{1,64}$/.test(key) || LAUNCH_SWITCHES.has(key)) || typeof value !== 'string' || value.includes('\0') || value.length > 4096) throw new Error(`Variável interna recusada: ${key}`)
     for (const directory of pathPrepend) if (!isAbsolute(directory) || directory.includes(delimiter) || /[\0"]/.test(directory)) throw new Error('Diretório de PATH recusado')
     if ([...this.sessions.values()].filter(s => !s.exited).length >= this.limits.live) throw new Error('Limite de terminais por instância atingido')
     const terminal = new headless.Terminal({ cols: 90, rows: 24, scrollback: 2000, allowProposedApi: true })

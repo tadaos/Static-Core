@@ -21,7 +21,7 @@ export function renamedData(type: string, data: Record<string, unknown>, title: 
 // The pencil, a double click on the name or Renomear in the card menu opens the field (editing is the card's state, so
 // the menu can open it too); Enter or leaving the field saves, Esc cancels. The name itself stays a drag handle.
 export function CardTitle({ title, editing, onEditing, onRename }: { title: string; editing: boolean; onEditing(editing: boolean): void; onRename(title: string): void }) {
-  if (!editing) return <><span className="card-title" title="Duplo clique para renomear" onDoubleClick={() => onEditing(true)}>{title}</span>
+  if (!editing) return <><span className="card-title nopan" title="Duplo clique para renomear" onDoubleClick={() => onEditing(true)}>{title}</span>
     <button className="card-rename nodrag" title="Renomear" aria-label={`Renomear ${title}`} onClick={() => onEditing(true)}>✎</button></>
   return <TitleField title={title} onClose={draft => { onEditing(false); if (draft !== null && draft !== title) onRename(draft) }}/>
 }

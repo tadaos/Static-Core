@@ -20,6 +20,8 @@ describe('prepareClaudeLaunch', () => {
     const root = runtime(), launch = await prepareClaudeLaunch(input(root), async () => '2.1.305')
     expect(launch.version).toBe('2.1.305')
     expect(launch.providerId).toMatch(/^[0-9a-f-]{36}$/)
+    // L4.1: the measured version stays the running one for the whole session.
+    expect(launch.env).toEqual({ DISABLE_AUTOUPDATER: '1' })
     expect(launch.args).toEqual(['--session-id', launch.providerId, '--settings', join(launch.directory, 'settings.json'), '--append-system-prompt-file', join(launch.directory, 'instructions.md')])
     expect(JSON.parse(readFileSync(launch.args[3], 'utf8'))).toEqual(claudeHookSettings(DISPATCHER))
     expect(launch.directory.startsWith(join(root, 'claude'))).toBe(true)

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { codexVersionLabel, describeRequest, QueuePanel, type QueueRequest, type QueueState } from './queue'
+import { codexVersionLabel, DeliveryBadge, describeRequest, QueuePanel, type QueueRequest, type QueueState } from './queue'
 
 const SESSION = '7d1c5a52-3f0e-4a8e-9a0c-2b3c4d5e6f70'
 const request = (over: Partial<QueueRequest> = {}): QueueRequest => ({ id: 'a1b2c3d4-0000-4000-8000-000000000001', origin: 'origin-0000-4000', target: SESSION, deliveryState: 'queued', outcome: 'pending', reason: null, createdAt: Date.UTC(2026, 9, 21, 14), result: null, lateResult: null, candidate: null, ...over })
@@ -108,5 +108,23 @@ describe('Codex version label', () => {
     expect(buttons(panel({ state: 'untested', version: '0.170.0' }))).toBe(buttons(panel()))
     expect(panel()).not.toContain('queue-version')
     expect(panel()).not.toContain('Codex')
+  })
+})
+
+describe('delivery badge on the card (L4.1)', () => {
+  const badge = (delivery: Parameters<typeof DeliveryBadge>[0]['delivery']) => renderToStaticMarkup(createElement(DeliveryBadge, { delivery, onTrust: noop }))
+  it('shows why delivery is off, with the confirmed opt-in only for an untested version', () => {
+    const html = badge({ enabled: false, reason: 'Claude 2.1.308 não está entre as versões testadas (2.1.305): entrega automática desligada.', trust: { state: 'available', version: '2.1.308', sha256: 'ab'.repeat(32) } })
+    expect(html).toContain('Entrega desligada:')
+    expect(html).toContain('2.1.308 não está entre as versões testadas')
+    expect(html).toContain('Confiar nesta versão…')
+    const waiting = badge({ enabled: false, reason: 'Aguardando o hook SessionStart da sessão.' })
+    expect(waiting).toContain('Aguardando o hook SessionStart')
+    expect(waiting).not.toContain('Confiar')
+  })
+  it('disappears once delivery is on, also for a trusted version or a deferred attempt', () => {
+    expect(badge(null)).toBe('')
+    expect(badge({ enabled: true, reason: null, trust: { state: 'trusted', version: '2.1.308', sha256: 'ab'.repeat(32) } })).toBe('')
+    expect(badge({ enabled: true, reason: 'Última tentativa adiada: claude_not_ready:busy-spinner' })).toBe('')
   })
 })

@@ -15,7 +15,9 @@ import { primerText } from './primer'
 // resume: an earlier provider id ("Continuar conversa"); Claude reopens that conversation with --resume instead of a new
 // --session-id, and the SessionStart hook still has to confirm the same id before delivery turns on.
 export type ClaudeLaunchInput = { sessionId: string; cwd: string; roleText?: string; dispatcherCommand: string | null; runtimeDir: string; resume?: string }
-export type ClaudeLaunch = { args: string[]; version: string | null; providerId: string; directory: string }
+// env: the version and hash measured here bind the session's delivery rules, so the auto-updater must not swap the
+// binary under it (L4.1); the user updates Claude outside the app.
+export type ClaudeLaunch = { args: string[]; env: Record<string, string>; version: string | null; providerId: string; directory: string }
 const MAX_ROLE_BYTES = 65536
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -66,7 +68,7 @@ export async function prepareClaudeLaunch(input: ClaudeLaunchInput, detectVersio
     const instructionsFile = join(directory, 'instructions.md')
     write(instructionsFile, [primerText('claude'), input.roleText].filter(Boolean).join('\n\n'), { flag: 'wx' })
     args.push('--append-system-prompt-file', instructionsFile)
-    return { args, version, providerId, directory }
+    return { args, env: { DISABLE_AUTOUPDATER: '1' }, version, providerId, directory }
   } catch (error) { rmSync(directory, { recursive: true, force: true }); throw error }
 }
 

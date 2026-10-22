@@ -4,7 +4,7 @@
 // queued+pending only and never takes back what was already written. No retry action exists. Releasing an uncertain
 // request only unblocks the queue; it keeps the outcome and needs an explicit confirmation.
 import React, { useState } from 'react'
-import type { ClaudeTrustOffer, CodexVersionInfo, QueueRequest } from '../../packages/protocol'
+import type { ClaudeTrustOffer, CodexVersionInfo, QueueRequest, QueueSnapshot } from '../../packages/protocol'
 import './queue.css'
 
 export type { QueueRequest }
@@ -102,6 +102,17 @@ function TrustVersion({ offer, busy, onTrust }: { offer: ClaudeTrustOffer; busy:
         <button className="nodrag" onClick={() => setConfirming(false)}>Voltar</button>
       </div>
     : <button className="nodrag queue-resolve" disabled={busy} onClick={() => setConfirming(true)}>Confiar nesta versão…</button>
+}
+
+// L4.1: why automatic delivery is off, on the card itself; the Fila keeps the details. Gone once delivery is on. A
+// version outside the tested ones offers the same confirmed opt-in as the Fila.
+export function DeliveryBadge({ delivery, onTrust }: { delivery: QueueSnapshot['delivery'] | null; onTrust(trusted: boolean): Promise<void> }) {
+  const [busy, setBusy] = useState(false)
+  if (!delivery || delivery.enabled || !delivery.reason) return null
+  return <div className="delivery-off nodrag" role="status" aria-label="Entrega desligada">
+    <p title={delivery.reason}><strong>Entrega desligada:</strong> {delivery.reason}</p>
+    {delivery.trust?.state === 'available' && <TrustVersion offer={delivery.trust} busy={busy} onTrust={trusted => { setBusy(true); void onTrust(trusted).finally(() => setBusy(false)) }}/>}
+  </div>
 }
 
 export function QueuePanel({ sessionId, state, onPause, onCancel, onRefresh, onResolve, onTrust }: QueuePanelProps) {

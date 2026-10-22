@@ -54,8 +54,15 @@ export async function connectCards(api: Pick<DesktopApi, 'authorizeEdge'>, layou
   const planned = plannedEdges(layout, source, target)
   if ('error' in planned) throw new Error(planned.error)
   const added = planned.map(edge => ({ id: crypto.randomUUID(), source: edge.source, target: edge.target, data: { capabilities: edge.capabilities } }))
-  if (!added.length) return
+  if (!added.length) throw new Error('Esses cards já estão conectados.')
   layouts.set(workspaceId, { ...layout, edges: [...layout.edges, ...added] })
   await layouts.settled()
-  for (const edge of added) await api.authorizeEdge(workspaceId, edge.id, edge.data.capabilities).catch(() => {})
+  // Only an end that is closed or from an earlier run is expected here; anything else (a capability main refuses for
+  // the live session, a vanished edge) would leave "Requer nova autorização" with no clue, so it is reported.
+  const problems: string[] = []
+  for (const edge of added) await api.authorizeEdge(workspaceId, edge.id, edge.data.capabilities).catch(error => {
+    const message = error instanceof Error ? error.message : String(error)
+    if (!/não existe nesta execução|encerrada/.test(message)) problems.push(message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+  })
+  if (problems.length) throw new Error(`Conexão criada sem permissões: ${problems.join('; ')}`)
 }
