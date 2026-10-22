@@ -21,10 +21,28 @@ function setup() {
 }
 
 describe('edge capabilities', () => {
+  it('rebinds both shell endpoints, revokes ended identities, and removes a binding after its layout edge vanished', () => {
+    const s=setup(), source=s.sessions.shell, target=s.registry.create(s.workspace.id,'pwsh')
+    s.nodes.claude.data.sessionId=target.id
+    const edge=s.connect(s.nodes.shell,s.nodes.claude)
+    const a=s.registry.reserveInvocation(source.id,'claude',process.cwd()), b=s.registry.reserveInvocation(target.id,'codex',process.cwd())
+    s.caps.authorize(s.workspace.id,edge,['ask'])
+    expect(s.caps.status(s.workspace.id)[edge].binding).toEqual({originId:a.id,targetId:b.id})
+    s.registry.revoke(a.id)
+    expect(s.requests.permits(a.id,b.id,'ask')).toBe(false)
+    const next=s.registry.reserveInvocation(source.id,'codex',process.cwd())
+    expect(s.caps.status(s.workspace.id)[edge]).toMatchObject({binding:null,granted:[]})
+    s.caps.authorize(s.workspace.id,edge,['ask'])
+    expect(s.caps.status(s.workspace.id)[edge].binding).toEqual({originId:next.id,targetId:b.id})
+    s.store.saveLayout(s.workspace.id,{nodes:Object.values(s.nodes),edges:[]})
+    s.caps.revoke(s.workspace.id,edge)
+    expect(s.requests.permits(next.id,b.id,'ask')).toBe(false)
+  })
   it('grants nothing on connect and only what the user selected, per direction', () => {
     const s = setup(), edge = s.connect(s.nodes.claude, s.nodes.codex)
-    expect(s.caps.status(s.workspace.id)[edge]).toEqual({ granted: [], allowed: ['ask'], problem: null })
+    expect(s.caps.status(s.workspace.id)[edge]).toEqual({ granted: [], allowed: ['ask'], problem: null, binding:null })
     expect(s.caps.authorize(s.workspace.id, edge, ['ask'])).toEqual(['ask'])
+    expect(s.caps.status(s.workspace.id)[edge].binding).toEqual({originId:s.sessions.claude.id,targetId:s.sessions.codex.id})
     expect(s.requests.permits(s.sessions.claude.id, s.sessions.codex.id, 'ask')).toBe(true)
     expect(s.requests.permits(s.sessions.codex.id, s.sessions.claude.id, 'ask')).toBe(false)
     expect(s.caps.authorize(s.workspace.id, edge, [])).toEqual([])
@@ -52,6 +70,8 @@ describe('edge capabilities', () => {
     const s = setup(), edge = s.connect(s.nodes.claude, s.nodes.codex)
     s.caps.authorize(s.workspace.id, edge, ['ask'])
     s.registry.revoke(s.sessions.claude.id)
+    expect(s.requests.permits(s.sessions.claude.id, s.sessions.codex.id, 'ask')).toBe(false)
+    expect(s.caps.status(s.workspace.id)[edge].binding).toBeNull()
     s.caps.revoke(s.workspace.id, edge)
     expect(s.requests.permits(s.sessions.claude.id, s.sessions.codex.id, 'ask')).toBe(false)
   })

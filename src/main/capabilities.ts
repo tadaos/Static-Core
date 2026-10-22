@@ -8,11 +8,16 @@ import type { SessionRegistry } from './session-registry'
 
 export const CAPABILITIES = ['ask', 'read-note', 'edit-note'] as const
 export type Capability = typeof CAPABILITIES[number]
-export type EdgeStatus = { granted: Capability[]; allowed: Capability[]; problem: string | null }
+export type EdgeStatus = { granted: Capability[]; allowed: Capability[]; problem: string | null; binding: { originId:string; targetId:string } | null }
 type Ends = { origin: string; target: string; allowed: Capability[] }
 
 export function edgeCapabilities(store: Store, registry: SessionRegistry, requests: Requests) {
   const bindings = new Map<string, Ends>()
+  registry.onRevoke(id => {
+    // Never let a database cleanup error escape a registry/socket exit callback.
+    try { requests.revokeSession(id) } catch { /* Shutdown may have already closed storage. */ }
+    for (const [key,binding] of bindings) if(binding.origin===id || binding.target===id) bindings.delete(key)
+  })
   const key = (workspace: string, edge: string) => `${workspace}:${edge}`
   const effective = (id: string) => registry.activeInvocation(id)?.id ?? id
   const live = (workspaceId: string, sessionId: unknown, role: string) => {
@@ -61,8 +66,10 @@ export function edgeCapabilities(store: Store, registry: SessionRegistry, reques
       return Object.fromEntries(store.workspace(workspaceId).layout.edges.map(edge => {
         try {
           const { origin, target, allowed } = ends(workspaceId, edge.id, true)
-          return [edge.id, { granted: CAPABILITIES.filter(capability => requests.permits(origin, target, capability)), allowed, problem: allowed.length ? null : 'Shell comum não recebe pedidos' }]
-        } catch (error) { return [edge.id, { granted: [], allowed: [], problem: error instanceof Error ? error.message : String(error) }] }
+          const previous=bindings.get(key(workspaceId,edge.id))
+          const binding=previous?.origin===origin && previous.target===target?{originId:origin,targetId:target}:null
+          return [edge.id, { granted: CAPABILITIES.filter(capability => requests.permits(origin, target, capability)), allowed, binding, problem: allowed.length ? null : 'Shell comum não recebe pedidos' }]
+        } catch (error) { return [edge.id, { granted: [], allowed: [], binding:null, problem: error instanceof Error ? error.message : String(error) }] }
       }))
     }
   }

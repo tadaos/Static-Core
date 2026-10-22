@@ -28,6 +28,7 @@ export class Requests {
   }
   permits(origin: string, target: string, capability: string) { return !!this.db.prepare('SELECT 1 FROM capabilities WHERE origin=? AND target=? AND capability=?').get(origin, target, capability) }
   revoke(origin: string, target: string) { this.db.prepare('DELETE FROM capabilities WHERE origin=? AND target=?').run(origin, target) }
+  revokeSession(id:string) { this.db.prepare('DELETE FROM capabilities WHERE origin=? OR target=?').run(id,id) }
   send(origin: string, target: string, body: string, id: string = randomUUID()) {
     if (typeof body !== 'string' || Buffer.byteLength(body) > 32768 || !/^[\w-]{8,80}$/.test(id)) throw new Error('Pedido inválido ou grande demais')
     const existing = this.db.prepare('SELECT * FROM agent_requests WHERE id=?').get(id) as Request | undefined
