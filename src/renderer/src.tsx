@@ -86,7 +86,7 @@ function App() {
   }
   // A shell card is a "Terminal" (L4.4); with an agent chosen, its command is pre-typed once the prompt is idle. An
   // agent typed in it gets the project's role (`stcore role set`). A drawn area (A1a) places and sizes the card, and its
-  // options open next.
+  // options open next; a drawn Terminal is created from its options instead (CardOptions, A1c).
   const add = async (type: 'note' | 'pwsh', agent?: Agent, area?: Area) => {
     if (!current || busy) return
     setBusy(true)
@@ -110,7 +110,7 @@ function App() {
     <main><Toolbar cwd={current?.cwd} disabled={!current || busy} add={(type, agent) => void add(type, agent)}/>
     {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Fechar</button></div>}
     {current ? <Context.Provider value={{ workspace: active, error: setError, rename, reopen, remove, links, noteSaved }}>
-      <EdgeContext.Provider value={edgeActions}><Canvas key={active} layout={current.layout} onChange={update} connect={connect} disabled={busy} create={(tool, area) => void add(tool === 'note' ? 'note' : 'pwsh', undefined, area)}/></EdgeContext.Provider>
+      <EdgeContext.Provider value={edgeActions}><Canvas key={active} layout={current.layout} onChange={update} connect={connect} disabled={busy} create={(tool, area) => tool === 'note' ? void add('note', undefined, area) : setOptions({ workspaceId: active, area })}/></EdgeContext.Provider>
       {options?.workspaceId === active && <CardOptions target={options} workspaceCwd={current.cwd} layouts={layouts} warn={setError} onClose={() => setOptions(null)}/>}
       <div className="canvas-hint">Conectar concede as permissões do par; ajuste ou revogue no rótulo da conexão</div>
     </Context.Provider> : <div className="empty"><h2>Um canvas para cada projeto</h2><p>Abra uma pasta e adicione terminais ou notas.</p></div>}

@@ -19,12 +19,12 @@ function deferred<T>() { let resolve!: (value: T) => void; const promise = new P
 describe('card actions bound to their workspace', () => {
   it('reopen writes the new session to the workspace it started in, after the user switched and B changed', async () => {
     const { rows, writes, layouts } = workspaces(), pending = deferred<ReopenResult>()
-    const reopening = reopenCard({ reopen: async () => pending.promise, prefill: async () => true }, layouts, A, NODE, false)
+    const reopening = reopenCard({ reopen: async () => pending.promise }, layouts, A, NODE, false)
     await Promise.resolve()
     // Meanwhile: the user is on B and adds a card there; A also gets a rename.
     rows.set(B, { ...rows.get(B)!, nodes: [...rows.get(B)!.nodes, node(NOTE, 'note', { title: 'B nota' })] })
     rows.set(A, { ...rows.get(A)!, nodes: rows.get(A)!.nodes.map(n => n.id === NODE ? { ...n, data: { ...n.data, title: 'Revisor' } } : n) })
-    pending.resolve({ session: { id: 'new', generation: 1 }, program: 'claude', granted: {} })
+    pending.resolve({ session: { id: 'new', generation: 1 }, program: 'claude', granted: {}, startup: { prefilled: false, submitted: false, reason: 'empty' } })
     await reopening
     expect(writes).toEqual([A])
     expect(rows.get(A)!.nodes[0].data).toEqual({ title: 'Revisor', program: 'claude', sessionId: 'new' })
@@ -45,18 +45,20 @@ describe('card actions bound to their workspace', () => {
   })
   it('a failed reopen writes nothing', async () => {
     const { writes, layouts } = workspaces()
-    await expect(reopenCard({ reopen: async () => { throw new Error('ainda está ativo') }, prefill: async () => true }, layouts, A, NODE, false)).rejects.toThrow('ativo')
+    await expect(reopenCard({ reopen: async () => { throw new Error('ainda está ativo') } }, layouts, A, NODE, false)).rejects.toThrow('ativo')
     expect(writes).toEqual([])
   })
-  it('pre-types the line main chose in the new Terminal, and says what to type when the shell was not free (L4.4)', async () => {
-    const { rows, layouts } = workspaces(), typed: string[][] = []
-    const result = { session: { id: 'new', generation: 1 }, program: 'pwsh' as const, granted: {}, prefill: `claude --model opus --resume ${NODE} ` }
-    expect(await reopenCard({ reopen: async () => result, prefill: async (id, text) => { typed.push([id, text]); return true } }, layouts, A, NODE, true)).toBe(null)
-    expect(typed).toEqual([['new', result.prefill]])
+  it('main ran the startup; says why when it did not run or the resume was left out (§6.1 §4)', async () => {
+    const { rows, layouts } = workspaces()
+    const result = (startup: ReopenResult['startup'], resume?: ReopenResult['resume']): ReopenResult => ({ session: { id: 'new', generation: 1 }, program: 'pwsh', granted: {}, startup, ...(resume ? { resume } : {}) })
+    expect(await reopenCard({ reopen: async () => result({ prefilled: true, submitted: true, seq: 3 }, { resume: 'exact' }) }, layouts, A, NODE, true)).toBe(null)
     expect(rows.get(A)!.nodes[0].data).toEqual({ title: 'x', program: 'pwsh', sessionId: 'new' })
-    expect(await reopenCard({ reopen: async () => result, prefill: async () => false }, layouts, A, NODE, true)).toBe(`O terminal não estava livre: digite claude --model opus --resume ${NODE} quando o prompt voltar.`)
-    // Nothing remembered: nothing typed.
-    expect(await reopenCard({ reopen: async () => ({ ...result, prefill: undefined }), prefill: async () => { throw new Error('não chamado') } }, layouts, A, NODE, false)).toBe(null)
+    expect(await reopenCard({ reopen: async () => result({ prefilled: true, submitted: true, seq: 3 }, { resume: 'indeterminate', reason: 'linha composta' }) }, layouts, A, NODE, true)).toBe('Retomada indeterminada (linha composta): rodou só o comando de inicialização.')
+    expect(await reopenCard({ reopen: async () => result({ prefilled: false, submitted: false, reason: 'timeout' }) }, layouts, A, NODE, false)).toBe('O terminal não estava livre: o comando de inicialização não foi digitado.')
+    expect(await reopenCard({ reopen: async () => result({ prefilled: true, submitted: false, reason: 'human_typed' }) }, layouts, A, NODE, false)).toBe('O comando de inicialização ficou digitado, sem Enter: você digitou no terminal antes.')
+    expect(await reopenCard({ reopen: async () => result({ prefilled: true, submitted: 'unknown', reason: 'write_failed' }) }, layouts, A, NODE, false)).toMatch('confira o terminal')
+    // Nothing to run (a Shell), or typed without Enter on purpose (STCORE_NO_AUTORUN): nothing to say.
+    for (const startup of [{ prefilled: false, submitted: false, reason: 'empty' }, { prefilled: true, submitted: false, reason: 'no_autorun' }] as const) expect(await reopenCard({ reopen: async () => result(startup) }, layouts, A, NODE, false)).toBe(null)
   })
 })
 

@@ -27,15 +27,18 @@ export function TerminalBody({ id, data, dropTarget, ports }: CardBodyProps) {
   onEnter.current = queue.nudge
   const agent = queue.snapshot?.agent ?? null
   // "Continuar conversa" needs a conversation main saved for the card (data.agent of a Terminal, data.providerId of a
-  // legacy agent card); it is main's data, read from the saved layout once the card ended.
-  const [resumable, setResumable] = useState(false)
+  // legacy agent card); it is main's data, read from the saved layout once the card ended. A Shell card (no startup
+  // command) has nothing to resume with: the button stays, disabled, saying why (§6.1 §6).
+  const [resumable, setResumable] = useState<'yes' | 'no_startup' | false>(false)
   useEffect(() => {
     setResumable(false)
     if (!ended) return
     let cancelled = false
     void api.workspaces().then(rows => {
       const saved = rows.find(w => w.id === context.workspace)?.layout.nodes.find(node => node.id === id)?.data
-      if (!cancelled) setResumable(program === 'pwsh' ? Boolean(saved?.agent) : typeof saved?.providerId === 'string')
+      const conversation = program === 'pwsh' ? Boolean(saved?.agent) : typeof saved?.providerId === 'string'
+      const startup = program !== 'pwsh' || (saved?.preset !== 'shell' && Boolean(saved?.startup))
+      if (!cancelled) setResumable(conversation && (startup ? 'yes' : 'no_startup'))
     }).catch(() => {})
     return () => { cancelled = true }
   }, [ended, id, context.workspace, program])
@@ -44,8 +47,8 @@ export function TerminalBody({ id, data, dropTarget, ports }: CardBodyProps) {
   const pick = (choice: Agent) => { setHint(''); xterm.current?.focus(); void prefillAgent(api, sessionId, choice).then(message => setHint(message ?? ''), error => context.error(String(error))) }
   const trust = async (trusted: boolean) => { await api.trustClaude(sessionId, agent!.invocationId, trusted).catch(error => context.error(agentChanged(error) ? AGENT_CHANGED : String(error))); await queue.refresh() }
   const actions = ended
-    ? <><button className="nodrag" disabled={working} onClick={() => void act(() => context.reopen(id, false))}>Reabrir</button>
-      {resumable && <button className="nodrag" disabled={working} title="Abre um Terminal com o comando de retomar a conversa anterior já digitado, sem Enter" onClick={() => void act(() => context.reopen(id, true))}>Continuar conversa</button>}
+    ? <><button className="nodrag" disabled={working} title="Abre o terminal de novo e roda o seu comando de inicialização" onClick={() => void act(() => context.reopen(id, false))}>Reabrir</button>
+      {resumable && <button className="nodrag" disabled={working || resumable === 'no_startup'} title={resumable === 'no_startup' ? 'Defina o comando de inicialização em Opções' : 'Abre o terminal de novo e roda o comando de inicialização retomando a conversa anterior'} onClick={() => void act(() => context.reopen(id, true))}>Continuar conversa</button>}
       <button className="nodrag" disabled={working} onClick={() => void act(() => context.remove(id))}>Remover</button></>
     : <>{!agent && program === 'pwsh' && <AgentChips onPick={pick}/>}
       {agent && <small className="agent-badge" title={`Agente ativo neste terminal\nInvocação ${agent.invocationId}`}>{agentLabel(agent)}</small>}

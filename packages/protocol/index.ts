@@ -65,9 +65,20 @@ export type QueueSnapshot = { agent: QueueAgent | null; paused: boolean; request
 export type Capability = z.infer<typeof CapabilitySchema>
 // binding: the concrete ends the grants are bound to (a note's node id, an agent's invocation id), null while none is.
 export type EdgeStatus = { granted: Capability[]; allowed: Capability[]; problem: string | null; binding: { originId: string; targetId: string } | null }
-// Result of "Reabrir"/"Continuar conversa": the new session and the remembered edge capabilities granted again.
-// prefill: the agent command to pre-type in the reopened Terminal (L4.4), never run.
-export type ReopenResult = { session: { id: string; generation: number; version?: string | null; role?: RoleInfo }; program: 'pwsh' | 'claude' | 'codex'; granted: Record<string, Capability[]>; prefill?: string }
+// The card's startup command typed with Enter (§6.1 §4); submitted false/unknown carries why, shown on the card.
+// no_autorun: STCORE_NO_AUTORUN=1, the command was typed without Enter.
+export type StartupResult =
+  | { prefilled: true; submitted: true; seq: number }
+  | { prefilled: true; submitted: false; reason: 'no_autorun' | 'human_typed' | 'changed' | 'prompt_changed' | 'generation_changed' | 'exited' | 'reserve_failed' }
+  | { prefilled: true; submitted: 'unknown'; reason: 'write_failed' }
+  | { prefilled: false; submitted: false; reason: 'empty' | 'busy' | 'timeout' | 'exited' | 'rejected' | 'human_typed' }
+// How Continuar composed its line (§6.1 §3); indeterminate ran the startup alone, for `reason`.
+export type ResumeInfo = { resume: 'exact' | 'none' | 'indeterminate'; reason?: string }
+// Result of "Reabrir"/"Continuar conversa": the new session, the remembered edge capabilities granted again, and the
+// card's startup (Continuar: with the resume) run in it.
+export type ReopenResult = { session: { id: string; generation: number; version?: string | null; role?: RoleInfo }; program: 'pwsh' | 'claude' | 'codex'; granted: Record<string, Capability[]>; startup: StartupResult; resume?: ResumeInfo }
+export type CardArea = { x: number; y: number; width: number; height: number }
+export const CardAreaSchema = z.object({ x: z.number().finite(), y: z.number().finite(), width: z.number().finite().min(1).max(20000), height: z.number().finite().min(1).max(20000) })
 export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number }
 export interface DesktopApi {
   workspaces(): Promise<Workspace[]>
@@ -89,6 +100,8 @@ export interface DesktopApi {
   checkStartup(startup: string): Promise<{ warning: string | null; error?: string }>
   // The only way to change a Terminal card's preset, startup, cwd and autoResume (and its title from the modal).
   configureCard(workspace: string, node: string, options: TerminalOptions): Promise<{ warning: string | null }>
+  // A drawn Terminal (A1c): main launches the shell in the card's cwd, saves the node and runs its startup.
+  createTerminal(workspace: string, options: TerminalOptions, area: CardArea): Promise<{ nodeId: string; sessionId: string; startup: StartupResult }>
   // By card (its PTY's session id). The actions name the agent the user saw (QueueAgent.invocationId); another one in
   // the card by then refuses them with agent_changed.
   queue(card: string): Promise<QueueSnapshot>

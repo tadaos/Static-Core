@@ -45,6 +45,10 @@ export function loadPresets(userData: string): { presets: Preset[]; warning?: st
   return warnings.length ? { presets, warning: warnings.join(' ') } : { presets }
 }
 
+// A card whose preset left presets.json keeps running its startup, with no resume and no delivery (§2).
+export function presetFor(presets: readonly Preset[], id: unknown): Preset {
+  return presets.find(preset => preset.id === id) ?? { id: String(id), label: String(id), defaultName: String(id), startup: '', binary: null, delivery: 'none', resume: { kind: 'none', template: null, last: null }, hooks: false, detector: null }
+}
 // The card's cwd when it is an existing absolute directory, else the workspace's (§1).
 export function effectiveCwd(cwd: unknown, workspaceCwd: string, isDirectory = (path: string) => { try { return statSync(path).isDirectory() } catch { return false } }) {
   return typeof cwd === 'string' && cwd && isAbsolute(cwd) && isDirectory(cwd) ? cwd : workspaceCwd
@@ -83,7 +87,16 @@ export function splitCommand(text: string): { tokens: { value: string; end: numb
   if (inToken) tokens.push({ value, end: text.length })
   return { tokens, compound }
 }
-const RESUME_FLAGS = new Set(['--resume', '-r', '--continue', '--session', '--conversation'])
+// The command's first token, without path, quotes or .exe/.cmd/.ps1, is `binary` (any case), §3 step 3.
+export function runsBinary(tokens: { value: string }[], binary: string) {
+  return (tokens[0]?.value.split(/[\\/]/).pop() ?? '').replace(/\.(exe|cmd|ps1)$/i, '').toLowerCase() === binary.toLowerCase()
+}
+// A simple command (not compound) that starts with the preset's binary: a run the card can identify (§4).
+export function startsPreset(command: string, binary: string | null) {
+  const { tokens, compound } = splitCommand(command)
+  return !!binary && !compound && runsBinary(tokens, binary)
+}
+const RESUME_FLAGS =new Set(['--resume', '-r', '--continue', '--session', '--conversation'])
 export type ResumeLine = { line: string; resume: 'exact' | 'none' | 'indeterminate'; reason?: string }
 // The line Continuar (and the A3 boot) types for a card (§3). Indeterminate: the startup alone, with the reason shown
 // on the card. `last` is never appended.
@@ -93,8 +106,7 @@ export function resumeLine(startup: string, preset: Preset, agent: { provider?: 
   const indeterminate = (reason: string): ResumeLine => ({ line: startup, resume: 'indeterminate', reason })
   const { tokens, compound } = splitCommand(startup)
   if (compound) return indeterminate('linha composta')
-  const binary = (tokens[0]?.value.split(/[\\/]/).pop() ?? '').replace(/\.(exe|cmd|ps1)$/i, '')
-  if (binary.toLowerCase() !== preset.binary.toLowerCase()) return indeterminate('binário diferente')
+  if (!runsBinary(tokens, preset.binary)) return indeterminate('binário diferente')
   const flag = template.split(' ')[0]
   const asked = tokens.slice(1).some(({ value }, index) => {
     const name = value.split('=')[0].toLowerCase()

@@ -1,0 +1,23 @@
+import type { ResumeInfo, StartupResult } from '../../packages/protocol'
+
+// What to tell the user about a card's startup command (§6.1 §4): null when it ran, when there was none, or under
+// STCORE_NO_AUTORUN (typed without Enter on purpose). Continuar adds why the resume was left out.
+export function startupMessage(startup: StartupResult, resume?: ResumeInfo): string | null {
+  const parts: string[] = []
+  if (resume?.resume === 'indeterminate') parts.push(`Retomada indeterminada (${resume.reason ?? 'sem motivo'}): rodou só o comando de inicialização.`)
+  const reason = startup.submitted === true ? null : startup.reason
+  if (startup.submitted === 'unknown') parts.push('Não deu para confirmar o Enter do comando de inicialização; confira o terminal antes de repetir.')
+  else if (startup.prefilled && reason && reason !== 'no_autorun') parts.push({
+    human_typed: 'O comando de inicialização ficou digitado, sem Enter: você digitou no terminal antes.',
+    exited: 'O terminal encerrou antes do Enter do comando de inicialização.',
+    reserve_failed: 'O comando de inicialização ficou digitado, sem Enter: a execução não pôde ser registrada.'
+  }[reason as string] ?? 'O comando de inicialização ficou digitado, sem Enter: o terminal mudou antes do Enter.')
+  else if (!startup.prefilled && reason !== 'empty') parts.push({
+    busy: 'O terminal não estava livre: o comando de inicialização não foi digitado.',
+    timeout: 'O terminal não estava livre: o comando de inicialização não foi digitado.',
+    human_typed: 'Você digitou no terminal antes: o comando de inicialização não foi digitado.',
+    exited: 'O terminal encerrou antes do comando de inicialização.',
+    rejected: 'Comando de inicialização recusado.'
+  }[reason as string] ?? 'O comando de inicialização não foi digitado.')
+  return parts.length ? parts.join(' ') : null
+}

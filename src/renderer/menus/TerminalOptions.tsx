@@ -9,7 +9,7 @@ export const ipcMessage = (error: unknown) => (error instanceof Error ? error.me
 
 // A Terminal's options (§6.1, A1b). Choosing a preset fills the name and the startup command, both editable; the
 // startup is saved verbatim, with a warning (never a block) when it looks like it holds a secret. Main validates and
-// saves through card:configure; nothing runs here (the startup runs when the card is created or reopened, A1c).
+// saves through card:configure (or creates the card, A1c); the startup runs when the card is created or reopened.
 export function TerminalOptions({ data, workspaceCwd, normalize, save, onClose }: { data: Record<string, unknown>; workspaceCwd: string; normalize(title: string): Named; save(options: Options): Promise<void>; onClose(): void }) {
   const [presets, setPresets] = useState<Preset[] | null>(null)
   const [fileWarning, setFileWarning] = useState('')
@@ -59,6 +59,6 @@ export function TerminalOptions({ data, workspaceCwd, normalize, save, onClose }
     <label>Pasta<input aria-label="Pasta do terminal" spellCheck={false} value={cwd} maxLength={1024} placeholder={`Vazio: a do projeto (${workspaceCwd})`} onChange={event => setCwd(event.target.value)}/></label>
     <label className="modal-check"><input type="checkbox" checked={autoResume} onChange={event => setAutoResume(event.target.checked)}/>Retomar ao abrir o app</label>
     {error && <p className="modal-error" role="alert">{error}</p>}
-    <div className="modal-actions"><button type="button" onClick={onClose}>Cancelar</button><button type="submit" disabled={saving || !presets || Boolean(check.error)}>Concluir</button></div>
+    <div className="modal-actions"><button type="button" onClick={onClose}>Cancelar</button><button type="submit" disabled={saving || !presets || Boolean(check.error)}>{saving ? 'Aguarde…' : 'Concluir'}</button></div>
   </Modal>
 }

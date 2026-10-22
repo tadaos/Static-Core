@@ -1,38 +1,28 @@
 // "Reabrir" (resume=false) and "Continuar conversa" (resume=true) for a card whose session ended or belongs to an
-// earlier run (Plano §16, L1.3; L4.4 F3). The node keeps its id and edges; the capabilities the user last chose on those
-// edges (data.capabilities) are granted again, through the same authorize path, wherever the other end is live.
-// The card reopens as a Terminal (pwsh) and gets a line to pre-type, never run: Reabrir the card's last agent command
-// (data.agentCommand, without prompts or resume), Continuar the same with the conversation its SessionStart confirmed
-// (data.agent). A legacy agent card (program claude/codex) becomes a Terminal this way, by the user's choice, one card
-// at a time, with its saved conversation; its requests and grants are not carried over.
-import type { Capability, Layout, ReopenResult } from '../../packages/protocol'
-import { agentCommandLine, type AgentCommand } from './agent-invocation'
+// earlier run (Plano §16, L1.3; L4.4 F3; §6.1 §3-4). The node keeps its id and edges; the capabilities the user last
+// chose on those edges (data.capabilities) are granted again, through the same authorize path, wherever the other end
+// is live. The card reopens as a Terminal (pwsh) in its effective cwd and runs its startup command with Enter
+// (launchStartup): Reabrir the startup as saved, Continuar the startup with the resume of the conversation its
+// SessionStart confirmed (resumeLine), or the startup alone when that is indeterminate, with the reason. A card from
+// before v5 is migrated first (§5); its requests and grants are not carried over.
+import type { Capability, Layout, Preset, ReopenResult } from '../../packages/protocol'
+import { migrateTerminal } from './card-data'
+import { effectiveCwd, presetFor, resumeLine, type ResumeLine } from './presets'
+import type { LaunchStartup } from './startup-launch'
 
 const PROGRAMS: readonly string[] = ['pwsh', 'claude', 'codex']
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export const NO_STARTUP = 'Defina o comando de inicialização em Opções'
 export type ReopenDeps = {
   layout(workspaceId: string): Layout
   save(workspaceId: string, layout: Layout): void
   sessions(workspaceId: string): { id: string; provider: string; active: boolean }[]
-  launch(workspaceId: string, program: 'pwsh', roleName: null): Promise<ReopenResult['session']>
+  launch(workspaceId: string, program: 'pwsh', roleName: null, cwd: string): Promise<ReopenResult['session']>
   stop(sessionId: string): void
   authorize(workspaceId: string, edgeId: string, capabilities: Capability[]): Capability[]
-}
-
-// The line to pre-type for this card, or undefined; throws when Continuar has no conversation to continue.
-function prefillFor(data: Record<string, unknown>, program: string, resume: boolean): string | undefined {
-  if (program !== 'pwsh') {
-    const provider = program as AgentCommand['provider']
-    if (!resume) return agentCommandLine({ provider, argv: [] })
-    if (typeof data.providerId !== 'string' || !UUID.test(data.providerId)) throw new Error('Este card não tem conversa registrada para continuar')
-    return agentCommandLine({ provider, argv: [] }, data.providerId)
-  }
-  const agent = data.agent as { provider?: unknown; providerId?: unknown } | undefined
-  const remembered = data.agentCommand as AgentCommand | undefined
-  // The card's startup (§6.1, set in Opções or by the migration) comes first; A1c types it through launchStartup.
-  if (!resume) return typeof data.startup === 'string' && data.startup ? data.startup + ' ' : remembered ? agentCommandLine(remembered) : undefined
-  if ((agent?.provider !== 'claude' && agent?.provider !== 'codex') || typeof agent.providerId !== 'string' || !UUID.test(agent.providerId)) throw new Error('Este card não tem conversa registrada para continuar')
-  return agentCommandLine(remembered?.provider === agent.provider ? remembered : { provider: agent.provider, argv: [] }, agent.providerId)
+  workspaceCwd(workspaceId: string): string
+  presets(): readonly Preset[]
+  launchStartup: LaunchStartup
+  isDirectory?(path: string): boolean
 }
 
 export function cardReopener(deps: ReopenDeps) {
@@ -46,8 +36,14 @@ export function cardReopener(deps: ReopenDeps) {
     if (previous?.active) throw new Error('O terminal deste card ainda está ativo')
     const program = String(previous?.provider ?? node.data.program ?? node.data.title)
     if (!PROGRAMS.includes(program)) throw new Error('Programa do card desconhecido')
-    const prefill = prefillFor(node.data, program, resume)
-    const session = await deps.launch(workspaceId, 'pwsh', null)
+    const workspaceCwd = deps.workspaceCwd(workspaceId)
+    const options = migrateTerminal(node.data, workspaceCwd)
+    const cwd = effectiveCwd(options.cwd, workspaceCwd, deps.isDirectory)
+    const preset = presetFor(deps.presets(), options.preset), startup = typeof options.startup === 'string' ? options.startup : ''
+    // A Shell (or a card with no startup) has no conversation to continue.
+    if (resume && (preset.id === 'shell' || !startup)) throw new Error(NO_STARTUP)
+    const line: ResumeLine = resume ? resumeLine(startup, preset, options.agent as Parameters<typeof resumeLine>[2], cwd) : { line: startup, resume: 'none' }
+    const session = await deps.launch(workspaceId, 'pwsh', null, cwd)
     // The card may have changed while the launch was pending; then the new session belongs to nobody.
     let layout: Layout
     try {
@@ -56,8 +52,8 @@ export function cardReopener(deps: ReopenDeps) {
       if (!saved) throw new Error('O card foi removido durante a reabertura')
       if (saved.data.sessionId !== before) throw new Error('O card mudou durante a reabertura')
       // A Terminal has no role of its own: an agent typed in it gets the project's.
-      const { role: _, ...data } = saved.data
-      saved.data = { ...data, program: 'pwsh', sessionId: session.id }
+      const { role: _, ...data } = migrateTerminal(saved.data, workspaceCwd)
+      saved.data = { ...data, title: saved.data.title, program: 'pwsh', sessionId: session.id }
       // Edges are authorized against the saved layout, so the new session id goes there first.
       deps.save(workspaceId, layout)
     } catch (error) { deps.stop(session.id); throw error }
@@ -69,7 +65,8 @@ export function cardReopener(deps: ReopenDeps) {
       // its agent (granted again at its SessionStart). The label shows what is in effect.
       try { granted[edge.id] = deps.authorize(workspaceId, edge.id, remembered) } catch {}
     }
-    return { session, program: 'pwsh', granted, ...(prefill ? { prefill } : {}) }
+    const result = await deps.launchStartup({ workspaceId, nodeId, sessionId: session.id, preset: preset.id }, line.line)
+    return { session, program: 'pwsh', granted, startup: result, ...(resume ? { resume: { resume: line.resume, ...(line.reason ? { reason: line.reason } : {}) } } : {}) }
   }
   return async (workspaceId: string, nodeId: string, resume: boolean) => {
     const key = `${workspaceId}/${nodeId}`

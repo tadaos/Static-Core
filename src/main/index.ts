@@ -4,7 +4,7 @@ import { basename, delimiter, isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { CapabilitySchema, LayoutSchema, LaunchSchema, TerminalOptionsSchema, type Layout, type QueueSnapshot, type ReopenResult } from '../../packages/protocol'
+import { CapabilitySchema, CardAreaSchema, LayoutSchema, LaunchSchema, TerminalOptionsSchema, type Layout, type QueueSnapshot, type ReopenResult } from '../../packages/protocol'
 import { Store } from './store'
 import { Terminals, resolveCommand } from './terminals'
 import { Requests } from './requests'
@@ -20,6 +20,7 @@ import { Invocations } from './invocations'
 import { invocationPreparer, type AgentCommand } from './agent-invocation'
 import { configureTerminal, migrateLayout, withMainData } from './card-data'
 import { checkStartup, effectiveCwd, loadPresets, secretWarning } from './presets'
+import { startupLauncher } from './startup-launch'
 import { onConfirmedStart } from './invocation-started'
 import { createCodexDelivery } from './codex-delivery'
 import { prepareCodexLaunch, detectCodexVersion, codexVersionInfo } from './codex-launch'
@@ -74,6 +75,11 @@ else void app.whenReady().then(() => {
   // main prepares the real launch. The role is the project's default for the provider (`stcore role set`).
   // The last agent command of each Terminal in this run, by its PTY's id (data.agentCommand).
   const agentCommands = new Map<string, AgentCommand>()
+  // The cwd each Terminal's shell started in, by its PTY's id.
+  const shellCwds = new Map<string, string>()
+  // §6.1 §4: the cards' startup commands run with Enter, except under STCORE_NO_AUTORUN=1 (read once, here).
+  // lifecycle: the raw-execution reservation of presets without hooks, wired here when the §6.2 registry provides it.
+  const launchStartup = startupLauncher({ terminals, noAutorun: process.env.STCORE_NO_AUTORUN === '1', presets: () => loadPresets(app.getPath('userData')).presets, lifecycle: undefined })
   const invocations = new Invocations(registry, requests, invocationPreparer({
     runtimeDir, hookCommand, primer: primerText, binaries: claudeBinaries, hash: hashBinary,
     role: (workspaceId, provider) => {
@@ -102,8 +108,8 @@ else void app.whenReady().then(() => {
   // last agent commands, else what is saved for the node.
   const withProviderIds = (workspaceId: string, layout: Layout) => withMainData(layout, store.workspace(workspaceId).layout, {
     providerId: sessionId => { try { const session = registry.get(sessionId); return session.providerConfirmed && session.providerId ? session.providerId : undefined } catch { return undefined } },
-    // Every session still starts in its workspace's cwd (a card's own cwd at launch comes with A1c).
-    agent: sessionId => { try { const shell = registry.get(sessionId), last = shell.provider === 'pwsh' ? registry.lastAgent(sessionId) : undefined; return last?.providerId ? { provider: last.provider, providerId: last.providerId, cwd: store.workspace(shell.workspaceId).cwd } : undefined } catch { return undefined } },
+    // The conversation was born in the cwd its shell started in (the card's effective cwd then).
+    agent: sessionId => { try { const shell = registry.get(sessionId), last = shell.provider === 'pwsh' ? registry.lastAgent(sessionId) : undefined; return last?.providerId ? { provider: last.provider, providerId: last.providerId, cwd: shellCwds.get(sessionId) ?? store.workspace(shell.workspaceId).cwd } : undefined } catch { return undefined } },
     command: sessionId => agentCommands.get(sessionId)
   })
   // Written when it changes (SessionStart, a new agent command), in case the renderer does not save the layout again;
@@ -146,7 +152,39 @@ else void app.whenReady().then(() => {
     if (result.canceled) return null
     return store.create(basename(result.filePaths[0]), result.filePaths[0])
   })
-  handle('layout:save', (workspace, layout) => { const workspaceId = id.parse(workspace); store.saveLayout(workspaceId, withProviderIds(workspaceId, LayoutSchema.parse(layout))) })
+  // Nodes main created (terminal:create) that the renderer has not saved yet: it learns them when the call returns,
+  // so a save it sent before that (even one crossing the reply) does not remove them.
+  const creating = new Map<string, Set<string>>()
+  handle('layout:save', (workspace, layout) => {
+    const workspaceId = id.parse(workspace), parsed = LayoutSchema.parse(layout), pending = creating.get(workspaceId)
+    if (pending?.size) for (const node of store.workspace(workspaceId).layout.nodes) {
+      if (!pending.has(node.id)) continue
+      if (parsed.nodes.some(other => other.id === node.id)) pending.delete(node.id)
+      else parsed.nodes.push(node)
+    }
+    store.saveLayout(workspaceId, withProviderIds(workspaceId, parsed))
+  })
+  // A drawn Terminal (A1c, §6.1 §8): the shell starts in the card's effective cwd, main saves the node (as Reabrir
+  // does) and runs its startup with Enter.
+  handle('terminal:create', async (workspace, input, rawArea) => {
+    const workspaceId = id.parse(workspace), options = TerminalOptionsSchema.parse(input), area = CardAreaSchema.parse(rawArea)
+    const workspaceCwd = store.workspace(workspaceId).cwd, presets = loadPresets(app.getPath('userData')).presets
+    const nodeId = randomUUID()
+    const cwd = options.cwd?.trim() ? options.cwd.trim() : undefined
+    // Validated as card:configure does, before anything starts.
+    const draft: Layout = { nodes: [{ id: nodeId, type: 'terminal', schemaVersion: 1, position: { x: 0, y: 0 }, data: { title: options.title, program: 'pwsh' } }], edges: [] }
+    configureTerminal(draft, nodeId, options, presets, path => effectiveCwd(path, '') === path)
+    const session = await launch(workspaceId, 'pwsh', null, undefined, effectiveCwd(cwd, workspaceCwd))
+    const pending = creating.get(workspaceId) ?? new Set<string>()
+    creating.set(workspaceId, pending.add(nodeId))
+    try {
+      const layout = store.workspace(workspaceId).layout
+      layout.nodes.push({ id: nodeId, type: 'terminal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { ...draft.nodes[0].data, sessionId: session.id } })
+      store.saveLayout(workspaceId, layout)
+    } catch (error) { pending.delete(nodeId); void terminals.stop(session.id).catch(() => {}); throw error }
+    const startup = await launchStartup({ workspaceId, nodeId, sessionId: session.id, preset: options.preset }, options.startup)
+    return { nodeId, sessionId: session.id, startup }
+  })
   handle('presets:list', () => loadPresets(app.getPath('userData')))
   handle('presets:check', startup => checkStartup(startup))
   handle('card:configure', (workspace, node, options) => {
@@ -167,14 +205,15 @@ else void app.whenReady().then(() => {
   // hash is recomputed. The registry pre-binds the id, but only the SessionStart hook confirms it (L1.3b).
   // Launches still preparing (version probes, hashing) when the app starts closing; the shutdown waits for them.
   const launching = new Set<Promise<unknown>>()
-  function launch(workspaceId: string, program: 'pwsh' | 'claude' | 'codex', roleName: string | null, resume?: string) {
+  // cwd: a Terminal card's effective cwd (§6.1 §1), the workspace's when absent; remembered for its agents' cwd.
+  function launch(workspaceId: string, program: 'pwsh' | 'claude' | 'codex', roleName: string | null, resume?: string, cwd?: string) {
     if (shuttingDown) return Promise.reject(new Error('O app está encerrando: nenhum terminal novo foi aberto'))
-    const started = prepareAndLaunch(workspaceId, program, roleName, resume)
+    const started = prepareAndLaunch(workspaceId, program, roleName, resume, cwd)
     launching.add(started)
     void started.catch(() => {}).finally(() => launching.delete(started))
     return started
   }
-  async function prepareAndLaunch(workspaceId: string, program: 'pwsh' | 'claude' | 'codex', roleName: string | null, resume?: string) {
+  async function prepareAndLaunch(workspaceId: string, program: 'pwsh' | 'claude' | 'codex', roleName: string | null, resume?: string, cwd?: string) {
     const workspace = store.workspace(workspaceId)
     const role = roleName ? roleList(workspace.id).find(role => role.name === roleName) : undefined
     if (roleName && !role) throw new Error(`Role ${roleName} não encontrada`)
@@ -210,7 +249,9 @@ else void app.whenReady().then(() => {
       if (bootstrapPrompt !== null) session.bootstrapPrompt = bootstrapPrompt
       if (role) session.role = { name: role.name, hash: role.hash, source: role.source, path: role.path }
       if (binary) claudeBinaries.set(sessionId, binary)
-      terminals.launch(workspace.id, program, workspace.cwd, { args: options, env: { ...launchEnv, ...registry.environment(sessionId) }, id: sessionId, generation: session.generation, pathPrepend: existsSync(cliDirectory) ? [cliDirectory] : [] })
+      const directory = program === 'pwsh' && cwd ? cwd : workspace.cwd
+      if (program === 'pwsh') shellCwds.set(sessionId, directory)
+      terminals.launch(workspace.id, program, directory, { args: options, env: { ...launchEnv, ...registry.environment(sessionId) }, id: sessionId, generation: session.generation, pathPrepend: existsSync(cliDirectory) ? [cliDirectory] : [] })
       return { id: sessionId, generation: session.generation, version, ...(role ? { role: { name: role.name, source: role.source, path: role.path, hash: role.hash } } : {}) }
     } catch (error) {
       if (registered) registry.revoke(sessionId)
@@ -223,7 +264,11 @@ else void app.whenReady().then(() => {
     layout: workspaceId => store.workspace(workspaceId).layout,
     save: (workspaceId, layout) => store.saveLayout(workspaceId, withProviderIds(workspaceId, layout)),
     sessions: workspaceId => registry.list(workspaceId),
-    launch, stop: sessionId => terminals.stop(sessionId),
+    launch: (workspaceId, program, roleName, cwd) => launch(workspaceId, program, roleName, undefined, cwd),
+    stop: sessionId => terminals.stop(sessionId),
+    workspaceCwd: workspaceId => store.workspace(workspaceId).cwd,
+    presets: () => loadPresets(app.getPath('userData')).presets,
+    launchStartup,
     authorize: (workspaceId, edgeId, selection) => capabilities.authorize(workspaceId, edgeId, selection)
   })
   handle('terminal:reopen', (workspace, node, resume): Promise<ReopenResult> => reopen(id.parse(workspace), id.parse(node), z.boolean().parse(resume)))

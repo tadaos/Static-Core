@@ -17,7 +17,7 @@ const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/
 const historyMark = `stcore-smoke-${randomUUID()}`
 const historyFile = resolve(process.env.APPDATA ?? '', 'Microsoft', 'Windows', 'PowerShell', 'PSReadLine', 'ConsoleHost_history.txt')
 const historyUntouched = () => { if (existsSync(historyFile) && readFileSync(historyFile, 'utf8').includes(historyMark)) throw new Error(`O smoke gravou no histórico real do PowerShell (${historyFile})`) }
-const start = () => electron.launch({ args: ['.'], env: { ...env, STCORE_INSTANCE: `smoke-${Date.now()}`, STCORE_DATA_DIR: directory, STCORE_SHELL_ISOLATION: '1' } })
+const start = () => electron.launch({ args: ['.'], env: { ...env, STCORE_INSTANCE: `smoke-${Date.now()}`, STCORE_DATA_DIR: directory, STCORE_SHELL_ISOLATION: '1', STCORE_NO_AUTORUN: '1' } })
 let application = await start()
 const errors = []
 try {
@@ -229,11 +229,13 @@ try {
   // Two requests left pending by a run that ended (one queued, one written without confirmation).
   const store = new DatabaseSync(resolve(directory, 'workspace.sqlite'))
   for (const [id, state] of [[randomUUID(), 'queued'], [randomUUID(), 'injected_unconfirmed']]) store.prepare("INSERT INTO agent_requests(id,origin,target,body,body_hash,delivery_state,outcome,created_at) VALUES(?,?,?,'x','x',?,'pending',?)").run(id, randomUUID(), randomUUID(), state, Date.now())
-  // L4.4 F3, without any agent session: what main would have saved for a Terminal whose claude ran (its options and the
-  // conversation SessionStart confirmed), and a legacy codex card from before Terminals.
+  // L4.4 F3, without any agent session: what main would have saved before v5 for a Terminal whose claude ran (its
+  // options and the conversation SessionStart confirmed; no preset/startup yet, so the boot migration derives them),
+  // and a legacy codex card from before Terminals.
   const conversation = randomUUID(), legacyConversation = randomUUID()
   const workspaceRow = store.prepare("SELECT id, layout FROM workspaces WHERE name='Projeto A'").get(), plantedLayout = JSON.parse(workspaceRow.layout)
   const savedTitles = plantedLayout.nodes.map(node => node.data.title).sort().join()
+  for (const node of plantedLayout.nodes) if (node.data.title === 'Último nome') for (const key of ['preset', 'startup', 'autoResume']) delete node.data[key]
   for (const node of plantedLayout.nodes) if (node.data.title === 'Último nome') Object.assign(node.data, { agent: { provider: 'claude', providerId: conversation }, agentCommand: { provider: 'claude', argv: ['--model', 'opus'] } })
   plantedLayout.nodes.push({ id: randomUUID(), type: 'terminal', schemaVersion: 1, position: { x: 900, y: 500 }, data: { title: 'Legado', program: 'codex', sessionId: randomUUID(), providerId: legacyConversation } })
   store.prepare('UPDATE workspaces SET layout=? WHERE id=?').run(JSON.stringify(plantedLayout), workspaceRow.id)
@@ -245,9 +247,10 @@ try {
   const rows = restarted.prepare("SELECT delivery_state, outcome, reason FROM agent_requests WHERE body='x' ORDER BY delivery_state").all()
   restarted.close()
   if (JSON.stringify(rows.map(row => [row.delivery_state, row.outcome, row.reason])) !== '[["injected_unconfirmed","unknown","app_restarted"],["queued","failed","target_exited"]]') throw new Error('Pedidos pendentes sem app_restarted/target_exited: ' + JSON.stringify(rows))
-  // L4.4 F3: "Continuar conversa" on that Terminal pre-types its remembered command with the conversation; "Reabrir" on
-  // the legacy card, the user's choice, turns it into a Terminal with `codex ` pre-typed and its conversation kept.
-  // Nothing runs: the last prompt keeps the text. Keyboard activation: the cards overlap.
+  // L4.4 F3 + A1c: "Continuar conversa" on that Terminal runs its migrated startup with the conversation's resume;
+  // "Reabrir" on the legacy card, migrated at boot to a Terminal with startup `codex` and its conversation kept, runs
+  // that. Under STCORE_NO_AUTORUN=1 nothing is entered: the last prompt keeps the text. Keyboard activation: the cards
+  // overlap.
   const titled = name => page.locator('.card', { has: page.getByRole('button', { name: `Renomear ${name}`, exact: true }) })
   const promptLine = name => titled(name).locator('.xterm-rows').evaluate(rows => {
     const lines = [...rows.children].map(row => row.textContent.replace(/\s/g, ''))
@@ -258,7 +261,7 @@ try {
     // No end anchor: PSReadLine may show a prediction after the cursor.
     const expected = new RegExp(`^PS[^>]*>${typed}`)
     await until(`${button} pré-digitado em ${name}`, async () => expected.test(await promptLine(name)), 20000)
-      .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ line: await promptLine(name), alert: await page.locator('[role=alert]').allInnerTexts() })}`) })
+      .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ line: await promptLine(name), alert: await page.locator('[role=alert]').allInnerTexts(), saved: await page.evaluate(async title => { const node = (await window.stcore.workspaces())[0].layout.nodes.find(node => node.data.title === title); return { data: node.data, screen: await window.stcore.snapshot(node.data.sessionId).then(snapshot => snapshot.data.slice(-300), String) } }, name) })}`) })
     await page.waitForTimeout(800)
     if (!expected.test(await promptLine(name))) throw new Error(`${button} executou o comando: ${await promptLine(name)}`)
   }
@@ -305,11 +308,19 @@ try {
   await page.keyboard.press('Escape')
   if (await page.getByRole('dialog').count()) throw new Error('Esc não fechou o modal')
   await sizedCard('Nota', 200, 150)
+  // A1c: a drawn Terminal is created from its options; closing them creates nothing.
+  const terminalDialog = page.getByRole('dialog', { name: 'Opções do terminal' }), startupField = page.getByRole('textbox', { name: 'Comando de inicialização' })
+  await choose('Terminal')
+  await draw(480, 140, 300, 200)
+  await terminalDialog.waitFor()
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(500)
+  if ((await nodes()).length !== counted + 2) throw new Error('Opções fechadas criaram um terminal')
   // A1b: choosing a preset fills the name and the startup, both editable; a likely secret warns without blocking. Main
-  // saves the startup verbatim and a layout save from the renderer cannot change it. Nothing runs yet (A1c).
+  // saves the startup verbatim and a layout save from the renderer cannot change it. A1c: main runs it at the new
+  // card's prompt; under STCORE_NO_AUTORUN=1 it stays typed, without Enter.
   await choose('Terminal')
   await draw(480, 140, 520, 300)
-  const terminalDialog = page.getByRole('dialog', { name: 'Opções do terminal' }), startupField = page.getByRole('textbox', { name: 'Comando de inicialização' })
   await page.getByRole('combobox', { name: 'Preset' }).selectOption('claude')
   if (await page.getByRole('textbox', { name: 'Nome do componente' }).inputValue() !== 'Claude' || await startupField.inputValue() !== 'claude') throw new Error('Preset Claude não preencheu nome e startup')
   await startupField.fill('claude --api-key abcdef')
@@ -324,8 +335,24 @@ try {
   await page.evaluate(async id => { const workspace = (await window.stcore.workspaces())[0]; await window.stcore.saveLayout(workspace.id, { ...workspace.layout, nodes: workspace.layout.nodes.map(node => node.id === id ? { ...node, data: { ...node.data, preset: 'shell', startup: 'calc', autoResume: false, cwd: 'C:\\' } } : node) }) }, drawn.id)
   const kept = await options()
   if (kept.preset !== 'claude' || kept.startup !== verbatim || kept.autoResume !== true || 'cwd' in kept) throw new Error('saveLayout alterou as opções do terminal: ' + JSON.stringify(kept))
-  await until('prompt do Terminal desenhado', async () => (await page.evaluate(id => window.stcore.snapshot(id), drawn.data.sessionId)).data.includes('PS '))
-  if ((await nodes()).length !== counted + 3) throw new Error('Cards desenhados a mais')
+  const typedStartup = /^PS[^>]*>claude--modelopus--advisoropus/
+  await until('startup pré-digitado no Terminal desenhado', async () => typedStartup.test(await promptLine('Claude')))
+    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ line: await promptLine('Claude'), alert: await page.locator('[role=alert]').allInnerTexts() })}`) })
+  await page.waitForTimeout(800)
+  if (!typedStartup.test(await promptLine('Claude'))) throw new Error('O startup rodou com STCORE_NO_AUTORUN: ' + await promptLine('Claude'))
+  // A Shell runs nothing: its prompt stays bare.
+  await choose('Terminal')
+  await draw(480, 470, 300, 200)
+  await terminalDialog.waitFor()
+  await page.getByRole('textbox', { name: 'Nome do componente' }).fill('Só shell')
+  await page.getByRole('button', { name: 'Concluir', exact: true }).click()
+  await terminalDialog.waitFor({ state: 'detached' })
+  const shellDrawn = await sizedCard('Só shell', 300, 200)
+  if (shellDrawn.data.preset !== 'shell' || shellDrawn.data.startup !== '') throw new Error('Terminal Shell com opções erradas: ' + JSON.stringify(shellDrawn.data))
+  await until('prompt do Shell desenhado', async () => /^PS[^>]*>$/.test(await promptLine('Só shell')))
+  await page.waitForTimeout(800)
+  if (!/^PS[^>]*>$/.test(await promptLine('Só shell'))) throw new Error('O Shell digitou algo: ' + await promptLine('Só shell'))
+  if ((await nodes()).length !== counted + 4) throw new Error('Cards desenhados a mais')
   const migrated = await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.data.title === 'Legado').data)
   if (migrated.program !== 'pwsh' || migrated.agent?.provider !== 'codex' || migrated.agent?.providerId !== legacyConversation || 'providerId' in migrated) throw new Error('Card legado não migrou para Terminal: ' + JSON.stringify(migrated))
   // Checked now (PSReadLine saves each line when it runs) and again once every shell of the app ended below (a profile
@@ -334,5 +361,5 @@ try {
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'reopen after restart with remembered edge', 'remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'reopen after restart with remembered edge', 'remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)

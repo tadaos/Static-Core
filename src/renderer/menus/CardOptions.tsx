@@ -1,15 +1,29 @@
-import type { CanvasNode, TerminalOptions as Options } from '../../../packages/protocol'
+import type { CanvasNode, CardArea, TerminalOptions as Options } from '../../../packages/protocol'
 import { api } from '../api'
 import { normalizeTitle, renamedData } from '../card-title'
 import type { Layouts } from '../card-actions'
+import { startupMessage } from '../startup-message'
 import { NoteOptions } from './NoteOptions'
 import { TerminalOptions, type Named } from './TerminalOptions'
 
 // Where the options modal belongs: it acts on that workspace's card even if the user switched workspaces meanwhile.
-export type OptionsTarget = { workspaceId: string; nodeId: string }
+// area: a Terminal still to be created in that drawn area (A1c).
+export type OptionsTarget = { workspaceId: string; nodeId: string } | { workspaceId: string; area: CardArea }
+const DRAFT = { title: 'Terminal', preset: 'shell', startup: '', autoResume: false }
 // The options modal of a card (A1b): a Terminal's go to main (card:configure, after the card itself was saved); a
-// note's name and color are the renderer's own data.
+// note's name and color are the renderer's own data. A drawn Terminal is created by main with its options
+// (terminal:create), which also runs its startup; the card joins the local layout as main saved it.
 export function CardOptions({ target, workspaceCwd, layouts, warn, onClose }: { target: OptionsTarget; workspaceCwd: string; layouts: Layouts; warn(message: string): void; onClose(): void }) {
+  if ('area' in target) return <TerminalOptions data={DRAFT} workspaceCwd={workspaceCwd} onClose={onClose} normalize={input => normalizeTitle(input, (layouts.get(target.workspaceId)?.nodes ?? []).map(other => String(other.data.title)))} save={async options => {
+    const { workspaceId, area } = target
+    await layouts.settled()
+    const created = await api.createTerminal(workspaceId, options, area)
+    const layout = layouts.get(workspaceId)
+    const node: CanvasNode = { id: created.nodeId, type: 'terminal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { ...options, program: 'pwsh', sessionId: created.sessionId } }
+    if (layout) layouts.set(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
+    const message = startupMessage(created.startup)
+    if (message) warn(`${options.title}: ${message}`)
+  }}/>
   const { workspaceId, nodeId } = target
   const node = layouts.get(workspaceId)?.nodes.find(node => node.id === nodeId)
   if (!node) return null

@@ -1,24 +1,31 @@
 import { describe, expect, it } from 'vitest'
 import type { Capability, Layout, ReopenResult } from '../../packages/protocol'
-import { cardReopener, type ReopenDeps } from './reopen'
+import { DEFAULT_PRESETS } from './presets'
+import { NO_STARTUP, cardReopener, type ReopenDeps } from './reopen'
+import type { StartupCard } from './startup-launch'
 
 const W = '00000000-0000-4000-8000-00000000000a', NODE = '00000000-0000-4000-8000-000000000001', PEER = '00000000-0000-4000-8000-000000000002', NOTE = '00000000-0000-4000-8000-000000000003'
 const OLD = '00000000-0000-4000-8000-0000000000f1', CONVERSATION = '00000000-0000-4000-8000-0000000000c1'
+const WORKSPACE = 'C:\\projetos\\app', OTHER_DIR = 'C:\\outro'
 const terminal = (id: string, data: Record<string, unknown>) => ({ id, type: 'terminal', schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title: 'x', ...data } })
-function setup(over: { active?: boolean; launch?: ReopenDeps['launch'] } = {}) {
+function setup(over: { active?: boolean; launch?: ReopenDeps['launch']; directories?: string[] } = {}) {
   let saved: Layout = {
     nodes: [terminal(NODE, { title: 'Revisor', program: 'claude', sessionId: OLD, providerId: CONVERSATION, role: { name: 'revisor', hash: 'old' } }), terminal(PEER, { program: 'codex', sessionId: 'peer' }), { ...terminal(NOTE, {}), type: 'note' }],
     edges: [{ id: 'e1', source: NODE, target: PEER, data: { capabilities: ['ask'] } }, { id: 'e2', source: NODE, target: NOTE, data: { capabilities: ['read-note'] } }, { id: 'e3', source: PEER, target: NOTE, data: { capabilities: ['read-note'] } }]
   }
-  const calls = { launches: [] as unknown[][], stopped: [] as string[], authorized: [] as string[] }
+  const calls = { launches: [] as unknown[][], stopped: [] as string[], authorized: [] as string[], startups: [] as [StartupCard, string][] }
   let count = 0
   const deps: ReopenDeps = {
     layout: () => JSON.parse(JSON.stringify(saved)),
     save: (_, layout) => { saved = JSON.parse(JSON.stringify(layout)) },
     sessions: () => [{ id: OLD, provider: 'claude', active: over.active ?? false }],
-    launch: over.launch ?? (async (...args) => { calls.launches.push(args); return { id: `new-${++count}`, generation: 1, role: { name: 'revisor', source: 'project', path: 'p', hash: 'new' } } }),
+    launch: over.launch ?? (async (...args) => { calls.launches.push(args); return { id: `new-${++count}`, generation: 1 } }),
     stop: id => { calls.stopped.push(id) },
-    authorize: (_, edgeId, selection: Capability[]) => { if (edgeId === 'e1') throw new Error('Sessão de destino encerrada'); calls.authorized.push(edgeId); return selection }
+    authorize: (_, edgeId, selection: Capability[]) => { if (edgeId === 'e1') throw new Error('Sessão de destino encerrada'); calls.authorized.push(edgeId); return selection },
+    workspaceCwd: () => WORKSPACE,
+    presets: () => DEFAULT_PRESETS,
+    launchStartup: async (card, command) => { calls.startups.push([card, command]); return command ? { prefilled: true, submitted: true, seq: 1 } : { prefilled: false, submitted: false, reason: 'empty' } },
+    isDirectory: path => (over.directories ?? [OTHER_DIR]).includes(path)
   }
   return { deps, calls, saved: () => saved, edit: (change: (layout: Layout) => void) => { change(saved) } }
 }
@@ -27,43 +34,53 @@ function deferred() {
   const promise = new Promise<ReopenResult['session']>(done => { resolve = done })
   return { promise, resolve }
 }
+const card = (sessionId: string, preset: string) => ({ workspaceId: W, nodeId: NODE, sessionId, preset })
 
-describe('reopen a card', () => {
-  it('a legacy agent card, by the user\'s choice, becomes a Terminal with its agent pre-typed; remembered edges granted again', async () => {
+describe('reopen a card (§6.1 §3-4)', () => {
+  it('a legacy agent card becomes a migrated Terminal that runs its startup with Enter; remembered edges granted again', async () => {
     const { deps, calls, saved } = setup()
     const result = await cardReopener(deps)(W, NODE, false)
-    expect(calls.launches).toEqual([[W, 'pwsh', null]])
-    // The role is not the Terminal's; the saved conversation becomes data.agent on save (card-data.ts).
-    expect(saved().nodes[0].data).toEqual({ title: 'Revisor', program: 'pwsh', sessionId: 'new-1', providerId: CONVERSATION })
-    expect(result).toMatchObject({ program: 'pwsh', prefill: 'claude ', granted: { e2: ['read-note'] } })
+    expect(calls.launches).toEqual([[W, 'pwsh', null, WORKSPACE]])
+    // The role is not the Terminal's; its conversation is the migrated data.agent, born in the workspace's cwd.
+    expect(saved().nodes[0].data).toEqual({ title: 'Revisor', program: 'pwsh', sessionId: 'new-1', preset: 'claude', startup: 'claude', autoResume: true, agent: { provider: 'claude', providerId: CONVERSATION, cwd: WORKSPACE } })
+    expect(calls.startups).toEqual([[card('new-1', 'claude'), 'claude']])
+    expect(result).toEqual({ session: { id: 'new-1', generation: 1 }, program: 'pwsh', granted: { e2: ['read-note'] }, startup: { prefilled: true, submitted: true, seq: 1 } })
     expect(calls.authorized).toEqual(['e2'])
   })
-  it('Continuar pre-types the resume of the saved conversation, and refuses without one before launching', async () => {
+  it('Continuar runs the startup with the exact resume, or the startup alone with the reason; a Shell refuses before launching', async () => {
     const { deps, calls, edit } = setup()
-    expect((await cardReopener(deps)(W, NODE, true)).prefill).toBe(`claude --resume ${CONVERSATION} `)
-    edit(layout => { layout.nodes[0].data.sessionId = 'new-1'; delete layout.nodes[0].data.providerId; layout.nodes[0].data.program = 'codex' })
-    await expect(cardReopener(deps)(W, NODE, true)).rejects.toThrow('conversa registrada')
-    expect(calls.launches).toHaveLength(1)
-  })
-  it('a Terminal: Reabrir pre-types its last agent command; Continuar adds the confirmed conversation; nothing remembered, nothing typed', async () => {
-    const { deps, edit } = setup()
-    // A shell from an earlier run: the registry does not know it.
-    const OLD = '00000000-0000-4000-8000-0000000000f2'
-    edit(layout => { layout.nodes[0].data = { title: 'T', program: 'pwsh', sessionId: OLD, agent: { provider: 'codex', providerId: CONVERSATION }, agentCommand: { provider: 'codex', argv: ['-m', 'o3', '-c', 'model_reasoning_effort="high"'] } } })
     const reopen = cardReopener(deps)
-    expect((await reopen(W, NODE, false)).prefill).toBe(`codex -m o3 -c 'model_reasoning_effort="high"' `)
-    edit(layout => { layout.nodes[0].data.sessionId = OLD })
-    expect((await reopen(W, NODE, true)).prefill).toBe(`codex -m o3 -c 'model_reasoning_effort="high"' resume ${CONVERSATION} `)
-    // The remembered command of another provider is not mixed into the conversation's.
-    edit(layout => { layout.nodes[0].data.sessionId = OLD; layout.nodes[0].data.agentCommand = { provider: 'claude', argv: ['--model', 'opus'] } })
-    expect((await reopen(W, NODE, true)).prefill).toBe(`codex resume ${CONVERSATION} `)
-    // The card's startup (§6.1: Opções or the migration) comes before the remembered command; a Shell's is empty.
-    edit(layout => { layout.nodes[0].data.sessionId = OLD; Object.assign(layout.nodes[0].data, { preset: 'claude', startup: 'claude --model opus --advisor opus' }) })
-    expect((await reopen(W, NODE, false)).prefill).toBe('claude --model opus --advisor opus ')
-    edit(layout => { layout.nodes[0].data = { title: 'T', program: 'pwsh', sessionId: OLD, preset: 'shell', startup: '' } })
-    expect((await reopen(W, NODE, false)).prefill).toBeUndefined()
-    edit(layout => { layout.nodes[0].data.sessionId = OLD })
-    await expect(reopen(W, NODE, true)).rejects.toThrow('conversa registrada')
+    expect((await reopen(W, NODE, true)).resume).toEqual({ resume: 'exact' })
+    expect(calls.startups.at(-1)![1]).toBe(`claude --resume ${CONVERSATION}`)
+    edit(layout => { layout.nodes[0].data = { title: 'T', program: 'codex', sessionId: OLD } })
+    expect((await reopen(W, NODE, true)).resume).toEqual({ resume: 'indeterminate', reason: 'sem conversa registrada' })
+    expect(calls.startups.at(-1)![1]).toBe('codex')
+    edit(layout => { layout.nodes[0].data = { title: 'T', program: 'pwsh', sessionId: OLD } })
+    await expect(reopen(W, NODE, true)).rejects.toThrow(NO_STARTUP)
+    expect(calls.launches).toHaveLength(2)
+  })
+  it('a Terminal starts in its cwd, and its conversation resumes only there; a gone preset still runs its startup', async () => {
+    const { deps, calls, edit } = setup()
+    const reopen = cardReopener(deps)
+    const options = { title: 'T', program: 'pwsh', preset: 'codex', startup: 'codex -m o3', autoResume: true, cwd: OTHER_DIR, agent: { provider: 'codex', providerId: CONVERSATION, cwd: OTHER_DIR } }
+    edit(layout => { layout.nodes[0].data = { ...options, sessionId: OLD } })
+    expect((await reopen(W, NODE, true)).resume).toEqual({ resume: 'exact' })
+    expect(calls.launches.at(-1)).toEqual([W, 'pwsh', null, OTHER_DIR])
+    expect(calls.startups.at(-1)).toEqual([card('new-1', 'codex'), `codex resume ${CONVERSATION} -m o3`])
+    // The card's directory is gone: the workspace's, where this conversation was not born.
+    const { deps: gone, calls: goneCalls, edit: goneEdit } = setup({ directories: [] })
+    goneEdit(layout => { layout.nodes[0].data = { ...options, sessionId: OLD } })
+    expect((await cardReopener(gone)(W, NODE, true)).resume).toEqual({ resume: 'indeterminate', reason: 'conversa nasceu em outro diretório' })
+    expect(goneCalls.launches.at(-1)).toEqual([W, 'pwsh', null, WORKSPACE])
+    expect(goneCalls.startups.at(-1)![1]).toBe('codex -m o3')
+    edit(layout => { layout.nodes[0].data = { ...options, preset: 'gone', startup: 'gone --x', sessionId: 'new-1' } })
+    expect(await reopen(W, NODE, false)).toMatchObject({ startup: { submitted: true } })
+    expect(calls.startups.at(-1)).toEqual([card('new-2', 'gone'), 'gone --x'])
+    edit(layout => { layout.nodes[0].data.sessionId = 'new-2' })
+    expect((await reopen(W, NODE, true)).resume).toEqual({ resume: 'none' })
+    // A Shell's Reabrir has nothing to run.
+    edit(layout => { layout.nodes[0].data = { title: 'T', program: 'pwsh', sessionId: 'new-3', preset: 'shell', startup: '', autoResume: false } })
+    expect((await reopen(W, NODE, false)).startup).toEqual({ prefilled: false, submitted: false, reason: 'empty' })
   })
   it('refuses while the card session is still active', async () => {
     const { deps, calls } = setup({ active: true })
@@ -98,5 +115,6 @@ describe('reopen a card', () => {
     expect(calls.stopped).toEqual(['orphan'])
     expect(JSON.stringify(saved())).toBe(before)
     expect(calls.authorized).toEqual([])
+    expect(calls.startups).toEqual([])
   })
 })
