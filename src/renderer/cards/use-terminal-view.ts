@@ -1,0 +1,57 @@
+import { useEffect, useRef, useState } from 'react'
+import { Terminal } from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
+import type { Snapshot, TerminalEvent } from '../../../packages/protocol'
+import { api } from '../api'
+import { forwardHumanInput } from '../human-input'
+
+// The card's xterm, attached to its session: the snapshot first, then the live events in order (a gap re-attaches).
+// Exited in this run or from an earlier run sets ended; the card then offers Reabrir / Continuar conversa / Remover.
+// onEnter runs when the human types an Enter (the card reads its agent soon after).
+export function useTerminalView(sessionId: string, onError: (message: string) => void) {
+  const container = useRef<HTMLDivElement>(null)
+  const xterm = useRef<Terminal | null>(null)
+  const onEnter = useRef(() => {})
+  const [state, setState] = useState('Conectando…')
+  const [ended, setEnded] = useState(false)
+  useEffect(() => {
+    setState('Conectando…'); setEnded(false)
+    const terminal = new Terminal({ fontSize: 13, scrollback: 2000, theme: { background: '#10131a' } })
+    xterm.current = terminal
+    const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(container.current!)
+    let disposed = false, attached = false, seq = 0, syncing = false
+    let buffer: TerminalEvent[] = []
+    let work = Promise.resolve()
+    const write = (text: string) => new Promise<void>(resolve => terminal.write(text, resolve))
+    const consume = (event: TerminalEvent) => {
+      if ('exited' in event) { setState(`Encerrado (${event.exitCode})`); setEnded(true); return }
+      if (event.seq <= seq) return
+      if (event.seq !== seq + 1) { buffer.push(event); void attach(); return }
+      seq = event.seq; work = work.then(() => { if (!disposed) return write(event.data) })
+    }
+    const attach = async () => {
+      if (syncing || disposed) return
+      syncing = true; attached = false
+      try {
+        const snapshot: Snapshot = await api.snapshot(sessionId)
+        if (disposed) return
+        await work
+        terminal.reset(); terminal.resize(snapshot.cols, snapshot.rows); await write(snapshot.data); seq = snapshot.seq
+        attached = true; setState(snapshot.exited ? 'Encerrado' : 'Ativo'); setEnded(snapshot.exited)
+        const pending = buffer; buffer = []; syncing = false
+        for (const event of pending) consume(event)
+        resize()
+      } catch { setState('Sessão de uma execução anterior'); setEnded(true) } finally { syncing = false }
+    }
+    const unsubscribe = api.onTerminal(event => { if (event.sessionId === sessionId) { if (!attached) buffer.push(event); else consume(event) } })
+    let resizeTimer: ReturnType<typeof setTimeout>
+    const resize = () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (disposed || !attached) return; fit.fit(); void api.resize(sessionId, terminal.cols, terminal.rows).catch(error => onError(String(error))) }, 100) }
+    const observer = new ResizeObserver(resize); observer.observe(container.current!)
+    let input = { dispose() {} }
+    try { input = forwardHumanInput(terminal, text => { void api.input(sessionId, text).catch(error => onError(String(error))); if (text.includes('\r')) onEnter.current() }) }
+    catch (error) { onError(String(error)) }
+    void attach()
+    return () => { disposed = true; xterm.current = null; clearTimeout(resizeTimer); observer.disconnect(); input.dispose(); unsubscribe(); terminal.dispose() }
+  }, [sessionId])
+  return { container, xterm, state, ended, onEnter }
+}
