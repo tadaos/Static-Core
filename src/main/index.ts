@@ -17,7 +17,8 @@ import { CLAUDE_VERSIONS } from './claude-readiness'
 import { ClaudeTrust, hashBinary, type ClaudeBinary } from './claude-trust'
 import { detectClaudeVersion, prepareClaudeLaunch, releaseClaudeLaunch } from './claude-launch'
 import { Invocations } from './invocations'
-import { invocationPreparer } from './agent-invocation'
+import { invocationPreparer, type AgentCommand } from './agent-invocation'
+import { withMainData } from './card-data'
 import { createCodexDelivery } from './codex-delivery'
 import { prepareCodexLaunch, detectCodexVersion, codexVersionInfo } from './codex-launch'
 import { preferredRole, sessionServices } from './session-services'
@@ -67,6 +68,8 @@ else void app.whenReady().then(() => {
   const roleList = (workspace: string) => roles(store.workspace(id.parse(workspace)).cwd, join(homedir(), '.stcore', 'roles'))
   // `claude`/`codex` typed in a Terminal card (L4.4): the pipe reserves the invocation with the shell's credentials and
   // main prepares the real launch. The role is the project's default for the provider, as for "+ claude".
+  // The last agent command of each Terminal in this run, by its PTY's id (data.agentCommand).
+  const agentCommands = new Map<string, AgentCommand>()
   const invocations = new Invocations(registry, requests, invocationPreparer({
     runtimeDir, hookCommand, primer: primerText, binaries: claudeBinaries, hash: hashBinary,
     role: (workspaceId, provider) => {
@@ -77,7 +80,8 @@ else void app.whenReady().then(() => {
     },
     resolve: (provider, args) => resolveCommand(provider, process.env, args),
     claudeVersion: () => detectClaudeVersion(resolveCommand('claude')),
-    codexVersion: () => detectCodexVersion()
+    codexVersion: () => detectCodexVersion(),
+    remember: (shellId, command) => { agentCommands.set(shellId, command); persistCardData(registry.get(shellId).workspaceId) }
   }))
   // Card names for `stcore` targets, read from the saved layout of the caller's workspace only (Plano §16, L1.2).
   const workspaceNames = (workspaceId: string): WorkspaceName[] => store.workspace(workspaceId).layout.nodes.flatMap(node =>
@@ -90,24 +94,21 @@ else void app.whenReady().then(() => {
     codex: createCodexDelivery({ registry, inspect: id => agentScreens.inspect(id) })
   }, sessionServices(store, requests, roleList, id => agentScreens.inspect(id)), workspaceNames)
   const capabilities = edgeCapabilities(store, registry, requests)
-  // data.providerId belongs to main (L1.3, "Continuar conversa"): the id the session's SessionStart confirmed in this
-  // run, else the one already saved for the node. Whatever the renderer sends is ignored.
-  const withProviderIds = (workspaceId: string, layout: Layout) => {
-    const saved = new Map(store.workspace(workspaceId).layout.nodes.map(node => [node.id, node.data.providerId]))
-    const confirmed = new Map(registry.list(workspaceId).flatMap(session => session.providerConfirmed && session.providerId ? [[session.id, session.providerId] as const] : []))
-    for (const node of layout.nodes) {
-      const providerId = (node.data.sessionId ? confirmed.get(node.data.sessionId) : undefined) ?? saved.get(node.id)
-      delete node.data.providerId
-      if (node.type === 'terminal' && typeof providerId === 'string') node.data.providerId = providerId
-    }
-    return layout
+  // Card data owned by main (card-data.ts): the conversations SessionStart confirmed in this run and the Terminals'
+  // last agent commands, else what is saved for the node.
+  const withProviderIds = (workspaceId: string, layout: Layout) => withMainData(layout, store.workspace(workspaceId).layout, {
+    providerId: sessionId => { try { const session = registry.get(sessionId); return session.providerConfirmed && session.providerId ? session.providerId : undefined } catch { return undefined } },
+    agent: sessionId => { try { const last = registry.get(sessionId).provider === 'pwsh' ? registry.lastAgent(sessionId) : undefined; return last?.providerId ? { provider: last.provider, providerId: last.providerId } : undefined } catch { return undefined } },
+    command: sessionId => agentCommands.get(sessionId)
+  })
+  // Written when it changes (SessionStart, a new agent command), in case the renderer does not save the layout again;
+  // a card not saved yet gets it on its first save through withProviderIds.
+  const persistCardData = (workspaceId: string) => {
+    const layout = store.workspace(workspaceId).layout, before = JSON.stringify(layout)
+    const after = withProviderIds(workspaceId, JSON.parse(before) as Layout)
+    if (JSON.stringify(after) !== before) store.saveLayout(workspaceId, after)
   }
-  // Written when SessionStart arrives, in case the renderer does not save the layout again; a card not saved yet gets
-  // it on its first save through withProviderIds.
-  const rememberProvider = (session: ManagedSession) => {
-    const layout = store.workspace(session.workspaceId).layout
-    if (layout.nodes.some(node => node.data.sessionId === session.id && node.data.providerId !== session.providerId)) store.saveLayout(session.workspaceId, withProviderIds(session.workspaceId, layout))
-  }
+  const rememberProvider = (session: ManagedSession) => persistCardData(session.workspaceId)
   // The remembered edge selection of a card, granted again to whoever holds it now (edge-regrant.ts).
   const regrant = (cardId: string) => {
     try { const { workspaceId } = registry.get(cardId); regrantCard(store.workspace(workspaceId).layout, cardId, (edgeId, selection) => capabilities.authorize(workspaceId, edgeId, selection)) } catch {}

@@ -131,12 +131,25 @@ function TerminalCard({ id, data }: NodeProps) {
   // badge follow it; without one, a shell shows the chips. No agent is a shell's normal state, not an error.
   const queue = useCardQueue(sessionId, !ended)
   const agent = queue.snapshot?.agent ?? null
+  // "Continuar conversa" needs a conversation main saved for the card (data.agent of a Terminal, data.providerId of a
+  // legacy agent card); it is main's data, read from the saved layout once the card ended.
+  const [resumable, setResumable] = useState(false)
+  useEffect(() => {
+    setResumable(false)
+    if (!ended) return
+    let cancelled = false
+    void api.workspaces().then(rows => {
+      const saved = rows.find(w => w.id === context.workspace)?.layout.nodes.find(node => node.id === id)?.data
+      if (!cancelled) setResumable(program === 'pwsh' ? Boolean(saved?.agent) : typeof saved?.providerId === 'string')
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [ended, id, context.workspace, program])
   const dropTarget = useDropTarget(id)
   // The xterm takes the focus first: the user's next keys follow the pre-typed text, and a key before it lands cancels it.
   const [hint, setHint] = useState('')
   const pick = (choice: Agent) => { setHint(''); xterm.current?.focus(); void prefillAgent(api, sessionId, choice).then(message => setHint(message ?? ''), error => context.error(String(error))) }
   return <article className={`card terminal${dropTarget ? ' drop-target' : ''}`}><header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>{role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}<small>{state}</small>{ended
-    ? <><button className="nodrag" disabled={working} onClick={() => void act(() => context.reopen(id, false))}>Reabrir</button>{program !== 'pwsh' && <button className="nodrag" disabled={working} title="Retoma a conversa anterior do agente" onClick={() => void act(() => context.reopen(id, true))}>Continuar conversa</button>}<button className="nodrag" disabled={working} onClick={() => void act(() => context.remove(id))}>Remover</button></>
+    ? <><button className="nodrag" disabled={working} onClick={() => void act(() => context.reopen(id, false))}>Reabrir</button>{resumable && <button className="nodrag" disabled={working} title="Abre um Terminal com o comando de retomar a conversa anterior já digitado, sem Enter" onClick={() => void act(() => context.reopen(id, true))}>Continuar conversa</button>}<button className="nodrag" disabled={working} onClick={() => void act(() => context.remove(id))}>Remover</button></>
     : <>{!agent && program === 'pwsh' && <AgentChips onPick={pick}/>}{agent && <small className="agent-badge" title={`Agente ativo neste terminal\nInvocação ${agent.invocationId}`}>{agentLabel(agent)}</small>}{agent && <button className="nodrag" aria-expanded={showQueue} onClick={() => setShowQueue(open => !open)}>Fila</button>}<button className="nodrag" onClick={() => void api.stop(sessionId).catch(error => context.error(String(error)))}>Encerrar</button></>}<CardMenu items={cardMenu(context, id, setRenaming)}/></header>{hint && !ended && !agent && <p className="card-hint" role="status">{hint}</p>}{agent && !ended && <DeliveryBadge delivery={queue.snapshot!.delivery} onTrust={async trusted => { await api.trustClaude(sessionId, agent.invocationId, trusted).catch(error => context.error(agentChanged(error) ? AGENT_CHANGED : String(error))); await queue.refresh() }}/>}<Ports/><div className="terminal-body nodrag nowheel" ref={container}/>{showQueue && !ended && agent && <QueueContainer key={agent.invocationId} cardId={sessionId} agent={agent} snapshot={queue.snapshot!} error={queue.error} refresh={queue.refresh}/>}</article>
 }
 function Unknown({ data }: NodeProps) { return <article className="card"><header>{String(data.title)}</header><p>Módulo indisponível. Configuração preservada.</p><Ports/></article> }
@@ -228,7 +241,7 @@ function App() {
     update({ ...layout, nodes: layout.nodes.map(node => node.id === nodeId ? { ...node, data: renamedData(node.type, node.data, result.title) as CanvasNode['data'] } : node) })
   }
   const reopen = async (nodeId: string, resume: boolean) => {
-    await reopenCard(api, layouts, active, nodeId, resume).catch(error => setError(String(error)))
+    await reopenCard(api, layouts, active, nodeId, resume).then(message => { if (message) setError(message) }, error => setError(String(error)))
     await saveQueue.current; await refreshEdges()
   }
   const links = (nodeId: string): CardMenuItem[] => {

@@ -28,7 +28,8 @@ export type Capability = z.infer<typeof CapabilitySchema>
 // binding: the concrete ends the grants are bound to (a note's node id, an agent's invocation id), null while none is.
 export type EdgeStatus = { granted: Capability[]; allowed: Capability[]; problem: string | null; binding: { originId: string; targetId: string } | null }
 // Result of "Reabrir"/"Continuar conversa": the new session and the remembered edge capabilities granted again.
-export type ReopenResult = { session: { id: string; generation: number; version?: string | null; role?: RoleInfo }; program: 'pwsh' | 'claude' | 'codex'; granted: Record<string, Capability[]> }
+// prefill: the agent command to pre-type in the reopened Terminal (L4.4), never run.
+export type ReopenResult = { session: { id: string; generation: number; version?: string | null; role?: RoleInfo }; program: 'pwsh' | 'claude' | 'codex'; granted: Record<string, Capability[]>; prefill?: string }
 export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number }
 export interface DesktopApi {
   workspaces(): Promise<Workspace[]>

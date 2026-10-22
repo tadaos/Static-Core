@@ -69,6 +69,43 @@ function firstPositional(argv: string[]): { index: number; prompt: boolean } {
   return { index: -1, prompt: false }
 }
 
+// The command a card remembers for "Reabrir" (data.agentCommand, L4.4): the user's options only. Prompts (positional
+// text, anything after `--`), options that carry free text and the ones that pick a conversation are never kept.
+// An option outside these lists keeps its name and loses its value; the line is pre-typed without Enter, for review.
+const CLAUDE_VALUE = new Set(['--model', '--advisor', '--fallback-model', '--permission-mode', '--agent', '--effort', '--max-turns', '--max-budget-usd', '--output-format', '--input-format', '--setting-sources', '--debug-file'])
+const CLAUDE_VARIADIC = new Set(['--add-dir', '--allowedTools', '--allowed-tools', '--disallowedTools', '--disallowed-tools', '--mcp-config', '--betas', '--tools', '--plugin-dir'])
+// name → whether a following non-option token is its value.
+const CLAUDE_FORGET = new Map([['--resume', true], ['-r', true], ['--session-id', true], ['--system-prompt', true], ['--append-system-prompt', true], ['--continue', false], ['-c', false], ['--fork-session', false]])
+const CODEX_FORGET = new Map([['--last', false], ['--all', false]])
+export type AgentCommand = { provider: 'claude' | 'codex'; argv: string[] }
+export function rememberedArgv(provider: 'claude' | 'codex', argv: string[]): string[] {
+  const value = provider === 'claude' ? CLAUDE_VALUE : CODEX_VALUE, forget = provider === 'claude' ? CLAUDE_FORGET : CODEX_FORGET
+  const variadic = provider === 'claude' ? CLAUDE_VARIADIC : new Set(['-i', '--image'])
+  const kept: string[] = []
+  for (let index = 0; index < argv.length; index++) {
+    const token = argv[index], next = argv[index + 1], name = token.split('=')[0]
+    if (token === '--') break
+    if (forget.has(name)) { if (forget.get(name) && !token.includes('=') && next !== undefined && !next.startsWith('-')) index++; continue }
+    if (!token.startsWith('-') || token === '-') continue
+    kept.push(token)
+    if (token.includes('=')) continue
+    if (value.has(token) && next !== undefined) { kept.push(next); index++ }
+    else if (variadic.has(token)) while (argv[index + 1] !== undefined && !argv[index + 1].startsWith('-')) kept.push(argv[++index])
+  }
+  return kept
+}
+// The line pre-typed in the card (never run): `claude <argv> --resume <id> ` or `codex <argv> resume <id> `, each
+// argument quoted for PowerShell when it is not plain (a bare `--` would be taken by the function call). Without a
+// line that fits the prefill (512 characters, no control characters), only the provider.
+export function agentCommandLine(command: AgentCommand, resume?: string): string {
+  // PowerShell also closes a single-quoted string on the typographic single quotes; each is doubled like '.
+  const quote = (arg: string) => /^[A-Za-z0-9_.:\/\\=+-]+$/.test(arg) && arg !== '--' ? arg : `'${arg.replace(/['‘’‚‛]/g, mark => mark + mark)}'`
+  const resumeArgs = resume === undefined ? [] : command.provider === 'claude' ? ['--resume', resume] : ['resume', resume]
+  const line = [command.provider, ...command.argv, ...resumeArgs].map(quote).join(' ') + ' '
+  if (line.length <= 512 && !/[\p{Cc}\p{Cf}]/u.test(line)) return line
+  return [command.provider, ...resumeArgs].join(' ') + ' '
+}
+
 export type Role = RoleInfo & { instructions: string }
 export type PreparerDeps = {
   runtimeDir: string
@@ -84,13 +121,17 @@ export type PreparerDeps = {
   hash(file: string): Promise<string | null>
   // Claude binaries by invocation id, read by the delivery's version rules.
   binaries: Map<string, ClaudeBinary>
+  // The card's command for "Reabrir", once the invocation is prepared (a refused one is not remembered).
+  remember?(shellId: string, command: AgentCommand): void
 }
 export function invocationPreparer(deps: PreparerDeps): PrepareInvocation {
   return async ({ shell, invocation, input }) => {
     if (input.provider !== invocation.provider) throw new Error('Provedor da invocação divergente')
     const role = deps.role(shell.workspaceId, input.provider)
     const frozen = role ? { name: role.name, hash: role.hash, source: role.source, path: role.path } : undefined
-    return input.provider === 'claude' ? claude(deps, invocation.id, input, role, frozen) : codex(deps, input, role, frozen)
+    const prepared = await (input.provider === 'claude' ? claude(deps, invocation.id, input, role, frozen) : codex(deps, input, role, frozen))
+    try { deps.remember?.(shell.id, { provider: input.provider, argv: rememberedArgv(input.provider, input.argv) }) } catch {}
+    return prepared
   }
 }
 async function claude(deps: PreparerDeps, invocationId: string, input: InvocationInput, role: Role | undefined, frozen: PreparedInvocation['role']): Promise<PreparedInvocation> {

@@ -29,20 +29,38 @@ function deferred() {
 }
 
 describe('reopen a card', () => {
-  it('saves the new session on the card and grants again the remembered edges whose other end is live', async () => {
+  it('a legacy agent card, by the user\'s choice, becomes a Terminal with its agent pre-typed; remembered edges granted again', async () => {
     const { deps, calls, saved } = setup()
     const result = await cardReopener(deps)(W, NODE, false)
-    expect(calls.launches).toEqual([[W, 'claude', 'revisor', undefined]])
-    expect(saved().nodes[0].data).toMatchObject({ title: 'Revisor', program: 'claude', sessionId: 'new-1', providerId: CONVERSATION, role: { hash: 'new' } })
-    expect(result.granted).toEqual({ e2: ['read-note'] })
+    expect(calls.launches).toEqual([[W, 'pwsh', null]])
+    // The role is not the Terminal's; the saved conversation becomes data.agent on save (card-data.ts).
+    expect(saved().nodes[0].data).toEqual({ title: 'Revisor', program: 'pwsh', sessionId: 'new-1', providerId: CONVERSATION })
+    expect(result).toMatchObject({ program: 'pwsh', prefill: 'claude ', granted: { e2: ['read-note'] } })
     expect(calls.authorized).toEqual(['e2'])
   })
-  it('continues the conversation with the saved provider id, and refuses without one', async () => {
+  it('Continuar pre-types the resume of the saved conversation, and refuses without one before launching', async () => {
     const { deps, calls, edit } = setup()
-    await cardReopener(deps)(W, NODE, true)
-    expect(calls.launches[0][3]).toBe(CONVERSATION)
-    edit(layout => { layout.nodes[0].data.sessionId = 'new-1'; delete layout.nodes[0].data.providerId })
+    expect((await cardReopener(deps)(W, NODE, true)).prefill).toBe(`claude --resume ${CONVERSATION} `)
+    edit(layout => { layout.nodes[0].data.sessionId = 'new-1'; delete layout.nodes[0].data.providerId; layout.nodes[0].data.program = 'codex' })
     await expect(cardReopener(deps)(W, NODE, true)).rejects.toThrow('conversa registrada')
+    expect(calls.launches).toHaveLength(1)
+  })
+  it('a Terminal: Reabrir pre-types its last agent command; Continuar adds the confirmed conversation; nothing remembered, nothing typed', async () => {
+    const { deps, edit } = setup()
+    // A shell from an earlier run: the registry does not know it.
+    const OLD = '00000000-0000-4000-8000-0000000000f2'
+    edit(layout => { layout.nodes[0].data = { title: 'T', program: 'pwsh', sessionId: OLD, agent: { provider: 'codex', providerId: CONVERSATION }, agentCommand: { provider: 'codex', argv: ['-m', 'o3', '-c', 'model_reasoning_effort="high"'] } } })
+    const reopen = cardReopener(deps)
+    expect((await reopen(W, NODE, false)).prefill).toBe(`codex -m o3 -c 'model_reasoning_effort="high"' `)
+    edit(layout => { layout.nodes[0].data.sessionId = OLD })
+    expect((await reopen(W, NODE, true)).prefill).toBe(`codex -m o3 -c 'model_reasoning_effort="high"' resume ${CONVERSATION} `)
+    // The remembered command of another provider is not mixed into the conversation's.
+    edit(layout => { layout.nodes[0].data.sessionId = OLD; layout.nodes[0].data.agentCommand = { provider: 'claude', argv: ['--model', 'opus'] } })
+    expect((await reopen(W, NODE, true)).prefill).toBe(`codex resume ${CONVERSATION} `)
+    edit(layout => { layout.nodes[0].data = { title: 'T', program: 'pwsh', sessionId: OLD } })
+    expect((await reopen(W, NODE, false)).prefill).toBeUndefined()
+    edit(layout => { layout.nodes[0].data.sessionId = OLD })
+    await expect(reopen(W, NODE, true)).rejects.toThrow('conversa registrada')
   })
   it('refuses while the card session is still active', async () => {
     const { deps, calls } = setup({ active: true })

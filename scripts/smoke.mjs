@@ -221,15 +221,41 @@ try {
   // Two requests left pending by a run that ended (one queued, one written without confirmation).
   const store = new DatabaseSync(resolve(directory, 'workspace.sqlite'))
   for (const [id, state] of [[randomUUID(), 'queued'], [randomUUID(), 'injected_unconfirmed']]) store.prepare("INSERT INTO agent_requests(id,origin,target,body,body_hash,delivery_state,outcome,created_at) VALUES(?,?,?,'x','x',?,'pending',?)").run(id, randomUUID(), randomUUID(), state, Date.now())
+  // L4.4 F3, without any agent session: what main would have saved for a Terminal whose claude ran (its options and the
+  // conversation SessionStart confirmed), and a legacy codex card from before Terminals.
+  const conversation = randomUUID(), legacyConversation = randomUUID()
+  const workspaceRow = store.prepare("SELECT id, layout FROM workspaces WHERE name='Projeto A'").get(), plantedLayout = JSON.parse(workspaceRow.layout)
+  const savedTitles = plantedLayout.nodes.map(node => node.data.title).sort().join()
+  for (const node of plantedLayout.nodes) if (node.data.title === 'Último nome') Object.assign(node.data, { agent: { provider: 'claude', providerId: conversation }, agentCommand: { provider: 'claude', argv: ['--model', 'opus'] } })
+  plantedLayout.nodes.push({ id: randomUUID(), type: 'terminal', schemaVersion: 1, position: { x: 900, y: 500 }, data: { title: 'Legado', program: 'codex', sessionId: randomUUID(), providerId: legacyConversation } })
+  store.prepare('UPDATE workspaces SET layout=? WHERE id=?').run(JSON.stringify(plantedLayout), workspaceRow.id)
   store.close()
   application = await start(); page = await application.firstWindow(); page.on('pageerror', error => errors.push(String(error)))
-  await page.getByText('Sessão de uma execução anterior', { exact: true }).waitFor()
-  const titles = await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.map(node => node.data.title).sort().join())
-  if (titles !== 'Plano do dia,Último nome') throw new Error('Layout não salvo antes do fechamento: ' + titles)
+  await page.getByText('Sessão de uma execução anterior', { exact: true }).first().waitFor()
+  if (savedTitles !== 'Plano do dia,Último nome') throw new Error('Layout não salvo antes do fechamento: ' + savedTitles)
   const restarted = new DatabaseSync(resolve(directory, 'workspace.sqlite'), { readOnly: true })
   const rows = restarted.prepare("SELECT delivery_state, outcome, reason FROM agent_requests WHERE body='x' ORDER BY delivery_state").all()
   restarted.close()
   if (JSON.stringify(rows.map(row => [row.delivery_state, row.outcome, row.reason])) !== '[["injected_unconfirmed","unknown","app_restarted"],["queued","failed","app_restarted"]]') throw new Error('Pedidos pendentes sem app_restarted: ' + JSON.stringify(rows))
+  // L4.4 F3: "Continuar conversa" on that Terminal pre-types its remembered command with the conversation; "Reabrir" on
+  // the legacy card, the user's choice, turns it into a Terminal with `codex ` pre-typed and its conversation kept.
+  // Nothing runs: the last prompt keeps the text. Keyboard activation: the cards overlap.
+  const titled = name => page.locator('.card', { has: page.getByRole('button', { name: `Renomear ${name}`, exact: true }) })
+  const promptLine = name => titled(name).locator('.xterm-rows').evaluate(rows => {
+    const lines = [...rows.children].map(row => row.textContent.replace(/\s/g, ''))
+    return lines.slice(lines.findLastIndex(line => line.startsWith('PS'))).join('')
+  })
+  for (const [name, button, typed] of [['Último nome', 'Continuar conversa', `claude--modelopus--resume${conversation}`], ['Legado', 'Reabrir', 'codex']]) {
+    await titled(name).getByRole('button', { name: button, exact: true }).press('Enter')
+    // No end anchor: PSReadLine may show a prediction after the cursor.
+    const expected = new RegExp(`^PS[^>]*>${typed}`)
+    await until(`${button} pré-digitado em ${name}`, async () => expected.test(await promptLine(name)), 20000)
+      .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ line: await promptLine(name), alert: await page.locator('[role=alert]').allInnerTexts() })}`) })
+    await page.waitForTimeout(800)
+    if (!expected.test(await promptLine(name))) throw new Error(`${button} executou o comando: ${await promptLine(name)}`)
+  }
+  const migrated = await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.data.title === 'Legado').data)
+  if (migrated.program !== 'pwsh' || migrated.agent?.provider !== 'codex' || migrated.agent?.providerId !== legacyConversation || 'providerId' in migrated) throw new Error('Card legado não migrou para Terminal: ' + JSON.stringify(migrated))
   if (errors.length) throw new Error(errors.join('\n'))
   writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'reopen after restart with remembered edge', 'remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted'], errors }, null, 2))
   console.log(`SMOKE PASS ${directory}`)

@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { InvocationReserveResultSchema } from '../../packages/protocol/invocations'
-import { invocationPreparer, planClaude, planCodex, type PreparerDeps } from './agent-invocation'
+import { agentCommandLine, invocationPreparer, planClaude, planCodex, rememberedArgv, type PreparerDeps } from './agent-invocation'
 import { Invocations } from './invocations'
 import { SessionRegistry } from './session-registry'
 import type { ClaudeBinary } from './claude-trust'
@@ -44,6 +44,31 @@ describe('the user argv against staticCore flags (L4.4 F1)', () => {
     expect(planCodex(['-m', 'o3', 'resume', ID, 'continue'])).toEqual({ args: ['-m', 'o3', 'continue'], resume: ID, unbound: false, bootstrap: false })
     expect(planCodex(['--search', 'fork'])).toEqual({ args: ['--search', 'fork'], unbound: true, bootstrap: false })
     for (const argv of [['resume'], ['resume', '--last'], ['fork', ID]]) expect(planCodex(argv)).toEqual({ args: argv, unbound: true, bootstrap: false })
+  })
+})
+
+describe('the command a card remembers for Reabrir (L4.4 F3)', () => {
+  it('keeps the user\'s options and their values; drops prompts, free text and conversation pickers', () => {
+    expect(rememberedArgv('claude', ['--model', 'opus', '--advisor', 'opus', 'corrija o bug', '--resume', ID, '--add-dir', 'docs', 'src', '--verbose'])).toEqual(['--model', 'opus', '--advisor', 'opus', '--add-dir', 'docs', 'src', '--verbose'])
+    expect(rememberedArgv('claude', ['-c', '--system-prompt', 'segredo', '--append-system-prompt=segredo', '-r', 'busca', '--fork-session', '--model=opus', '--', '--model', 'x'])).toEqual(['--model=opus'])
+    // An option outside the lists keeps its name, not its value (the line is reviewed before any Enter).
+    expect(rememberedArgv('claude', ['--new-option', 'valor'])).toEqual(['--new-option'])
+    expect(rememberedArgv('codex', ['-m', 'o3', 'resume', ID, '--last', '-i', 'a.png', 'b.png', '-c', 'x=1', 'faça X'])).toEqual(['-m', 'o3', '-i', 'a.png', 'b.png', '-c', 'x=1'])
+    expect(rememberedArgv('codex', ['--', '-m'])).toEqual([])
+  })
+  it('the pre-typed line quotes for PowerShell and falls back to the provider when it does not fit the prefill', () => {
+    expect(agentCommandLine({ provider: 'claude', argv: ['--model', 'opus'] })).toBe('claude --model opus ')
+    expect(agentCommandLine({ provider: 'claude', argv: ['--add-dir', 'C:\\a b', "it's", 'a,b', '--', '$x', 'it’s'] }, ID)).toBe(`claude --add-dir 'C:\\a b' 'it''s' 'a,b' '--' '$x' 'it’’s' --resume ${ID} `)
+    expect(agentCommandLine({ provider: 'codex', argv: ['-m', 'o3'] }, ID)).toBe(`codex -m o3 resume ${ID} `)
+    expect(agentCommandLine({ provider: 'codex', argv: ['x'.repeat(600)] }, ID)).toBe(`codex resume ${ID} `)
+    expect(agentCommandLine({ provider: 'claude', argv: ['a\u001bb'] })).toBe('claude ')
+  })
+  it('the preparer remembers the command of a prepared invocation only', async () => {
+    const remembered: unknown[] = [], { value } = deps({ remember: (shellId, command) => { remembered.push([shellId, command]) } }), { sessions, shell } = registry()
+    await expect(invocationPreparer(value)({ shell, invocation: sessions.reserveInvocation(shell.id, 'codex', 'C:\\repo'), input: { provider: 'codex', argv: ['exec', 'x'], cwd: 'C:\\repo' } })).rejects.toThrow(/^invocation_conflict/)
+    sessions.revoke(sessions.activeInvocation(shell.id)!.id)
+    await invocationPreparer(value)({ shell, invocation: sessions.reserveInvocation(shell.id, 'codex', 'C:\\repo'), input: { provider: 'codex', argv: ['-m', 'o3', 'segredo'], cwd: 'C:\\repo' } })
+    expect(remembered).toEqual([[shell.id, { provider: 'codex', argv: ['-m', 'o3'] }]])
   })
 })
 

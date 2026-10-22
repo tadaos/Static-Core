@@ -19,7 +19,7 @@ function deferred<T>() { let resolve!: (value: T) => void; const promise = new P
 describe('card actions bound to their workspace', () => {
   it('reopen writes the new session to the workspace it started in, after the user switched and B changed', async () => {
     const { rows, writes, layouts } = workspaces(), pending = deferred<ReopenResult>()
-    const reopening = reopenCard({ reopen: async () => pending.promise }, layouts, A, NODE, false)
+    const reopening = reopenCard({ reopen: async () => pending.promise, prefill: async () => true }, layouts, A, NODE, false)
     await Promise.resolve()
     // Meanwhile: the user is on B and adds a card there; A also gets a rename.
     rows.set(B, { ...rows.get(B)!, nodes: [...rows.get(B)!.nodes, node(NOTE, 'note', { title: 'B nota' })] })
@@ -45,8 +45,18 @@ describe('card actions bound to their workspace', () => {
   })
   it('a failed reopen writes nothing', async () => {
     const { writes, layouts } = workspaces()
-    await expect(reopenCard({ reopen: async () => { throw new Error('ainda está ativo') } }, layouts, A, NODE, false)).rejects.toThrow('ativo')
+    await expect(reopenCard({ reopen: async () => { throw new Error('ainda está ativo') }, prefill: async () => true }, layouts, A, NODE, false)).rejects.toThrow('ativo')
     expect(writes).toEqual([])
+  })
+  it('pre-types the line main chose in the new Terminal, and says what to type when the shell was not free (L4.4)', async () => {
+    const { rows, layouts } = workspaces(), typed: string[][] = []
+    const result = { session: { id: 'new', generation: 1 }, program: 'pwsh' as const, granted: {}, prefill: `claude --model opus --resume ${NODE} ` }
+    expect(await reopenCard({ reopen: async () => result, prefill: async (id, text) => { typed.push([id, text]); return true } }, layouts, A, NODE, true)).toBe(null)
+    expect(typed).toEqual([['new', result.prefill]])
+    expect(rows.get(A)!.nodes[0].data).toEqual({ title: 'x', program: 'pwsh', sessionId: 'new' })
+    expect(await reopenCard({ reopen: async () => result, prefill: async () => false }, layouts, A, NODE, true)).toBe(`O terminal não estava livre: digite claude --model opus --resume ${NODE} quando o prompt voltar.`)
+    // Nothing remembered: nothing typed.
+    expect(await reopenCard({ reopen: async () => ({ ...result, prefill: undefined }), prefill: async () => { throw new Error('não chamado') } }, layouts, A, NODE, false)).toBe(null)
   })
 })
 

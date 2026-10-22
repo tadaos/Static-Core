@@ -5,16 +5,19 @@ import type { CanvasNode, Capability, DesktopApi, Layout } from '../../packages/
 export type Layouts = { get(workspaceId: string): Layout | undefined; set(workspaceId: string, layout: Layout): void; settled(): Promise<void> }
 
 // A new session for the same card (L1.3); main also saved it in the layout and granted the remembered edges again.
-export async function reopenCard(api: Pick<DesktopApi, 'reopen'>, layouts: Layouts, workspaceId: string, nodeId: string, resume: boolean) {
+// The card reopens as a Terminal with the agent command main chose pre-typed, never run (L4.4); returns what to tell
+// the user when the shell was not free for it.
+export async function reopenCard(api: Pick<DesktopApi, 'reopen' | 'prefill'>, layouts: Layouts, workspaceId: string, nodeId: string, resume: boolean): Promise<string | null> {
   await layouts.settled()
-  const { session, program } = await api.reopen(workspaceId, nodeId, resume)
+  const { session, program, prefill } = await api.reopen(workspaceId, nodeId, resume)
   const layout = layouts.get(workspaceId)
-  if (!layout) return
-  layouts.set(workspaceId, { ...layout, nodes: layout.nodes.map(node => {
+  if (layout) layouts.set(workspaceId, { ...layout, nodes: layout.nodes.map(node => {
     if (node.id !== nodeId) return node
     const { role: _, ...data } = node.data
     return { ...node, data: { ...data, program, sessionId: session.id, ...(session.role ? { role: session.role } : {}) } }
   }) })
+  if (!prefill) return null
+  return await api.prefill(session.id, prefill) ? null : `O terminal não estava livre: digite ${prefill.trim()} quando o prompt voltar.`
 }
 
 // Only ended terminals and confirmed notes get here; the card's connections are revoked and removed with it.
