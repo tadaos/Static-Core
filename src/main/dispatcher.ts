@@ -260,9 +260,8 @@ export class Dispatcher {
     const providerId = z.string().uuid().parse(payload.session_id)
     if (event === 'SessionStart') {
       this.registry.bind(session.id, providerId)
-      session.bootstrapped = true // Compatibility field only; never an eligibility condition.
     } else {
-      if (session.providerId !== providerId) {session.bootstrapped=false;session.providerChanged=true;session.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')}
+      if (session.providerId !== providerId) {session.providerChanged=true;session.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')}
       if (!session.providerConfirmed) throw new Error('SessionStart confirmation required')
       const turn = session.provider === 'claude' ? payload.prompt_id : payload.turn_id
       if (event === 'UserPromptSubmit') {

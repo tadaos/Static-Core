@@ -38,11 +38,9 @@ describe('queue(cardId) by the card\'s current agent (L4.4 F3)', () => {
     expect(queue.snapshot(shell.id)).toMatchObject({ agent: { state: 'active' }, delivery: { enabled: true } })
     agent.paused = true
     expect(queue.snapshot(shell.id)).toMatchObject({ paused: true, delivery: { enabled: false, reason: 'Entregas pausadas.' } })
-    // Nothing of the invocation's credentials or bootstrap in the snapshot.
-    agent.bootstrapPrompt = 'BOOTSTRAP'
+    // The snapshot contains neither credentials nor the invocation's working directory.
     const text = JSON.stringify(queue.snapshot(shell.id))
     expect(text).not.toContain(agent.token)
-    expect(text).not.toContain('BOOTSTRAP')
     expect(text).not.toContain('C:\\\\repo')
   })
   it('actions name the agent seen: another agent, or none, refuses them with agent_changed; a row of another Fila is refused', () => {

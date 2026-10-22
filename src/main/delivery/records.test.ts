@@ -102,7 +102,7 @@ it('rolls back both the new row and resolution when replacement persistence fail
 it('blocks replacement execution at the same node, including after a new PTY',async()=>{
   const f=fixture();f.prepare();f.registry.revoke(f.shell.id)
   const shell=f.registry.create(f.workspaceId,'pwsh'),agent=f.registry.reserveInvocation(shell.id,'claude',process.cwd())
-  agent.invocationState='running';agent.providerConfirmed=true;agent.bootstrapped=true
+  agent.invocationState='running';agent.providerConfirmed=true
   let writes=0
   const dispatcher=new Dispatcher(f.registry,f.requests,{claude:async input=>{input.onAttempt();writes++;return{state:'attempted'}}},undefined,()=>[{nodeId:f.nodeId,title:'same card',type:'terminal',sessionId:shell.id}])
   f.requests.grant(f.origin.id,agent.id,'ask')
@@ -181,7 +181,6 @@ it('shows and resolves a previous execution blocker in the current v4 Fila of a 
   f.prepare()
   f.registry.revoke(f.shell.id)
   const replacement=f.registry.create(f.workspaceId,'claude')
-  replacement.bootstrapped=true
   f.db.prepare('INSERT INTO workspaces VALUES(?,?,?,?)').run(f.workspaceId,'same node',process.cwd(),JSON.stringify({nodes:[
     {id:f.nodeId,type:'terminal',data:{program:'claude',sessionId:replacement.id}}
   ],edges:[]}))
@@ -220,7 +219,6 @@ it('returns stable errors for a missing request or a target that no longer has a
 })
 it('turns failed after onAttempt into resolvable uncertainty instead of a pending injection',async()=>{
   const f=fixture()
-  f.agent.bootstrapped=true
   f.agent.providerConfirmed=true
   const dispatcher=new Dispatcher(f.registry,f.requests,{codex:async input=>{
     input.onAttempt()
@@ -234,7 +232,6 @@ it('turns failed after onAttempt into resolvable uncertainty instead of a pendin
 it.each(['mark_delivered','cancel','resend'] as const)('%s resolution schedules delivery immediately without the interval',async action=>{
   const f=fixture()
   f.prepare()
-  f.agent.bootstrapped=true
   f.agent.providerConfirmed=true
   const pending=action==='resend'?null:f.requests.send(f.origin.id,f.agent.id,'next')
   let attempts=0

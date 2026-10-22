@@ -65,7 +65,7 @@ for (const provider of ['claude','codex'] as const) {
       expect(requests.get(row.id).delivery_phase).toBe('confirmed')
       expect(writes).toHaveLength(2)
       expect(writes[1]).toBe('\r')
-      expect(target.bootstrapTurn).toBeUndefined()
+      expect(target.providerConfirmed).toBe(true)
       expect(dispatcher.deliveryStatus(target.id)).toEqual({enabled:true,reason:null})
     } finally {
       await dispatcher.close()

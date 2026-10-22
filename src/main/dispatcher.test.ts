@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto'
 import { Requests, renderEnvelope } from './requests'
 import { Dispatcher } from './dispatcher'
 import { SessionRegistry } from './session-registry'
-import { prepareCodexLaunch } from './codex-launch'
 it('delivers after SessionStart without a bootstrap or human turn and confirms only the exact envelope', async () => {
   const db = new DatabaseSync(':memory:')
   const requests = new Requests(db)
@@ -42,25 +41,25 @@ it('binds authenticated hooks, exact envelope and turn, refuses foreign/subagent
   const a = registry.create('w','claude'), b = registry.create('w','codex'), dispatcher = new Dispatcher(registry,requests), providerId = randomUUID()
   try {
     dispatcher.hook(b,{event:'SessionStart',payload:{session_id:providerId}})
-    expect(b.providerId).toBe(providerId); expect(b.bootstrapped).toBe(true)
+    expect(b.providerId).toBe(providerId); expect(b.providerConfirmed).toBe(true)
     requests.grant(a.id,b.id,'ask'); const row = requests.send(a.id,b.id,'hello')
     dispatcher.hook(b,{event:'UserPromptSubmit',payload:{session_id:providerId,prompt:renderEnvelope(row),turn_id:'turn'}})
-    expect(b.bootstrapped).toBe(true)
+    expect(b.providerConfirmed).toBe(true)
     expect(requests.get(row.id).delivery_state).toBe('submitted')
     dispatcher.hook(b,{event:'Stop',payload:{session_id:providerId,turn_id:'other',last_assistant_message:'wrong'}})
     expect(requests.get(row.id).candidate).toBeNull()
-    expect(b.bootstrapped).toBe(true)
+    expect(b.providerConfirmed).toBe(true)
     dispatcher.hook(b,{event:'Stop',payload:{session_id:providerId,turn_id:'turn',last_assistant_message:'candidate'}})
-    expect(b.bootstrapped).toBe(true);expect(requests.get(row.id).outcome).toBe('pending')
+    expect(b.providerConfirmed).toBe(true);expect(requests.get(row.id).outcome).toBe('pending')
     expect(() => dispatcher.hook(b,{event:'SessionStart',payload:{session_id:providerId,agent_id:'child'}})).toThrow('Subagent')
     expect(() => dispatcher.hook(b,{event:'Stop',payload:{session_id:randomUUID()}})).toThrow('mismatch')
-    expect(b.bootstrapped).toBe(false);expect(b.deliveryReason).toBe('provider_session_changed')
+    expect(b.providerChanged).toBe(true);expect(b.deliveryReason).toBe('provider_session_changed')
     expect(() => dispatcher.hook(b,{event:'SessionStart',payload:{session_id:providerId}})).toThrow('start a new terminal')
   } finally { dispatcher.close(); db.close() }
 })
 it('serializes target delivery, pause and queued cancel; never replays uncertain attempt', async () => {
   const db = new DatabaseSync(':memory:'), requests = new Requests(db), registry = new SessionRegistry('pipe')
-  const a = registry.create('w','claude'), b = registry.create('w','claude'); b.bootstrapped=true
+  const a = registry.create('w','claude'), b = registry.create('w','claude')
   requests.grant(a.id,b.id,'ask'); const first = requests.send(a.id,b.id,'one'), second = requests.send(a.id,b.id,'two')
   let attempts=0
   const dispatcher = new Dispatcher(registry,requests,{claude:async input => { input.onAttempt(); attempts++; return {state:'unknown',reason:'paste_not_confirmed'} }})
@@ -78,7 +77,7 @@ it('serializes target delivery, pause and queued cancel; never replays uncertain
   } finally { dispatcher.close(); db.close() }
 })
 it('drains an aborted in-flight delivery before the database can close',async()=>{
-  const db=new DatabaseSync(':memory:'),requests=new Requests(db),registry=new SessionRegistry('pipe'),a=registry.create('w','claude'),b=registry.create('w','claude');b.bootstrapped=true
+  const db=new DatabaseSync(':memory:'),requests=new Requests(db),registry=new SessionRegistry('pipe'),a=registry.create('w','claude'),b=registry.create('w','claude')
   requests.grant(a.id,b.id,'ask');const row=requests.send(a.id,b.id,'drain')
   const dispatcher=new Dispatcher(registry,requests,{claude:async input=>{input.onAttempt();await new Promise<void>(resolve=>input.signal.addEventListener('abort',()=>resolve(),{once:true}));return {state:'unknown',reason:'aborted_after_paste'}}})
   const pumping=dispatcher.pump(b.id)
@@ -86,7 +85,7 @@ it('drains an aborted in-flight delivery before the database can close',async()=
   expect(requests.get(row.id).outcome).toBe('unknown');db.close()
 })
 it('delivers a queued client deadline and continues after a preflight failure',async()=>{
-  const db=new DatabaseSync(':memory:'),requests=new Requests(db),registry=new SessionRegistry('pipe'),a=registry.create('w','codex'),b=registry.create('w','codex');b.bootstrapped=true
+  const db=new DatabaseSync(':memory:'),requests=new Requests(db),registry=new SessionRegistry('pipe'),a=registry.create('w','codex'),b=registry.create('w','codex')
   requests.grant(a.id,b.id,'ask');const first=requests.send(a.id,b.id,'oversize'),second=requests.send(a.id,b.id,'next');requests.expire(second.id)
   let count=0
   const dispatcher=new Dispatcher(registry,requests,{codex:async input=>{if(count++===0)return{state:'failed',reason:'too_large_for_target'};input.onAttempt();return{state:'attempted'}}})
@@ -96,7 +95,7 @@ it('delivers a queued client deadline and continues after a preflight failure',a
   }finally{await dispatcher.close();db.close()}
 })
 it('does not erase a provider mismatch arriving during delivery await',async()=>{
-  const db=new DatabaseSync(':memory:'),requests=new Requests(db),registry=new SessionRegistry('pipe'),a=registry.create('w','claude'),b=registry.create('w','claude',{providerId:randomUUID()});b.bootstrapped=true
+  const db=new DatabaseSync(':memory:'),requests=new Requests(db),registry=new SessionRegistry('pipe'),a=registry.create('w','claude'),b=registry.create('w','claude',{providerId:randomUUID()})
   requests.grant(a.id,b.id,'ask');requests.send(a.id,b.id,'race')
   const dispatcher=new Dispatcher(registry,requests,{claude:async input=>{input.onAttempt();await Promise.resolve();expect(()=>dispatcher.hook(b,{event:'SessionStart',payload:{session_id:randomUUID()}})).toThrow('mismatch');return{state:'unknown',reason:'paste_not_confirmed'}}})
   try {

@@ -3,7 +3,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { Credentials } from '../cli/client'
 import type { StartupLifecycle, RawReservation } from './startup-launch'
 import type { ShellPrompt, PrefillTicket } from './terminals'
-export type ManagedSession = { id: string; generation: number; token: string; workspaceId: string; provider: 'claude'|'codex'|'pwsh'; providerId: string|null; providerConfirmed?: boolean; version: string|null; active: boolean; paused: boolean; bootstrapped: boolean; role?: {name:string;hash:string;source:string;path:string}; bootstrapPrompt?: string; bootstrapTurn?: string; deliveryReason?: string|null; providerChanged?:boolean; shellId?:string; invocationState?:'reserved'|'running'|'ended'; cwd?:string; rawPreset?: 'opencode'|'antigravity'; launchBaseline?: {promptRevision:number;promptSeq:number} }
+export type ManagedSession = { id: string; generation: number; token: string; workspaceId: string; provider: 'claude'|'codex'|'pwsh'; providerId: string|null; providerConfirmed?: boolean; version: string|null; active: boolean; paused: boolean; role?: {name:string;hash:string;source:string;path:string}; deliveryReason?: string|null; providerChanged?:boolean; shellId?:string; invocationState?:'reserved'|'running'|'ended'; cwd?:string; rawPreset?: 'opencode'|'antigravity'; launchBaseline?: {promptRevision:number;promptSeq:number} }
 export class SessionRegistry {
   private lastInvocations = new Map<string, string>()
   // A card is a shell or a direct legacy agent; an invocation only belongs to its shell's card.
@@ -101,11 +101,11 @@ export class SessionRegistry {
     if(options.providerId!==undefined) z.string().uuid().parse(options.providerId)
     const id = options.id ?? randomUUID()
     if (this.sessions.has(id)) throw new Error('Session id already used')
-    const session: ManagedSession = { id, generation: 1, token: randomBytes(32).toString('hex'), workspaceId, provider, providerId: options.providerId ?? null, version: options.version ?? null, active: true, paused: false, bootstrapped: false }
+    const session: ManagedSession = { id, generation: 1, token: randomBytes(32).toString('hex'), workspaceId, provider, providerId: options.providerId ?? null, version: options.version ?? null, active: true, paused: false }
     this.sessions.set(id, session); return session
   }
   get(id: string) { const session = this.sessions.get(id); if (!session) throw new Error('Unknown session'); return session }
-  list(workspaceId?: string) { return [...this.sessions.values()].filter(s => !workspaceId || s.workspaceId === workspaceId).map(({ token: _, bootstrapPrompt: _prompt, ...s }) => ({ ...s })) }
+  list(workspaceId?: string) { return [...this.sessions.values()].filter(s => !workspaceId || s.workspaceId === workspaceId).map(({ token: _, ...s }) => ({ ...s })) }
   credentials(id: string): Credentials { const s = this.get(id); return { pipe: this.pipe, sessionId: s.id, generation: s.generation, token: s.token } }
   environment(id: string) { const c = this.credentials(id); return { STCORE_PIPE: c.pipe, STCORE_SESSION: c.sessionId, STCORE_GENERATION: String(c.generation), STCORE_TOKEN: c.token } }
   authenticate(auth: unknown) {
@@ -116,7 +116,7 @@ export class SessionRegistry {
   }
   bind(id: string, providerId: string) {
     const s = this.get(id)
-    if (s.providerChanged || !/^[0-9a-f-]{36}$/i.test(providerId) || !s.active || (s.providerId && s.providerId !== providerId) || [...this.sessions.values()].some(other => other.id !== id && other.active && other.providerId === providerId)) {s.bootstrapped=false;s.providerChanged=true;s.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')}
+    if (s.providerChanged || !/^[0-9a-f-]{36}$/i.test(providerId) || !s.active || (s.providerId && s.providerId !== providerId) || [...this.sessions.values()].some(other => other.id !== id && other.active && other.providerId === providerId)) {s.providerChanged=true;s.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')}
     s.providerId = providerId; s.providerConfirmed = true; return s
   }
   revoke(id: string) { const s = this.get(id); if(!s.active)return; s.active = false; s.token = randomBytes(32).toString('hex'); s.generation++; if(s.shellId){s.invocationState='ended'; if(this.invocations.get(s.shellId)===id)this.invocations.delete(s.shellId)}; for(const listener of this.revoked)listener(id); const child=this.activeInvocation(id); if(child)this.revoke(child.id) }

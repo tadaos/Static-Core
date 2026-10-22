@@ -22,7 +22,7 @@ export async function detectCodexVersion(command?: { file: string; args: string[
   } catch { return null }
 }
 // Preparation only. It never executes Codex or accepts hook trust.
-export function prepareCodexLaunch(input: { primerText?: string; roleText?: string; dispatcherCommand?: string|null; bootstrap?: boolean; resume?: string }) {
+export function prepareCodexLaunch(input: { primerText?: string; roleText?: string; dispatcherCommand?: string|null; resume?: string }) {
   if(input.roleText!==undefined && (!input.roleText.trim() || Buffer.byteLength(input.roleText)>65536)) throw new Error('Invalid role')
   if(input.resume!==undefined) z.string().uuid().parse(input.resume)
   if(input.primerText!==undefined && !input.primerText.trim())throw new Error('Invalid primer')
@@ -32,6 +32,5 @@ export function prepareCodexLaunch(input: { primerText?: string; roleText?: stri
   if(instructions) args.push('-c','developer_instructions='+JSON.stringify(instructions))
   if(input.dispatcherCommand) args.push(...codexHookArgs(input.dispatcherCommand))
   if(input.resume) args.push('resume',input.resume)
-  // Transitional shape for index.ts only. No bootstrap prompt is generated or sent.
-  return {args,bootstrapPrompt:null}
+  return {args}
 }

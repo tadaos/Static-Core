@@ -8,14 +8,14 @@ it.each(['claude','codex'] as const)('requires resumed %s SessionStart to confir
   const db=new DatabaseSync(':memory:'),registry=new SessionRegistry('pipe'),requests=new Requests(db),dispatcher=new Dispatcher(registry,requests)
   try {
     const providerId=randomUUID(),s=registry.create('w',provider,{providerId})
-    expect(s.bootstrapped).toBe(false)
+    expect(s.providerConfirmed).not.toBe(true)
     expect(()=>dispatcher.hook(s,{event:'UserPromptSubmit',payload:{session_id:providerId,prompt:'hi',turn_id:'t'}})).toThrow('SessionStart confirmation')
     dispatcher.hook(s,{event:'SessionStart',payload:{session_id:providerId,source:'resume'}})
     expect(s.providerId).toBe(providerId)
-    expect(s.bootstrapped).toBe(true)
+    expect(s.providerConfirmed).toBe(true)
     const other=registry.create('w',provider,{providerId:randomUUID()})
     expect(()=>dispatcher.hook(other,{event:'SessionStart',payload:{session_id:randomUUID(),source:'resume'}})).toThrow('mismatch')
-    expect(other).toMatchObject({bootstrapped:false,providerChanged:true,deliveryReason:'provider_session_changed'})
+    expect(other).toMatchObject({providerChanged:true,deliveryReason:'provider_session_changed'})
     expect(()=>registry.create('w',provider,{providerId:'invalid'})).toThrow()
   }finally{await dispatcher.close();db.close()}
 })
