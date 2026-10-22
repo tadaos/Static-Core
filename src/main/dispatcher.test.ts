@@ -4,6 +4,43 @@ import { randomUUID } from 'node:crypto'
 import { Requests, renderEnvelope } from './requests'
 import { Dispatcher } from './dispatcher'
 import { SessionRegistry } from './session-registry'
+import { prepareCodexLaunch } from './codex-launch'
+it('keeps the first request queued until the exact bootstrap turn stops, then requires its exact envelope',async()=>{
+  const db=new DatabaseSync(':memory:'),requests=new Requests(db),registry=new SessionRegistry('pipe')
+  const providerId=randomUUID(),origin=registry.create('w','claude'),target=registry.create('w','codex',{providerId})
+  target.bootstrapPrompt=prepareCodexLaunch({dispatcherCommand:'node cli hook',bootstrap:true}).bootstrapPrompt!
+  let attempts=0
+  const dispatcher=new Dispatcher(registry,requests,{codex:async input=>{input.onAttempt();attempts++;return{state:'attempted'}}})
+  const hook=(event:string,payload:Record<string,unknown>={})=>dispatcher.hook(target,{event,payload:{session_id:providerId,...payload}})
+  const submit=(prompt:string,turn_id:string)=>hook('UserPromptSubmit',{prompt,turn_id})
+  const stop=(turn_id:string)=>hook('Stop',{turn_id})
+  requests.grant(origin.id,target.id,'ask');const row=requests.send(origin.id,target.id,'first request')
+  try {
+    expect(()=>submit(target.bootstrapPrompt!,'early')).toThrow('SessionStart confirmation required')
+    expect(()=>stop('early')).toThrow('SessionStart confirmation required')
+    hook('SessionStart')
+    expect(()=>hook('UserPromptSubmit',{prompt:target.bootstrapPrompt,turn_id:'child',agent_id:'child'})).toThrow('Subagent')
+    stop('bootstrap') // Stop before Submit cannot unlock or be cached as a future ack.
+    submit(target.bootstrapPrompt!+' changed','wrong');stop('wrong')
+    submit('human turn','human');stop('human')
+    await dispatcher.pump(target.id)
+    expect(target.bootstrapped).toBe(false);expect(attempts).toBe(0)
+    expect(requests.get(row.id).delivery_state).toBe('queued')
+    submit(target.bootstrapPrompt!,'bootstrap');stop('other')
+    await dispatcher.pump(target.id)
+    expect(target.bootstrapped).toBe(false);expect(attempts).toBe(0)
+    expect(()=>hook('Stop',{turn_id:'bootstrap',parent_session_id:randomUUID()})).toThrow('Subagent')
+    stop('bootstrap');await dispatcher.pump(target.id)
+    expect(target.bootstrapped).toBe(true);expect(attempts).toBe(1)
+    expect(requests.get(row.id).delivery_state).toBe('injected_unconfirmed')
+    submit(renderEnvelope(row)+' changed','altered-envelope')
+    expect(requests.get(row.id).delivery_state).toBe('injected_unconfirmed')
+    submit(renderEnvelope(row),'request-turn')
+    expect(requests.get(row.id).delivery_state).toBe('submitted')
+    await dispatcher.pump(target.id);expect(attempts).toBe(1)
+    expect(requests.get(row.id).outcome).toBe('pending')
+  } finally {await dispatcher.close();db.close()}
+})
 it('binds authenticated hooks, exact envelope and turn, refuses foreign/subagent payload', () => {
   const db = new DatabaseSync(':memory:'), requests = new Requests(db), registry = new SessionRegistry('pipe')
   const a = registry.create('w','claude'), b = registry.create('w','codex'), dispatcher = new Dispatcher(registry,requests), providerId = randomUUID()

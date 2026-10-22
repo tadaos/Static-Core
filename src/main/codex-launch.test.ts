@@ -40,6 +40,14 @@ it('resumes the exact thread with role and hooks, without a bootstrap turn',()=>
   expect(launch.bootstrapPrompt).toBeNull()
   expect(()=>prepareCodexLaunch({resume:'--last'})).toThrow()
 })
+it('adds a fresh nonce bootstrap as a single argv prompt only for new hooked sessions',()=>{
+  const first=prepareCodexLaunch({dispatcherCommand:'node cli hook',bootstrap:true})
+  const second=prepareCodexLaunch({dispatcherCommand:'node cli hook',bootstrap:true})
+  expect(first.bootstrapPrompt).toMatch(/^staticCore session bootstrap [0-9a-f]{32}\. Reply only OK\. Do not call tools\.$/)
+  expect(first.args.at(-1)).toBe(first.bootstrapPrompt)
+  expect(second.bootstrapPrompt).not.toBe(first.bootstrapPrompt)
+  expect(prepareCodexLaunch({bootstrap:true}).bootstrapPrompt).toBeNull()
+})
 it('configures hooks only per invocation without bypass or automatic paid bootstrap',()=>{
   const launch=prepareCodexLaunch({roleText:'review & preserve AGENTS.md',dispatcherCommand:'"C:\\node.exe" "C:\\stcore\\index.cjs" hook'})
   expect(launch.args).toContain('developer_instructions="review & preserve AGENTS.md"')

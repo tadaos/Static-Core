@@ -50,6 +50,12 @@ Registrar SessionStart, Submit/Stop do nonce e Submit do envelope, com IDs/horá
 
 Testes de implementação propostos: gate por nonce/turn_id, hooks fora de ordem e de subagente, resume sem confirmação, primeiro pedido mantido queued até bootstrap e submitted apenas pelo envelope exato. Typecheck e suíte completa antes de entregar código.
 
+### Codex — decisão aprovada e implementação (2026-10-22)
+
+Fable aprovou reativar bootstrap por argv somente para sessões novas. O launch agora solicita `bootstrap: true` e guarda `bootstrapPrompt` na sessão antes do spawn. O gate existente exige esse prompt exato em UserPromptSubmit e Stop do mesmo turn_id; outros turnos não liberam. Nenhum replay adicionado. **Resume continua sem bootstrap automático e aguarda decisão separada**; não foi declarado resolvido.
+
+Validação na sandbox: typecheck e 18/18 testes focados (`codex-launch`, `codex-delivery`, `dispatcher`), incluindo nonce diferente por sessão, hooks antes de SessionStart/fora de ordem/subagente, primeiro pedido queued até bootstrap, confirmação só pelo envelope integral e ausência de repetição. A suíte completa fica com o gate do Fable; nenhuma sessão de modelo/trust foi executada.
+
 ## Claude
 
 ### Claude — investigação (Claude #2, 2026-10-22)

@@ -134,7 +134,7 @@ else void app.whenReady().then(() => {
     let options: string[] = [], launchEnv: Record<string, string> = {}, providerId: string | undefined = resume, version: string | null = null, binary: ClaudeBinary | undefined
     // One cleanup for every step up to the spawn. prepareClaudeLaunch removes its own files when it fails; after it
     // succeeds they are released here.
-    let prepared = false, registered = false
+    let prepared = false, registered = false, bootstrapPrompt: string | null = null
     try {
       if (program === 'claude') {
         const claude = await prepareClaudeLaunch({ sessionId, cwd: workspace.cwd, roleText: role?.instructions, dispatcherCommand: hookCommand('bash'), runtimeDir, resume })
@@ -142,15 +142,17 @@ else void app.whenReady().then(() => {
         options = claude.args; launchEnv = claude.env; providerId = claude.providerId; version = claude.version
         binary = { version, sha256: version ? await hashBinary(resolveCommand('claude').file) : null }
       } else if (program === 'codex') {
-        // Hooks per invocation; Codex asks the user to review their trust natively. No bootstrap turn is sent:
-        // the session becomes deliverable after a human turn (UserPromptSubmit + Stop of the same turn).
+        // New sessions bootstrap via argv; only that exact prompt's Submit + Stop unlock delivery.
+        // Resume remains without automatic bootstrap pending a separate decision.
         // Primer before the role in developer_instructions (L2.2); the card's hash stays the role's.
-      options = prepareCodexLaunch({ primerText: primerText('codex'), roleText: role?.instructions, dispatcherCommand: hookCommand('powershell'), bootstrap: false, resume }).args
+      const codex = prepareCodexLaunch({ primerText: primerText('codex'), roleText: role?.instructions, dispatcherCommand: hookCommand('powershell'), bootstrap: true, resume })
+      options = codex.args; bootstrapPrompt = codex.bootstrapPrompt
       version = await detectCodexVersion()
       }
       // The registry entry exists before the spawn, so the session's first hook can already authenticate.
       const session = registry.create(workspace.id, program, { id: sessionId, providerId, version: version ?? undefined })
       registered = true
+      if (bootstrapPrompt !== null) session.bootstrapPrompt = bootstrapPrompt
       if (role) session.role = { name: role.name, hash: role.hash, source: role.source, path: role.path }
       if (binary) claudeBinaries.set(sessionId, binary)
       terminals.launch(workspace.id, program, workspace.cwd, { args: options, env: { ...launchEnv, ...registry.environment(sessionId) }, id: sessionId, generation: session.generation, pathPrepend: existsSync(cliDirectory) ? [cliDirectory] : [] })
@@ -182,7 +184,7 @@ else void app.whenReady().then(() => {
     if (pipeError) return { enabled: false, reason: `Pipe do CLI indisponível: ${pipeError}` }
     if (!pipe) return { enabled: false, reason: 'Pipe do CLI ainda não está pronto.' }
     if (session.provider === 'pwsh') return { enabled: false, reason: 'Shell comum não recebe pedidos de LLM.' }
-    if (session.provider === 'codex') return session.bootstrapped && session.providerId ? { enabled: true, reason: null } : { enabled: false, reason: 'Aguardando o primeiro turno humano no Codex (hooks revisados pelo usuário).' }
+    if (session.provider === 'codex') return session.bootstrapped && session.providerId ? { enabled: true, reason: null } : { enabled: false, reason: session.bootstrapPrompt ? 'Aguardando o turno automático de inicialização do Codex (hooks revisados pelo usuário).' : 'Aguardando o primeiro turno humano no Codex retomado (hooks revisados pelo usuário).' }
     if (!session.version) return { enabled: false, reason: 'Versão do Claude desconhecida: entrega automática desligada.' }
     const binary = claudeBinaries.get(sessionId), trust = claudeTrust.state(binary)
     const offer = binary?.sha256 && (trust === 'available' || trust === 'trusted') ? { state: trust, version: session.version, sha256: binary.sha256 } : undefined
