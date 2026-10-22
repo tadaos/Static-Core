@@ -1,6 +1,23 @@
 import { it, expect } from 'vitest'
-import { prepareCodexLaunch } from './codex-launch'
+import { prepareCodexLaunch, detectCodexVersion, codexVersionInfo, CODEX_VERSIONS } from './codex-launch'
 import { randomUUID } from 'node:crypto'
+const fake = (script: string) => ({file:process.execPath,args:['-e',script,'--']})
+it('detects Codex versions with bounded direct execution and fails safely',async()=>{
+  expect(await detectCodexVersion(fake('console.log("codex-cli 0.163.0")'))).toBe('0.163.0')
+  expect(await detectCodexVersion(fake('console.log("codex-cli 9.0.0")'))).toBe('9.0.0')
+  for(const script of ['console.log("unexpected")','process.exit(1)','console.log("x".repeat(8192))'])
+    expect(await detectCodexVersion(fake(script))).toBeNull()
+  expect(await detectCodexVersion(fake('setTimeout(()=>{},10000)'),{timeoutMs:50})).toBeNull()
+  expect(await detectCodexVersion({file:'stcore-missing-'+randomUUID()+'.exe',args:[]})).toBeNull()
+  for(const file of ['codex.cmd','codex.bat','pwsh.exe','powershell.exe','cmd.exe'])
+    expect(await detectCodexVersion({file,args:['-Command','throw "must not run"']})).toBeNull()
+},20000)
+it('classifies the tested version separately from unavailable and untested versions',()=>{
+  expect(CODEX_VERSIONS).toEqual(['0.163.0'])
+  expect(codexVersionInfo('0.163.0')).toEqual({version:'0.163.0',state:'known'})
+  expect(codexVersionInfo('9.0.0')).toEqual({version:'9.0.0',state:'untested'})
+  expect(codexVersionInfo(null)).toEqual({version:null,state:'unavailable'})
+})
 it('places the environment primer before the optional role, including resume',()=>{
   const id=randomUUID()
   for(const resume of [undefined,id]) {

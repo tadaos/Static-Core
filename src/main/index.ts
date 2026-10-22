@@ -17,7 +17,7 @@ import { CLAUDE_VERSIONS } from './claude-readiness'
 import { ClaudeTrust, hashBinary, type ClaudeBinary } from './claude-trust'
 import { prepareClaudeLaunch, releaseClaudeLaunch } from './claude-launch'
 import { createCodexDelivery } from './codex-delivery'
-import { prepareCodexLaunch } from './codex-launch'
+import { prepareCodexLaunch, detectCodexVersion, codexVersionInfo } from './codex-launch'
 import { preferredRole, sessionServices } from './session-services'
 import { edgeCapabilities } from './capabilities'
 import { cardReopener } from './reopen'
@@ -137,6 +137,7 @@ else void app.whenReady().then(() => {
         // the session becomes deliverable after a human turn (UserPromptSubmit + Stop of the same turn).
         // Primer before the role in developer_instructions (L2.2); the card's hash stays the role's.
       options = prepareCodexLaunch({ primerText: primerText('codex'), roleText: role?.instructions, dispatcherCommand: hookCommand('powershell'), bootstrap: false, resume }).args
+      version = await detectCodexVersion()
       }
       // The registry entry exists before the spawn, so the session's first hook can already authenticate.
       const session = registry.create(workspace.id, program, { id: sessionId, providerId, version: version ?? undefined })
@@ -186,7 +187,7 @@ else void app.whenReady().then(() => {
     const rows = requests.list(sessionId).filter(row => row.target === sessionId)
     return {
       paused: registry.get(sessionId).paused,
-      delivery: deliveryStatus(sessionId),
+      delivery: { ...deliveryStatus(sessionId), ...(registry.get(sessionId).provider === 'codex' ? { codexVersion: codexVersionInfo(registry.get(sessionId).version) } : {}) },
       requests: rows.map(row => ({ id: row.id, origin: row.origin, target: row.target, deliveryState: row.delivery_state, outcome: row.outcome, reason: row.reason, createdAt: row.created_at, result: row.result, lateResult: row.late_result, candidate: row.candidate, operatorResolvedAt: row.operator_resolved_at ?? null }))
     }
   })

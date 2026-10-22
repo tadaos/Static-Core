@@ -8,8 +8,6 @@ if ($PipePath -notmatch '^\\\\\.\\pipe\\stcore-[\w-]+$') { throw 'Invalid pipe' 
 $rights = [System.IO.Pipes.PipeAccessRights]::ReadData -bor [System.IO.Pipes.PipeAccessRights]::WriteData
 $client = [System.IO.Pipes.NamedPipeClientStream]::new('.', $PipePath.Substring('\\.\pipe\'.Length), $rights, [System.IO.Pipes.PipeOptions]::None, [System.Security.Principal.TokenImpersonationLevel]::Identification, [System.IO.HandleInheritability]::None)
 try {
-  $frame = [Console]::In.ReadLine()
-  if ($null -eq $frame -or $utf8.GetByteCount($frame) -gt 262143) { throw 'Frame too large' }
   try {
     # Reserve time for the helper to report a definitive pre-write failure before the parent deadline.
     $client.Connect([Math]::Max(1,[int]($TimeoutMs / 2)))
@@ -18,6 +16,11 @@ try {
     [Console]::Error.WriteLine('stcore pipe connect failed before write')
     exit 2
   }
+  # Parent only supplies the frame after this handshake: its deadline before this point is pre-write too.
+  [Console]::Out.WriteLine('stcore-connected')
+  [Console]::Out.Flush()
+  $frame = [Console]::In.ReadLine()
+  if ($null -eq $frame -or $utf8.GetByteCount($frame) -gt 262143) { throw 'Frame too large' }
   $bytes = $utf8.GetBytes($frame + "`n")
   $client.Write($bytes,0,$bytes.Length)
   $client.Flush()

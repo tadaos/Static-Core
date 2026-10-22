@@ -2,8 +2,8 @@ import { it, expect } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { createCodexDelivery, codexBootstrap, executeQueue, QueueNotStarted, commandLineUnits } from './codex-delivery'
 import { SessionRegistry } from './session-registry'
-it('requires a mapped bootstrap, marks attempt before queue, and never claims submission', async()=>{
-  const registry=new SessionRegistry('pipe'),s=registry.create('w','codex');let called=0,marked=false
+it.each([undefined,'0.163.0','9.0.0'])('requires bootstrap and delivers regardless of version %s, marking attempt before queue', async(version)=>{
+  const registry=new SessionRegistry('pipe'),s=registry.create('w','codex',{version});let called=0,marked=false
   const envelope='request with espaços\nUnicode: ação; "quoted" --flag'
   const deliver=createCodexDelivery({registry,command:()=>({file:'node.exe',args:['codex.js']}),inspect:async()=>({generation:1,exited:false,lastHumanInputAt:null}),execute:async(_command,args)=>{called++;expect(marked).toBe(true);expect(args).toEqual(['queue','--thread',s.providerId,'--message',envelope])}})
   const input={sessionId:s.id,generation:1,envelope,signal:new AbortController().signal,onAttempt:()=>{marked=true}}

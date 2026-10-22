@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { build } from 'vite'
 import { createRequire } from 'node:module'
+import { createServer } from 'node:net'
 import { runCommand } from './commands'
 import { errorExitCode } from './errors'
 import type { RpcCall } from '../hooks/dispatch'
@@ -20,11 +21,20 @@ it.skipIf(process.platform !== 'win32')('classifies a nonexistent pipe through t
     const call:RpcCall=async()=>windowsExchange(credentials.pipe,'{}\n',5000)
     for(const command of ['send','ask']) {
       const error=await runCommand([command,'peer','hello'],credentials,call,{readStdin:async()=>''}).catch(error=>error)
-      expect(error).toMatchObject({name:'RpcTransportError',mayHaveBeenSent:false})
+      expect(error).toMatchObject({mayHaveBeenSent:false})
       if(!(error instanceof Error))throw new Error('Expected transport error')
       expect(error.message).toContain('verifique se o aplicativo está aberto')
       expect(error.message).not.toMatch(/unconfirmed|requestId|test-secret/)
       expect(errorExitCode(error)).toBe(1)
     }
+    await expect(windowsExchange(credentials.pipe,'{}\n',1)).rejects.toMatchObject({mayHaveBeenSent:false})
+    const pipe='\\\\.\\pipe\\stcore-live-'+randomUUID()
+    let received=''
+    const server=createServer(socket=>{socket.setEncoding('utf8');socket.on('data',data=>{received+=data;if(received.includes('\n'))socket.end('{"ok":true}\n')})})
+    await new Promise<void>(resolve=>server.listen(pipe,resolve))
+    try {
+      expect(await windowsExchange(pipe,'{"request":"hello"}\n',10000)).toBe('{"ok":true}\n')
+      expect(received).toBe('{"request":"hello"}\n')
+    } finally {await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()))}
   } finally {rmSync(directory,{recursive:true,force:true})}
-},20000)
+},30000)

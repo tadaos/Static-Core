@@ -17,7 +17,8 @@ export type Snapshot = { sessionId: string; data: string; seq: number; cols: num
 export type QueueRequest = { id: string; origin: string; target: string; deliveryState: 'queued' | 'injected_unconfirmed' | 'submitted'; outcome: 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'; reason: string | null; createdAt: number; result: string | null; lateResult: string | null; candidate: string | null; operatorResolvedAt?: number | null }
 // trust: the "trust this version" opt-in for a Claude binary outside the tested versions (Plano §5), when it applies.
 export type ClaudeTrustOffer = { state: 'available' | 'trusted'; version: string; sha256: string }
-export type QueueSnapshot = { paused: boolean; requests: QueueRequest[]; delivery: { enabled: boolean; reason: string | null; trust?: ClaudeTrustOffer } }
+export type CodexVersionInfo = { state: 'known' | 'untested' | 'unavailable'; version: string | null }
+export type QueueSnapshot = { paused: boolean; requests: QueueRequest[]; delivery: { enabled: boolean; reason: string | null; trust?: ClaudeTrustOffer; codexVersion?: CodexVersionInfo } }
 export type Capability = z.infer<typeof CapabilitySchema>
 export type EdgeStatus = { granted: Capability[]; allowed: Capability[]; problem: string | null }
 // Result of "Reabrir"/"Continuar conversa": the new session and the remembered edge capabilities granted again.
