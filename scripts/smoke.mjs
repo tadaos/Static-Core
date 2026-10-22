@@ -262,6 +262,45 @@ try {
     await page.waitForTimeout(800)
     if (!expected.test(await promptLine(name))) throw new Error(`${button} executou o comando: ${await promptLine(name)}`)
   }
+  // A1a: choosing a component makes the canvas its drawing tool; the drawn area becomes the card, at the drawn size, and
+  // its options open. Esc leaves the tool (a drag pans again); a rectangle below the minimum is discarded.
+  const nodes = () => page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes)
+  const pane = await page.locator('.react-flow').boundingBox(), counted = (await nodes()).length
+  const draw = async (x, y, width, height) => { await page.mouse.move(pane.x + x, pane.y + y); await page.mouse.down(); await page.mouse.move(pane.x + x + width, pane.y + y + height, { steps: 8 }); await page.mouse.up() }
+  const choose = async name => { await page.getByRole('button', { name: 'Componentes', exact: true }).click(); await page.getByRole('menuitem', { name, exact: true }).click() }
+  await page.getByRole('button', { name: 'Componentes', exact: true }).click()
+  if (!await page.getByRole('menuitem', { name: /^Portal/ }).isDisabled() || !await page.getByText('Nenhum instalado', { exact: true }).isVisible()) throw new Error('Menu de componentes oferece Portal ou customizados')
+  await page.keyboard.press('Escape')
+  await choose('Terminal')
+  await page.getByRole('status').filter({ hasText: 'Esc cancela' }).waitFor()
+  await page.keyboard.press('Escape')
+  if (await page.locator('.draw-layer').count()) throw new Error('Esc não saiu do modo-ferramenta')
+  await draw(80, 140, 300, 200)
+  await page.waitForTimeout(500)
+  if ((await nodes()).length !== counted || await page.getByRole('dialog').count()) throw new Error('Arrastar sem ferramenta criou um card')
+  await choose('Nota')
+  await draw(80, 140, 100, 60)
+  await page.getByText(/^Área pequena demais/).waitFor()
+  if ((await nodes()).length !== counted) throw new Error('Área abaixo do mínimo criou um card')
+  const sizedCard = async (title, width, height) => {
+    let node
+    await until(`card ${title} desenhado`, async () => Boolean(node = (await nodes()).find(row => row.data.title === title && row.width && row.height)))
+    const box = await page.locator(`.react-flow__node[data-id="${node.id}"] > .card`).boundingBox()
+    if (Math.abs(box.width - width) > 2 || Math.abs(box.height - height) > 2) throw new Error(`Card ${title} fora do tamanho desenhado: ${JSON.stringify({ box, node })}`)
+    return node
+  }
+  await draw(80, 140, 360, 240)
+  await page.getByRole('textbox', { name: 'Nome do componente' }).fill('Desenhada')
+  await page.getByRole('button', { name: 'Concluir', exact: true }).click()
+  await sizedCard('Desenhada', 360, 240)
+  await choose('Terminal')
+  await draw(480, 140, 520, 300)
+  await page.getByRole('dialog', { name: 'Opções do componente' }).waitFor()
+  await page.keyboard.press('Escape')
+  if (await page.getByRole('dialog').count()) throw new Error('Esc não fechou o modal')
+  const drawn = await sizedCard('Terminal', 520, 300)
+  await until('prompt do Terminal desenhado', async () => (await page.evaluate(id => window.stcore.snapshot(id), drawn.data.sessionId)).data.includes('PS '))
+  if ((await nodes()).length !== counted + 2) throw new Error('Cards desenhados a mais')
   const migrated = await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.data.title === 'Legado').data)
   if (migrated.program !== 'pwsh' || migrated.agent?.provider !== 'codex' || migrated.agent?.providerId !== legacyConversation || 'providerId' in migrated) throw new Error('Card legado não migrou para Terminal: ' + JSON.stringify(migrated))
   // Checked now (PSReadLine saves each line when it runs) and again once every shell of the app ended below (a profile
@@ -270,5 +309,5 @@ try {
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'reopen after restart with remembered edge', 'remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'reopen after restart with remembered edge', 'remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)

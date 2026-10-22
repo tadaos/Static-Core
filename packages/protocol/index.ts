@@ -5,6 +5,8 @@ export const PROTOCOL_VERSION = 1
 export const NodeSchema = z.object({
   id: z.string().uuid(), type: z.string().min(1).max(64), schemaVersion: z.literal(1),
   position: z.object({ x: z.number().finite(), y: z.number().finite() }),
+  // The area drawn when the card was created (A1a), in flow units; absent on cards from before it (CSS size).
+  width: z.number().finite().min(1).max(20000).optional(), height: z.number().finite().min(1).max(20000).optional(),
   data: z.object({ title: z.string().max(200), content: z.string().max(65536).optional(), revision: z.number().int().nonnegative().optional(), sessionId: z.string().uuid().optional() }).passthrough()
 })
 export const CapabilitySchema = z.enum(['ask', 'read-note', 'edit-note'])

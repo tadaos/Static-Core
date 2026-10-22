@@ -8,6 +8,8 @@ import { prefillAgent, type Agent } from './agent-chips'
 import { Context } from './cards/context'
 import { Canvas } from './canvas/Canvas'
 import { EdgeContext } from './canvas/CapabilityEdge'
+import type { Area } from './canvas/DrawLayer'
+import { CreateModal } from './menus/CreateModal'
 import { Toolbar } from './menus/Toolbar'
 import { WorkspaceNav } from './workspaces/WorkspaceNav'
 import '@xyflow/react/dist/style.css'
@@ -83,8 +85,9 @@ function App() {
     await saveQueue.current; await refreshEdges()
   }
   // A shell card is a "Terminal" (L4.4); with an agent chosen, its command is pre-typed once the prompt is idle. An
-  // agent typed in it gets the project's role (`stcore role set`).
-  const add = async (type: 'note' | 'pwsh', agent?: Agent) => {
+  // agent typed in it gets the project's role (`stcore role set`). A drawn area (A1a) places and sizes the card, and its
+  // options open next.
+  const add = async (type: 'note' | 'pwsh', agent?: Agent, area?: Area) => {
     if (!current || busy) return
     setBusy(true)
     try {
@@ -92,18 +95,22 @@ function App() {
       const session = type === 'note' ? null : await api.launch({ workspaceId, program: type })
       const layout = layouts.get(workspaceId)
       if (!layout) return
-      const node: CanvasNode = { id: crypto.randomUUID(), type: type === 'note' ? 'note' : 'terminal', schemaVersion: 1, position: { x: 70 + layout.nodes.length * 40, y: 70 + layout.nodes.length * 50 }, data: { title: type === 'note' ? 'Nota' : 'Terminal', ...(session ? { program: type, sessionId: session.id } : { content: '', revision: 0 }) } }
+      const place = area ? { position: { x: area.x, y: area.y }, width: area.width, height: area.height } : { position: { x: 70 + layout.nodes.length * 40, y: 70 + layout.nodes.length * 50 } }
+      const node: CanvasNode = { id: crypto.randomUUID(), type: type === 'note' ? 'note' : 'terminal', schemaVersion: 1, ...place, data: { title: type === 'note' ? 'Nota' : 'Terminal', ...(session ? { program: type, sessionId: session.id } : { content: '', revision: 0 }) } }
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
       if (session && agent) void prefillAgent(api, session.id, agent).then(message => { if (message) setError(message) }, error => setError(String(error)))
+      if (area) setOptions({ nodeId: node.id, title: node.data.title })
     } catch (error) { setError(String(error)) } finally { setBusy(false) }
   }
+  const [options, setOptions] = useState<{ nodeId: string; title: string } | null>(null)
   const createWorkspace = () => void api.createWorkspace().then(workspace => { if (workspace) { setWorkspaces(rows => [...rows, workspace]); setActive(workspace.id) } }).catch(error => setError(String(error)))
   const noteSaved = (id: string, content: string, revision: number) => setWorkspaces(rows => rows.map(w => w.id === active ? { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, content, revision } } : n) } } : w))
   return <div className="app"><WorkspaceNav workspaces={workspaces} active={active} onSelect={setActive} onCreate={createWorkspace}/>
     <main><Toolbar cwd={current?.cwd} disabled={!current || busy} add={(type, agent) => void add(type, agent)}/>
     {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Fechar</button></div>}
     {current ? <Context.Provider value={{ workspace: active, error: setError, rename, reopen, remove, links, noteSaved }}>
-      <EdgeContext.Provider value={edgeActions}><Canvas key={active} layout={current.layout} onChange={update} connect={connect}/></EdgeContext.Provider>
+      <EdgeContext.Provider value={edgeActions}><Canvas key={active} layout={current.layout} onChange={update} connect={connect} disabled={busy} create={(tool, area) => void add(tool === 'note' ? 'note' : 'pwsh', undefined, area)}/></EdgeContext.Provider>
+      {options && <CreateModal title={options.title} onDone={title => rename(options.nodeId, title)} onClose={() => setOptions(null)}/>}
       <div className="canvas-hint">Conectar concede as permissões do par; ajuste ou revogue no rótulo da conexão</div>
     </Context.Provider> : <div className="empty"><h2>Um canvas para cada projeto</h2><p>Abra uma pasta e adicione terminais ou notas.</p></div>}
   </main></div>
