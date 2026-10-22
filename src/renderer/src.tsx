@@ -179,15 +179,11 @@ function CapabilityEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition
 }
 const edgeTypes = { capability: CapabilityEdge }
 
-// '' launches with the project's default role (stcore role set); NO_ROLE launches with none.
-const NO_ROLE = ':none'
 function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
   const [active, setActive] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [availableRoles, setAvailableRoles] = useState<RoleInfo[]>([])
-  const [role, setRole] = useState('')
   const saveQueue = useRef(Promise.resolve())
   useEffect(() => api.onFlush(() => saveQueue.current), [])
   const current = workspaces.find(w => w.id === active)
@@ -196,7 +192,6 @@ function App() {
   // Terminals may exit at any time; grants and problems are re-read from the main process.
   useEffect(() => { void refreshEdges(); const timer = setInterval(() => void refreshEdges(), 3000); return () => clearInterval(timer) }, [refreshEdges])
   useEffect(() => { void api.workspaces().then(rows => { setWorkspaces(rows); setActive(rows[0]?.id ?? '') }).catch(error => setError(String(error))) }, [])
-  useEffect(() => { let cancelled = false; setRole(''); setAvailableRoles([]); if (active) void api.roles(active).then(roles => { if (!cancelled) setAvailableRoles(roles) }).catch(error => setError(String(error))); return () => { cancelled = true } }, [active])
   // Workspaces as of the latest change, also between renders: async actions read and write through it (card-actions).
   const workspacesRef = useRef(workspaces); workspacesRef.current = workspaces
   const updateIn = (workspaceId: string, layout: Layout) => {
@@ -252,16 +247,17 @@ function App() {
     await removeCard(api, layouts, active, nodeId)
     await saveQueue.current; await refreshEdges()
   }
-  // A shell card is a "Terminal" (L4.4); with an agent chosen, its command is pre-typed once the prompt is idle.
-  const add = async (type: 'note' | 'pwsh' | 'claude' | 'codex', agent?: Agent) => {
+  // A shell card is a "Terminal" (L4.4); with an agent chosen, its command is pre-typed once the prompt is idle. An
+  // agent typed in it gets the project's role (`stcore role set`).
+  const add = async (type: 'note' | 'pwsh', agent?: Agent) => {
     if (!current || busy) return
     setBusy(true)
     try {
       const workspaceId = active
-      const session = type === 'note' ? null : await api.launch({ workspaceId, program: type, ...(type === 'pwsh' || role === '' ? {} : { role: role === NO_ROLE ? null : role }) })
+      const session = type === 'note' ? null : await api.launch({ workspaceId, program: type })
       const layout = layouts.get(workspaceId)
       if (!layout) return
-      const node: CanvasNode = { id: crypto.randomUUID(), type: type === 'note' ? 'note' : 'terminal', schemaVersion: 1, position: { x: 70 + layout.nodes.length * 40, y: 70 + layout.nodes.length * 50 }, data: { title: type === 'note' ? 'Nota' : type === 'pwsh' ? 'Terminal' : type, ...(session ? { program: type, sessionId: session.id, ...(session.role ? { role: session.role } : {}) } : { content: '', revision: 0 }) } }
+      const node: CanvasNode = { id: crypto.randomUUID(), type: type === 'note' ? 'note' : 'terminal', schemaVersion: 1, position: { x: 70 + layout.nodes.length * 40, y: 70 + layout.nodes.length * 50 }, data: { title: type === 'note' ? 'Nota' : 'Terminal', ...(session ? { program: type, sessionId: session.id } : { content: '', revision: 0 }) } }
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
       if (session && agent) void prefillAgent(api, session.id, agent).then(message => { if (message) setError(message) }, error => setError(String(error)))
     } catch (error) { setError(String(error)) } finally { setBusy(false) }
@@ -270,10 +266,9 @@ function App() {
     <button onClick={() => void api.createWorkspace().then(workspace => { if (workspace) { setWorkspaces(rows => [...rows, workspace]); setActive(workspace.id) } }).catch(error => setError(String(error)))}>+ Abrir projeto</button>
     <nav>{workspaces.map(w => <button className={active === w.id ? 'active' : ''} key={w.id} onClick={() => setActive(w.id)} title={w.cwd}>{w.name}</button>)}</nav>
     <small>Fechar o app encerra os terminais.<br/>Recarregar a interface mantém as sessões.</small>
-  </aside><main><div className="toolbar"><span title={current?.cwd}>{current?.cwd ?? 'Abra uma pasta para começar'}</span><select aria-label="Role para novos agentes" value={role} onChange={event => setRole(event.target.value)}><option value="">Role padrão do projeto</option><option value={NO_ROLE}>Sem role</option>{availableRoles.map(role => <option key={role.name} value={role.name}>{role.name} ({role.source})</option>)}</select><span className="toolbar-group"><button disabled={!current || busy} onClick={() => void add('pwsh')}>+ Terminal</button>
+  </aside><main><div className="toolbar"><span title={current?.cwd}>{current?.cwd ?? 'Abra uma pasta para começar'}</span><span className="toolbar-group"><button disabled={!current || busy} onClick={() => void add('pwsh')}>+ Terminal</button>
       <CardMenu label="▾" name="Terminal com agente" hint="Abre um terminal com o comando do agente já digitado, sem Enter" disabled={!current || busy} items={AGENTS.map(agent => ({ label: `Terminal com ${agent}`, onSelect: () => void add('pwsh', agent) }))}/></span>
-      {/* Agent cards launched directly stay until F3 moves delivery to the invocation in a Terminal. */}
-      {(['claude', 'codex', 'note'] as const).map(type => <button disabled={!current || busy} key={type} onClick={() => void add(type)}>+ {type === 'note' ? 'Nota' : type}</button>)}</div>
+      <button disabled={!current || busy} onClick={() => void add('note')}>+ Nota</button></div>
     {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Fechar</button></div>}
     {current ? <Context.Provider value={{ workspace: active, error: setError, rename, reopen, remove, links, noteSaved: (id, content, revision) => setWorkspaces(rows => rows.map(w => w.id === active ? { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, content, revision } } : n) } } : w)) }}>
       <EdgeContext.Provider value={edgeActions}>

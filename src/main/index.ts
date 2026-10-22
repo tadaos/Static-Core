@@ -67,7 +67,7 @@ else void app.whenReady().then(() => {
   // Codex delivery (queue/bootstrap) stays disabled until its adapter lands.
   const roleList = (workspace: string) => roles(store.workspace(id.parse(workspace)).cwd, join(homedir(), '.stcore', 'roles'))
   // `claude`/`codex` typed in a Terminal card (L4.4): the pipe reserves the invocation with the shell's credentials and
-  // main prepares the real launch. The role is the project's default for the provider, as for "+ claude".
+  // main prepares the real launch. The role is the project's default for the provider (`stcore role set`).
   // The last agent command of each Terminal in this run, by its PTY's id (data.agentCommand).
   const agentCommands = new Map<string, AgentCommand>()
   const invocations = new Invocations(registry, requests, invocationPreparer({

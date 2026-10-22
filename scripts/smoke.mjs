@@ -18,6 +18,8 @@ try {
   let page = await application.firstWindow()
   page.on('pageerror', error => errors.push(String(error)))
   await page.getByRole('button', { name: 'Projeto A', exact: true }).waitFor()
+  // L4.4: agents are typed in a Terminal; the toolbar has no agent cards (nor their role picker) any more.
+  if (await page.getByRole('button', { name: /^\+ (claude|codex)$/ }).count() || await page.getByRole('combobox', { name: 'Role para novos agentes' }).count()) throw new Error('Barra ainda oferece cards de agente')
   await page.getByRole('button', { name: '+ Nota', exact: true }).click()
   await page.getByRole('textbox', { name: 'Conteúdo da nota' }).fill('ação 🙂 persistida')
   await page.getByRole('button', { name: 'Salvar', exact: true }).click()

@@ -117,7 +117,7 @@ export type PreparerDeps = {
   resolve(provider: 'claude' | 'codex', args: string[]): { file: string; args: string[] }
   claudeVersion(): Promise<string | null>
   codexVersion(): Promise<string | null>
-  // null (unreadable binary) keeps delivery off, as for "+ claude"; it does not refuse the launch.
+  // null (unreadable binary) keeps delivery off, as for a legacy agent card; it does not refuse the launch.
   hash(file: string): Promise<string | null>
   // Claude binaries by invocation id, read by the delivery's version rules.
   binaries: Map<string, ClaudeBinary>
