@@ -146,3 +146,102 @@ O card é um **terminal pwsh**; o agente é um comando que roda dentro dele. A l
 4. **Invariantes que não mudam:** nenhum token em argv, layout, log ou arquivo de instruções; nenhuma entrega sem invocação confirmada; nenhuma inferência de provedor pela tela; `codex queue` pelo binário real, nunca pelo wrapper; detector do Claude com as mesmas exigências; Encerrar mata a árvore (L3.1); nada de sessão paga sem o usuário.
 5. **Riscos aceitos e anotados:** perfil do PowerShell do usuário carrega antes do `-Command` (funções vencem aliases, mas um profile que falhe pode atrasar o prompt e o prefill); PSReadLine com predição pode alterar a tela ociosa (prefill desiste em 10 s, nunca força); wrapper vivo com filho morto ou vice-versa fecha seguro, sem entrega.
 6. **Fora:** mudar o modelo de hooks, app-server do Codex, roles digitadas.
+
+### Contrato F1
+
+Codex #2, 2026-10-22. **Contrato antes do código**, para leitura do Claude #2/Fable. A F1 não liga funções/UI novas nem migra cards. Compatibilidade: sessões de agentes lançadas diretamente continuam com o caminho atual.
+
+#### Wire e schemas (`packages/protocol`)
+
+Manter o envelope JSON-RPC atual (`jsonrpc: '2.0'`, `v: 1`, `id`, `auth`, `method`, `params`), newline-delimited e limitado por `MAX_FRAME`. Só o canal de lifecycle passa a aceitar várias requisições/respostas sequenciais na mesma conexão. Chamadas normais/hook continuam one-shot. Não usar o helper PowerShell one-shot como canal persistente; erro de conexão aqui encerra com mensagem clara, sem retry de reserva.
+
+As definições a exportar em `packages/protocol` são estas (nomes fazem parte do contrato):
+
+```ts
+const AgentProviderSchema = z.enum(['claude', 'codex'])
+const InvocationArgSchema = z.string().max(65536).refine(s => !s.includes('\0'))
+const InvocationReserveSchema = z.object({
+  provider: AgentProviderSchema,
+  argv: z.array(InvocationArgSchema).max(256),
+  cwd: z.string().min(1).max(32767).refine(isAbsolute).refine(s => !s.includes('\0')),
+}).strict()
+const InvocationStartedSchema = z.object({
+  invocationId: z.string().uuid(),
+  pid: z.number().int().positive().max(0xffffffff),
+}).strict()
+const InvocationEndedSchema = z.object({
+  invocationId: z.string().uuid(),
+  exitCode: z.number().int().nullable(),
+  signal: z.string().max(64).nullable(),
+}).strict()
+const InvocationReserveResultSchema = z.object({
+  invocationId: z.string().uuid(),
+  generation: z.number().int().positive(),
+  token: z.string().regex(/^[0-9a-f]{64}$/),
+  launch: z.object({
+    file: z.string().min(1).refine(isAbsolute),
+    args: z.array(InvocationArgSchema).max(512),
+    env: z.record(z.string(), z.string()),
+    preparedFiles: z.array(z.string().refine(isAbsolute)).max(16),
+    version: z.string().max(200).nullable(),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/i).nullable(),
+  }).strict(),
+}).strict()
+```
+
+`isAbsolute` significa validação de caminho absoluto da plataforma alvo, com refinamento compatível com o bundle renderer (não importar `node:path` no protocolo compartilhado). Os schemas reais também limitam o total serializado ao MAX_FRAME. `launch.env` aceita só switches permitidos pelo launcher (hoje `DISABLE_AUTOUPDATER=1`), nunca STCORE_TOKEN/credenciais nem NODE_OPTIONS; o wrapper monta STCORE_* a partir do resultado e do pipe autenticado original. `preparedFiles` contém caminhos, não conteúdo nem tokens.
+
+**`launch.args` é o argv final completo**, já mesclado pelo preparador com o argv do usuário; o wrapper não concatena os argumentos uma segunda vez. Isso resolve a posição dos argumentos extras/posicionais em `codex resume`. O main reutiliza os preparadores existentes, valida flags conflitantes e seleciona o executável real (fora de wrappers), retornando inclusive prefixos como `node.exe + codex.js`. O wrapper não resolve outro binário depois da reserva: versão/hash e file devem referir ao mesmo comando. Para Claude, hash obrigatório para oferecer trust; null continua entrega desligada. Para Codex, hash pode ser null e versão permanece informativa.
+
+#### Reserva e preparação pelo main
+
+`invocation.reserve` usa **credenciais do shell pwsh**, nunca as de um agente. terminalId/workspaceId vêm da autenticação; não são aceitos no payload. Só um shell vivo pode reservar. Reservar atomicamente a vaga antes de qualquer await de versão/hash/preparação: uma segunda conexão não pode preparar outro agente no mesmo card.
+
+Interface para o lado do main: o serviço de invocações recebe `prepare({ shell, invocation, input })`, onde `shell`/`invocation` são ManagedSession e `input` é InvocationReserveSchema. O callback retorna `{ launch, providerId?, bootstrapPrompt?, role? }` e uma função `release()` idempotente para remover os arquivos/entradas de runtime quando terminar. `launch` é o objeto validado acima; providerId/bootstrapPrompt/role são metadados internos e não precisam ir na resposta. O main registra ClaudeBinary pelo **invocationId**, não pelo shellId, para as regras de trust. Preparação de Claude/Codex, role e parsing de flags ficam com Claude #2 no main; o serviço, o pipe e o wrapper CLI ficam com Codex #2.
+
+O serviço cria a identidade da invocação e instala providerId esperado/bootstrapPrompt/role/version **antes de responder**, para que o primeiro hook já possa autenticar. Antes de responder, revalidar shell ativo, conexão viva e ausência de shutdown. Se a conexão cair durante prepare, revogar imediatamente a identidade/reserva; ao prepare terminar, executar release e descartar resultado. Nenhum spawn após essa falha.
+
+Flags conflitantes não geram uma reserva integrada: o preparador devolve erro específico com orientação; o futuro caminho sem integração roda só após detectar esse conflito, nunca após falha de transporte/shutdown/invocação ocupada. O contrato não autoriza usar falha de reserva como fallback genérico para spawnar processo não gerenciado. Na F1, testar o preparador com provedor falso **injetado pelos testes**, sem adicionar provider='fake', caminho de executável ou bypass aceito no wire de produção.
+
+#### `started`, hooks e `ended`
+
+`invocation.started` e `invocation.ended` continuam usando auth do shell e **a mesma conexão que reservou**. Ter invocationId/token de agente em outra conexão não dá posse do lifecycle. Respostas: `{ accepted: true }`. started só transita reserved → running uma vez; repetição do mesmo PID é idempotente e PID divergente é erro. PID é diagnóstico/lifecycle, não autorização para matar um processo por número; Encerrar segue a árvore da PTY.
+
+O wrapper inicia o comando retornado por spawn sem shell, `stdio: 'inherit'`, env saneado com credenciais da invocação só no filho, e manda started após spawn. Hooks podem chegar **antes da resposta started**: autenticar e guardar a confirmação normalmente, mas só permitir entrega quando started e SessionStart estiverem ambos confirmados, além do gate do provedor. Reservado/iniciando pode acumular queued para aquela identidade; não entregar em pwsh.
+
+Se o spawn falhar, enviar ended com exitCode/signal null e encerrar. Se started falhar ou o canal cair, desabilitar a integração, encerrar o filho iniciado pelo próprio wrapper e não relançar. Ao exit do filho, enviar ended antes de devolver controle ao pwsh; em seguida fechar o socket. ended é idempotente na conexão proprietária; close posterior não duplica efeitos. Ctrl+C no wrapper não deve encerrar o canal enquanto o filho ainda está vivo.
+
+Não aplicar o timeout ocioso de 4 s do RPC comum ao canal após reserve; um modelo pode ficar ocioso por horas. Limitar tempo de conexão inicial/preparação e tamanho de cada frame, processar frames em série, rejeitar método estranho ao lifecycle nessa conexão e fechar com cleanup em frame inválido, erro ou desconexão. O limite de sockets continua valendo.
+
+#### Fim, falhas e pedidos
+
+ended, queda do socket, saída do shell e shutdown invalidam a invocação de forma idempotente: desligar elegibilidade **antes** de liberar a vaga; revogar token/geração; classificar pedidos com `Requests.targetExited(invocationId)`; liberar recursos preparados. queued pendente → failed/target_exited; injected_unconfirmed ou submitted pendente → unknown/target_exited. replied/cancelled/failed não são promovidos nem reexecutados. Novo agente recebe identidade/token novos e nunca herda os pedidos antigos. Hooks tardios são recusados pela autenticação.
+
+O serviço oferece `close()` e recusa reservas após seu início; o main o fecha/invalida durante o shutdown e mantém a ordem aprovada dispatcher → pipe → registry → terminals → store. A queda causada por pipe.close pode classificar antes de fechar o banco. O callback de exit da PTY encerra também sua invocação; não depender de finally do wrapper.
+
+Erros de aplicação seguem o JSON-RPC atual (`code: -32000`), com prefixo estável no message para o wrapper distinguir sem expor tokens:
+
+| Prefixo | Cenário | Ação |
+|---|---|---|
+| `invocation_active` | shell já reservado/rodando | Recusar; não spawnar |
+| `shell_ending` | shell inativo/encerrando ou geração obsoleta | Recusar; não spawnar |
+| `shutting_down` | serviço/main em shutdown | Recusar; não spawnar |
+| `invocation_owner` | lifecycle por outra conexão/shell | Recusar |
+| `invocation_state` | started com PID diferente/fora do estado permitido | Recusar |
+| `invocation_invalid` | payload/limites/cwd inválidos | Recusar |
+| `invocation_prepare` | falha de launcher/resolução | Revogar reserva, release, sem spawn |
+| `invocation_conflict` | flags incompatíveis com integração | Sem reserva; futuro wrapper pode executar modo sem integração com aviso |
+
+Falha de autenticação continua Unauthorized, antes do serviço. Reserva não tem retry automático: resposta perdida pode ter criado uma reserva, mas a queda do socket a encerra; um comando novo é uma nova execução explícita.
+
+#### Resolução e `stcore list`
+
+Registry mantém vínculo shellId → invocationId, com APIs para consultar invocação atual e shell dono. Dispatcher resolve nome/nodeId/shellId para a invocação ativa quando existe; IDs de agente antigos não são redirecionados. Pedidos guardam invocationId concreto. Target shell sem invocação continua recusado como receptor de LLM. Revalidar estado/generation e vínculo depois de await, antes de cada tentativa; parar entrega se houve fim, mesmo que a PTY sobreviva.
+
+`stcore list` mostra **uma entrada por card/PTY**, sem linha extra da invocação: `{ id: shellId, title, type: 'terminal', program: 'pwsh', agent: { provider, invocationId, state } | null, state, capabilities }`. `agent.state` = `starting` até started+SessionStart, depois `active`; estado geral usa ready/starting/paused/exited conforme o gate atual. Título do usuário preservado; o CLI pode apresentar `Terminal (claude ativo)` ou `Terminal (codex iniciando)` a partir de agent, sem gravar isso no título. Credenciais/bootstrapPrompt nunca aparecem. Agentes diretos legados preservam sua listagem existente. capabilities são as efetivas para o destino concreto atual; não mostrar ask concedido para o shell como se autorizasse automaticamente uma nova invocação. Reaplicação por edge/card precisa chamar o resolvedor novo, preservando revogação imediata (UI e migração completas ficam na F3).
+
+#### Gate da F1
+
+Testes sem modelo: reserva concorrente, owner inválido, preparação pendente com disconnect/shutdown, hooks antes de started, queued versus tentado no disconnect, fim idempotente, token antigo recusado, novo agente sem herança/replay, argv/env/exit do provedor falso, listagem única e resolução pelo alvo ativo. Typecheck + vitest focados na sandbox; suíte completa e commit pelo Fable. Nenhum código desta fase foi escrito antes deste contrato.
+
+**Contrato F1 aprovado pelo Fable (2026-10-22).** Observações que valem como parte do contrato: (1) o wrapper monta `STCORE_SESSION=<invocationId>`, `STCORE_GENERATION` e `STCORE_TOKEN` só no env do filho, a partir da resposta da reserva, e herda `STCORE_PIPE` do shell; (2) o timeout ocioso de 4 s do pipe não vale para a conexão de lifecycle depois do `reserve`, mas o limite de sockets e o tamanho de frame continuam; (3) o callback `prepare` (Claude #2, index.ts) é o único lugar que mescla argv do usuário, detecta conflito (`invocation_conflict`) e escolhe o executável real; (4) a F1 não muda a UI nem migra cards; o `list` com `agent` já pode entrar.
