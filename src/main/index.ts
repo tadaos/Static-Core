@@ -12,17 +12,16 @@ import { roles } from './roles'
 import { SessionRegistry, type ManagedSession } from './session-registry'
 import { applySandboxAcl, instancePipe, startPipe } from './pipe'
 import { Dispatcher, type WorkspaceName } from './dispatcher'
-import { createClaudeDelivery } from './claude-delivery'
-import { CLAUDE_VERSIONS } from './claude-readiness'
 import { ClaudeTrust, hashBinary, type ClaudeBinary } from './claude-trust'
 import { detectClaudeVersion, prepareClaudeLaunch, releaseClaudeLaunch } from './claude-launch'
 import { Invocations } from './invocations'
 import { invocationPreparer, type AgentCommand } from './agent-invocation'
 import { configureTerminal, migrateLayout, withMainData } from './card-data'
-import { checkStartup, effectiveCwd, isDirectory, loadPresets, secretWarning } from './presets'
-import { startupLauncher } from './startup-launch'
+import { checkStartup, effectiveCwd, isDirectory, loadPresets, presetFor, secretWarning } from './presets'
+import { startupLauncher, type LaunchStartup } from './startup-launch'
+import { launchBaselines } from './launch-baselines'
+import type { LaunchBaseline } from './delivery/host'
 import { onConfirmedStart } from './invocation-started'
-import { createCodexDelivery } from './codex-delivery'
 import { prepareCodexLaunch, detectCodexVersion, codexVersionInfo } from './codex-launch'
 import { preferredRole, sessionServices } from './session-services'
 import { edgeCapabilities } from './capabilities'
@@ -48,6 +47,18 @@ function hookCommand(shell: 'bash' | 'powershell') {
   const node = externalNode()
   return node && existsSync(cliScript) ? dispatcherCommand(node, cliScript, shell) : null
 }
+// The dispatcher's reasons (§6.2), as the queue shows them.
+const DELIVERY_REASONS: Record<string, string> = {
+  target_exited: 'Sessão encerrada.',
+  delivery_host_required: 'Entrega automática indisponível nesta execução.',
+  paused: 'Entrega pausada neste card.',
+  awaiting_session_start: 'O agente ainda está iniciando.',
+  delivery_disabled: 'Este terminal não recebe pedidos de LLM (shell ou preset sem entrega).',
+  detector_unavailable: 'Entrega automática ainda não validada para este agente.',
+  launch_baseline_unavailable: 'Agente iniciado sem referência do prompt do shell: entrega automática desligada.',
+  binding_unavailable: 'Card do agente não encontrado no layout.',
+  delivery_unknown: 'Um pedido anterior ficou sem confirmação: resolva-o na fila.'
+}
 if (!app.requestSingleInstanceLock()) app.quit()
 else void app.whenReady().then(() => {
   mkdirSync(app.getPath('userData'), { recursive: true })
@@ -68,9 +79,16 @@ else void app.whenReady().then(() => {
     if (shuttingDown) return
     requests.targetExited(id)
     claudeBinaries.delete(id)
+    shellPrompts.delete(id)
     try { const session = registry.get(id); if (session.active) registry.revoke(id); if (session.provider === 'claude') releaseClaudeLaunch(runtimeDir, id) } catch {}
   })
-  // Codex delivery (queue/bootstrap) stays disabled until its adapter lands.
+  // Each shell's last prompt (OSC 633;A), registered before any launch: the baseline of a raw launch (§6.2 §7) and
+  // the end of the raw agent running in it.
+  const shellPrompts = new Map<string, LaunchBaseline & { generation: number }>()
+  terminals.onShellPrompt(event => {
+    shellPrompts.set(event.sessionId, { generation: event.generation, promptRevision: event.promptRevision, promptSeq: event.seq })
+    registry.shellPrompt(event)
+  })
   const roleList = (workspace: string) => roles(store.workspace(id.parse(workspace)).cwd, join(homedir(), '.stcore', 'roles'))
   // `claude`/`codex` typed in a Terminal card (L4.4): the pipe reserves the invocation with the shell's credentials and
   // main prepares the real launch. The role is the project's default for the provider (`stcore role set`).
@@ -79,9 +97,23 @@ else void app.whenReady().then(() => {
   // The cwd each Terminal's shell started in, by its PTY's id.
   const shellCwds = new Map<string, string>()
   // §6.1 §4: the cards' startup commands run with Enter, except under STCORE_NO_AUTORUN=1 (read once, here).
-  // lifecycle: the raw-execution reservation of presets without hooks, wired here when the §6.2 registry provides it.
-  const launchStartup = startupLauncher({ terminals, noAutorun: process.env.STCORE_NO_AUTORUN === '1', presets: () => loadPresets(app.getPath('userData')).presets, lifecycle: undefined })
-  const invocations = new Invocations(registry, requests, invocationPreparer({
+  // lifecycle: the raw-execution reservation of presets without hooks (§6.2 §7), its baseline the prompt the ticket
+  // was typed at (never ticket.seq, which counts any output). Once it runs, the card's remembered edges bind to it.
+  const lifecycle = registry.startupLifecycle(agentId => requests.targetExited(agentId), (shellId, ticket) => {
+    const prompt = shellPrompts.get(shellId)
+    if (!prompt || prompt.generation !== ticket.generation) throw new Error('shell_prompt_unknown')
+    return { promptRevision: prompt.promptRevision, promptSeq: prompt.promptSeq }
+  })
+  const startup = startupLauncher({ terminals, noAutorun: process.env.STCORE_NO_AUTORUN === '1', presets: () => loadPresets(app.getPath('userData')).presets, lifecycle })
+  const launchStartup: LaunchStartup = async (card, command) => {
+    const result = await startup(card, command)
+    if (result.submitted === true && registry.activeInvocation(card.sessionId)) regrant(card.sessionId)
+    return result
+  }
+  // The shell prompt each agent started from (§6.2), by agent id: TUI delivery's deliveryLaunchBaseline.
+  const baselines = launchBaselines(terminals)
+  registry.onRevoke(id => baselines.forget(id))
+  const invocations = new Invocations(registry, requests, baselines.preparer(invocationPreparer({
     runtimeDir, hookCommand, primer: primerText, binaries: claudeBinaries, hash: hashBinary,
     role: (workspaceId, provider) => {
       const name = preferredRole(store, workspaceId, provider)
@@ -93,17 +125,25 @@ else void app.whenReady().then(() => {
     claudeVersion: () => detectClaudeVersion(resolveCommand('claude')),
     codexVersion: () => detectCodexVersion(),
     remember: (shellId, command) => { agentCommands.set(shellId, command); persistCardData(registry.get(shellId).workspaceId) }
-  }))
+  })))
   // Card names for `stcore` targets, read from the saved layout of the caller's workspace only (Plano §16, L1.2).
   const workspaceNames = (workspaceId: string): WorkspaceName[] => store.workspace(workspaceId).layout.nodes.flatMap(node =>
     node.type === 'terminal' || node.type === 'note' ? [{ nodeId: node.id, title: node.data.title, type: node.type, ...(node.data.sessionId ? { sessionId: node.data.sessionId } : {}) }] : [])
   // Adapters and `stcore check` address the agent (invocation id); its screen is its shell's PTY (agentTerminal).
   const agentScreens = agentTerminal(registry, terminals)
-  // Codex delivery needs a bound provider id and a bootstrapped session; no hooks or bootstrap are triggered yet.
-  const dispatcher = new Dispatcher(registry, requests, {
-    claude: createClaudeDelivery({ terminals: agentScreens, version: id => claudeTrust.rules(claudeBinaries.get(id)) }),
-    codex: createCodexDelivery({ registry, inspect: id => agentScreens.inspect(id) })
-  }, sessionServices(store, requests, roleList, id => agentScreens.inspect(id)), workspaceNames)
+  const dispatcher = new Dispatcher(registry, requests, {}, sessionServices(store, requests, roleList, id => agentScreens.inspect(id)), workspaceNames)
+  // TUI delivery (§6.2): the host types into the agent's screen. The preset is the execution's own (an invocation's
+  // provider, a raw launch's preset), never the card's current options; an unknown one has no delivery.
+  dispatcher.useTuiDelivery({
+    terminal: { inspect: (id, options) => agentScreens.inspect(id, options), write: (id, text) => agentScreens.write(id, text) },
+    deliveryLaunchBaseline: baselines.get,
+    preset: agent => {
+      const id = agent.rawPreset ?? (agent.provider === 'pwsh' ? undefined : agent.provider)
+      if (!id) return undefined
+      const { delivery, detector, hooks } = presetFor(loadPresets(app.getPath('userData')).presets, id)
+      return { delivery, detector, hooks }
+    }
+  })
   const capabilities = edgeCapabilities(store, registry, requests)
   // Card data owned by main (card-data.ts): the conversations SessionStart confirmed in this run and the Terminals'
   // last agent commands, else what is saved for the node.
@@ -226,7 +266,7 @@ else void app.whenReady().then(() => {
     let options: string[] = [], launchEnv: Record<string, string> = {}, providerId: string | undefined = resume, version: string | null = null, binary: ClaudeBinary | undefined
     // One cleanup for every step up to the spawn. prepareClaudeLaunch removes its own files when it fails; after it
     // succeeds they are released here.
-    let prepared = false, registered = false, bootstrapPrompt: string | null = null
+    let prepared = false, registered = false
     try {
       if (program === 'claude') {
         const claude = await prepareClaudeLaunch({ sessionId, cwd: workspace.cwd, roleText: role?.instructions, dispatcherCommand: hookCommand('bash'), runtimeDir, resume })
@@ -234,12 +274,9 @@ else void app.whenReady().then(() => {
         options = claude.args; launchEnv = claude.env; providerId = claude.providerId; version = claude.version
         binary = { version, sha256: version ? await hashBinary(resolveCommand('claude').file) : null }
       } else if (program === 'codex') {
-        // New sessions bootstrap via argv; only that exact prompt's Submit + Stop unlock delivery.
-        // Resume remains without automatic bootstrap pending a separate decision.
         // Primer before the role in developer_instructions (L2.2); the card's hash stays the role's.
-      const codex = prepareCodexLaunch({ primerText: primerText('codex'), roleText: role?.instructions, dispatcherCommand: hookCommand('powershell'), bootstrap: true, resume })
-      options = codex.args; bootstrapPrompt = codex.bootstrapPrompt
-      version = await detectCodexVersion()
+        options = prepareCodexLaunch({ primerText: primerText('codex'), roleText: role?.instructions, dispatcherCommand: hookCommand('powershell'), resume }).args
+        version = await detectCodexVersion()
       } else {
         // `claude`/`codex` typed in the card are functions that hand the invocation to `stcore agent` (L4.4).
         // Under the smoke, the shell does not touch the user's PowerShell history (shell-launch.ts).
@@ -249,11 +286,12 @@ else void app.whenReady().then(() => {
       // The registry entry exists before the spawn, so the session's first hook can already authenticate.
       const session = registry.create(workspace.id, program, { id: sessionId, providerId, version: version ?? undefined })
       registered = true
-      if (bootstrapPrompt !== null) session.bootstrapPrompt = bootstrapPrompt
       if (role) session.role = { name: role.name, hash: role.hash, source: role.source, path: role.path }
       if (binary) claudeBinaries.set(sessionId, binary)
       const directory = program === 'pwsh' && cwd ? cwd : workspace.cwd
       if (program === 'pwsh') shellCwds.set(sessionId, directory)
+      // A legacy direct card is its own agent, with no shell prompt before it runs.
+      else baselines.direct(sessionId)
       terminals.launch(workspace.id, program, directory, { args: options, env: { ...launchEnv, ...registry.environment(sessionId) }, id: sessionId, generation: session.generation, pathPrepend: existsSync(cliDirectory) ? [cliDirectory] : [] })
       return { id: sessionId, generation: session.generation, version, ...(role ? { role: { name: role.name, source: role.source, path: role.path, hash: role.hash } } : {}) }
     } catch (error) {
@@ -282,23 +320,16 @@ else void app.whenReady().then(() => {
   handle('terminal:prefill', async (session, text) => (await terminals.prefill(id.parse(session), z.string().max(512).parse(text))).ok)
   handle('terminal:resize', (session, cols, rows) => terminals.resize(id.parse(session), z.number().int().min(10).max(400).parse(cols), z.number().int().min(3).max(200).parse(rows)))
   handle('terminal:stop', session => terminals.stop(id.parse(session)))
-  // Why automatic delivery to this agent is off, if it is; shown next to its queue. Binary and trust are the agent's
-  // own (an invocation's id), never its shell's.
+  // Why automatic delivery to this agent is off, if it is; shown next to its queue. The dispatcher decides (§6.2);
+  // main adds only the pipe's state, and the Claude binary's trust as information (never a gate).
   const deliveryStatus = (session: ManagedSession): QueueSnapshot['delivery'] => {
-    if (!session.active) return { enabled: false, reason: 'Sessão encerrada.' }
-    if (session.deliveryReason === 'provider_session_changed') return { enabled: false, reason: `A sessão do agente mudou (/clear, fork ou resume): ${session.shellId ? 'rode o agente de novo neste terminal' : 'abra um novo terminal'} para voltar a receber pedidos.` }
     if (pipeError) return { enabled: false, reason: `Pipe do CLI indisponível: ${pipeError}` }
     if (!pipe) return { enabled: false, reason: 'Pipe do CLI ainda não está pronto.' }
-    if (session.provider === 'pwsh') return { enabled: false, reason: 'Shell comum não recebe pedidos de LLM.' }
-    if (session.shellId && session.invocationState !== 'running') return { enabled: false, reason: 'O agente ainda está iniciando.' }
-    if (session.provider === 'codex') return session.bootstrapped && session.providerId ? { enabled: true, reason: null } : { enabled: false, reason: session.bootstrapPrompt ? 'Aguardando o turno automático de inicialização do Codex (hooks revisados pelo usuário).' : 'Aguardando o primeiro turno humano no Codex retomado (hooks revisados pelo usuário).' }
-    if (!session.version) return { enabled: false, reason: 'Versão do Claude desconhecida: entrega automática desligada.' }
+    const { enabled, reason } = dispatcher.deliveryStatus(session.id)
     const binary = claudeBinaries.get(session.id), trust = claudeTrust.state(binary)
-    const offer = binary?.sha256 && (trust === 'available' || trust === 'trusted') ? { state: trust, version: session.version, sha256: binary.sha256 } : undefined
-    if (trust === 'available') return { enabled: false, reason: `Claude ${session.version} não está entre as versões testadas (${CLAUDE_VERSIONS.join(', ')}): entrega automática desligada. Confie nesta versão só depois de rodar a suíte T3 contra ela.`, trust: offer }
-    if (trust !== 'known' && trust !== 'trusted') return { enabled: false, reason: `Claude ${session.version}: binário não identificado, entrega automática desligada.` }
-    if (!session.bootstrapped) return { enabled: false, reason: 'Aguardando o hook SessionStart da sessão.', trust: offer }
-    return { enabled: true, reason: session.deliveryReason ? `Última tentativa adiada: ${session.deliveryReason}` : null, trust: offer }
+    const offer = session.version && binary?.sha256 && (trust === 'available' || trust === 'trusted') ? { trust: { state: trust, version: session.version, sha256: binary.sha256 } } : {}
+    const why = reason === 'provider_session_changed' ? `A sessão do agente mudou (/clear, fork ou resume): ${session.shellId ? 'rode o agente de novo neste terminal' : 'abra um novo terminal'} para voltar a receber pedidos.` : reason && (DELIVERY_REASONS[reason] ?? `Entrega automática desligada: ${reason}`)
+    return { enabled, reason: enabled ? (session.deliveryReason ? `Última tentativa adiada: ${session.deliveryReason}` : null) : why, ...offer }
   }
   // By card (L4.4 F3): the card's current agent, captured once; the actions name the agent the user saw.
   const queues = agentQueue({ registry, requests, delivery: agent => ({ ...deliveryStatus(agent), ...(agent.provider === 'codex' ? { codexVersion: codexVersionInfo(agent.version) } : {}) }) })

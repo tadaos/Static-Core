@@ -17,6 +17,14 @@ const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/
 const historyMark = `stcore-smoke-${randomUUID()}`
 const historyFile = resolve(process.env.APPDATA ?? '', 'Microsoft', 'Windows', 'PowerShell', 'PSReadLine', 'ConsoleHost_history.txt')
 const historyUntouched = () => { if (existsSync(historyFile) && readFileSync(historyFile, 'utf8').includes(historyMark)) throw new Error(`O smoke gravou no histórico real do PowerShell (${historyFile})`) }
+// A fake Codex first on PATH, laid out as npm installs it (resolveCommand runs codex.js with node): it prints its
+// arguments and stays open, with no hooks and no real session.
+const fakeBin = resolve(directory, 'bin'), fakeScript = resolve(fakeBin, 'node_modules', '@openai', 'codex', 'bin')
+mkdirSync(fakeScript, { recursive: true })
+writeFileSync(resolve(fakeBin, 'codex.cmd'), '@echo off\r\n')
+writeFileSync(resolve(fakeScript, 'codex.js'), "if (process.argv.includes('--version')) { console.log('codex-cli 0.0.0'); process.exit(0) }\nconsole.log('FAKE_CODEX_READY')\nsetInterval(() => {}, 1000)\n")
+const pathKey = Object.keys(env).find(name => /^path$/i.test(name)) ?? 'Path'
+env[pathKey] = `${fakeBin};${env[pathKey] ?? ''}`
 const start = () => electron.launch({ args: ['.'], env: { ...env, STCORE_INSTANCE: `smoke-${Date.now()}`, STCORE_DATA_DIR: directory, STCORE_SHELL_ISOLATION: '1', STCORE_NO_AUTORUN: '1' } })
 let application = await start()
 const errors = []
@@ -116,7 +124,13 @@ try {
   // The saved connection renders with its remembered selection and opens its permission panel.
   await page.reload()
   await page.getByText('Ativo', { exact: true }).waitFor()
-  await page.getByRole('button', { name: 'Requer nova autorização' }).click()
+  // The label needs the reloaded layout and the first edge status; when it never shows, say what main has.
+  const relabeled = page.getByRole('button', { name: 'Requer nova autorização' })
+  await relabeled.waitFor({ timeout: 45000 }).catch(async error => {
+    const saved = await page.evaluate(async workspace => ({ edges: (await window.stcore.workspaces()).find(w => w.id === workspace)?.layout.edges, status: await window.stcore.edgeStatus(workspace), labels: [...document.querySelectorAll('.react-flow__edgelabel-renderer button')].map(button => button.textContent) }), edge.workspace)
+    throw new Error(`${error.message}: ${JSON.stringify(saved)}`)
+  })
+  await relabeled.click()
   await page.getByRole('group', { name: 'Permissões da conexão' }).waitFor()
   await page.screenshot({ path: resolve(directory, 'edge.png') })
   await page.getByRole('button', { name: 'Projeto B', exact: true }).click()
@@ -355,11 +369,27 @@ try {
   if ((await nodes()).length !== counted + 4) throw new Error('Cards desenhados a mais')
   const migrated = await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.data.title === 'Legado').data)
   if (migrated.program !== 'pwsh' || migrated.agent?.provider !== 'codex' || migrated.agent?.providerId !== legacyConversation || 'providerId' in migrated) throw new Error('Card legado não migrou para Terminal: ' + JSON.stringify(migrated))
+  // A5b: `stcore send` from a shell to a card running (the fake) Codex is queued for the TUI delivery host, which
+  // waits for the agent's SessionStart; a dispatcher without the host would say so instead.
+  const ends = await page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0], find = title => workspace.layout.nodes.find(node => node.data.title === title); return { workspace: workspace.id, origin: find('Só shell'), target: find('Legado') } })
+  await page.evaluate(async id => { await window.stcore.input(id, '\r') }, ends.target.data.sessionId)
+  await until('Codex falso rodando no Legado', async () => (await page.evaluate(id => window.stcore.queue(id), ends.target.data.sessionId)).agent?.provider === 'codex', 20000)
+    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await page.evaluate(id => window.stcore.queue(id), ends.target.data.sessionId))} ${await page.evaluate(id => window.stcore.snapshot(id), ends.target.data.sessionId).then(snapshot => snapshot.data.slice(-400))}`) })
+  const askEdge = await page.evaluate(async ({ workspace, origin, target }) => {
+    const layout = (await window.stcore.workspaces()).find(w => w.id === workspace).layout, edge = { id: crypto.randomUUID(), source: origin.id, target: target.id, data: { capabilities: ['ask'] } }
+    await window.stcore.saveLayout(workspace, { ...layout, edges: [...layout.edges, edge] })
+    return window.stcore.authorizeEdge(workspace, edge.id, ['ask'])
+  }, ends)
+  if (askEdge.join() !== 'ask') throw new Error('Ask não concedido ao Codex falso: ' + JSON.stringify(askEdge))
+  await page.evaluate(async id => { await window.stcore.input(id, "$s = stcore send Legado 'SMOKE_SEND' | ConvertFrom-Json; 'SENT_' + $s.outcome\r") }, ends.origin.data.sessionId)
+  const delivery = () => page.evaluate(id => window.stcore.queue(id), ends.target.data.sessionId)
+  await until('pedido na fila do host', async () => { const queue = await delivery(); return queue.requests.length === 1 && queue.requests[0].deliveryState === 'queued' && queue.delivery.reason === 'O agente ainda está iniciando.' }, 20000)
+    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ queue: await delivery(), screen: await page.evaluate(id => window.stcore.snapshot(id), ends.origin.data.sessionId).then(snapshot => snapshot.data.slice(-400)) })}`) })
   // Checked now (PSReadLine saves each line when it runs) and again once every shell of the app ended below (a profile
   // with SaveAtExit would write on exit).
   historyUntouched()
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'reopen after restart with remembered edge', 'remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'reopen after restart with remembered edge', 'remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)','real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)
