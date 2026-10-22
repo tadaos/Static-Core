@@ -21,7 +21,8 @@ export type ClaudeTrustOffer = { state: 'available' | 'trusted'; version: string
 export type CodexVersionInfo = { state: 'known' | 'untested' | 'unavailable'; version: string | null }
 // The card's current agent (L4.4 F3): the invocation typed in its shell, or a legacy agent card itself (invocationId =
 // its session id). starting until the agent started and its SessionStart confirmed it; active does not mean delivery.
-export type QueueAgent = { invocationId: string; generation: number; provider: 'claude' | 'codex'; state: 'starting' | 'active' | 'exited'; version: string | null }
+// An agent that ended is no longer the card's: the snapshot then has agent null.
+export type QueueAgent = { invocationId: string; generation: number; provider: 'claude' | 'codex'; state: 'starting' | 'active'; version: string | null }
 // agent null: no agent in the card (an idle shell, its normal state), with no requests and delivery off.
 export type QueueSnapshot = { agent: QueueAgent | null; paused: boolean; requests: QueueRequest[]; delivery: { enabled: boolean; reason: string | null; trust?: ClaudeTrustOffer; codexVersion?: CodexVersionInfo } }
 export type Capability = z.infer<typeof CapabilitySchema>

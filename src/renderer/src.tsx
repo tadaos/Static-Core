@@ -42,23 +42,32 @@ function Note({ id, data }: NodeProps) {
   </article>
 }
 // The card's agent, Fila and delivery state (L4.4 F3), polled while the card is live: one snapshot drives the chips or
-// the agent badge, the Fila and the delivery badge. A reply that lands after a newer request was made is dropped.
+// the agent badge, the Fila and the delivery badge. Every 3 s with an agent; an idle shell is read every 15 s and soon
+// after an Enter typed in it (nudge), which is how an agent starts there. A reply that lands after a newer request was
+// made is dropped.
 function useCardQueue(cardId: string, live: boolean) {
   const [snapshot, setSnapshot] = useState<QueueSnapshot | null>(null)
   const [error, setError] = useState('')
-  const latest = useRef(0)
+  const latest = useRef(0), nudged = useRef<ReturnType<typeof setTimeout>[]>([])
   const refresh = useCallback(async () => {
     const request = ++latest.current
     try { const next = await api.queue(cardId); if (request === latest.current) { setSnapshot(next); setError('') } }
     catch (error) { if (request === latest.current) setError(String(error)) }
   }, [cardId])
+  const withAgent = Boolean(snapshot?.agent)
+  useEffect(() => { setSnapshot(null); setError('') }, [cardId, live])
   useEffect(() => {
-    setSnapshot(null); setError('')
     if (!live) return
-    void refresh(); const timer = setInterval(() => void refresh(), 2000)
+    void refresh(); const timer = setInterval(() => void refresh(), withAgent ? 3000 : 15000)
     return () => { clearInterval(timer); latest.current++ }
-  }, [refresh, live])
-  return { snapshot, error, refresh }
+  }, [refresh, live, withAgent])
+  // The agent takes a moment to reserve its invocation after the Enter; two reads cover it without a fast poll.
+  const nudge = useCallback(() => {
+    for (const timer of nudged.current) clearTimeout(timer)
+    nudged.current = [1000, 4000].map(delay => setTimeout(() => void refresh(), delay))
+  }, [refresh])
+  useEffect(() => () => { for (const timer of nudged.current) clearTimeout(timer) }, [refresh])
+  return { snapshot, error, refresh, nudge }
 }
 // Keyed by the agent, so another agent in the card starts with a clean panel. The actions name the agent shown; once
 // another one holds the card they are refused (agent_changed) and the panel refreshes instead.
@@ -83,6 +92,8 @@ function TerminalCard({ id, data }: NodeProps) {
   const [ended, setEnded] = useState(false), [working, setWorking] = useState(false)
   const sessionId = String(data.sessionId)
   const xterm = useRef<Terminal | null>(null)
+  // An Enter typed in the card reads its agent soon (useCardQueue).
+  const nudge = useRef(() => {})
   useEffect(() => {
     setState('Conectando…'); setEnded(false)
     const terminal = new Terminal({ fontSize: 13, scrollback: 2000, theme: { background: '#10131a' } })
@@ -117,7 +128,7 @@ function TerminalCard({ id, data }: NodeProps) {
     const resize = () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (disposed || !attached) return; fit.fit(); void api.resize(sessionId, terminal.cols, terminal.rows).catch(error => context.error(String(error))) }, 100) }
     const observer = new ResizeObserver(resize); observer.observe(container.current!)
     let input = { dispose() {} }
-    try { input = forwardHumanInput(terminal, text => { void api.input(sessionId, text).catch(error => context.error(String(error))) }) }
+    try { input = forwardHumanInput(terminal, text => { void api.input(sessionId, text).catch(error => context.error(String(error))); if (text.includes('\r')) nudge.current() }) }
     catch (error) { context.error(String(error)) }
     void attach()
     return () => { disposed = true; xterm.current = null; clearTimeout(resizeTimer); observer.disconnect(); input.dispose(); unsubscribe(); terminal.dispose() }
@@ -130,6 +141,7 @@ function TerminalCard({ id, data }: NodeProps) {
   // The agent holding the card (an invocation typed in its shell, or a legacy agent card): badge, Fila and delivery
   // badge follow it; without one, a shell shows the chips. No agent is a shell's normal state, not an error.
   const queue = useCardQueue(sessionId, !ended)
+  nudge.current = queue.nudge
   const agent = queue.snapshot?.agent ?? null
   // "Continuar conversa" needs a conversation main saved for the card (data.agent of a Terminal, data.providerId of a
   // legacy agent card); it is main's data, read from the saved layout once the card ended.

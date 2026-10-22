@@ -69,28 +69,55 @@ function firstPositional(argv: string[]): { index: number; prompt: boolean } {
   return { index: -1, prompt: false }
 }
 
-// The command a card remembers for "Reabrir" (data.agentCommand, L4.4): the user's options only. Prompts (positional
-// text, anything after `--`), options that carry free text and the ones that pick a conversation are never kept.
-// An option outside these lists keeps its name and loses its value; the line is pre-typed without Enter, for review.
-const CLAUDE_VALUE = new Set(['--model', '--advisor', '--fallback-model', '--permission-mode', '--agent', '--effort', '--max-turns', '--max-budget-usd', '--output-format', '--input-format', '--setting-sources', '--debug-file'])
-const CLAUDE_VARIADIC = new Set(['--add-dir', '--allowedTools', '--allowed-tools', '--disallowedTools', '--disallowed-tools', '--mcp-config', '--betas', '--tools', '--plugin-dir'])
-// name → whether a following non-option token is its value.
-const CLAUDE_FORGET = new Map([['--resume', true], ['-r', true], ['--session-id', true], ['--system-prompt', true], ['--append-system-prompt', true], ['--continue', false], ['-c', false], ['--fork-session', false]])
-const CODEX_FORGET = new Map([['--last', false], ['--all', false]])
+// The command a card remembers for "Reabrir" (data.agentCommand, L4.4), written to the layout on disk: the user's
+// options only. These are persistence allowlists, apart from the parser's lists above: a value is remembered only for
+// an option listed here, in any form (`--x v`, `--x=v`, `-xv`); an option outside them keeps its name and never a value
+// in any form, and the line is pre-typed without Enter, for review. Never remembered: prompts (positional text,
+// anything after `--`), free text, JSON or file payloads (system prompts, MCP config, settings, agents), the options
+// that pick a conversation, and Codex -c keys outside a list of settings that carry no secret.
+type Remember = { value: Set<string>; variadic: Set<string>; forget: Set<string>; forgetFlag: Set<string> }
+const REMEMBER: Record<AgentCommand['provider'], Remember> = {
+  claude: {
+    value: new Set(['--model', '--advisor', '--fallback-model', '--permission-mode', '--agent', '--effort', '--max-turns']),
+    variadic: new Set(['--add-dir', '--allowedTools', '--allowed-tools', '--disallowedTools', '--disallowed-tools', '--betas', '--tools']),
+    // With a value (separate or inline) that goes with them.
+    forget: new Set(['--resume', '-r', '--session-id', '--system-prompt', '--append-system-prompt', '--system-prompt-file', '--append-system-prompt-file', '--mcp-config', '--settings', '--agents', '--plugin-dir', '--debug-file']),
+    forgetFlag: new Set(['--continue', '-c', '--fork-session'])
+  },
+  codex: {
+    value: new Set(['-m', '--model', '-p', '--profile', '-s', '--sandbox', '-a', '--ask-for-approval', '-C', '--cd', '--add-dir', '--enable', '--disable', '--local-provider']),
+    variadic: new Set(['-i', '--image']),
+    forget: new Set(['--remote', '--remote-auth-token-env']),
+    forgetFlag: new Set(['--last', '--all'])
+  }
+}
+// Codex -c/--config keys remembered, with their value; any other key (providers, headers, MCP servers, env) is dropped.
+const CODEX_CONFIG_KEYS = new Set(['model', 'model_reasoning_effort', 'model_reasoning_summary', 'model_verbosity', 'model_provider', 'sandbox_mode', 'approval_policy', 'profile'])
 export type AgentCommand = { provider: 'claude' | 'codex'; argv: string[] }
 export function rememberedArgv(provider: 'claude' | 'codex', argv: string[]): string[] {
-  const value = provider === 'claude' ? CLAUDE_VALUE : CODEX_VALUE, forget = provider === 'claude' ? CLAUDE_FORGET : CODEX_FORGET
-  const variadic = provider === 'claude' ? CLAUDE_VARIADIC : new Set(['-i', '--image'])
+  const { value, variadic, forget, forgetFlag } = REMEMBER[provider]
   const kept: string[] = []
   for (let index = 0; index < argv.length; index++) {
-    const token = argv[index], next = argv[index + 1], name = token.split('=')[0]
+    const token = argv[index], next = argv[index + 1]
     if (token === '--') break
-    if (forget.has(name)) { if (forget.get(name) && !token.includes('=') && next !== undefined && !next.startsWith('-')) index++; continue }
     if (!token.startsWith('-') || token === '-') continue
-    kept.push(token)
-    if (token.includes('=')) continue
-    if (value.has(token) && next !== undefined) { kept.push(next); index++ }
-    else if (variadic.has(token)) while (argv[index + 1] !== undefined && !argv[index + 1].startsWith('-')) kept.push(argv[++index])
+    // Codex -c KEY=V in every form clap takes, normalized to `-c KEY=V` when the key is listed.
+    if (provider === 'codex' && (token === '-c' || token === '--config' || token.startsWith('--config=') || (token.startsWith('-c') && !token.startsWith('--')))) {
+      const separate = token === '-c' || token === '--config'
+      const setting = separate ? next : token.startsWith('--config=') ? token.slice('--config='.length) : token.slice(2).replace(/^=/, '')
+      if (separate) index++
+      if (setting?.includes('=') && CODEX_CONFIG_KEYS.has(setting.split('=')[0].trim())) kept.push('-c', setting)
+      continue
+    }
+    const inline = token.startsWith('--') && token.includes('='), name = inline ? token.slice(0, token.indexOf('=')) : token
+    if (forgetFlag.has(name)) continue
+    if (forget.has(name)) { if (!inline && next !== undefined && !next.startsWith('-')) index++; continue }
+    if (value.has(name)) { kept.push(token); if (!inline && next !== undefined) kept.push(argv[++index]); continue }
+    if (variadic.has(name)) { kept.push(token); if (!inline) while (argv[index + 1] !== undefined && !argv[index + 1].startsWith('-')) kept.push(argv[++index]); continue }
+    // A short option with something attached (-mo3, or flags run together): kept only as a listed option's value.
+    if (!token.startsWith('--') && token.length > 2) { if (value.has(token.slice(0, 2))) kept.push(token); continue }
+    // Unknown: its name only.
+    kept.push(name)
   }
   return kept
 }

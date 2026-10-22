@@ -53,8 +53,22 @@ describe('the command a card remembers for Reabrir (L4.4 F3)', () => {
     expect(rememberedArgv('claude', ['-c', '--system-prompt', 'segredo', '--append-system-prompt=segredo', '-r', 'busca', '--fork-session', '--model=opus', '--', '--model', 'x'])).toEqual(['--model=opus'])
     // An option outside the lists keeps its name, not its value (the line is reviewed before any Enter).
     expect(rememberedArgv('claude', ['--new-option', 'valor'])).toEqual(['--new-option'])
-    expect(rememberedArgv('codex', ['-m', 'o3', 'resume', ID, '--last', '-i', 'a.png', 'b.png', '-c', 'x=1', 'faça X'])).toEqual(['-m', 'o3', '-i', 'a.png', 'b.png', '-c', 'x=1'])
+    expect(rememberedArgv('codex', ['-m', 'o3', 'resume', ID, '--last', '-i', 'a.png', 'b.png', '-c', 'model_reasoning_effort="high"', 'faça X'])).toEqual(['-m', 'o3', '-i', 'a.png', 'b.png', '-c', 'model_reasoning_effort="high"'])
     expect(rememberedArgv('codex', ['--', '-m'])).toEqual([])
+  })
+  it('never remembers a secret: payload options, unlisted -c keys, unknown options\' values, in every form', () => {
+    const SECRET = 'sk-SEGREDO-123'
+    const claude = rememberedArgv('claude', [
+      '--mcp-config', `{"servers":{"x":{"headers":{"Authorization":"${SECRET}"}}}}`, `--mcp-config={"token":"${SECRET}"}`, '--settings', `{"env":{"K":"${SECRET}"}}`,
+      '--agents', `{"a":{"prompt":"${SECRET}"}}`, `--new-option=${SECRET}`, '--new-option', SECRET, `-x${SECRET}`, `--append-system-prompt=${SECRET}`, '--model=opus', '-p'
+    ])
+    expect(claude).toEqual(['--new-option', '--new-option', '--model=opus', '-p'])
+    const codex = rememberedArgv('codex', [
+      '-c', `model_providers.x.http_headers.Authorization="${SECRET}"`, `--config=mcp_servers.y.env.TOKEN="${SECRET}"`, `-cshell_environment_policy.set.K="${SECRET}"`, `-c=model_providers.z.env_key="${SECRET}"`,
+      '--remote-auth-token-env', SECRET, `--remote=${SECRET}`, `--new-option=${SECRET}`, `-z${SECRET}`, '-c', 'model="o3"', '--config=sandbox_mode="workspace-write"', `-mo3`
+    ])
+    expect(codex).toEqual(['--new-option', '-c', 'model="o3"', '-c', 'sandbox_mode="workspace-write"', '-mo3'])
+    expect(JSON.stringify([claude, codex])).not.toContain('SEGREDO')
   })
   it('the pre-typed line quotes for PowerShell and falls back to the provider when it does not fit the prefill', () => {
     expect(agentCommandLine({ provider: 'claude', argv: ['--model', 'opus'] })).toBe('claude --model opus ')

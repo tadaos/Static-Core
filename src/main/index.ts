@@ -19,6 +19,7 @@ import { detectClaudeVersion, prepareClaudeLaunch, releaseClaudeLaunch } from '.
 import { Invocations } from './invocations'
 import { invocationPreparer, type AgentCommand } from './agent-invocation'
 import { withMainData } from './card-data'
+import { onConfirmedStart } from './invocation-started'
 import { createCodexDelivery } from './codex-delivery'
 import { prepareCodexLaunch, detectCodexVersion, codexVersionInfo } from './codex-launch'
 import { preferredRole, sessionServices } from './session-services'
@@ -118,6 +119,8 @@ else void app.whenReady().then(() => {
     if (shuttingDown) return
     try { const { shellId } = registry.get(id); if (shellId && registry.get(shellId).active) regrant(shellId) } catch {}
   })
+  // A SessionStart that came before `invocation.started`: the card's conversation is persisted once it started.
+  onConfirmedStart(invocations, registry, shell => persistCardData(shell.workspaceId))
   let pipe: { close(): Promise<void> } | null = null, pipeError: string | null = null
   void startPipe({ pipe: pipeName, registry, invocations, applyAcl: () => applySandboxAcl(pipeName, aclHelper), handler: async (session, method, params) => {
     const result = await dispatcher.rpc(session, method, params)
@@ -222,7 +225,7 @@ else void app.whenReady().then(() => {
   // own (an invocation's id), never its shell's.
   const deliveryStatus = (session: ManagedSession): QueueSnapshot['delivery'] => {
     if (!session.active) return { enabled: false, reason: 'Sessão encerrada.' }
-    if (session.deliveryReason === 'provider_session_changed') return { enabled: false, reason: 'A sessão do agente mudou (/clear, fork ou resume): abra um novo terminal para voltar a receber pedidos.' }
+    if (session.deliveryReason === 'provider_session_changed') return { enabled: false, reason: `A sessão do agente mudou (/clear, fork ou resume): ${session.shellId ? 'rode o agente de novo neste terminal' : 'abra um novo terminal'} para voltar a receber pedidos.` }
     if (pipeError) return { enabled: false, reason: `Pipe do CLI indisponível: ${pipeError}` }
     if (!pipe) return { enabled: false, reason: 'Pipe do CLI ainda não está pronto.' }
     if (session.provider === 'pwsh') return { enabled: false, reason: 'Shell comum não recebe pedidos de LLM.' }
