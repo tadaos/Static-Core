@@ -9,6 +9,7 @@ const api: DesktopApi = {
   roles: workspace => ipcRenderer.invoke('role:list', workspace),
   snapshot: id => ipcRenderer.invoke('terminal:snapshot', id),
   input: (id, data) => ipcRenderer.invoke('terminal:input', id, data),
+  prefill: (id, text) => ipcRenderer.invoke('terminal:prefill', id, text),
   resize: (id, cols, rows) => ipcRenderer.invoke('terminal:resize', id, cols, rows),
   stop: id => ipcRenderer.invoke('terminal:stop', id),
   reopen: (workspace, node, resume) => ipcRenderer.invoke('terminal:reopen', workspace, node, resume),

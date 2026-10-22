@@ -34,6 +34,8 @@ export interface DesktopApi {
   launch(input: z.infer<typeof LaunchSchema>): Promise<{ id: string; generation: number; version?: string | null; role?: RoleInfo }>
   snapshot(id: string): Promise<Snapshot>
   input(id: string, data: string): Promise<void>
+  // Types `text` at the shell's idle prompt without Enter (L4.4); false when the shell was busy, the user typed or it ended.
+  prefill(id: string, text: string): Promise<boolean>
   resize(id: string, cols: number, rows: number): Promise<void>
   stop(id: string): Promise<void>
   reopen(workspace: string, node: string, resume: boolean): Promise<ReopenResult>

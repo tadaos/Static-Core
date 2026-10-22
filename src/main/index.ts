@@ -22,6 +22,7 @@ import { preferredRole, sessionServices } from './session-services'
 import { edgeCapabilities } from './capabilities'
 import { cardReopener } from './reopen'
 import { primerText } from './primer'
+import { shellLaunch } from './shell-launch'
 import { dispatcherCommand } from '../hooks/settings'
 
 const instance = process.env.STCORE_INSTANCE || (app.isPackaged ? 'stable' : 'dev')
@@ -33,10 +34,11 @@ const cliDirectory = app.isPackaged ? join(process.resourcesPath, 'cli') : join(
 const aclHelper = app.isPackaged ? join(process.resourcesPath, 'pipe-acl.ps1') : join(__dirname, 'pipe-acl.ps1')
 // Hooks run the CLI with an absolute external Node (Node 24 is a requirement for now). Without both, sessions get
 // no hooks, never see SessionStart, and automatic delivery stays off.
+const cliScript = join(cliDirectory, 'index.cjs')
+const externalNode = () => (process.env.Path ?? process.env.PATH ?? '').split(delimiter).map(directory => join(directory.replace(/^"|"$/g, ''), 'node.exe')).find(file => existsSync(file))
 function hookCommand(shell: 'bash' | 'powershell') {
-  const cli = join(cliDirectory, 'index.cjs')
-  const node = (process.env.Path ?? process.env.PATH ?? '').split(delimiter).map(directory => join(directory.replace(/^"|"$/g, ''), 'node.exe')).find(file => existsSync(file))
-  return node && existsSync(cli) ? dispatcherCommand(node, cli, shell) : null
+  const node = externalNode()
+  return node && existsSync(cliScript) ? dispatcherCommand(node, cliScript, shell) : null
 }
 if (!app.requestSingleInstanceLock()) app.quit()
 else void app.whenReady().then(() => {
@@ -148,6 +150,10 @@ else void app.whenReady().then(() => {
       const codex = prepareCodexLaunch({ primerText: primerText('codex'), roleText: role?.instructions, dispatcherCommand: hookCommand('powershell'), bootstrap: true, resume })
       options = codex.args; bootstrapPrompt = codex.bootstrapPrompt
       version = await detectCodexVersion()
+      } else {
+        // `claude`/`codex` typed in the card are functions that hand the invocation to `stcore agent` (L4.4).
+        const shell = shellLaunch(externalNode(), cliScript)
+        options = shell.args; launchEnv = shell.env
       }
       // The registry entry exists before the spawn, so the session's first hook can already authenticate.
       const session = registry.create(workspace.id, program, { id: sessionId, providerId, version: version ?? undefined })
@@ -174,6 +180,8 @@ else void app.whenReady().then(() => {
   handle('terminal:reopen', (workspace, node, resume): Promise<ReopenResult> => reopen(id.parse(workspace), id.parse(node), z.boolean().parse(resume)))
   handle('terminal:snapshot', session => terminals.snapshot(id.parse(session)))
   handle('terminal:input', (session, data) => terminals.input(id.parse(session), z.string().max(65536).parse(data)))
+  // Pre-typed agent command (L4.4): written at the shell's idle prompt, never with Enter; false when it gave up.
+  handle('terminal:prefill', (session, text) => terminals.prefill(id.parse(session), z.string().max(512).parse(text)))
   handle('terminal:resize', (session, cols, rows) => terminals.resize(id.parse(session), z.number().int().min(10).max(400).parse(cols), z.number().int().min(3).max(200).parse(rows)))
   handle('terminal:stop', session => terminals.stop(id.parse(session)))
   // Why automatic delivery to this session is off, if it is; shown next to its queue.

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Terminals, agentEnvironment, resolveCommand } from './terminals'
+import { ISOLATED_SHELL } from './test-shell'
 import { randomUUID } from 'node:crypto'
 import { Store } from './store'
 import { Requests } from './requests'
@@ -55,7 +56,7 @@ describe('terminal supervisor', () => {
     const terminals = new Terminals(() => {})
     try {
       // A short cwd: a long one wraps the prompt line and the assertion below would read the wrong row.
-      const { id } = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ['-NoProfile'])
+      const { id } = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ISOLATED_SHELL)
       await until(async () => (await terminals.inspect(id)).lines.some(line => line.startsWith('PS ')))
       terminals.write(id, "[Console]::Write([char]27 + '[>q' + [char]27 + '[?u' + [char]27 + '[14t'); Write-Output QUERIES_SENT\r")
       await until(async () => (await terminals.inspect(id)).lines.some(line => line === 'QUERIES_SENT'))
@@ -65,6 +66,50 @@ describe('terminal supervisor', () => {
       expect(screen.lastHumanInputAt).toBe(null)
     } finally { terminals.close() }
   }, 20000)
+  it('pre-types a command at the idle prompt without running it, and never as human input (L4.4)', async () => {
+    const terminals = new Terminals(() => {})
+    try {
+      // A narrow terminal wraps the prompt of a long path: the prompt is recognized across the wrapped rows.
+      const { id } = terminals.launch(randomUUID(), 'pwsh', process.cwd(), ISOLATED_SHELL)
+      await terminals.resize(id, 20, 24)
+      expect(await terminals.prefill(id, "claude --model 'a & b' ")).toBe(true)
+      // Only what is before the cursor was typed (after it, PSReadLine may show a prediction). Rows come trimmed, so
+      // a space at a wrap is lost: compared without spaces.
+      const typed = (screen: Awaited<ReturnType<Terminals['inspect']>>) => (screen.lines.slice(0, screen.cursor.y).join('') + screen.lines[screen.cursor.y].slice(0, screen.cursor.x)).replace(/ /g, '')
+      await until(async () => typed(await terminals.inspect(id)).endsWith("claude--model'a&b'"))
+        .catch(async error => { throw new Error(error.message + ': ' + JSON.stringify(await terminals.inspect(id))) })
+      await wait(1000)
+      const screen = await terminals.inspect(id)
+      // Not run: still the prompt line with the text, nothing printed below it.
+      expect(typed(screen)).toMatch(/^PS[^>]*>claude--model'a&b'$/)
+      expect(screen.lines.slice(screen.cursor.y + 1).filter(Boolean)).toEqual([])
+      expect(screen.lastHumanInputAt).toBe(null)
+      // A line being edited is not a bare prompt anymore: a second prefill gives up instead of appending.
+      expect(await terminals.prefill(id, 'codex ', { timeout: 1000 })).toBe(false)
+    } finally { terminals.close() }
+  }, 20000)
+  it('drops the prefill on human input after the request, on a busy shell, on exit and for non-shell text', async () => {
+    const terminals = new Terminals(() => {})
+    try {
+      const typed = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ISOLATED_SHELL).id
+      const pending = terminals.prefill(typed, 'claude ')
+      terminals.input(typed, "'TYPED_' + 1")
+      expect(await pending).toBe(false)
+      await wait(1500)
+      expect((await terminals.inspect(typed)).lines.join('\n')).not.toContain('claude')
+      // Earlier human input does not block a later request (the chips of an idle card).
+      await terminals.input(typed, '\r')
+      await until(async () => { const screen = await terminals.inspect(typed); return /^PS .*> ?$/.test(screen.lines[screen.cursor.y]) && screen.lines.includes('TYPED_1') })
+      expect(await terminals.prefill(typed, 'codex ')).toBe(true)
+      const busy = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ['-NoProfile', '-Command', 'Start-Sleep -Seconds 3']).id
+      expect(await terminals.prefill(busy, 'claude ', { timeout: 800 })).toBe(false)
+      await until(async () => (await terminals.snapshot(busy)).exited)
+      expect(await terminals.prefill(busy, 'claude ')).toBe(false)
+      await expect(terminals.prefill(typed, 'claude\r')).rejects.toThrow('recusado')
+      await expect(terminals.prefill(typed, 'claude \x1b[31m')).rejects.toThrow('recusado')
+      await expect(terminals.prefill(typed, '')).rejects.toThrow('recusado')
+    } finally { terminals.close() }
+  }, 30000)
   it('ends the whole process tree on close, including descendants with their own console, and nothing outside it', async () => {
     const descendants = (root: number) => {
       const rows = JSON.parse(execFileSync('pwsh.exe', ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Json -Compress']).toString()) as { ProcessId: number; ParentProcessId: number; Name: string }[]
@@ -76,7 +121,7 @@ describe('terminal supervisor', () => {
     const outsider = spawn('ping.exe', ['-t', '127.0.0.1'], { stdio: 'ignore', windowsHide: true })
     const terminals = new Terminals(() => {})
     try {
-      const { id } = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ['-NoProfile'])
+      const { id } = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ISOLATED_SHELL)
       await until(async () => (await terminals.inspect(id)).lines.some(line => line.startsWith('PS ')))
       // One ping attached to the pseudoconsole, one with a console of its own (pty.kill alone leaves that one running).
       terminals.write(id, "'PID_' + $PID; Start-Process -WindowStyle Hidden ping.exe '-t 127.0.0.1'; ping.exe -t 127.0.0.1\r")
@@ -100,7 +145,7 @@ describe('terminal supervisor', () => {
   it('shares one ending between concurrent stops and close, and never calls pty.kill after the exit', async () => {
     const terminals = new Terminals(() => {})
     try {
-      const { id } = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ['-NoProfile'])
+      const { id } = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ISOLATED_SHELL)
       await until(async () => (await terminals.inspect(id)).lines.some(line => line.startsWith('PS ')))
       const counter = countKills(terminals, id)
       const first = terminals.stop(id)
@@ -126,7 +171,7 @@ describe('terminal supervisor', () => {
   it('refuses launches once closing, so a launch resolving late cannot escape the shutdown', async () => {
     const terminals = new Terminals(() => {})
     await terminals.close()
-    expect(() => terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ['-NoProfile'])).toThrow('encerrando')
+    expect(() => terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ISOLATED_SHELL)).toThrow('encerrando')
   })
   it('retains a bounded number of exited sessions with their final screen', async () => {
     const terminals = new Terminals(() => {}, () => {}, { live: 12, retainedExited: 2 })
@@ -148,7 +193,7 @@ describe('terminal supervisor', () => {
     const events: any[] = []
     const terminals = new Terminals(event => events.push(event))
     try {
-      const { id } = terminals.launch(randomUUID(), 'pwsh', process.cwd())
+      const { id } = terminals.launch(randomUUID(), 'pwsh', process.cwd(), ISOLATED_SHELL)
       // No prompt injection into agents: this is a disposable PowerShell test only.
       await wait(1000)
       terminals.input(id, "Write-Output ('PTY_' + 'ação_391')\r")
@@ -179,7 +224,7 @@ describe('terminal supervisor', () => {
     let exitObserved = false
     const terminals = new Terminals(() => {}, id => { requests.targetExited(id); exitObserved = true })
     try {
-      const target = terminals.launch(randomUUID(), 'pwsh', process.cwd()).id
+      const target = terminals.launch(randomUUID(), 'pwsh', process.cwd(), ISOLATED_SHELL).id
       requests.grant('origin', target, 'ask')
       const queued = requests.send('origin', target, 'not delivered')
       const attempted = requests.send('origin', target, 'attempted')

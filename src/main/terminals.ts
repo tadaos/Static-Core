@@ -41,7 +41,7 @@ export type Inspection = {
   bracketedPaste: boolean; altScreen: boolean
   lastOutputAt: number | null; lastHumanInputAt: number | null
 }
-type Session = { id: string; workspaceId: string; generation: number; pty: pty.IPty; terminal: InstanceType<typeof headless.Terminal>; serialize: InstanceType<typeof serializer.SerializeAddon>; seq: number; parsed: number; pending: Promise<void>; exited: boolean; exit: Promise<void>; ending: Promise<void> | null; queuedBytes: number; paused: boolean; lastOutputAt: number | null; lastHumanInputAt: number | null }
+type Session = { id: string; workspaceId: string; generation: number; pty: pty.IPty; terminal: InstanceType<typeof headless.Terminal>; serialize: InstanceType<typeof serializer.SerializeAddon>; seq: number; parsed: number; pending: Promise<void>; exited: boolean; exit: Promise<void>; ending: Promise<void> | null; queuedBytes: number; paused: boolean; lastOutputAt: number | null; lastHumanInputAt: number | null; program: 'pwsh' | 'claude' | 'codex'; prefilling: boolean }
 export class Terminals {
   private sessions = new Map<string, Session>()
   private retained: string[] = []
@@ -69,7 +69,7 @@ export class Terminals {
       })
     } catch (error) { terminal.dispose(); throw error }
     let exit!: () => void
-    const s: Session = { id, workspaceId, generation, pty: child, terminal, serialize, seq: 0, parsed: 0, pending: Promise.resolve(), exited: false, exit: new Promise<void>(resolve => { exit = resolve }), ending: null, queuedBytes: 0, paused: false, lastOutputAt: null, lastHumanInputAt: null }
+    const s: Session = { id, workspaceId, generation, pty: child, terminal, serialize, seq: 0, parsed: 0, pending: Promise.resolve(), exited: false, exit: new Promise<void>(resolve => { exit = resolve }), ending: null, queuedBytes: 0, paused: false, lastOutputAt: null, lastHumanInputAt: null, program, prefilling: false }
     this.sessions.set(s.id, s)
     // The headless emulator is the single responder to terminal queries; the renderer forwards only human input.
     terminal.onData(data => { if (!s.exited) { try { child.write(data) } catch {} } })
@@ -122,6 +122,24 @@ export class Terminals {
   input(id: string, data: string) { const s = this.get(id); if (s.exited) throw new Error('Terminal encerrado'); s.lastHumanInputAt = performance.now(); s.pty.write(data) }
   // Supervisor-originated writes (delivery); never counted as human input.
   write(id: string, data: string) { const s = this.get(id); if (s.exited) throw new Error('Terminal encerrado'); s.pty.write(data) }
+  // Pre-types a fixed command at the shell's idle prompt, without Enter (L4.4): only on a pwsh card, once its last line
+  // is a bare `PS <path>> ` with the cursor right after it and no output for `quiet` ms. Gives up (false) on human
+  // input after the request, on exit or after `timeout`; it never writes over a line the user is editing.
+  async prefill(id: string, text: string, { timeout = 10000, quiet = 300 } = {}): Promise<boolean> {
+    const s = this.get(id)
+    if (!/^[^\p{Cc}\p{Cf}]{1,512}$/u.test(text)) throw new Error('Texto pré-digitado recusado')
+    if (s.program !== 'pwsh' || s.exited || s.prefilling) return false
+    const requested = performance.now()
+    s.prefilling = true
+    try {
+      for (const deadline = requested + timeout; performance.now() < deadline; await new Promise(resolve => setTimeout(resolve, 50))) {
+        await s.pending
+        if (s.exited || (s.lastHumanInputAt ?? -Infinity) >= requested) return false
+        if (s.lastOutputAt !== null && performance.now() - s.lastOutputAt >= quiet && idlePrompt(s.terminal)) { s.pty.write(text); return true }
+      }
+      return false
+    } finally { s.prefilling = false }
+  }
   async resize(id: string, cols: number, rows: number) {
     const s = this.get(id)
     s.pending = s.pending.then(() => {
@@ -134,6 +152,19 @@ export class Terminals {
   stop(id: string): Promise<void> { const s = this.get(id); return s.ending ?? (s.exited ? Promise.resolve() : end(s)) }
   // Refuses launches from here on; an Encerrar already running is awaited, not repeated.
   close() { this.closing = true; return Promise.all([...this.sessions.values()].filter(s => s.ending || !s.exited).map(end)).then(() => {}) }
+}
+// The logical line up to the cursor (a long path wraps the prompt) is exactly the prompt, with nothing after the cursor
+// (typed text, a prediction), on the main screen. The prompt's last space may be a cursor move, not a written cell.
+function idlePrompt(terminal: InstanceType<typeof headless.Terminal>) {
+  const buffer = terminal.buffer.active
+  if (buffer.type !== 'normal') return false
+  let row = buffer.baseY + buffer.cursorY
+  const current = buffer.getLine(row)
+  if (!current || current.translateToString(true, buffer.cursorX).trim()) return false
+  let line = current.translateToString(false, 0, buffer.cursorX)
+  while (row > 0 && buffer.getLine(row)?.isWrapped) line = (buffer.getLine(--row)?.translateToString(false) ?? '') + line
+  // A Windows path has no '>', so anything typed after the prompt fails the match.
+  return /^PS [^>]*> $/.test(line)
 }
 // Closing the pseudoconsole ends only the processes attached to it; descendants with a console of their own
 // (Start-Process, detached servers) survive. taskkill /T walks the tree by parent pid, so it runs while the shell is
