@@ -115,7 +115,16 @@ else void app.whenReady().then(() => {
   })
   // resume: the provider conversation to continue ("Continuar conversa"); the role is looked up again by name, so its
   // hash is recomputed. The registry pre-binds the id, but only the SessionStart hook confirms it (L1.3b).
-  async function launch(workspaceId: string, program: 'pwsh' | 'claude' | 'codex', roleName: string | null, resume?: string) {
+  // Launches still preparing (version probes, hashing) when the app starts closing; the shutdown waits for them.
+  const launching = new Set<Promise<unknown>>()
+  function launch(workspaceId: string, program: 'pwsh' | 'claude' | 'codex', roleName: string | null, resume?: string) {
+    if (shuttingDown) return Promise.reject(new Error('O app está encerrando: nenhum terminal novo foi aberto'))
+    const started = prepareAndLaunch(workspaceId, program, roleName, resume)
+    launching.add(started)
+    void started.catch(() => {}).finally(() => launching.delete(started))
+    return started
+  }
+  async function prepareAndLaunch(workspaceId: string, program: 'pwsh' | 'claude' | 'codex', roleName: string | null, resume?: string) {
     const workspace = store.workspace(workspaceId)
     const role = roleName ? roleList(workspace.id).find(role => role.name === roleName) : undefined
     if (roleName && !role) throw new Error(`Role ${roleName} não encontrada`)
@@ -219,7 +228,9 @@ else void app.whenReady().then(() => {
     shuttingDown = true
     // Layout saves the renderer already sent land first. Pending deliveries may still record an uncertain outcome: wait
     // for them before closing the pipe and the db. Terminals end with their whole process tree before the db closes.
-    void flushLayout().then(() => dispatcher.close()).catch(() => {}).then(() => pipe?.close()).catch(() => {})
+    // Launches in flight either spawn before terminals.close (and are ended with the rest) or are refused by it.
+    const launched = Promise.race([Promise.allSettled([...launching]), new Promise(resolve => setTimeout(resolve, 10000))])
+    void flushLayout().then(() => launched).then(() => dispatcher.close()).catch(() => {}).then(() => pipe?.close()).catch(() => {})
       .then(() => { registry.close(); return terminals.close() }).catch(() => {}).finally(() => {
         store.close()
         closed = true; app.quit()

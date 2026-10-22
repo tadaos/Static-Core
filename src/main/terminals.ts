@@ -38,13 +38,16 @@ export type Inspection = {
   bracketedPaste: boolean; altScreen: boolean
   lastOutputAt: number | null; lastHumanInputAt: number | null
 }
-type Session = { id: string; workspaceId: string; generation: number; pty: pty.IPty; terminal: InstanceType<typeof headless.Terminal>; serialize: InstanceType<typeof serializer.SerializeAddon>; seq: number; parsed: number; pending: Promise<void>; exited: boolean; queuedBytes: number; paused: boolean; lastOutputAt: number | null; lastHumanInputAt: number | null }
+type Session = { id: string; workspaceId: string; generation: number; pty: pty.IPty; terminal: InstanceType<typeof headless.Terminal>; serialize: InstanceType<typeof serializer.SerializeAddon>; seq: number; parsed: number; pending: Promise<void>; exited: boolean; exit: Promise<void>; ending: Promise<void> | null; queuedBytes: number; paused: boolean; lastOutputAt: number | null; lastHumanInputAt: number | null }
 export class Terminals {
   private sessions = new Map<string, Session>()
   private retained: string[] = []
+  private closing = false
   constructor(private emit: (event: TerminalEvent) => void, private exited: (id: string) => void = () => {}, private limits = { live: 12, retainedExited: 20 }) {}
   launch(workspaceId: string, program: 'pwsh' | 'claude' | 'codex', cwd: string, options: string[] | LaunchOptions = {}) {
     const { args = [], env = {}, id = randomUUID(), generation = 1, pathPrepend = [] } = Array.isArray(options) ? { args: options } : options
+    // A launch that resolves after close() (e.g. still detecting a version) would escape the shutdown.
+    if (this.closing) throw new Error('O app está encerrando: nenhum terminal novo foi aberto')
     if (!/^[0-9a-f-]{36}$/i.test(id) || this.sessions.has(id)) throw new Error('Id de terminal inválido ou repetido')
     if (!Number.isSafeInteger(generation) || generation < 0) throw new Error('Geração inválida')
     for (const [key, value] of Object.entries(env)) if (!/^STCORE_[A-Z0-9_]{1,64}$/.test(key) || typeof value !== 'string' || value.includes('\0') || value.length > 4096) throw new Error(`Variável interna recusada: ${key}`)
@@ -62,7 +65,8 @@ export class Terminals {
         name: 'xterm-256color', cwd, cols: 90, rows: 24, env: { ...base, ...env }
       })
     } catch (error) { terminal.dispose(); throw error }
-    const s: Session = { id, workspaceId, generation, pty: child, terminal, serialize, seq: 0, parsed: 0, pending: Promise.resolve(), exited: false, queuedBytes: 0, paused: false, lastOutputAt: null, lastHumanInputAt: null }
+    let exit!: () => void
+    const s: Session = { id, workspaceId, generation, pty: child, terminal, serialize, seq: 0, parsed: 0, pending: Promise.resolve(), exited: false, exit: new Promise<void>(resolve => { exit = resolve }), ending: null, queuedBytes: 0, paused: false, lastOutputAt: null, lastHumanInputAt: null }
     this.sessions.set(s.id, s)
     // The headless emulator is the single responder to terminal queries; the renderer forwards only human input.
     terminal.onData(data => { if (!s.exited) { try { child.write(data) } catch {} } })
@@ -78,7 +82,7 @@ export class Terminals {
       })
     })
     child.onExit(({ exitCode }) => {
-      s.exited = true
+      s.exited = true; exit()
       this.exited(s.id)
       void s.pending.then(() => { this.emit({ sessionId: s.id, exited: true, exitCode }); this.retain(s.id) })
     })
@@ -124,14 +128,21 @@ export class Terminals {
     await s.pending
   }
   // Ends the whole process tree; a missing session still throws synchronously.
-  stop(id: string): Promise<void> { const s = this.get(id); return s.exited ? Promise.resolve() : end(s) }
-  close() { return Promise.all([...this.sessions.values()].filter(s => !s.exited).map(end)).then(() => {}) }
+  stop(id: string): Promise<void> { const s = this.get(id); return s.ending ?? (s.exited ? Promise.resolve() : end(s)) }
+  // Refuses launches from here on; an Encerrar already running is awaited, not repeated.
+  close() { this.closing = true; return Promise.all([...this.sessions.values()].filter(s => s.ending || !s.exited).map(end)).then(() => {}) }
 }
 // Closing the pseudoconsole ends only the processes attached to it; descendants with a console of their own
 // (Start-Process, detached servers) survive. taskkill /T walks the tree by parent pid, so it runs while the shell is
-// still alive, and only from that pid down.
+// still alive, and only from that pid down. Once one ending runs, every stop/close shares it.
+// pty.kill() never runs after the exit was observed: node-pty releases the shell's handle on exit, and kill() then
+// signals the console process list by pid number, which may already belong to another process. It remains only as
+// the fallback for a shell that taskkill could not end. The pseudoconsole's conhost of an ended shell is not closed
+// (node-pty drops it on exit); it ends with the app.
 function end(s: Session) {
-  return killTree(s.pty.pid).then(() => { try { s.pty.kill() } catch {} })
+  return s.ending ??= killTree(s.pty.pid)
+    .then(() => Promise.race([s.exit, new Promise(resolve => setTimeout(resolve, 3000))]))
+    .then(() => { if (!s.exited) { try { s.pty.kill() } catch {} } })
 }
 function killTree(pid: number) {
   if (process.platform !== 'win32') return Promise.resolve()

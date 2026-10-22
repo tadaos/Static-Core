@@ -89,6 +89,44 @@ describe('terminal supervisor', () => {
       expect(alive(outsider.pid!)).toBe(true)
     } finally { await terminals.close(); outsider.kill() }
   }, 40000)
+  // pty.kill() after the exit signals the console process list by pid number, which may already be reused.
+  const countKills = (terminals: Terminals, id: string) => {
+    const child = (terminals as unknown as { sessions: Map<string, { pty: { kill(): void } }> }).sessions.get(id)!.pty
+    const counter = { kills: 0 }, kill = child.kill.bind(child)
+    child.kill = () => { counter.kills++; kill() }
+    return counter
+  }
+  it('shares one ending between concurrent stops and close, and never calls pty.kill after the exit', async () => {
+    const terminals = new Terminals(() => {})
+    try {
+      const { id } = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ['-NoProfile'])
+      await until(async () => (await terminals.inspect(id)).lines.some(line => line.startsWith('PS ')))
+      const counter = countKills(terminals, id)
+      const first = terminals.stop(id)
+      expect(terminals.stop(id)).toBe(first)
+      await Promise.all([first, terminals.stop(id), terminals.close()])
+      expect((await terminals.snapshot(id)).exited).toBe(true)
+      expect(counter.kills).toBe(0)
+      await terminals.stop(id)
+      expect(counter.kills).toBe(0)
+    } finally { await terminals.close() }
+  }, 20000)
+  it('does not call pty.kill when the shell exits on its own while being stopped', async () => {
+    const terminals = new Terminals(() => {})
+    try {
+      const { id } = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ['-NoProfile', '-Command', 'Start-Sleep -Milliseconds 400'])
+      const counter = countKills(terminals, id)
+      await wait(300)
+      await terminals.stop(id)
+      await until(async () => (await terminals.snapshot(id)).exited)
+      expect(counter.kills).toBe(0)
+    } finally { await terminals.close() }
+  }, 20000)
+  it('refuses launches once closing, so a launch resolving late cannot escape the shutdown', async () => {
+    const terminals = new Terminals(() => {})
+    await terminals.close()
+    expect(() => terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ['-NoProfile'])).toThrow('encerrando')
+  })
   it('retains a bounded number of exited sessions with their final screen', async () => {
     const terminals = new Terminals(() => {}, () => {}, { live: 12, retainedExited: 2 })
     try {
