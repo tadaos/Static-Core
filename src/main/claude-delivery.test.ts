@@ -8,7 +8,7 @@ const RULE = '─'.repeat(120)
 const envelope = 'STCORE_REQUEST_V1 {"version":1,"requestId":"r-12345678","body":"ação"}\nReply with stcore reply.'
 const screen = (base: { lines: string[]; cursor: { x: number; y: number } }, extra: Partial<Inspection> = {}): Inspection => ({
   sessionId: ID, generation: 1, seq: 1, exited: false, cols: 120, rows: 36, bracketedPaste: true, altScreen: false,
-  lastOutputAt: 0, lastHumanInputAt: null, lines: base.lines, cursor: base.cursor, ...extra
+  lastOutputAt: 0, lastHumanInputAt: null, humanInputRevision: 0, promptRevision: 0, promptSeq: 0, lines: base.lines, cursor: base.cursor, ...extra
 })
 const idle = screen(fixtures.doneIdle)
 const busy = screen(fixtures.busyEmptyBox)

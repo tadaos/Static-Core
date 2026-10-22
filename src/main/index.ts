@@ -219,7 +219,8 @@ else void app.whenReady().then(() => {
   handle('terminal:snapshot', session => terminals.snapshot(id.parse(session)))
   handle('terminal:input', (session, data) => terminals.input(id.parse(session), z.string().max(65536).parse(data)))
   // Pre-typed agent command (L4.4): written at the shell's idle prompt, never with Enter; false when it gave up.
-  handle('terminal:prefill', (session, text) => terminals.prefill(id.parse(session), z.string().max(512).parse(text)))
+  // The renderer only needs whether the text was typed; the ticket is for submit, in main (launchStartup, A1c).
+  handle('terminal:prefill', async (session, text) => (await terminals.prefill(id.parse(session), z.string().max(512).parse(text))).ok)
   handle('terminal:resize', (session, cols, rows) => terminals.resize(id.parse(session), z.number().int().min(10).max(400).parse(cols), z.number().int().min(3).max(200).parse(rows)))
   handle('terminal:stop', session => terminals.stop(id.parse(session)))
   // Why automatic delivery to this agent is off, if it is; shown next to its queue. Binary and trust are the agent's

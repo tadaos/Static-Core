@@ -35,15 +35,25 @@ export function resolveCommand(program: 'pwsh' | 'claude' | 'codex', source = pr
 const LAUNCH_SWITCHES = new Set(['DISABLE_AUTOUPDATER'])
 // pathPrepend: absolute directories placed first on PATH (the stcore CLI); env: internal STCORE_* variables and LAUNCH_SWITCHES only.
 export type LaunchOptions = { args?: string[]; env?: Record<string, string>; id?: string; generation?: number; pathPrepend?: string[] }
+// Colors of a styled run: -1 is the default color, 0..255 a palette index, 0x1000000 + rgb a 24-bit color.
+export type StyledRun = { text: string; fg: number; bg: number; dim: boolean; italic: boolean; inverse: boolean }
 export type Inspection = {
   sessionId: string; generation: number; seq: number; exited: boolean
   lines: string[]; cursor: { x: number; y: number }; cols: number; rows: number
   bracketedPaste: boolean; altScreen: boolean
   lastOutputAt: number | null; lastHumanInputAt: number | null
+  humanInputRevision: number; promptRevision: number; promptSeq: number
+  styled?: { row: number; runs: StyledRun[] }[]
 }
-type Session = { id: string; workspaceId: string; generation: number; pty: pty.IPty; terminal: InstanceType<typeof headless.Terminal>; serialize: InstanceType<typeof serializer.SerializeAddon>; seq: number; parsed: number; pending: Promise<void>; exited: boolean; exit: Promise<void>; ending: Promise<void> | null; queuedBytes: number; paused: boolean; lastOutputAt: number | null; lastHumanInputAt: number | null; lastTypedAt: number | null; program: 'pwsh' | 'claude' | 'codex'; prefilling: boolean; atPrompt: boolean }
+// The state a prefill wrote over (§6.1 §4); submit presses Enter only if nothing of it changed since.
+export type PrefillTicket = { generation: number; humanInputRevision: number; promptRevision: number; seq: number }
+export type PrefillResult = { ok: true; ticket: PrefillTicket } | { ok: false; reason: 'busy' | 'timeout' | 'exited' | 'rejected' | 'human_typed' }
+export type SubmitResult = { submitted: true; seq: number } | { submitted: false; reason: 'human_typed' | 'changed' | 'prompt_changed' | 'generation_changed' | 'exited' | 'reserve_failed' } | { submitted: 'unknown'; reason: 'write_failed' }
+export type ShellPrompt = { sessionId: string; generation: number; seq: number; promptRevision: number }
+type Session = { id: string; workspaceId: string; generation: number; pty: pty.IPty; terminal: InstanceType<typeof headless.Terminal>; serialize: InstanceType<typeof serializer.SerializeAddon>; seq: number; parsed: number; parsing: number; pending: Promise<void>; exited: boolean; exit: Promise<void>; ending: Promise<void> | null; queuedBytes: number; paused: boolean; lastOutputAt: number | null; lastHumanInputAt: number | null; lastTypedAt: number | null; program: 'pwsh' | 'claude' | 'codex'; prefilling: boolean; atPrompt: boolean; humanInputRevision: number; promptRevision: number; promptSeq: number }
 export class Terminals {
   private sessions = new Map<string, Session>()
+  private promptListeners = new Set<(event: ShellPrompt) => void>()
   private retained: string[] = []
   private closing = false
   constructor(private emit: (event: TerminalEvent) => void, private exited: (id: string) => void = () => {}, private limits = { live: 12, retainedExited: 20 }) {}
@@ -69,10 +79,17 @@ export class Terminals {
       })
     } catch (error) { terminal.dispose(); throw error }
     let exit!: () => void
-    const s: Session = { id, workspaceId, generation, pty: child, terminal, serialize, seq: 0, parsed: 0, pending: Promise.resolve(), exited: false, exit: new Promise<void>(resolve => { exit = resolve }), ending: null, queuedBytes: 0, paused: false, lastOutputAt: null, lastHumanInputAt: null, lastTypedAt: null, program, prefilling: false, atPrompt: false }
+    const s: Session = { id, workspaceId, generation, pty: child, terminal, serialize, seq: 0, parsed: 0, parsing: 0, pending: Promise.resolve(), exited: false, exit: new Promise<void>(resolve => { exit = resolve }), ending: null, queuedBytes: 0, paused: false, lastOutputAt: null, lastHumanInputAt: null, lastTypedAt: null, program, prefilling: false, atPrompt: false, humanInputRevision: 0, promptRevision: 0, promptSeq: 0 }
     this.sessions.set(s.id, s)
     // The Terminal card's shell marks each prompt it draws (shell-launch PROMPT_MARK); Enter leaves it (input/write).
-    terminal.parser.registerOscHandler(633, data => { if (data === 'A') s.atPrompt = true; return true })
+    // Counted while parsing, so the mark belongs to the output chunk that drew it (s.parsing).
+    terminal.parser.registerOscHandler(633, data => {
+      if (data !== 'A') return true
+      s.atPrompt = true; s.promptRevision++; s.promptSeq = s.parsing
+      const event = { sessionId: s.id, generation: s.generation, seq: s.parsing, promptRevision: s.promptRevision }
+      for (const listener of this.promptListeners) { try { listener(event) } catch {} }
+      return true
+    })
     // The headless emulator is the single responder to terminal queries; the renderer forwards only human input.
     terminal.onData(data => { if (!s.exited) { try { child.write(data) } catch {} } })
     child.onData(data => {
@@ -80,7 +97,7 @@ export class Terminals {
       const size = Buffer.byteLength(data)
       s.queuedBytes += size
       if (s.queuedBytes > 1048576 && !s.paused) { child.pause(); s.paused = true }
-      s.pending = s.pending.then(() => new Promise<void>(resolve => terminal.write(data, resolve))).then(() => {
+      s.pending = s.pending.then(() => new Promise<void>(resolve => { s.parsing = seq; terminal.write(data, resolve) })).then(() => {
         s.parsed = seq; s.lastOutputAt = performance.now(); this.emit({ sessionId: s.id, seq, data })
         s.queuedBytes -= size
         if (s.paused && s.queuedBytes < 262144 && !s.exited) { child.resume(); s.paused = false }
@@ -109,23 +126,34 @@ export class Terminals {
     const s = this.get(id); await s.pending
     return { sessionId: id, data: s.serialize.serialize({ scrollback: 2000 }), seq: s.parsed, cols: s.terminal.cols, rows: s.terminal.rows, exited: s.exited }
   }
-  async inspect(id: string): Promise<Inspection> {
+  // styled: viewport rows (0-based, as `lines`) to return as runs of cells with the same style; out-of-range rows are
+  // skipped. Placeholders and predictions are told from typed text by these styles (§6.2).
+  async inspect(id: string, { styled }: { styled?: number[] } = {}): Promise<Inspection> {
     const s = this.get(id); await s.pending
     const buffer = s.terminal.buffer.active
     const lines = Array.from({ length: s.terminal.rows }, (_, row) => buffer.getLine(buffer.baseY + row)?.translateToString(true) ?? '')
+    const rows = [...new Set(styled ?? [])].filter(row => Number.isInteger(row) && row >= 0 && row < s.terminal.rows)
     return {
       sessionId: id, generation: s.generation, seq: s.parsed, exited: s.exited,
       lines, cursor: { x: buffer.cursorX, y: buffer.cursorY }, cols: s.terminal.cols, rows: s.terminal.rows,
       bracketedPaste: s.terminal.modes.bracketedPasteMode, altScreen: buffer.type === 'alternate',
-      lastOutputAt: s.lastOutputAt, lastHumanInputAt: s.lastHumanInputAt
+      lastOutputAt: s.lastOutputAt, lastHumanInputAt: s.lastHumanInputAt,
+      humanInputRevision: s.humanInputRevision, promptRevision: s.promptRevision, promptSeq: s.promptSeq,
+      ...(styled ? { styled: rows.map(row => ({ row, runs: styledRuns(s.terminal, row) })) } : {})
     }
   }
+  // Each prompt the shell marks (OSC 633;A), as it is parsed; a listener that throws does not affect the others.
+  onShellPrompt(listener: (event: ShellPrompt) => void): () => void {
+    this.promptListeners.add(listener)
+    return () => { this.promptListeners.delete(listener) }
+  }
   // Human keystrokes from the renderer; they hand control of the session to the human.
-  // A focus report (the human focusing the card, with focus reporting on) is not typing: it does not cancel a prefill.
+  // A focus report (the human focusing the card, with focus reporting on) is not typing: it does not cancel a prefill
+  // nor count in humanInputRevision.
   input(id: string, data: string) {
     const s = this.get(id); if (s.exited) throw new Error('Terminal encerrado')
     s.lastHumanInputAt = performance.now()
-    if (data !== '\x1b[I' && data !== '\x1b[O') s.lastTypedAt = s.lastHumanInputAt
+    if (data !== '\x1b[I' && data !== '\x1b[O') { s.lastTypedAt = s.lastHumanInputAt; s.humanInputRevision++ }
     if (data.includes('\r')) s.atPrompt = false
     s.pty.write(data)
   }
@@ -133,22 +161,45 @@ export class Terminals {
   write(id: string, data: string) { const s = this.get(id); if (s.exited) throw new Error('Terminal encerrado'); if (data.includes('\r')) s.atPrompt = false; s.pty.write(data) }
   // Pre-types a fixed command at the shell's idle prompt, without Enter (L4.4): only on a pwsh card whose shell marked
   // a prompt with no Enter since (a program run from it draws no mark), once its last line is a bare `PS <path>> `
-  // with the cursor right after it and no output for `quiet` ms. Gives up (false) when the
-  // human types after the request, on exit or after `timeout`; it never writes over a line the user is editing.
-  async prefill(id: string, text: string, { timeout = 10000, quiet = 300 } = {}): Promise<boolean> {
+  // with the cursor right after it and no output for `quiet` ms. Gives up when the human types after the request, on
+  // exit or after `timeout`; it never writes over a line the user is editing. The ticket records what it wrote over.
+  async prefill(id: string, text: string, { timeout = 10000, quiet = 300 } = {}): Promise<PrefillResult> {
     const s = this.get(id)
     if (!/^[^\p{Cc}\p{Cf}]{1,512}$/u.test(text)) throw new Error('Texto pré-digitado recusado')
-    if (s.program !== 'pwsh' || s.exited || s.prefilling) return false
-    const requested = performance.now()
+    if (s.program !== 'pwsh') return { ok: false, reason: 'rejected' }
+    if (s.exited) return { ok: false, reason: 'exited' }
+    if (s.prefilling) return { ok: false, reason: 'busy' }
+    const requested = performance.now(), typed = s.humanInputRevision
     s.prefilling = true
     try {
       for (const deadline = requested + timeout; performance.now() < deadline; await new Promise(resolve => setTimeout(resolve, 50))) {
         await s.pending
-        if (s.exited || (s.lastTypedAt ?? -Infinity) >= requested) return false
-        if (s.atPrompt && s.lastOutputAt !== null && performance.now() - s.lastOutputAt >= quiet && idlePrompt(s.terminal)) { s.pty.write(text); return true }
+        if (s.exited) return { ok: false, reason: 'exited' }
+        if (s.humanInputRevision !== typed) return { ok: false, reason: 'human_typed' }
+        if (s.atPrompt && s.lastOutputAt !== null && performance.now() - s.lastOutputAt >= quiet && idlePrompt(s.terminal)) {
+          s.pty.write(text)
+          return { ok: true, ticket: { generation: s.generation, humanInputRevision: s.humanInputRevision, promptRevision: s.promptRevision, seq: s.parsed } }
+        }
       }
-      return false
+      return { ok: false, reason: 'timeout' }
     } finally { s.prefilling = false }
+  }
+  // Presses Enter on a prefilled line (§6.1 §4), synchronously: same PTY generation, no typing and no new prompt since
+  // the ticket, and the logical line is exactly the prompt plus `text` with nothing typed after the cursor. The screen
+  // is read as parsed so far: a caller waits for the echo of the prefill first, or gets 'changed'. beforeEnter runs
+  // after every check and right before the write, with no await between them; if it throws nothing is written. A
+  // failed write may have reached the shell: 'unknown', never retried. seq: the last output received before the Enter.
+  submit(id: string, text: string, ticket: PrefillTicket, beforeEnter: () => void): SubmitResult {
+    const s = this.sessions.get(id)
+    if (!s || s.exited) return { submitted: false, reason: 'exited' }
+    if (s.generation !== ticket.generation) return { submitted: false, reason: 'generation_changed' }
+    if (s.humanInputRevision !== ticket.humanInputRevision) return { submitted: false, reason: 'human_typed' }
+    if (s.promptRevision !== ticket.promptRevision) return { submitted: false, reason: 'prompt_changed' }
+    if (!prefilledLine(s.terminal, text)) return { submitted: false, reason: 'changed' }
+    try { beforeEnter() } catch { return { submitted: false, reason: 'reserve_failed' } }
+    try { s.pty.write('\r') } catch { return { submitted: 'unknown', reason: 'write_failed' } }
+    s.atPrompt = false
+    return { submitted: true, seq: s.seq }
   }
   async resize(id: string, cols: number, rows: number) {
     const s = this.get(id)
@@ -163,18 +214,45 @@ export class Terminals {
   // Refuses launches from here on; an Encerrar already running is awaited, not repeated.
   close() { this.closing = true; return Promise.all([...this.sessions.values()].filter(s => s.ending || !s.exited).map(end)).then(() => {}) }
 }
-// The logical line up to the cursor (a long path wraps the prompt) is exactly the prompt, with nothing after the cursor
-// (typed text, a prediction), on the main screen. The prompt's last space may be a cursor move, not a written cell.
-function idlePrompt(terminal: InstanceType<typeof headless.Terminal>) {
+type HeadlessTerminal = InstanceType<typeof headless.Terminal>
+// The logical line up to the cursor (a long path wraps the prompt) on the main screen, or null when something is
+// written after the cursor. With `prediction`, dim cells after it (PSReadLine's inline prediction, which Enter does not
+// accept) do not count. The prompt's last space may be a cursor move, not a written cell.
+function cursorLine(terminal: HeadlessTerminal, { prediction = false } = {}) {
   const buffer = terminal.buffer.active
-  if (buffer.type !== 'normal') return false
+  if (buffer.type !== 'normal') return null
   let row = buffer.baseY + buffer.cursorY
   const current = buffer.getLine(row)
-  if (!current || current.translateToString(true, buffer.cursorX).trim()) return false
+  if (!current) return null
+  const cell = buffer.getNullCell()
+  for (let x = buffer.cursorX; x < current.length; x++) if (current.getCell(x, cell)?.getChars().trim() && !(prediction && cell.isDim())) return null
   let line = current.translateToString(false, 0, buffer.cursorX)
   while (row > 0 && buffer.getLine(row)?.isWrapped) line = (buffer.getLine(--row)?.translateToString(false) ?? '') + line
-  // A Windows path has no '>', so anything typed after the prompt fails the match.
-  return /^PS [^>]*> $/.test(line)
+  return line
+}
+// Exactly the prompt, with nothing after the cursor (typed text, a prediction). A Windows path has no '>', so anything
+// typed after the prompt fails the match.
+function idlePrompt(terminal: HeadlessTerminal) {
+  const line = cursorLine(terminal)
+  return line !== null && /^PS [^>]*> $/.test(line)
+}
+// Exactly the prompt followed by `text`, ignoring a prediction after the cursor.
+function prefilledLine(terminal: HeadlessTerminal, text: string) {
+  const line = cursorLine(terminal, { prediction: true }), prompt = line === null ? null : /^PS [^>]*> /.exec(line)
+  return !!prompt && line!.slice(prompt[0].length) === text
+}
+const color = (isDefault: boolean, isRGB: boolean, value: number) => isDefault ? -1 : isRGB ? 0x1000000 + value : value
+function styledRuns(terminal: HeadlessTerminal, row: number): StyledRun[] {
+  const buffer = terminal.buffer.active, line = buffer.getLine(buffer.baseY + row), cell = buffer.getNullCell(), runs: StyledRun[] = []
+  for (let x = 0; line && x < line.length; x++) {
+    // The second cell of a wide character has width 0 and no text of its own.
+    if (!line.getCell(x, cell) || !cell.getWidth()) continue
+    const style = { fg: color(cell.isFgDefault(), cell.isFgRGB(), cell.getFgColor()), bg: color(cell.isBgDefault(), cell.isBgRGB(), cell.getBgColor()), dim: !!cell.isDim(), italic: !!cell.isItalic(), inverse: !!cell.isInverse() }
+    const text = cell.getChars() || ' ', last = runs[runs.length - 1]
+    if (last && last.fg === style.fg && last.bg === style.bg && last.dim === style.dim && last.italic === style.italic && last.inverse === style.inverse) last.text += text
+    else runs.push({ text, ...style })
+  }
+  return runs
 }
 // Closing the pseudoconsole ends only the processes attached to it; descendants with a console of their own
 // (Start-Process, detached servers) survive. taskkill /T walks the tree by parent pid, so it runs while the shell is

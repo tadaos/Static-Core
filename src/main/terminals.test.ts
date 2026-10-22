@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Terminals, agentEnvironment, resolveCommand } from './terminals'
+import { Terminals, agentEnvironment, resolveCommand, type ShellPrompt } from './terminals'
 import { ISOLATED_SHELL } from './test-shell'
 import { randomUUID } from 'node:crypto'
 import { Store } from './store'
@@ -72,7 +72,7 @@ describe('terminal supervisor', () => {
       // A narrow terminal wraps the prompt of a long path: the prompt is recognized across the wrapped rows.
       const { id } = terminals.launch(randomUUID(), 'pwsh', process.cwd(), ISOLATED_SHELL)
       await terminals.resize(id, 20, 24)
-      expect(await terminals.prefill(id, "claude --model 'a & b' ")).toBe(true)
+      expect(await terminals.prefill(id, "claude --model 'a & b' ")).toMatchObject({ ok: true })
       // Only what is before the cursor was typed (after it, PSReadLine may show a prediction). Rows come trimmed, so
       // a space at a wrap is lost: compared without spaces.
       const typed = (screen: Awaited<ReturnType<Terminals['inspect']>>) => (screen.lines.slice(0, screen.cursor.y).join('') + screen.lines[screen.cursor.y].slice(0, screen.cursor.x)).replace(/ /g, '')
@@ -85,7 +85,7 @@ describe('terminal supervisor', () => {
       expect(screen.lines.slice(screen.cursor.y + 1).filter(Boolean)).toEqual([])
       expect(screen.lastHumanInputAt).toBe(null)
       // A line being edited is not a bare prompt anymore: a second prefill gives up instead of appending.
-      expect(await terminals.prefill(id, 'codex ', { timeout: 1000 })).toBe(false)
+      expect(await terminals.prefill(id, 'codex ', { timeout: 1000 })).toEqual({ ok: false, reason: 'timeout' })
     } finally { terminals.close() }
   }, 20000)
   it('drops the prefill on human input after the request, on a busy shell, on exit and for non-shell text', async () => {
@@ -94,31 +94,98 @@ describe('terminal supervisor', () => {
       const typed = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ISOLATED_SHELL).id
       const pending = terminals.prefill(typed, 'claude ')
       terminals.input(typed, "'TYPED_' + 1")
-      expect(await pending).toBe(false)
+      expect(await pending).toEqual({ ok: false, reason: 'human_typed' })
       await wait(1500)
       expect((await terminals.inspect(typed)).lines.join('\n')).not.toContain('claude')
       // Earlier human input does not block a later request (the chips of an idle card).
       await terminals.input(typed, '\r')
       await until(async () => { const screen = await terminals.inspect(typed); return /^PS .*> ?$/.test(screen.lines[screen.cursor.y]) && screen.lines.includes('TYPED_1') })
-      expect(await terminals.prefill(typed, 'codex ')).toBe(true)
+      expect(await terminals.prefill(typed, 'codex ')).toMatchObject({ ok: true })
       // Focusing the card (a focus report with focus reporting on) is not typing.
       const focused = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ISOLATED_SHELL).id
       const prefilled = terminals.prefill(focused, 'claude ')
       terminals.input(focused, '\x1b[I')
-      expect(await prefilled).toBe(true)
+      expect(await prefilled).toMatchObject({ ok: true })
       // A program run from the shell that draws a lookalike prompt and waits on stdin: no prompt mark, no prefill.
       const fake = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ISOLATED_SHELL).id
       await until(async () => (await terminals.inspect(fake)).lines.some(line => line.startsWith('PS ')))
       terminals.write(fake, `& '${process.execPath}' -e "process.stdout.write('FAKE_READY\\nPS C:\\\\> '); process.stdin.resume()"\r`)
       await until(async () => { const screen = await terminals.inspect(fake); return screen.lines.includes('FAKE_READY') && screen.lines[screen.cursor.y] === 'PS C:\\> ' })
-      expect(await terminals.prefill(fake, 'claude ', { timeout: 1500 })).toBe(false)
+      expect(await terminals.prefill(fake, 'claude ', { timeout: 1500 })).toEqual({ ok: false, reason: 'timeout' })
       const busy = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ['-NoProfile', '-Command', 'Start-Sleep -Seconds 3']).id
-      expect(await terminals.prefill(busy, 'claude ', { timeout: 800 })).toBe(false)
+      expect(await terminals.prefill(busy, 'claude ', { timeout: 800 })).toEqual({ ok: false, reason: 'timeout' })
       await until(async () => (await terminals.snapshot(busy)).exited)
-      expect(await terminals.prefill(busy, 'claude ')).toBe(false)
+      expect(await terminals.prefill(busy, 'claude ')).toEqual({ ok: false, reason: 'exited' })
       await expect(terminals.prefill(typed, 'claude\r')).rejects.toThrow('recusado')
       await expect(terminals.prefill(typed, 'claude \x1b[31m')).rejects.toThrow('recusado')
       await expect(terminals.prefill(typed, '')).rejects.toThrow('recusado')
+    } finally { terminals.close() }
+  }, 30000)
+  it('submits a prefilled line only while its ticket holds, with beforeEnter right before the Enter (§6.1 §4)', async () => {
+    const terminals = new Terminals(() => {})
+    const prompts: ShellPrompt[] = []
+    terminals.onShellPrompt(() => { throw new Error('a failing listener does not stop the others') })
+    const stop = terminals.onShellPrompt(event => prompts.push(event))
+    try {
+      const { id } = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, ISOLATED_SHELL)
+      const line = async () => { const screen = await terminals.inspect(id); return screen.lines[screen.cursor.y].slice(0, screen.cursor.x) }
+      const text = "'SUBMIT_' + 'OK'"
+      const prefilled = await terminals.prefill(id, text)
+      if (!prefilled.ok) throw new Error(prefilled.reason)
+      const { ticket } = prefilled
+      // The prompt mark is counted while parsed, with the seq of the chunk that drew it.
+      expect(ticket).toMatchObject({ generation: 1, humanInputRevision: 0 })
+      expect(prompts.at(-1)).toMatchObject({ sessionId: id, generation: 1, promptRevision: ticket.promptRevision })
+      const before = await terminals.inspect(id)
+      expect(before).toMatchObject({ promptRevision: ticket.promptRevision, promptSeq: prompts.at(-1)!.seq })
+      expect(before.promptSeq).toBeGreaterThan(0); expect(before.promptSeq).toBeLessThanOrEqual(ticket.seq)
+      await until(async () => (await line()).endsWith(text))
+      // A focus report is not typing.
+      terminals.input(id, '\x1b[I')
+      expect((await terminals.inspect(id)).humanInputRevision).toBe(0)
+      // Every check runs before beforeEnter, which a failed check never calls; a throwing beforeEnter writes nothing.
+      let calls = 0
+      const count = () => { calls++ }
+      expect(terminals.submit(id, "'SUBMIT_' + 'NO'", ticket, count)).toEqual({ submitted: false, reason: 'changed' })
+      expect(terminals.submit(id, text, { ...ticket, generation: 2 }, count)).toEqual({ submitted: false, reason: 'generation_changed' })
+      expect(terminals.submit(id, text, { ...ticket, promptRevision: ticket.promptRevision - 1 }, count)).toEqual({ submitted: false, reason: 'prompt_changed' })
+      expect(terminals.submit(id, text, { ...ticket, humanInputRevision: 5 }, count)).toEqual({ submitted: false, reason: 'human_typed' })
+      expect(terminals.submit(id, text, ticket, () => { throw new Error('reserve') })).toEqual({ submitted: false, reason: 'reserve_failed' })
+      expect(terminals.submit(randomUUID(), text, ticket, count)).toEqual({ submitted: false, reason: 'exited' })
+      expect(calls).toBe(0)
+      await wait(500)
+      expect((await terminals.inspect(id)).lines).not.toContain('SUBMIT_OK')
+      const submitted = terminals.submit(id, text, ticket, count)
+      expect(submitted).toMatchObject({ submitted: true }); expect(calls).toBe(1)
+      await until(async () => { const screen = await terminals.inspect(id); return screen.lines.includes('SUBMIT_OK') && screen.promptRevision > ticket.promptRevision })
+      // The prompt after the run comes from output received after the Enter; the old ticket no longer holds.
+      expect(prompts.at(-1)!.seq).toBeGreaterThan((submitted as { seq: number }).seq)
+      expect(terminals.submit(id, text, ticket, count)).toEqual({ submitted: false, reason: 'prompt_changed' })
+      // Typing after the prefill invalidates its ticket.
+      const second = await terminals.prefill(id, 'codex ')
+      if (!second.ok) throw new Error(second.reason)
+      await until(async () => (await line()).endsWith('codex '))
+      terminals.input(id, 'x')
+      expect((await terminals.inspect(id)).humanInputRevision).toBe(1)
+      expect(terminals.submit(id, 'codex ', second.ticket, count)).toEqual({ submitted: false, reason: 'human_typed' })
+      terminals.input(id, '\x03')
+      // Styled runs of the requested rows: default colors are -1, a palette color its index; out-of-range rows skipped.
+      // Written by the Console, not Write-Output: PSStyle drops the escape under NO_COLOR, set in some environments.
+      terminals.write(id, "[Console]::Out.WriteLine('STY' + [char]27 + '[2;3;31mDIM' + [char]27 + '[0m')\r")
+      await until(async () => (await terminals.inspect(id)).lines.includes('STYDIM'))
+      const row = (await terminals.inspect(id)).lines.indexOf('STYDIM')
+      const { styled } = await terminals.inspect(id, { styled: [row, 999, -1] })
+      expect(styled).toHaveLength(1)
+      expect(styled![0].runs.slice(0, 2)).toEqual([
+        { text: 'STY', fg: -1, bg: -1, dim: false, italic: false, inverse: false },
+        { text: 'DIM', fg: 1, bg: -1, dim: true, italic: true, inverse: false }
+      ])
+      expect((await terminals.inspect(id)).styled).toBeUndefined()
+      const marks = prompts.length, revision = (await terminals.inspect(id)).promptRevision
+      stop()
+      terminals.write(id, '\r')
+      await until(async () => (await terminals.inspect(id)).promptRevision > revision)
+      expect(prompts).toHaveLength(marks)
     } finally { terminals.close() }
   }, 30000)
   it('ends the whole process tree on close, including descendants with their own console, and nothing outside it', async () => {
