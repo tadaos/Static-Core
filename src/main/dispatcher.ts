@@ -60,6 +60,7 @@ export class Dispatcher {
   start() { if (!this.timer) { this.timer = setInterval(() => { for (const s of this.registry.list()) if (s.active) void this.pump(s.id) }, 500); this.timer.unref() } }
   async close() { this.abort.abort(); clearInterval(this.timer); this.timer = undefined; await Promise.allSettled([...this.tasks]) }
   pause(id: string, paused: boolean) { this.registry.get(id).paused = paused; if (!paused) void this.pump(id) }
+  pauseCard(cardId:string, expectedAgentId:string, paused:boolean) { this.pause(this.registry.requireAgent(cardId,expectedAgentId).id,paused) }
   pump(id: string): Promise<void> {
     const task=this.runPump(id)
     this.tasks.add(task)
