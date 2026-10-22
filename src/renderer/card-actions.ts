@@ -66,3 +66,11 @@ export async function connectCards(api: Pick<DesktopApi, 'authorizeEdge'>, layou
   })
   if (problems.length) throw new Error(`Conexão criada sem permissões: ${problems.join('; ')}`)
 }
+
+// "Ligar a…" (L4.3): every other card of the workspace; one where connecting adds nothing says why.
+export function linkTargets(layout: Layout, nodeId: string): { id: string; title: string; hint?: string }[] {
+  return layout.nodes.filter(node => node.id !== nodeId).map(node => {
+    const planned = plannedEdges(layout, nodeId, node.id)
+    return { id: node.id, title: String(node.data.title), ...('error' in planned ? { hint: 'nada a conceder' } : planned.length ? {} : { hint: 'já ligado' }) }
+  })
+}

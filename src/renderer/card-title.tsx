@@ -34,12 +34,21 @@ function TitleField({ title, onClose }: { title: string; onClose(draft: string |
     onKeyDown={event => { if (event.key === 'Enter') close(true); else if (event.key === 'Escape') close(false) }}/>
 }
 
-export type CardMenuItem = { label: string; onSelect(): void; disabled?: boolean }
+// An item either acts or opens a list of its own (children, computed when opened), with a way back.
+export type CardMenuItem = { label: string; onSelect?(): void; children?(): CardMenuItem[]; disabled?: boolean; hint?: string }
 // The card's "⋯" menu; closes on choosing, Esc or focus leaving it.
 export function CardMenu({ items }: { items: CardMenuItem[] }) {
   const [open, setOpen] = useState(false)
-  return <div className="card-menu nodrag" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false) }} onKeyDown={event => { if (event.key === 'Escape') setOpen(false) }}>
-    <button aria-label="Menu do card" title="Mais ações" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)}>⋯</button>
-    {open && <div role="menu">{items.map(item => <button role="menuitem" key={item.label} disabled={item.disabled} onClick={() => { setOpen(false); item.onSelect() }}>{item.label}</button>)}</div>}
+  const [sub, setSub] = useState<{ label: string; items: CardMenuItem[] } | null>(null)
+  const close = () => { setOpen(false); setSub(null) }
+  const shown = sub ? sub.items : items
+  return <div className="card-menu nodrag" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close() }} onKeyDown={event => { if (event.key === 'Escape') close() }}>
+    <button aria-label="Menu do card" title="Mais ações" aria-haspopup="menu" aria-expanded={open} onClick={() => open ? close() : setOpen(true)}>⋯</button>
+    {open && <div role="menu" aria-label={sub?.label}>
+      {sub && <button role="menuitem" className="card-menu-back" onClick={() => setSub(null)}>← {sub.label}</button>}
+      {sub && !shown.length && <p>Nenhum outro card neste projeto.</p>}
+      {shown.map((item, index) => <button role="menuitem" key={index} disabled={item.disabled} title={item.hint}
+        onClick={() => { if (item.children) setSub({ label: item.label, items: item.children() }); else { close(); item.onSelect?.() } }}>{item.label}{item.hint && <small>{item.hint}</small>}</button>)}
+    </div>}
   </div>
 }

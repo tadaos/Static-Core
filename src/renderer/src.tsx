@@ -1,19 +1,25 @@
 import React, { useCallback, useEffect, useRef, useState, createContext, useContext } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ReactFlow, Background, Controls, Handle, Position, applyNodeChanges, BaseEdge, EdgeLabelRenderer, getBezierPath, MarkerType, type EdgeProps, type NodeProps } from '@xyflow/react'
+import { ReactFlow, Background, Controls, Handle, Position, ConnectionMode, useConnection, applyNodeChanges, BaseEdge, EdgeLabelRenderer, getBezierPath, MarkerType, type EdgeProps, type NodeProps } from '@xyflow/react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import type { CanvasNode, Capability, DesktopApi, EdgeStatus, Layout, QueueSnapshot, Snapshot, TerminalEvent, Workspace, RoleInfo } from '../../packages/protocol'
 import { forwardHumanInput } from './human-input'
 import { DeliveryBadge, QueuePanel, type QueueState } from './queue'
-import { CardMenu, CardTitle, normalizeTitle, renamedData } from './card-title'
-import { connectCards, reopenCard, removeCard, type Layouts } from './card-actions'
+import { CardMenu, CardTitle, normalizeTitle, renamedData, type CardMenuItem } from './card-title'
+import { connectCards, linkTargets, reopenCard, removeCard, type Layouts } from './card-actions'
 import '@xyflow/react/dist/style.css'
 import '@xterm/xterm/css/xterm.css'
 import './style.css'
 declare global { interface Window { stcore: DesktopApi } }
 const api = window.stcore
-const Context = createContext<{ workspace: string; noteSaved: (id: string, text: string, revision: number) => void; rename: (id: string, title: string) => void; reopen: (id: string, resume: boolean) => Promise<void>; remove: (id: string) => Promise<void>; error: (message: string) => void }>({ workspace: '', noteSaved() {}, rename() {}, async reopen() {}, async remove() {}, error() {} })
+type CardContext = { workspace: string; noteSaved: (id: string, text: string, revision: number) => void; rename: (id: string, title: string) => void; reopen: (id: string, resume: boolean) => Promise<void>; remove: (id: string) => Promise<void>; error: (message: string) => void; links: (id: string) => CardMenuItem[] }
+const Context = createContext<CardContext>({ workspace: '', noteSaved() {}, rename() {}, async reopen() {}, async remove() {}, error() {}, links: () => [] })
+// Shared by every card: rename, and "Ligar a…" (L4.3), which connects without dragging between handles.
+const cardMenu = (context: CardContext, id: string, rename: (editing: boolean) => void): CardMenuItem[] =>
+  [{ label: 'Renomear', onSelect: () => rename(true) }, { label: 'Ligar a…', children: () => context.links(id) }]
+// While a connection is being dragged, every other card is a drop target, not only its small handles (onConnectEnd).
+const useDropTarget = (id: string) => useConnection(connection => connection.inProgress && connection.fromNode.id !== id)
 
 function Ports() { return <><Handle type="target" position={Position.Left}/><Handle type="source" position={Position.Right}/></> }
 function Note({ id, data }: NodeProps) {
@@ -25,9 +31,10 @@ function Note({ id, data }: NodeProps) {
   const [conflict, setConflict] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [renaming, setRenaming] = useState(false)
-  return <article className="card note"><header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/> <small>r{revision}</small>{confirmRemove
+  const dropTarget = useDropTarget(id)
+  return <article className={`card note${dropTarget ? ' drop-target' : ''}`}><header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/> <small>r{revision}</small>{confirmRemove
     ? <><button className="nodrag" onClick={() => void context.remove(id)}>Confirmar remoção</button><button className="nodrag" onClick={() => setConfirmRemove(false)}>Manter</button></>
-    : <button className="nodrag" onClick={() => setConfirmRemove(true)}>Remover</button>}<CardMenu items={[{ label: 'Renomear', onSelect: () => setRenaming(true) }]}/></header><Ports/>
+    : <button className="nodrag" onClick={() => setConfirmRemove(true)}>Remover</button>}<CardMenu items={cardMenu(context, id, setRenaming)}/></header><Ports/>
     <textarea className="nodrag nowheel" value={text} onChange={e => setText(e.target.value)} placeholder="Nota em Markdown" aria-label="Conteúdo da nota"/>
     <footer><button className="nodrag" disabled={saving} onClick={async () => { setSaving(true); try { const result = await api.saveNote(context.workspace, id, text, revision); setRevision(result.revision); context.noteSaved(id, text, result.revision); setMessage('Salva'); setConflict(false) } catch (error) { setMessage(String(error)); setConflict(true) } finally { setSaving(false) } }}>Salvar</button><small>{message}</small>{conflict && <button className="nodrag" onClick={async () => { try { const rows = await api.workspaces(); const saved = rows.find(w => w.id === context.workspace)?.layout.nodes.find(n => n.id === id); if (saved) { setRevision(Number(saved.data.revision ?? 0)); setMessage(`Salva no servidor: ${String(saved.data.content ?? '')}. Seu rascunho foi preservado; revise antes de salvar.`) } } catch (error) { setMessage(String(error)) } }}>Ler revisão atual</button>}</footer>
   </article>
@@ -109,9 +116,10 @@ function TerminalCard({ id, data }: NodeProps) {
     read(); const timer = setInterval(read, 3000)
     return () => { cancelled = true; clearInterval(timer) }
   }, [sessionId, agent, ended])
-  return <article className="card terminal"><header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>{role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}<small>{state}</small>{ended
+  const dropTarget = useDropTarget(id)
+  return <article className={`card terminal${dropTarget ? ' drop-target' : ''}`}><header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>{role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}<small>{state}</small>{ended
     ? <><button className="nodrag" disabled={working} onClick={() => void act(() => context.reopen(id, false))}>Reabrir</button>{program !== 'pwsh' && <button className="nodrag" disabled={working} title="Retoma a conversa anterior do agente" onClick={() => void act(() => context.reopen(id, true))}>Continuar conversa</button>}<button className="nodrag" disabled={working} onClick={() => void act(() => context.remove(id))}>Remover</button></>
-    : <>{program !== 'pwsh' && <button className="nodrag" aria-expanded={showQueue} onClick={() => setShowQueue(open => !open)}>Fila</button>}<button className="nodrag" onClick={() => void api.stop(sessionId).catch(error => context.error(String(error)))}>Encerrar</button></>}<CardMenu items={[{ label: 'Renomear', onSelect: () => setRenaming(true) }]}/></header>{agent && !ended && <DeliveryBadge delivery={delivery} onTrust={async trusted => { await api.trustClaude(sessionId, trusted).catch(error => context.error(String(error))); await readDelivery() }}/>}<Ports/><div className="terminal-body nodrag nowheel" ref={container}/>{showQueue && !ended && <QueueContainer sessionId={sessionId}/>}</article>
+    : <>{program !== 'pwsh' && <button className="nodrag" aria-expanded={showQueue} onClick={() => setShowQueue(open => !open)}>Fila</button>}<button className="nodrag" onClick={() => void api.stop(sessionId).catch(error => context.error(String(error)))}>Encerrar</button></>}<CardMenu items={cardMenu(context, id, setRenaming)}/></header>{agent && !ended && <DeliveryBadge delivery={delivery} onTrust={async trusted => { await api.trustClaude(sessionId, trusted).catch(error => context.error(String(error))); await readDelivery() }}/>}<Ports/><div className="terminal-body nodrag nowheel" ref={container}/>{showQueue && !ended && <QueueContainer sessionId={sessionId}/>}</article>
 }
 function Unknown({ data }: NodeProps) { return <article className="card"><header>{String(data.title)}</header><p>Módulo indisponível. Configuração preservada.</p><Ports/></article> }
 // Internal registry only; no external plugin execution.
@@ -206,6 +214,10 @@ function App() {
     await reopenCard(api, layouts, active, nodeId, resume).catch(error => setError(String(error)))
     await saveQueue.current; await refreshEdges()
   }
+  const links = (nodeId: string): CardMenuItem[] => {
+    const layout = layouts.get(active)
+    return layout ? linkTargets(layout, nodeId).map(target => ({ label: target.title, hint: target.hint, disabled: Boolean(target.hint), onSelect: () => connect(nodeId, target.id) })) : []
+  }
   const remove = async (nodeId: string) => {
     await removeCard(api, layouts, active, nodeId)
     await saveQueue.current; await refreshEdges()
@@ -228,11 +240,19 @@ function App() {
     <small>Fechar o app encerra os terminais.<br/>Recarregar a interface mantém as sessões.</small>
   </aside><main><div className="toolbar"><span title={current?.cwd}>{current?.cwd ?? 'Abra uma pasta para começar'}</span><select aria-label="Role para novos agentes" value={role} onChange={event => setRole(event.target.value)}><option value="">Role padrão do projeto</option><option value={NO_ROLE}>Sem role</option>{availableRoles.map(role => <option key={role.name} value={role.name}>{role.name} ({role.source})</option>)}</select>{(['pwsh', 'claude', 'codex', 'note'] as const).map(type => <button disabled={!current || busy} key={type} onClick={() => void add(type)}>+ {type === 'note' ? 'Nota' : type}</button>)}</div>
     {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Fechar</button></div>}
-    {current ? <Context.Provider value={{ workspace: active, error: setError, rename, reopen, remove, noteSaved: (id, content, revision) => setWorkspaces(rows => rows.map(w => w.id === active ? { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, content, revision } } : n) } } : w)) }}>
+    {current ? <Context.Provider value={{ workspace: active, error: setError, rename, reopen, remove, links, noteSaved: (id, content, revision) => setWorkspaces(rows => rows.map(w => w.id === active ? { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, content, revision } } : n) } } : w)) }}>
       <EdgeContext.Provider value={edgeActions}>
       <ReactFlow key={active} nodes={current.layout.nodes.map(n => ({ ...n, type: n.type in nodeTypes ? n.type : 'unknown' }))} edges={current.layout.edges.map(edge => ({ ...edge, type: 'capability', markerEnd: { type: MarkerType.ArrowClosed } }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
         onNodesChange={changes => update({ ...current.layout, nodes: applyNodeChanges(changes, current.layout.nodes) as CanvasNode[] })}
-        onConnect={connection => connect(connection.source, connection.target)}>
+        connectionMode={ConnectionMode.Loose} connectionRadius={40}
+        onConnect={connection => connect(connection.source, connection.target)}
+        onConnectEnd={(event, connection) => {
+          // Dropped on a card but off its handles: the whole card is the target; the direction is plannedEdges' call.
+          if (connection.isValid || !connection.fromNode) return
+          const point = 'changedTouches' in event ? event.changedTouches[0] : event
+          const nodeId = document.elementFromPoint(point.clientX, point.clientY)?.closest('.react-flow__node')?.getAttribute('data-id')
+          if (nodeId && nodeId !== connection.fromNode.id) connect(connection.fromNode.id, nodeId)
+        }}>
         <Background gap={24} color="#2c3447"/><Controls/>
       </ReactFlow></EdgeContext.Provider><div className="canvas-hint">Conectar concede as permissões do par; ajuste ou revogue no rótulo da conexão</div>
     </Context.Provider> : <div className="empty"><h2>Um canvas para cada projeto</h2><p>Abra uma pasta e adicione terminais ou notas.</p></div>}

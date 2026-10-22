@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { Layout, ReopenResult } from '../../packages/protocol'
-import { connectCards, plannedEdges, removeCard, reopenCard, type Layouts } from './card-actions'
+import type { Capability, Layout, ReopenResult } from '../../packages/protocol'
+import { connectCards, linkTargets, plannedEdges, removeCard, reopenCard, type Layouts } from './card-actions'
 
 const A = 'workspace-a', B = 'workspace-b', NODE = '00000000-0000-4000-8000-000000000001', NOTE = '00000000-0000-4000-8000-000000000002', OTHER = '00000000-0000-4000-8000-000000000003'
 const node = (id: string, type: string, data: Record<string, unknown>) => ({ id, type, schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title: 'x', ...data } })
@@ -91,6 +91,11 @@ describe('connecting is permitting (L4.2)', () => {
     // e1 already links the terminal to the note, the only direction with something to grant.
     await expect(connectCards({ authorizeEdge: async () => [] }, layouts, A, NOTE, NODE)).rejects.toThrow('já estão conectados')
     expect(writes).toEqual([])
+  })
+  it('lists every other card for "Ligar a…", saying why one adds nothing (L4.3)', () => {
+    const layout = { ...canvas(), edges: [{ id: 'e', source: SHELL, target: PAD, data: { capabilities: ['read-note', 'edit-note'] as Capability[] } }] }
+    expect(linkTargets(layout, SHELL).map(target => `${target.id.slice(-1)}:${target.hint ?? ''}`)).toEqual(['a:', 'b:', 'd:já ligado', 'e:nada a conceder'])
+    expect(linkTargets(layout, PAD).map(target => `${target.id.slice(-1)}:${target.hint ?? ''}`)).toEqual(['a:', 'b:', 'c:já ligado', 'e:'])
   })
   it('reports an authorization refused for a reason other than a closed end, keeping the edge as remembered', async () => {
     let saved = canvas()
