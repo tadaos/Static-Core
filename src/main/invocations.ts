@@ -3,7 +3,7 @@ import { InvocationReserveSchema, InvocationReserveResultSchema, InvocationStart
 import type { ManagedSession, SessionRegistry } from './session-registry'
 
 export type PreparedInvocation = {
-  launch: InvocationLaunch; providerId?: string; bootstrapPrompt?: string; role?: ManagedSession['role']; release: () => void
+  launch: InvocationLaunch; providerId?: string; role?: ManagedSession['role']; release: () => void
 }
 export type PrepareInvocation = (context: { shell: ManagedSession; invocation: ManagedSession; input: InvocationInput }) => PreparedInvocation | Promise<PreparedInvocation>
 type Entry = { shell: ManagedSession; generation: number; invocation: ManagedSession; release?: () => void; ended: boolean; pid?: number }
@@ -50,7 +50,6 @@ export class Invocations {
             prepared = await this.prepare({ shell, invocation, input: parsed.data })
             if (!alive || current.ended || !shell.active || shell.generation !== current.generation || this.closing) throw new Error(this.closing ? 'shutting_down: preparation cancelled' : 'shell_ending: preparation cancelled')
             if (prepared.providerId !== undefined) invocation.providerId = z.string().uuid().parse(prepared.providerId)
-            invocation.bootstrapPrompt = prepared.bootstrapPrompt
             invocation.role = prepared.role
             invocation.version = prepared.launch.version
             const result = InvocationReserveResultSchema.parse({ invocationId: invocation.id, generation: invocation.generation, token: invocation.token, launch: prepared.launch })

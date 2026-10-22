@@ -12,7 +12,7 @@ it.each(['claude','codex'] as const)('requires resumed %s SessionStart to confir
     expect(()=>dispatcher.hook(s,{event:'UserPromptSubmit',payload:{session_id:providerId,prompt:'hi',turn_id:'t'}})).toThrow('SessionStart confirmation')
     dispatcher.hook(s,{event:'SessionStart',payload:{session_id:providerId,source:'resume'}})
     expect(s.providerId).toBe(providerId)
-    expect(s.bootstrapped).toBe(provider==='claude')
+    expect(s.bootstrapped).toBe(true)
     const other=registry.create('w',provider,{providerId:randomUUID()})
     expect(()=>dispatcher.hook(other,{event:'SessionStart',payload:{session_id:randomUUID(),source:'resume'}})).toThrow('mismatch')
     expect(other).toMatchObject({bootstrapped:false,providerChanged:true,deliveryReason:'provider_session_changed'})

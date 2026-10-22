@@ -36,9 +36,7 @@ const CODEX_VALUE = new Set(['-c', '--config', '--enable', '--disable', '--remot
 // Subcommands (0.163.0): only resume and fork open an interactive session in the card.
 const CODEX_SUBCOMMANDS = new Set(['agents', 'exec', 'e', 'review', 'login', 'logout', 'mcp', 'plugin', 'app-server', 'remote-control', 'app', 'completion', 'update', 'doctor', 'sandbox', 'debug', 'apply', 'a', 'resume', 'queue', 'archive', 'delete', 'migrate-rollouts', 'unarchive', 'fork', 'cloud', 'exec-server', 'features', 'help'])
 const CODEX_INTERACTIVE = new Set(['resume', 'fork'])
-// bootstrap: only a new session without a prompt of the user's gets the bootstrap prompt (Codex takes one positional
-// prompt); with the user's prompt, that first turn unlocks delivery, as on resume.
-export type CodexPlan = ClaudePlan & { bootstrap: boolean }
+export type CodexPlan = ClaudePlan
 export function planCodex(argv: string[]): CodexPlan {
   for (let index = 0; index < argv.length; index++) {
     const token = argv[index]
@@ -51,9 +49,9 @@ export function planCodex(argv: string[]): CodexPlan {
   const { index: at, prompt } = firstPositional(argv)
   const command = at >= 0 && !prompt ? argv[at] : undefined
   if (command !== undefined && CODEX_SUBCOMMANDS.has(command) && !CODEX_INTERACTIVE.has(command)) throw conflict(`codex ${command} não abre uma sessão no card`)
-  if (command === 'resume' && argv[at + 1] !== undefined && UUID.test(argv[at + 1])) return { args: argv.filter((_, index) => index !== at && index !== at + 1), resume: argv[at + 1], unbound: false, bootstrap: false }
-  if (command !== undefined && CODEX_INTERACTIVE.has(command)) return { args: argv, unbound: true, bootstrap: false }
-  return { args: argv, unbound: false, bootstrap: at < 0 }
+  if (command === 'resume' && argv[at + 1] !== undefined && UUID.test(argv[at + 1])) return { args: argv.filter((_, index) => index !== at && index !== at + 1), resume: argv[at + 1], unbound: false }
+  if (command !== undefined && CODEX_INTERACTIVE.has(command)) return { args: argv, unbound: true }
+  return { args: argv, unbound: false }
 }
 // The first positional token (a subcommand or the prompt), skipping options and their values; -1 if none.
 function firstPositional(argv: string[]): { index: number; prompt: boolean } {
@@ -180,10 +178,10 @@ async function claude(deps: PreparerDeps, invocationId: string, input: Invocatio
 }
 async function codex(deps: PreparerDeps, input: InvocationInput, role: Role | undefined, frozen: PreparedInvocation['role']): Promise<PreparedInvocation> {
   const plan = planCodex(input.argv)
-  // Primer before the role in developer_instructions (L2.2); bootstrap only for a new session without the user's prompt.
-  const prepared = prepareCodexLaunch({ primerText: deps.primer('codex'), roleText: role?.instructions, dispatcherCommand: deps.hookCommand('powershell'), bootstrap: plan.bootstrap, resume: plan.resume })
+  // Primer precedes the role; delivery needs neither a bootstrap nor a human turn.
+  const prepared = prepareCodexLaunch({ primerText: deps.primer('codex'), roleText: role?.instructions, dispatcherCommand: deps.hookCommand('powershell'), resume: plan.resume })
   const command = deps.resolve('codex', [...prepared.args, ...plan.args])
   const version = await deps.codexVersion()
   const launch: InvocationLaunch = { file: command.file, args: command.args, env: {}, preparedFiles: [], version, sha256: null }
-  return { launch, ...(plan.resume ? { providerId: plan.resume } : {}), ...(prepared.bootstrapPrompt !== null ? { bootstrapPrompt: prepared.bootstrapPrompt } : {}), role: frozen, release: () => {} }
+  return { launch, ...(plan.resume ? { providerId: plan.resume } : {}), role: frozen, release: () => {} }
 }

@@ -31,19 +31,19 @@ describe('the user argv against staticCore flags (L4.4 F1)', () => {
     for (const argv of [['-m', 'o3', 'exec', 'x'], ['--search', 'login'], ['-c', 'model="o3"', '--model=o3', '-mo3', '-i', 'a.png', '-s', 'read-only', 'exec', 'x']])
       expect(() => planCodex(argv)).toThrow(/^invocation_conflict: codex (exec|login) /)
     // After `--` a subcommand's name is the prompt.
-    expect(planCodex(['--', 'exec'])).toEqual({ args: ['--', 'exec'], unbound: false, bootstrap: false })
-    expect(planCodex(['-c', 'model="o3"', '--search'])).toEqual({ args: ['-c', 'model="o3"', '--search'], unbound: false, bootstrap: true })
+    expect(planCodex(['--', 'exec'])).toEqual({ args: ['--', 'exec'], unbound: false })
+    expect(planCodex(['-c', 'model="o3"', '--search'])).toEqual({ args: ['-c', 'model="o3"', '--search'], unbound: false })
   })
-  it('Codex: bootstrap only without a prompt of the user; resume <id> moves ahead; resume/fork pickers bind at SessionStart', () => {
-    expect(planCodex([])).toMatchObject({ bootstrap: true })
+  it('Codex: no bootstrap; resume <id> moves ahead; resume/fork pickers bind at SessionStart', () => {
+    expect(planCodex([])).toMatchObject({ unbound: false })
     // Option values and images are not a prompt.
-    expect(planCodex(['-m', 'o3', '-C', 'C:\\repo', '-i', 'a.png', 'b.png', '--add-dir', 'docs'])).toMatchObject({ bootstrap: true })
-    expect(planCodex(['-i', 'a.png', '--search', 'corrija o teste'])).toMatchObject({ bootstrap: false })
-    expect(planCodex(['--model=o3', 'corrija o teste'])).toMatchObject({ bootstrap: false })
-    expect(planCodex(['resume', ID, '-m', 'o3'])).toEqual({ args: ['-m', 'o3'], resume: ID, unbound: false, bootstrap: false })
-    expect(planCodex(['-m', 'o3', 'resume', ID, 'continue'])).toEqual({ args: ['-m', 'o3', 'continue'], resume: ID, unbound: false, bootstrap: false })
-    expect(planCodex(['--search', 'fork'])).toEqual({ args: ['--search', 'fork'], unbound: true, bootstrap: false })
-    for (const argv of [['resume'], ['resume', '--last'], ['fork', ID]]) expect(planCodex(argv)).toEqual({ args: argv, unbound: true, bootstrap: false })
+    expect(planCodex(['-m', 'o3', '-C', 'C:\\repo', '-i', 'a.png', 'b.png', '--add-dir', 'docs'])).toMatchObject({ unbound: false })
+    expect(planCodex(['-i', 'a.png', '--search', 'corrija o teste'])).toMatchObject({ unbound: false })
+    expect(planCodex(['--model=o3', 'corrija o teste'])).toMatchObject({ unbound: false })
+    expect(planCodex(['resume', ID, '-m', 'o3'])).toEqual({ args: ['-m', 'o3'], resume: ID, unbound: false })
+    expect(planCodex(['-m', 'o3', 'resume', ID, 'continue'])).toEqual({ args: ['-m', 'o3', 'continue'], resume: ID, unbound: false })
+    expect(planCodex(['--search', 'fork'])).toEqual({ args: ['--search', 'fork'], unbound: true })
+    for (const argv of [['resume'], ['resume', '--last'], ['fork', ID]]) expect(planCodex(argv)).toEqual({ args: argv, unbound: true })
   })
 })
 
@@ -126,7 +126,7 @@ describe('preparing the reserved invocation', () => {
     expect(resolved).toEqual([['--resume', ID, '--settings', join(directory, 'settings.json'), '--append-system-prompt-file', join(directory, 'instructions.md'), '--model', 'opus']])
     expect(prepared.launch).toEqual({ file: BIN, args: resolved[0], env: { DISABLE_AUTOUPDATER: '1' }, preparedFiles: [join(directory, 'settings.json'), join(directory, 'instructions.md')], version: '2.1.305', sha256: 'a'.repeat(64) })
     expect(prepared).toMatchObject({ providerId: ID, role: { name: 'revisor', hash: 'f'.repeat(64) } })
-    expect(prepared.bootstrapPrompt).toBeUndefined()
+    expect(prepared).not.toHaveProperty('bootstrapPrompt')
     expect(readFileSync(join(directory, 'instructions.md'), 'utf8')).toMatch(/ROLE$/)
     expect(binaries.get(invocation.id)).toEqual({ version: '2.1.305', sha256: 'a'.repeat(64) })
     // No credential in what goes back to the wrapper.
@@ -155,18 +155,19 @@ describe('preparing the reserved invocation', () => {
     await expect(invocationPreparer(value)({ shell, invocation, input: { provider: 'claude', argv: ['--settings', 'x'], cwd: 'C:\\repo' } })).rejects.toThrow(/^invocation_conflict: /)
     expect(existsSync(join(value.runtimeDir, 'claude', invocation.id))).toBe(false)
   })
-  it('Codex: primer and role, hooks, bootstrap last before the user argv; resume without bootstrap; null hash', async () => {
+  it('Codex: primer and role, hooks, user argv without bootstrap; resume; null hash', async () => {
     const { value, resolved } = deps(), { sessions, shell } = registry()
     const fresh = await invocationPreparer(value)({ shell, invocation: sessions.reserveInvocation(shell.id, 'codex', 'C:\\repo'), input: { provider: 'codex', argv: ['-m', 'o3'], cwd: 'C:\\repo' } })
     expect(resolved[0].slice(0, 2)).toEqual(['-c', 'developer_instructions=' + JSON.stringify('PRIMER\n\nROLE')])
-    expect(resolved[0].slice(-3)).toEqual([fresh.bootstrapPrompt, '-m', 'o3'])
+    expect(resolved[0].slice(-2)).toEqual(['-m', 'o3'])
+    expect(fresh).not.toHaveProperty('bootstrapPrompt')
     expect(fresh.launch).toMatchObject({ env: {}, preparedFiles: [], version: '0.163.0', sha256: null })
     expect(fresh.providerId).toBeUndefined()
     sessions.revoke(sessions.activeInvocation(shell.id)!.id)
     const resumed = await invocationPreparer(value)({ shell, invocation: sessions.reserveInvocation(shell.id, 'codex', 'C:\\repo'), input: { provider: 'codex', argv: ['resume', ID, 'continue'], cwd: 'C:\\repo' } })
     expect(resolved[1].slice(-3)).toEqual(['resume', ID, 'continue'])
     expect(resumed).toMatchObject({ providerId: ID })
-    expect(resumed.bootstrapPrompt).toBeUndefined()
+    expect(resumed).not.toHaveProperty('bootstrapPrompt')
   })
   it('answers a real reservation through the invocation service: valid result, metadata installed, conflict passed on', async () => {
     const { value } = deps(), { sessions, shell } = registry()

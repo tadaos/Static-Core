@@ -11,10 +11,10 @@ import type { DeliveryBinding, DeliveryQueueSnapshot } from '../../packages/prot
 export function deliveryQueueState(requests: Requests, workspaceId:string,nodeId:string,
   current?:{agent:ManagedSession;binding:DeliveryBinding}): DeliveryQueueSnapshot {
   const blockedBy=requests.delivery.blockedBy(workspaceId,nodeId),agent=current?.agent
-  return {workspaceId,nodeId,agent:current?{binding:current.binding,preset:current.agent.provider,
+  return {workspaceId,nodeId,agent:current?{binding:current.binding,preset:current.agent.rawPreset ?? current.agent.provider,
     state:current.agent.invocationState==='reserved'?'starting':'active',version:current.agent.version}:null,
     paused:agent?.paused??false,requests:requests.delivery.list(workspaceId,nodeId).map(row=>requests.delivery.snapshot(row)),
-    delivery:{enabled:!!agent && !agent.paused && blockedBy.length===0,reason:blockedBy.length?'delivery_unknown':!agent?NO_AGENT:agent.paused?'paused':null,blockedBy}}
+    delivery:{enabled:!!agent && !agent.paused && blockedBy.length===0 && !agent.rawPreset,reason:blockedBy.length?'delivery_unknown':!agent?NO_AGENT:agent.paused?'paused':agent.rawPreset?'detector_unavailable':null,blockedBy}}
 }
 
 export const NO_AGENT = 'Nenhum agente ativo neste terminal.'
@@ -75,9 +75,9 @@ export function agentTerminal(registry: SessionRegistry, terminals: Pick<Termina
     return { agent, pty: agent.shellId ?? agentId }
   }
   return {
-    async inspect(agentId: string): Promise<Inspection> {
+    async inspect(agentId: string, options?: { styled?: number[] }): Promise<Inspection> {
       const { agent, pty: shellId } = pty(agentId)
-      const screen = await terminals.inspect(shellId)
+      const screen = await terminals.inspect(shellId, options)
       if (!agent.shellId) return screen
       const live = current(agent) && screen.generation === registry.get(shellId).generation
       return { ...screen, sessionId: agent.id, generation: live ? agent.generation : -1, exited: screen.exited || !live }

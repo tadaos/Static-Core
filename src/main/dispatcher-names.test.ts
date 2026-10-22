@@ -18,7 +18,7 @@ it('resolves unique names and ids within the caller workspace without granting c
     requests.grant(a.id,b.id,'ask');requests.grant(a.id,note,'read-note')
     const list=await dispatcher.rpc(a,'list',{}) as {id:string;title:string;state:string;capabilities:string[]}[]
     expect(list.find(n=>n.id===b.id)?.title).toBe('Revisor')
-    expect(list.find(n=>n.id===b.id)?.state).toBe('awaiting_human_turn')
+    expect(list.find(n=>n.id===b.id)?.state).toBe('ready')
     expect(list.find(n=>n.id===note)?.capabilities).toEqual(['read-note'])
     expect(list.some(n=>n.id===hidden || n.id===foreign.id)).toBe(false)
     for(const target of ['Revisor',b.id,nodes[0].nodeId]) {

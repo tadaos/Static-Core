@@ -1,6 +1,6 @@
 // Claude Code TUI readiness, ported from the M0 T3 detector (spike/claude/t3/detector.cjs, progress/m0/t3-readiness-claude.md).
 // Positive recognition only: anything unrecognized is NOT ready, and the caller must not write.
-// Fingerprint is per version; an unknown version is never ready (opt-in per version comes later).
+// Version and binary trust are informational; layout recognition controls readiness.
 import type { Inspection } from './terminals'
 
 export const CLAUDE_VERSIONS: readonly string[] = ['2.1.305']
@@ -34,8 +34,7 @@ function findBox(lines: string[]): InputBox | null {
   return null
 }
 
-export function claudeReadiness(screen: ClaudeScreen, version: string | null): Readiness {
-  if (!version || !CLAUDE_VERSIONS.includes(version)) return { ready: false, reasons: ['unknown-version'], box: null }
+export function claudeReadiness(screen: ClaudeScreen, _version: string | null): Readiness {
   return claudeLayoutReadiness(screen)
 }
 

@@ -3,6 +3,18 @@ import { renderEnvelope, type Requests } from './requests'
 import type { ManagedSession, SessionRegistry } from './session-registry'
 import { DeliveryBinding, QueueStateInput, ResolveDelivery } from '../../packages/protocol/delivery'
 import { deliveryQueueState } from './agent-queue'
+import { DeliveryHost, type HostDependencies, type LaunchBaseline } from './delivery/host'
+import { createClaudeAdapter } from './delivery/claude'
+import { createCodexAdapter } from './delivery/codex'
+import type { DeliveryAdapter } from './delivery/adapter'
+import { readJson, sameBinding } from './delivery/records'
+export type TuiDelivery = {
+  terminal: HostDependencies
+  deliveryLaunchBaseline(agentId:string): LaunchBaseline | undefined
+  // A preset with delivery:none, or an unknown preset, returns undefined.
+  preset(agent:ManagedSession): {delivery:'tui'|'none';detector:string|null;hooks:boolean} | undefined
+  adapters?: Partial<Record<string,DeliveryAdapter>>
+}
 export type WorkspaceName = { nodeId: string; title: string; type: 'terminal'|'note'; sessionId?: string }
 export type DeliveryResult = { state: 'not_ready'|'attempted'|'unknown'|'failed'; reason?: string }
 export type Deliver = (input: { sessionId: string; generation: number; envelope: string; signal: AbortSignal; onAttempt: () => void }) => Promise<DeliveryResult>
@@ -12,7 +24,36 @@ export class Dispatcher {
   private timer?: ReturnType<typeof setInterval>
   private abort = new AbortController()
   private tasks = new Set<Promise<void>>()
-  constructor(readonly registry: SessionRegistry, readonly requests: Requests, private delivery: Partial<Record<'claude'|'codex', Deliver>> = {}, private services?: (session: ManagedSession, method: string, params: unknown) => unknown|Promise<unknown>, private names?: (workspaceId: string) => WorkspaceName[]) {}
+  private host?: DeliveryHost
+  private tui?: TuiDelivery
+  constructor(readonly registry: SessionRegistry, readonly requests: Requests, private delivery: Partial<Record<'claude'|'codex', Deliver>> = {}, private services?: (session: ManagedSession, method: string, params: unknown) => unknown|Promise<unknown>, private names?: (workspaceId: string) => WorkspaceName[], tui?:TuiDelivery) {
+    if (tui) this.useTuiDelivery(tui)
+    registry.onRevoke(id => this.host?.forget(id))
+  }
+  useTuiDelivery(deps:TuiDelivery): void {
+    if (this.tasks.size || this.host) throw new Error('delivery_already_started')
+    this.tui = deps
+    this.host = new DeliveryHost(deps.terminal)
+    // The v5 host replaces, rather than races, any legacy transport supplied by main.
+    this.delivery = {}
+  }
+  deliveryStatus(agentId:string): {enabled:boolean;reason:string|null} {
+    const agent = this.registry.get(agentId)
+    if (!agent.active) return {enabled:false,reason:'target_exited'}
+    if (!this.host || !this.tui) return {enabled:false,reason:'delivery_host_required'}
+    if (agent.paused) return {enabled:false,reason:'paused'}
+    if (agent.providerChanged) return {enabled:false,reason:'provider_session_changed'}
+    if (!this.registry.invocationEligible(agentId)) return {enabled:false,reason:'awaiting_session_start'}
+    const preset = this.tui.preset(agent)
+    if (preset?.delivery !== 'tui' || !preset.detector) return {enabled:false,reason:'delivery_disabled'}
+    if (preset.hooks && !agent.providerConfirmed) return {enabled:false,reason:'awaiting_session_start'}
+    if (!this.tui.adapters?.[preset.detector] && !['claude','codex'].includes(preset.detector)) return {enabled:false,reason:'detector_unavailable'}
+    if (!(agent.launchBaseline ?? this.tui.deliveryLaunchBaseline(agentId))) return {enabled:false,reason:'launch_baseline_unavailable'}
+    const binding = this.binding(agentId)
+    if (!binding) return {enabled:false,reason:'binding_unavailable'}
+    if (this.requests.delivery.blockedBy(binding.workspaceId,binding.nodeId).length) return {enabled:false,reason:'delivery_unknown'}
+    return {enabled:true,reason:null}
+  }
   private resolve(session: ManagedSession, value: string, type: WorkspaceName['type']): string {
     const nodes = this.names?.(session.workspaceId) ?? []
     const byId = nodes.filter(n => n.nodeId === value || n.sessionId === value)
@@ -63,7 +104,12 @@ export class Dispatcher {
         this.requests.delivery.bind(row.id, binding)
       }
     }
-    return deliveryQueueState(this.requests, workspaceId, nodeId, agent && agent.provider !== 'pwsh' && binding ? { agent, binding } : undefined)
+    const snapshot = deliveryQueueState(this.requests, workspaceId, nodeId, agent && (agent.provider !== 'pwsh' || agent.rawPreset) && binding ? { agent, binding } : undefined)
+    if (snapshot.agent && agent) {
+      snapshot.delivery = {...snapshot.delivery,...this.deliveryStatus(agent.id)}
+      if (snapshot.delivery.blockedBy.length) snapshot.delivery = {...snapshot.delivery,enabled:false,reason:'delivery_unknown'}
+    }
+    return snapshot
   }
   resolveDelivery(input:unknown, authority:{actor:string;workspaceId:string;source:'cli'|'desktop'}) {
     const parsed=ResolveDelivery.parse(input)
@@ -74,7 +120,7 @@ export class Dispatcher {
       if(!cardId)return undefined
       const card=this.registry.list(authority.workspaceId).find(s=>s.id===cardId)
       const agent=card?this.registry.agentForCard(card.id):undefined
-      if(!agent || agent.provider==='pwsh')return undefined
+      if(!agent || (agent.provider==='pwsh' && !agent.rawPreset))return undefined
       const origin=this.registry.list(authority.workspaceId).find(s=>s.id===this.requests.get(parsed.requestId).origin)
       if(!origin?.active)throw new Error('target_unavailable')
       return this.binding(agent.id)
@@ -96,10 +142,10 @@ export class Dispatcher {
     return [
       ...sessions.filter(s=>!s.shellId).map(s => {
         const invocation = this.registry.activeInvocation(s.id), effective = invocation ?? s
-        const agent = invocation ? { provider: invocation.provider, invocationId: invocation.id, state: this.registry.invocationEligible(invocation.id) ? 'active' : 'starting' } : null
+        const agent = invocation ? { provider: invocation.rawPreset ?? invocation.provider, invocationId: invocation.id, state: this.registry.invocationEligible(invocation.id) ? 'active' : 'starting' } : null
         return { id: s.id, ...(s.provider==='pwsh'?{ program:'pwsh', agent }:{}), title: nodes.find(n=>n.type==='terminal' && n.sessionId===s.id)?.title ?? s.id, type: 'terminal',
-          state: !s.active?'exited':s.paused||effective.paused?'paused':effective.bootstrapped&&this.registry.invocationEligible(effective.id)?'ready':effective.provider==='codex'&&!effective.shellId?'awaiting_human_turn':'starting',
-          capabilities: effective.provider!=='pwsh'&&effective.active&&this.requests.permits(session.id,effective.id,'ask')?['ask']:[] }
+          state: !s.active?'exited':s.paused||effective.paused?'paused':this.registry.invocationEligible(effective.id)?'ready':'starting',
+          capabilities: (effective.provider!=='pwsh'||effective.rawPreset)&&effective.active&&this.requests.permits(session.id,effective.id,'ask')?['ask']:[] }
       }),
       ...nodes.filter(n=>n.type==='note').flatMap(n=>{
         const capabilities = ['read-note','edit-note'].filter(c=>this.requests.permits(session.id,n.nodeId,c as 'read-note'|'edit-note'))
@@ -120,22 +166,77 @@ export class Dispatcher {
   private async runPump(id: string) {
     if (this.busy.has(id) || this.abort.signal.aborted) return
     const s = this.registry.get(id)
-    if (!s.active || s.paused || !s.bootstrapped || s.provider === 'pwsh' || !this.registry.invocationEligible(id)) return
+    if (!s.active || s.paused || (s.provider === 'pwsh' && !s.rawPreset) || !this.registry.invocationEligible(id)) return
     const generation = s.generation
     const binding=this.binding(id)
     if(binding && this.requests.delivery.blockedBy(binding.workspaceId,binding.nodeId).length)return
-    const deliver = this.delivery[s.provider]; if (!deliver) return
+    const deliver = s.provider === 'pwsh' ? undefined : this.delivery[s.provider]
+    if (!this.host && !deliver) return
     // An uncertain attempt blocks subsequent writes until explicit operator resolution.
     const all = this.requests.pendingTarget(id)
-    if (all.some(r => r.delivery_state !== 'queued' && (r.outcome === 'pending' || (r.outcome === 'unknown' && !r.operator_resolved_at)))) return
-    const row = all.filter(r => r.delivery_state === 'queued' && r.outcome === 'pending').sort((a,b) => a.created_at-b.created_at)[0]
+    if (all.some(r => r.delivery_phase !== 'queued' && (r.outcome === 'pending' || (r.outcome === 'unknown' && !r.operator_resolved_at)))) return
+    const row = all.filter(r => r.delivery_phase === 'queued' && r.outcome === 'pending').sort((a,b) => a.created_at-b.created_at)[0]
     if (!row) return
     this.busy.add(id)
     let attempted = false
     try {
-      const result = await deliver({ sessionId: id, generation: s.generation, envelope: renderEnvelope(row), signal: this.abort.signal, onAttempt: () => {
+      if (this.host && this.tui) {
+        const preset = this.tui.preset(s)
+        if (preset?.hooks && !s.providerConfirmed) {
+          s.deliveryReason = 'awaiting_session_start'
+          return
+        }
+        const adapter = preset?.delivery === 'tui' && preset.detector ?
+          (this.tui.adapters?.[preset.detector] ?? (preset.detector === 'claude' ? createClaudeAdapter() : preset.detector === 'codex' ? createCodexAdapter() : undefined)) : undefined
+        const launch = s.launchBaseline ?? this.tui.deliveryLaunchBaseline(id)
+        if (!binding || !adapter || !launch) {
+          s.deliveryReason ??= !binding ? 'binding_unavailable' : !adapter ? 'detector_unavailable' : 'launch_baseline_unavailable'
+          return
+        }
+        if (!row.target_binding) this.requests.delivery.bind(row.id, binding)
+        else if (!sameBinding(readJson<DeliveryBinding>(row.target_binding), binding)) {
+          s.deliveryReason = 'binding_changed'
+          return
+        }
+        const eligible = () => {
+          if (!s.active || s.generation !== generation || !this.registry.invocationEligible(id) || s.providerChanged) return 'agent_changed'
+          if (s.paused) return 'paused'
+          if (!this.requests.permits(row.origin, id, 'ask')) return 'permission_revoked'
+          const live = this.binding(id)
+          if (!live || live.cardId !== binding.cardId || live.nodeId !== binding.nodeId || live.workspaceId !== binding.workspaceId || live.generation !== binding.generation) return 'binding_changed'
+          if (this.requests.delivery.blockedBy(binding.workspaceId, binding.nodeId).some(requestId => requestId !== row.id)) return 'delivery_unknown'
+          const current = this.requests.get(row.id)
+          if (current.resolution || current.operator_resolved_at || !['pending','unknown'].includes(current.outcome)) return 'request_closed'
+          return null
+        }
+        const result = await this.host.attempt(adapter, {
+          binding,
+          requestId: row.id,
+          envelope: renderEnvelope(row),
+          signal: this.abort.signal,
+          launch,
+          hooks: preset!.hooks,
+          eligible,
+          prepare: () => { this.requests.delivery.transition(row.id, 'prepare') },
+          written: () => {
+            this.requests.delivery.transition(row.id, 'write')
+            attempted = true
+          },
+          confirmed: evidence => {
+            if (evidence.kind === 'screen') this.requests.delivery.transition(row.id, 'confirm')
+            // Exact hooks have already been persisted by Requests.submit, below.
+          },
+          unknown: reason => { this.requests.uncertain(row.id, reason) }
+        })
+        if (!s.providerChanged) s.deliveryReason = result.reason ?? null
         const current = this.requests.get(row.id)
-        if (!s.active || s.generation!==generation || !this.registry.invocationEligible(id) || s.paused || s.providerChanged || !s.bootstrapped || this.abort.signal.aborted || current.outcome !== 'pending' || current.delivery_state !== 'queued') throw new Error('Delivery no longer eligible')
+        if (result.state === 'failed') this.requests.failDelivery(row.id, result.reason ?? 'delivery_failed')
+        if (result.state === 'not_ready' && current.delivery_phase === 'attempting' && current.attempted_at === null) this.requests.delivery.transition(row.id, 'defer', result.reason)
+        return
+      }
+      const result = await deliver!({ sessionId: id, generation: s.generation, envelope: renderEnvelope(row), signal: this.abort.signal, onAttempt: () => {
+        const current = this.requests.get(row.id)
+        if (!s.active || s.generation!==generation || !this.registry.invocationEligible(id) || s.paused || s.providerChanged || this.abort.signal.aborted || current.outcome !== 'pending' || current.delivery_phase !== 'queued') throw new Error('Delivery no longer eligible')
         if(binding && (this.requests.delivery.blockedBy(binding.workspaceId,binding.nodeId).length || !this.requests.permits(row.origin,id,'ask')))throw new Error('Delivery no longer eligible')
         this.requests.attempted(row.id); attempted = true
       } })
@@ -159,24 +260,29 @@ export class Dispatcher {
     const providerId = z.string().uuid().parse(payload.session_id)
     if (event === 'SessionStart') {
       this.registry.bind(session.id, providerId)
-      if (session.provider === 'claude') session.bootstrapped = true
+      session.bootstrapped = true // Compatibility field only; never an eligibility condition.
     } else {
       if (session.providerId !== providerId) {session.bootstrapped=false;session.providerChanged=true;session.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')}
       if (!session.providerConfirmed) throw new Error('SessionStart confirmation required')
       const turn = session.provider === 'claude' ? payload.prompt_id : payload.turn_id
       if (event === 'UserPromptSubmit') {
         const prompt = z.string().max(196608).parse(payload.prompt)
-        if (typeof turn === 'string') this.requests.submit(session.id, session.provider, prompt, turn)
-        if (session.provider === 'codex' && typeof turn === 'string' && (session.bootstrapPrompt === undefined || prompt === session.bootstrapPrompt)) session.bootstrapTurn = turn
+        if (typeof turn === 'string' && this.requests.submit(session.id, session.provider, prompt, turn)) {
+          this.host?.confirm({ kind: 'hook', event: 'UserPromptSubmit', agentId: session.id, generation: session.generation, providerId, turnId: turn, prompt })
+        }
       } else if (typeof turn === 'string') {
         if (typeof payload.last_assistant_message === 'string') this.requests.stop(session.id, turn, payload.last_assistant_message)
-        // A bound first turn must finish before queueing. If a launcher supplied a nonce prompt, only that turn qualifies.
-        if (session.provider === 'codex' && session.bootstrapTurn === turn) session.bootstrapped = true
       }
     }
     void this.pump(session.id); return { accepted: true }
   }
   async rpc(session: ManagedSession, method: string, input: unknown): Promise<unknown> {
+    // Raw children inherit shell credentials. Only the server derives their effective identity; lifecycle RPCs
+    // still use the original shell in the pipe service. Another process in that same shell is indistinguishable.
+    if (session.provider === 'pwsh' && !session.shellId && method !== 'hook.event') {
+      const raw = this.registry.activeInvocation(session.id)
+      if (raw?.rawPreset && this.registry.invocationEligible(raw.id)) session = raw
+    }
     if (method === 'hook.event') return this.hook(session, input)
     if (method === 'list') return this.listing(session)
     if(method==='queue:state') {
@@ -189,7 +295,7 @@ export class Dispatcher {
       const p = z.object({ target: z.string().min(1).max(200), body: z.string(), requestId: z.string() }).parse(input)
       p.target = this.resolve(session,p.target,'terminal')
       const target = this.registry.get(p.target)
-      if (!target.active || target.provider==='pwsh' || target.workspaceId !== session.workspaceId) throw new Error('Target unavailable')
+      if (!target.active || (target.provider==='pwsh' && !target.rawPreset) || target.workspaceId !== session.workspaceId) throw new Error('Target unavailable')
       if (!this.requests.permits(session.id, p.target, 'ask')) throw this.missingAsk(session, p.target)
       const binding=this.binding(p.target)
       let row

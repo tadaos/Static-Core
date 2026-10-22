@@ -4,7 +4,6 @@ import { basename, extname } from 'node:path'
 import { agentEnvironment, resolveCommand } from './terminals'
 import type { CodexVersionInfo } from '../../packages/protocol'
 import { codexHookArgs } from '../hooks/settings'
-import { codexBootstrap } from './codex-delivery'
 export const CODEX_VERSIONS: readonly string[] = ['0.163.0']
 export function codexVersionInfo(version: string | null): CodexVersionInfo {
   return { version, state: version === null ? 'unavailable' : CODEX_VERSIONS.includes(version) ? 'known' : 'untested' }
@@ -33,7 +32,6 @@ export function prepareCodexLaunch(input: { primerText?: string; roleText?: stri
   if(instructions) args.push('-c','developer_instructions='+JSON.stringify(instructions))
   if(input.dispatcherCommand) args.push(...codexHookArgs(input.dispatcherCommand))
   if(input.resume) args.push('resume',input.resume)
-  const bootstrap=!input.resume && input.bootstrap && input.dispatcherCommand ? codexBootstrap() : null
-  if(bootstrap) args.push(bootstrap.prompt)
-  return {args,bootstrapPrompt:bootstrap?.prompt??null}
+  // Transitional shape for index.ts only. No bootstrap prompt is generated or sent.
+  return {args,bootstrapPrompt:null}
 }

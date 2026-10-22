@@ -1,0 +1,9 @@
+{
+  "preset": "codex",
+  "source": "synthetic contract fixture; NOT a real TUI capture",
+  "validation": "paste-only",
+  "cols": 100,
+  "lines": ["OpenAI Codex", "", "› ", "? for shortcuts"],
+  "cursor": { "x": 2, "y": 2 },
+  "states": ["empty", "styled-placeholder", "draft", "permission", "slash-menu", "at-menu", "full-paste", "truncated-paste", "post-enter"]
+}

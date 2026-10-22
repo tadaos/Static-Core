@@ -33,8 +33,8 @@ describe('claude 2.1.305 readiness (real M0 screens)', () => {
   })
   it('is not ready with a pending paste, an unknown version or an exited process', () => {
     expect(claudeReadiness(real('literalPastePending'), V).reasons).toContain('input-not-empty')
-    expect(claudeReadiness(real('doneIdle'), '2.1.306')).toMatchObject({ ready: false, reasons: ['unknown-version'] })
-    expect(claudeReadiness(real('doneIdle'), null).ready).toBe(false)
+    expect(claudeReadiness(real('doneIdle'), '2.1.306')).toMatchObject({ ready: true, reasons: [] })
+    expect(claudeReadiness(real('doneIdle'), null).ready).toBe(true)
     expect(claudeReadiness({ ...real('doneIdle'), exited: true }, V).reasons).toEqual(['exited'])
   })
 })
@@ -98,7 +98,7 @@ describe('claude paste confirmation before Enter', () => {
     const busy = real('busyEmptyBox')
     expect(claudePasteLanded(withInput(busy, literal(envelope), { x: 10 }), envelope, V)).toMatchObject({ ok: false, reason: 'busy-spinner' })
     expect(claudePasteLanded(real('literalPastePending'), envelope, V).ok).toBe(false)
-    expect(claudePasteLanded(withInput(idle, literal(envelope), { x: 10 }), envelope, '9.9.9').ok).toBe(false)
+    expect(claudePasteLanded(withInput(idle, literal(envelope), { x: 10 }), envelope, '9.9.9').ok).toBe(true)
   })
 })
 

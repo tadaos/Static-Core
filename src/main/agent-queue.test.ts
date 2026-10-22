@@ -75,11 +75,13 @@ describe('the agent\'s screen is its shell\'s PTY while it is the current invoca
     const { registry, shell, run } = setup()
     const writes: [string, string][] = []
     let gate: Promise<void> = Promise.resolve()
-    const terminals = { inspect: async (id: string) => { await gate; return screen(id, registry.get(id).generation) }, write: (id: string, data: string) => { writes.push([id, data]) } }
+    const inspected: Array<{id:string;options?:{styled?:number[]}}> = []
+    const terminals = { inspect: async (id: string, options?:{styled?:number[]}) => { inspected.push({id,options}); await gate; return screen(id, registry.get(id).generation) }, write: (id: string, data: string) => { writes.push([id, data]) } }
     const agents = agentTerminal(registry, terminals)
     const { agent } = run()
     agent.generation = 7
-    expect(await agents.inspect(agent.id)).toMatchObject({ sessionId: agent.id, generation: 7, exited: false })
+    expect(await agents.inspect(agent.id, {styled:[2,3]})).toMatchObject({ sessionId: agent.id, generation: 7, exited: false })
+    expect(inspected[0]).toEqual({id:shell.id,options:{styled:[2,3]}})
     agents.write(agent.id, 'x')
     expect(writes).toEqual([[shell.id, 'x']])
     // Ended while the inspection was in flight: exited, and a generation no delivery holds.

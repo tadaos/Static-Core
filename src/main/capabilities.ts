@@ -41,7 +41,7 @@ export function edgeCapabilities(store: Store, registry: SessionRegistry, reques
       if (!requireLive) return { origin, target: effective(String(target.data.sessionId)), allowed: ['ask'] }
       const session = live(workspaceId, target.data.sessionId, 'destino')
       // A plain shell never receives LLM requests.
-      return { origin, target: session.id, allowed: session.provider === 'pwsh' ? [] : ['ask'] }
+      return { origin, target: session.id, allowed: session.provider === 'pwsh' && !session.rawPreset ? [] : ['ask'] }
     }
     throw new Error('O destino não aceita capabilities')
   }
