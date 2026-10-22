@@ -59,9 +59,16 @@ try {
   await until('stcore list pelo pipe, sem token', async () => (await screen()).includes('LIST_pwsh_True_TOKEN_False'), 20000)
   // Card names (L1.2), renamed in the UI and persisted in the layout. Before the edge below, which is saved through
   // IPC behind the renderer's back: a later layout save from the UI would drop it.
-  for (const [from, to] of [['Nota', 'Plano do dia'], ['pwsh', 'Servidor']]) {
-    // Keyboard activation: the cards overlap in this layout and the note covers the terminal header.
-    await page.getByRole('button', { name: `Renomear ${from}`, exact: true }).press('Enter')
+  // L4.5: the three ways in, pencil, double click on the name and Renomear in the card menu, for both card kinds.
+  // Keyboard activation and dispatched events: the cards overlap in this layout and the note covers the terminal header.
+  const card = name => page.locator('.card', { has: page.getByRole('button', { name: `Renomear ${name}`, exact: true }) })
+  const ways = {
+    pencil: name => page.getByRole('button', { name: `Renomear ${name}`, exact: true }).press('Enter'),
+    doubleClick: name => card(name).locator('span.card-title').dispatchEvent('dblclick'),
+    menu: async name => { await card(name).getByRole('button', { name: 'Menu do card' }).press('Enter'); await card(name).getByRole('menuitem', { name: 'Renomear' }).press('Enter') }
+  }
+  for (const [way, from, to] of [['pencil', 'Nota', 'Rascunho'], ['doubleClick', 'Rascunho', 'Lista'], ['menu', 'Lista', 'Plano do dia'], ['menu', 'pwsh', 'Tela'], ['doubleClick', 'Tela', 'Servidor']]) {
+    await ways[way](from)
     await page.getByRole('textbox', { name: 'Nome do card' }).fill(to)
     await page.keyboard.press('Enter')
     await page.getByRole('button', { name: `Renomear ${to}`, exact: true }).waitFor()

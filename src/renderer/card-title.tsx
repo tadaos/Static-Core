@@ -18,13 +18,28 @@ export function renamedData(type: string, data: Record<string, unknown>, title: 
   return { ...data, ...(legacy ? { program: data.title } : {}), title }
 }
 
-// Click the name to edit it; Enter or leaving the field saves, Esc cancels.
-export function CardTitle({ title, onRename }: { title: string; onRename(title: string): void }) {
-  const [draft, setDraft] = useState<string | null>(null)
+// The pencil, a double click on the name or Renomear in the card menu opens the field (editing is the card's state, so
+// the menu can open it too); Enter or leaving the field saves, Esc cancels. The name itself stays a drag handle.
+export function CardTitle({ title, editing, onEditing, onRename }: { title: string; editing: boolean; onEditing(editing: boolean): void; onRename(title: string): void }) {
+  if (!editing) return <><span className="card-title" title="Duplo clique para renomear" onDoubleClick={() => onEditing(true)}>{title}</span>
+    <button className="card-rename nodrag" title="Renomear" aria-label={`Renomear ${title}`} onClick={() => onEditing(true)}>✎</button></>
+  return <TitleField title={title} onClose={draft => { onEditing(false); if (draft !== null && draft !== title) onRename(draft) }}/>
+}
+function TitleField({ title, onClose }: { title: string; onClose(draft: string | null): void }) {
+  const [draft, setDraft] = useState(title)
   // The input may still blur while unmounting after Enter or Esc; only the first close counts.
   const closed = useRef(false)
-  if (draft === null) return <button className="card-title nodrag" title="Renomear" aria-label={`Renomear ${title}`} onClick={() => { closed.current = false; setDraft(title) }}>{title}</button>
-  const close = (save: boolean) => { if (closed.current) return; closed.current = true; setDraft(null); if (save && draft !== title) onRename(draft) }
+  const close = (save: boolean) => { if (closed.current) return; closed.current = true; onClose(save ? draft : null) }
   return <input className="card-title nodrag" aria-label="Nome do card" autoFocus maxLength={80} value={draft} onChange={event => setDraft(event.target.value)} onBlur={() => close(true)}
     onKeyDown={event => { if (event.key === 'Enter') close(true); else if (event.key === 'Escape') close(false) }}/>
+}
+
+export type CardMenuItem = { label: string; onSelect(): void; disabled?: boolean }
+// The card's "⋯" menu; closes on choosing, Esc or focus leaving it.
+export function CardMenu({ items }: { items: CardMenuItem[] }) {
+  const [open, setOpen] = useState(false)
+  return <div className="card-menu nodrag" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false) }} onKeyDown={event => { if (event.key === 'Escape') setOpen(false) }}>
+    <button aria-label="Menu do card" title="Mais ações" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)}>⋯</button>
+    {open && <div role="menu">{items.map(item => <button role="menuitem" key={item.label} disabled={item.disabled} onClick={() => { setOpen(false); item.onSelect() }}>{item.label}</button>)}</div>}
+  </div>
 }

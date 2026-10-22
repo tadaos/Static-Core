@@ -6,7 +6,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import type { CanvasNode, Capability, DesktopApi, EdgeStatus, Layout, Snapshot, TerminalEvent, Workspace, RoleInfo } from '../../packages/protocol'
 import { forwardHumanInput } from './human-input'
 import { QueuePanel, type QueueState } from './queue'
-import { CardTitle, normalizeTitle, renamedData } from './card-title'
+import { CardMenu, CardTitle, normalizeTitle, renamedData } from './card-title'
 import { reopenCard, removeCard, type Layouts } from './card-actions'
 import '@xyflow/react/dist/style.css'
 import '@xterm/xterm/css/xterm.css'
@@ -24,9 +24,10 @@ function Note({ id, data }: NodeProps) {
   const [message, setMessage] = useState('')
   const [conflict, setConflict] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
-  return <article className="card note"><header><CardTitle title={String(data.title)} onRename={title => context.rename(id, title)}/> <small>r{revision}</small>{confirmRemove
+  const [renaming, setRenaming] = useState(false)
+  return <article className="card note"><header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/> <small>r{revision}</small>{confirmRemove
     ? <><button className="nodrag" onClick={() => void context.remove(id)}>Confirmar remoção</button><button className="nodrag" onClick={() => setConfirmRemove(false)}>Manter</button></>
-    : <button className="nodrag" onClick={() => setConfirmRemove(true)}>Remover</button>}</header><Ports/>
+    : <button className="nodrag" onClick={() => setConfirmRemove(true)}>Remover</button>}<CardMenu items={[{ label: 'Renomear', onSelect: () => setRenaming(true) }]}/></header><Ports/>
     <textarea className="nodrag nowheel" value={text} onChange={e => setText(e.target.value)} placeholder="Nota em Markdown" aria-label="Conteúdo da nota"/>
     <footer><button className="nodrag" disabled={saving} onClick={async () => { setSaving(true); try { const result = await api.saveNote(context.workspace, id, text, revision); setRevision(result.revision); context.noteSaved(id, text, result.revision); setMessage('Salva'); setConflict(false) } catch (error) { setMessage(String(error)); setConflict(true) } finally { setSaving(false) } }}>Salvar</button><small>{message}</small>{conflict && <button className="nodrag" onClick={async () => { try { const rows = await api.workspaces(); const saved = rows.find(w => w.id === context.workspace)?.layout.nodes.find(n => n.id === id); if (saved) { setRevision(Number(saved.data.revision ?? 0)); setMessage(`Salva no servidor: ${String(saved.data.content ?? '')}. Seu rascunho foi preservado; revise antes de salvar.`) } } catch (error) { setMessage(String(error)) } }}>Ler revisão atual</button>}</footer>
   </article>
@@ -95,9 +96,10 @@ function TerminalCard({ id, data }: NodeProps) {
   // Cards from before titles were editable carry the program only in the title.
   const program = String(data.program ?? data.title)
   const act = async (action: () => Promise<void>) => { setWorking(true); try { await action() } finally { setWorking(false) } }
-  return <article className="card terminal"><header><CardTitle title={String(data.title)} onRename={title => context.rename(id, title)}/>{role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}<small>{state}</small>{ended
+  const [renaming, setRenaming] = useState(false)
+  return <article className="card terminal"><header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>{role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}<small>{state}</small>{ended
     ? <><button className="nodrag" disabled={working} onClick={() => void act(() => context.reopen(id, false))}>Reabrir</button>{program !== 'pwsh' && <button className="nodrag" disabled={working} title="Retoma a conversa anterior do agente" onClick={() => void act(() => context.reopen(id, true))}>Continuar conversa</button>}<button className="nodrag" disabled={working} onClick={() => void act(() => context.remove(id))}>Remover</button></>
-    : <>{program !== 'pwsh' && <button className="nodrag" aria-expanded={showQueue} onClick={() => setShowQueue(open => !open)}>Fila</button>}<button className="nodrag" onClick={() => void api.stop(sessionId).catch(error => context.error(String(error)))}>Encerrar</button></>}</header><Ports/><div className="terminal-body nodrag nowheel" ref={container}/>{showQueue && !ended && <QueueContainer sessionId={sessionId}/>}</article>
+    : <>{program !== 'pwsh' && <button className="nodrag" aria-expanded={showQueue} onClick={() => setShowQueue(open => !open)}>Fila</button>}<button className="nodrag" onClick={() => void api.stop(sessionId).catch(error => context.error(String(error)))}>Encerrar</button></>}<CardMenu items={[{ label: 'Renomear', onSelect: () => setRenaming(true) }]}/></header><Ports/><div className="terminal-body nodrag nowheel" ref={container}/>{showQueue && !ended && <QueueContainer sessionId={sessionId}/>}</article>
 }
 function Unknown({ data }: NodeProps) { return <article className="card"><header>{String(data.title)}</header><p>Módulo indisponível. Configuração preservada.</p><Ports/></article> }
 // Internal registry only; no external plugin execution.
