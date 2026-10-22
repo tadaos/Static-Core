@@ -27,12 +27,13 @@ export async function removeCard(api: Pick<DesktopApi, 'revokeEdge'>, layouts: L
 }
 
 // Connecting is permitting (L4.2, the user's change to Plano §4.4): an edge gets by default every capability that
-// applies to its pair. A terminal reads and edits a note; it sends requests to an agent, never to a plain shell.
+// applies to its pair. A terminal reads and edits a note and sends requests to another terminal: an agent runs in a
+// Terminal card (L4.4), so the ask is remembered on the edge and main grants it only while an agent holds the target,
+// never to the shell itself.
 export function defaultCapabilities(source: CanvasNode | undefined, target: CanvasNode | undefined): Capability[] {
   if (source?.type !== 'terminal' || !target || target.id === source.id) return []
   if (target.type === 'note') return ['read-note', 'edit-note']
-  // Cards from before data.program carry the program only in their title.
-  if (target.type === 'terminal') return String(target.data.program ?? target.data.title) === 'pwsh' ? [] : ['ask']
+  if (target.type === 'terminal') return ['ask']
   return []
 }
 
@@ -41,7 +42,7 @@ export function defaultCapabilities(source: CanvasNode | undefined, target: Canv
 export function plannedEdges(layout: Layout, source: string, target: string): { error: string } | { source: string; target: string; capabilities: Capability[] }[] {
   const find = (id: string) => layout.nodes.find(node => node.id === id)
   const directions = [[source, target], [target, source]].map(([from, to]) => ({ source: from, target: to, capabilities: defaultCapabilities(find(from), find(to)) })).filter(edge => edge.capabilities.length)
-  if (!directions.length) return { error: source === target ? 'Um card não se liga a si mesmo.' : 'Esses cards não têm o que conceder um ao outro: ligue um terminal a um agente ou a uma nota (shell comum não recebe pedidos).' }
+  if (!directions.length) return { error: source === target ? 'Um card não se liga a si mesmo.' : 'Esses cards não têm o que conceder um ao outro: ligue um terminal a outro terminal ou a uma nota.' }
   return directions.filter(edge => !layout.edges.some(other => other.source === edge.source && other.target === edge.target))
 }
 
@@ -57,12 +58,12 @@ export async function connectCards(api: Pick<DesktopApi, 'authorizeEdge'>, layou
   if (!added.length) throw new Error('Esses cards já estão conectados.')
   layouts.set(workspaceId, { ...layout, edges: [...layout.edges, ...added] })
   await layouts.settled()
-  // Only an end that is closed or from an earlier run is expected here; anything else (a capability main refuses for
-  // the live session, a vanished edge) would leave "Requer nova autorização" with no clue, so it is reported.
+  // Only an end that is closed or from an earlier run, or a Terminal with no agent yet (the ask waits for one), is
+  // expected here; anything else (a vanished edge, a duplicate) would leave the label with no clue, so it is reported.
   const problems: string[] = []
   for (const edge of added) await api.authorizeEdge(workspaceId, edge.id, edge.data.capabilities).catch(error => {
     const message = error instanceof Error ? error.message : String(error)
-    if (!/não existe nesta execução|encerrada/.test(message)) problems.push(message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+    if (!/não existe nesta execução|encerrada|Capability ask não se aplica a este destino/.test(message)) problems.push(message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
   })
   if (problems.length) throw new Error(`Conexão criada sem permissões: ${problems.join('; ')}`)
 }

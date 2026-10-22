@@ -59,13 +59,13 @@ describe('connecting is permitting (L4.2)', () => {
     expect(pairs(plannedEdges(canvas(), CLAUDE, PAD))).toEqual(['a>d:read-note+edit-note'])
     // Dragged from the note: the terminal's edge to it.
     expect(pairs(plannedEdges(canvas(), PAD, CODEX))).toEqual(['b>d:read-note+edit-note'])
-    // A shell may ask an agent; nothing goes to a shell, also a legacy one named only by its title.
-    expect(pairs(plannedEdges(canvas(), CLAUDE, SHELL))).toEqual(['c>a:ask'])
-    expect(pairs(plannedEdges(canvas(), SHELL, CODEX))).toEqual(['c>b:ask'])
-    expect(pairs(plannedEdges(canvas(), CLAUDE, LEGACY))).toEqual(['e>a:ask'])
+    // An agent runs in a Terminal (L4.4): ask is remembered both ways, also toward a shell (main grants it only while an
+    // agent holds it) and a legacy card named only by its title.
+    expect(pairs(plannedEdges(canvas(), CLAUDE, SHELL))).toEqual(['a>c:ask', 'c>a:ask'])
+    expect(pairs(plannedEdges(canvas(), SHELL, CODEX))).toEqual(['c>b:ask', 'b>c:ask'])
+    expect(pairs(plannedEdges(canvas(), SHELL, LEGACY))).toEqual(['c>e:ask', 'e>c:ask'])
   })
   it('refuses pairs with nothing to grant and skips directions that already have an edge', () => {
-    expect(plannedEdges(canvas(), SHELL, LEGACY)).toHaveProperty('error')
     expect(plannedEdges(canvas(), CLAUDE, CLAUDE)).toHaveProperty('error')
     expect(plannedEdges(canvas(), PAD, PAD)).toHaveProperty('error')
     const layout = { ...canvas(), edges: [{ id: 'e', source: CODEX, target: CLAUDE, data: { capabilities: [] } }] }
@@ -94,14 +94,18 @@ describe('connecting is permitting (L4.2)', () => {
   })
   it('lists every other card for "Ligar a…", saying why one adds nothing (L4.3)', () => {
     const layout = { ...canvas(), edges: [{ id: 'e', source: SHELL, target: PAD, data: { capabilities: ['read-note', 'edit-note'] as Capability[] } }] }
-    expect(linkTargets(layout, SHELL).map(target => `${target.id.slice(-1)}:${target.hint ?? ''}`)).toEqual(['a:', 'b:', 'd:já ligado', 'e:nada a conceder'])
+    expect(linkTargets(layout, SHELL).map(target => `${target.id.slice(-1)}:${target.hint ?? ''}`)).toEqual(['a:', 'b:', 'd:já ligado', 'e:'])
+    expect(linkTargets({ ...layout, nodes: [...layout.nodes, node('00000000-0000-4000-8000-00000000000f', 'note', {})] }, PAD).at(-1)?.hint).toBe('nada a conceder')
     expect(linkTargets(layout, PAD).map(target => `${target.id.slice(-1)}:${target.hint ?? ''}`)).toEqual(['a:', 'b:', 'c:já ligado', 'e:'])
   })
-  it('reports an authorization refused for a reason other than a closed end, keeping the edge as remembered', async () => {
+  it('reports an authorization refused for a reason other than a closed end or an idle Terminal, keeping the edge as remembered', async () => {
     let saved = canvas()
     const layouts: Layouts = { get: () => saved, set: (_, layout) => { saved = layout }, settled: async () => {} }
-    await expect(connectCards({ authorizeEdge: async () => { throw new Error("Error invoking remote method 'edge:authorize': Error: Capability ask não se aplica a este destino") } }, layouts, A, SHELL, CLAUDE))
-      .rejects.toThrow('Conexão criada sem permissões: Capability ask não se aplica a este destino')
-    expect(saved.edges.map(edge => edge.data?.capabilities)).toEqual([['ask']])
+    await expect(connectCards({ authorizeEdge: async () => { throw new Error("Error invoking remote method 'edge:authorize': Error: Conexão inexistente") } }, layouts, A, PAD, SHELL))
+      .rejects.toThrow('Conexão criada sem permissões: Conexão inexistente')
+    expect(saved.edges.map(edge => edge.data?.capabilities)).toEqual([['read-note', 'edit-note']])
+    // A Terminal with no agent keeps the ask remembered, quietly: main grants it once an agent runs there.
+    await connectCards({ authorizeEdge: async () => { throw new Error("Error invoking remote method 'edge:authorize': Error: Capability ask não se aplica a este destino") } }, layouts, A, SHELL, CLAUDE)
+    expect(saved.edges.map(edge => edge.data?.capabilities)).toEqual([['read-note', 'edit-note'], ['ask'], ['ask']])
   })
 })

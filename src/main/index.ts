@@ -23,6 +23,7 @@ import { prepareCodexLaunch, detectCodexVersion, codexVersionInfo } from './code
 import { preferredRole, sessionServices } from './session-services'
 import { edgeCapabilities } from './capabilities'
 import { agentQueue, agentTerminal } from './agent-queue'
+import { regrantCard } from './edge-regrant'
 import { cardReopener } from './reopen'
 import { primerText } from './primer'
 import { shellLaunch } from './shell-launch'
@@ -107,10 +108,23 @@ else void app.whenReady().then(() => {
     const layout = store.workspace(session.workspaceId).layout
     if (layout.nodes.some(node => node.data.sessionId === session.id && node.data.providerId !== session.providerId)) store.saveLayout(session.workspaceId, withProviderIds(session.workspaceId, layout))
   }
+  // The remembered edge selection of a card, granted again to whoever holds it now (edge-regrant.ts).
+  const regrant = (cardId: string) => {
+    try { const { workspaceId } = registry.get(cardId); regrantCard(store.workspace(workspaceId).layout, cardId, (edgeId, selection) => capabilities.authorize(workspaceId, edgeId, selection)) } catch {}
+  }
+  // An invocation that ended leaves its shell as the card's end again (never from a registry/socket callback's throw).
+  registry.onRevoke(id => {
+    if (shuttingDown) return
+    try { const { shellId } = registry.get(id); if (shellId && registry.get(shellId).active) regrant(shellId) } catch {}
+  })
   let pipe: { close(): Promise<void> } | null = null, pipeError: string | null = null
   void startPipe({ pipe: pipeName, registry, invocations, applyAcl: () => applySandboxAcl(pipeName, aclHelper), handler: async (session, method, params) => {
     const result = await dispatcher.rpc(session, method, params)
-    if (method === 'hook.event' && (params as { event?: unknown }).event === 'SessionStart' && session.providerConfirmed) rememberProvider(session)
+    if (method === 'hook.event' && (params as { event?: unknown }).event === 'SessionStart' && session.providerConfirmed) {
+      rememberProvider(session)
+      // A new agent in a Terminal card, confirmed: the card's edges bind to it.
+      if (session.shellId && session.active && registry.activeInvocation(session.shellId) === session) regrant(session.shellId)
+    }
     return result
   } })
     .then(server => { if (shuttingDown) void server.close(); else { pipe = server; dispatcher.start() } }, error => { pipeError = String(error instanceof Error ? error.message : error) })

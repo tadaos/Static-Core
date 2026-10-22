@@ -9,6 +9,7 @@ import { AGENT_CHANGED, DeliveryBadge, QueuePanel, agentChanged, agentLabel, typ
 import { CardMenu, CardTitle, normalizeTitle, renamedData, type CardMenuItem } from './card-title'
 import { connectCards, linkTargets, reopenCard, removeCard, type Layouts } from './card-actions'
 import { AGENTS, AgentChips, prefillAgent, type Agent } from './agent-chips'
+import { CAPABILITY_LABELS, edgeLabel } from './edge-label'
 import '@xyflow/react/dist/style.css'
 import '@xterm/xterm/css/xterm.css'
 import './style.css'
@@ -145,17 +146,16 @@ const nodeTypes = { terminal: TerminalCard, note: Note, unknown: Unknown }
 // A connection made in the UI grants what applies to its pair (connectCards); the label shows it and narrows or revokes
 // it. Only these renderer IPC paths authorize; a layout save never does.
 const EdgeContext = createContext<{ status: Record<string, EdgeStatus>; authorize(edgeId: string, selection: Capability[]): Promise<void>; remove(edgeId: string): Promise<void> }>({ status: {}, async authorize() {}, async remove() {} })
-const CAPABILITY_LABELS: Record<Capability, string> = { ask: 'Enviar pedidos (ask)', 'read-note': 'Ler a nota', 'edit-note': 'Editar a nota' }
 function CapabilityEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, markerEnd, data }: EdgeProps) {
   const edges = useContext(EdgeContext), status = edges.status[id]
   const [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })
   const [open, setOpen] = useState(false), [selection, setSelection] = useState<Capability[]>([]), [working, setWorking] = useState(false)
-  const granted = status?.granted ?? [], remembered = (data as { capabilities?: Capability[] } | undefined)?.capabilities ?? []
-  const label = granted.length ? granted.map(capability => CAPABILITY_LABELS[capability]).join(' · ') : remembered.length ? 'Requer nova autorização' : 'Sem permissões'
+  const remembered = (data as { capabilities?: Capability[] } | undefined)?.capabilities ?? []
+  const label = edgeLabel(status, remembered), granted = label.granted ? status!.granted : []
   const act = async (action: () => Promise<void>) => { setWorking(true); try { await action(); setOpen(false) } finally { setWorking(false) } }
   return <><BaseEdge id={id} path={path} markerEnd={markerEnd} style={{ stroke: granted.length ? '#88a6ff' : '#5a6680', strokeDasharray: granted.length ? undefined : '6 5' }}/>
     <EdgeLabelRenderer><div className="edge-label nodrag nopan" style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}>
-      <button aria-expanded={open} title={status?.problem ?? undefined} onClick={() => { setSelection(granted); setOpen(value => !value) }}>{label}</button>
+      <button aria-expanded={open} title={label.title} onClick={() => { setSelection(granted); setOpen(value => !value) }}>{label.text}</button>
       {open && <div role="group" aria-label="Permissões da conexão" className="edge-panel">
         <p>Ao conectar, a origem recebe tudo o que se aplica a este destino. Desmarque o que não quiser e aplique; vale para as sessões atuais e o Reabrir concede de novo.</p>
         {status?.problem && <p role="alert">{status.problem}</p>}
