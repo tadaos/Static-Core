@@ -13,6 +13,40 @@ export const CapabilitySchema = z.enum(['ask', 'read-note', 'edit-note'])
 // data.capabilities is the user's last explicit selection for display; it never grants anything by itself.
 export const LayoutSchema = z.object({ nodes: z.array(NodeSchema).max(100), edges: z.array(z.object({ id: z.string().max(200), source: z.string().uuid(), target: z.string().uuid(), data: z.object({ capabilities: z.array(CapabilitySchema).max(3) }).optional() })).max(500) })
 export const LaunchSchema = z.object({ workspaceId: z.string().uuid(), program: z.enum(['pwsh', 'claude', 'codex']), role: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).nullable().optional() })
+// Terminal card options and presets (contract §6.1 §1-2). preset/startup/cwd/autoResume belong to main: only
+// card:configure changes them, a layout save never does.
+export const PresetIdSchema = z.string().regex(/^[a-z0-9-]{1,32}$/)
+export const StartupSchema = z.string().max(512).regex(/^[^\p{Cc}\p{Cf}]*$/u)
+export const ConversationIdSchema = z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/)
+export const CardAgentSchema = z.object({ provider: PresetIdSchema, providerId: ConversationIdSchema, cwd: z.string().min(1).max(1024) })
+export const TerminalOptionsSchema = z.object({
+  title: z.string().min(1).max(80),
+  preset: PresetIdSchema,
+  startup: StartupSchema,
+  cwd: z.string().max(1024).optional(),
+  autoResume: z.boolean()
+})
+export const TerminalDataSchema = TerminalOptionsSchema.extend({
+  program: z.literal('pwsh'),
+  sessionId: z.string().uuid().optional(),
+  agent: CardAgentSchema.optional(),
+  grid: z.object({ slot: z.number().int().nonnegative() }).optional()
+}).passthrough()
+export type TerminalOptions = z.infer<typeof TerminalOptionsSchema>
+export type TerminalData = z.infer<typeof TerminalDataSchema>
+export const PresetSchema = z.object({
+  id: PresetIdSchema,
+  label: z.string().min(1).max(40),
+  defaultName: z.string().min(1).max(80),
+  startup: StartupSchema,
+  binary: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/).nullable(),
+  delivery: z.enum(['tui', 'none']),
+  resume: z.object({ kind: z.enum(['flag', 'subcommand', 'none']), template: z.string().max(64).nullable(), last: z.string().max(64).nullable() }),
+  hooks: z.boolean(),
+  detector: z.enum(['claude', 'codex', 'opencode', 'antigravity']).nullable()
+})
+export const PresetsFileSchema = z.object({ version: z.literal(1), presets: z.array(z.unknown()).max(32) })
+export type Preset = z.infer<typeof PresetSchema>
 export type CanvasNode = z.infer<typeof NodeSchema>
 export type Layout = z.infer<typeof LayoutSchema>
 export type Workspace = { id: string; name: string; cwd: string; layout: Layout }
@@ -49,6 +83,12 @@ export interface DesktopApi {
   resize(id: string, cols: number, rows: number): Promise<void>
   stop(id: string): Promise<void>
   reopen(workspace: string, node: string, resume: boolean): Promise<ReopenResult>
+  // Presets resolved by main from <userData>/presets.json (§6.1 §2); warning when the file or an entry was discarded.
+  presets(): Promise<{ presets: Preset[]; warning?: string }>
+  // While the user types a startup command: the secret warning (never blocks), or why the command is refused.
+  checkStartup(startup: string): Promise<{ warning: string | null; error?: string }>
+  // The only way to change a Terminal card's preset, startup, cwd and autoResume (and its title from the modal).
+  configureCard(workspace: string, node: string, options: TerminalOptions): Promise<{ warning: string | null }>
   // By card (its PTY's session id). The actions name the agent the user saw (QueueAgent.invocationId); another one in
   // the card by then refuses them with agent_changed.
   queue(card: string): Promise<QueueSnapshot>

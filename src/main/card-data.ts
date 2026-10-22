@@ -4,10 +4,15 @@
 // - data.agentCommand: a Terminal's last agent command, the user's options only ({ provider, argv }, "Reabrir").
 // Each comes from this run when known, else from the saved node. A legacy card turned into a Terminal by Reabrir or
 // Continuar (the user's choice, one card at a time) carries its conversation over as data.agent.
-import type { Layout } from '../../packages/protocol'
-import type { AgentCommand } from './agent-invocation'
+// - data.preset, data.startup, data.cwd, data.autoResume (§6.1 §1): what runs by itself when the card opens. Only
+//   card:configure changes them; a save keeps the saved values, and a Terminal new to main starts as a Shell.
+import { isAbsolute } from 'node:path'
+import type { Layout, TerminalOptions } from '../../packages/protocol'
+import { agentCommandLine, type AgentCommand } from './agent-invocation'
 
-export type CardAgent = { provider: 'claude' | 'codex'; providerId: string }
+// cwd: the card's effective cwd when its agent's conversation was confirmed (§6.1 §1); absent on older records.
+export type CardAgent = { provider: 'claude' | 'codex'; providerId: string; cwd?: string }
+const MAIN_FIELDS = ['preset', 'startup', 'cwd', 'autoResume'] as const
 export type LiveCardData = {
   // Keyed by the node's data.sessionId (the PTY's id).
   providerId(sessionId: string): string | undefined
@@ -18,7 +23,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const programOf = (data: Record<string, unknown>) => String(data.program ?? data.title)
 const isAgent = (value: unknown): value is CardAgent => {
   const agent = value as Partial<CardAgent> | undefined
-  return !!agent && (agent.provider === 'claude' || agent.provider === 'codex') && typeof agent.providerId === 'string' && UUID.test(agent.providerId)
+  return !!agent && (agent.provider === 'claude' || agent.provider === 'codex') && typeof agent.providerId === 'string' && UUID.test(agent.providerId) && (agent.cwd === undefined || typeof agent.cwd === 'string')
 }
 const isCommand = (value: unknown): value is AgentCommand => {
   const command = value as Partial<AgentCommand> | undefined
@@ -30,17 +35,64 @@ export function withMainData(layout: Layout, saved: Layout, live: LiveCardData):
   for (const node of layout.nodes) {
     const previous = before.get(node.id), sessionId = node.data.sessionId
     delete node.data.providerId; delete node.data.agent; delete node.data.agentCommand
+    for (const key of MAIN_FIELDS) delete node.data[key]
     if (node.type !== 'terminal') continue
     if (programOf(node.data) !== 'pwsh') {
       const providerId = (sessionId ? live.providerId(sessionId) : undefined) ?? previous?.providerId
       if (typeof providerId === 'string') node.data.providerId = providerId
       continue
     }
+    if (typeof previous?.preset === 'string') { for (const key of MAIN_FIELDS) if (previous[key] !== undefined) node.data[key] = previous[key] }
+    else if (!previous) Object.assign(node.data, SHELL)
     const legacy = previous && (programOf(previous) === 'claude' || programOf(previous) === 'codex') && typeof previous.providerId === 'string' ? { provider: programOf(previous), providerId: previous.providerId } : undefined
     const agent = (sessionId ? live.agent(sessionId) : undefined) ?? previous?.agent ?? legacy
     const command = (sessionId ? live.command(sessionId) : undefined) ?? previous?.agentCommand
-    if (isAgent(agent)) node.data.agent = { provider: agent.provider, providerId: agent.providerId }
+    if (isAgent(agent)) node.data.agent = { provider: agent.provider, providerId: agent.providerId, ...(typeof agent.cwd === 'string' ? { cwd: agent.cwd } : {}) }
     if (isCommand(command)) node.data.agentCommand = { provider: command.provider, argv: [...command.argv] }
   }
   return layout
+}
+const SHELL = { preset: 'shell', startup: '', autoResume: false }
+
+// A Terminal card from before v5 gets its preset and startup (§6.1 §5), once: a card with a preset is returned as is.
+// The startup comes from the remembered command (REMEMBER allowlist) when it is the same agent's, else the binary; the
+// conversation, born in the workspace's cwd like every card before v5, gets that cwd. data.cwd is not written.
+export function migrateTerminal(data: Record<string, unknown>, workspaceCwd: string): Record<string, unknown> {
+  if (typeof data.preset === 'string') return data
+  const program = programOf(data)
+  const startup = (provider: string) => isCommand(data.agentCommand) && data.agentCommand.provider === provider ? agentCommandLine(data.agentCommand).trim() : provider
+  if (program === 'claude' || program === 'codex') {
+    const { providerId, ...rest } = data
+    const agent = typeof providerId === 'string' && UUID.test(providerId) ? { agent: { provider: program, providerId, cwd: workspaceCwd } } : {}
+    return { ...rest, program: 'pwsh', preset: program, startup: startup(program), autoResume: true, ...agent }
+  }
+  if (program !== 'pwsh') return data
+  const agent = isAgent(data.agent) ? data.agent : undefined
+  const provider = agent?.provider ?? (isCommand(data.agentCommand) ? data.agentCommand.provider : undefined)
+  if (!provider) return { ...data, ...SHELL }
+  return { ...data, preset: provider, startup: startup(provider), autoResume: true, ...(agent ? { agent: { ...agent, cwd: typeof agent.cwd === 'string' ? agent.cwd : workspaceCwd } } : {}) }
+}
+// card:configure (§6.1 §1): the only writer of a Terminal's preset, startup, cwd and autoResume, with its title from
+// the modal. The preset must exist (or be the card's own, gone from presets.json); a cwd must be an existing absolute
+// directory, and an empty one means the workspace's. Throws without changing anything.
+export function configureTerminal(layout: Layout, nodeId: string, options: TerminalOptions, presets: { id: string }[], isDirectory: (path: string) => boolean): Layout {
+  const node = layout.nodes.find(node => node.id === nodeId)
+  if (node?.type !== 'terminal' || programOf(node.data) !== 'pwsh') throw new Error('Card de terminal inexistente')
+  if (!presets.some(preset => preset.id === options.preset) && options.preset !== node.data.preset) throw new Error(`Preset ${options.preset} não existe`)
+  const cwd = options.cwd?.trim()
+  if (cwd && !(isAbsolute(cwd) && isDirectory(cwd))) throw new Error('A pasta do terminal precisa ser um caminho absoluto existente')
+  const { cwd: _, ...data } = node.data
+  node.data = { ...data, title: options.title, preset: options.preset, startup: options.startup, autoResume: options.autoResume, ...(cwd ? { cwd } : {}) }
+  return layout
+}
+export function migrateLayout(layout: Layout, workspaceCwd: string): { layout: Layout; changed: boolean } {
+  let changed = false
+  const nodes = layout.nodes.map(node => {
+    if (node.type !== 'terminal') return node
+    const data = migrateTerminal(node.data, workspaceCwd)
+    if (data === node.data) return node
+    changed = true
+    return { ...node, data: data as typeof node.data }
+  })
+  return { layout: { ...layout, nodes }, changed }
 }

@@ -29,7 +29,8 @@ function prefillFor(data: Record<string, unknown>, program: string, resume: bool
   }
   const agent = data.agent as { provider?: unknown; providerId?: unknown } | undefined
   const remembered = data.agentCommand as AgentCommand | undefined
-  if (!resume) return remembered ? agentCommandLine(remembered) : undefined
+  // The card's startup (§6.1, set in Opções or by the migration) comes first; A1c types it through launchStartup.
+  if (!resume) return typeof data.startup === 'string' && data.startup ? data.startup + ' ' : remembered ? agentCommandLine(remembered) : undefined
   if ((agent?.provider !== 'claude' && agent?.provider !== 'codex') || typeof agent.providerId !== 'string' || !UUID.test(agent.providerId)) throw new Error('Este card não tem conversa registrada para continuar')
   return agentCommandLine(remembered?.provider === agent.provider ? remembered : { provider: agent.provider, argv: [] }, agent.providerId)
 }

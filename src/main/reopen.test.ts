@@ -57,7 +57,10 @@ describe('reopen a card', () => {
     // The remembered command of another provider is not mixed into the conversation's.
     edit(layout => { layout.nodes[0].data.sessionId = OLD; layout.nodes[0].data.agentCommand = { provider: 'claude', argv: ['--model', 'opus'] } })
     expect((await reopen(W, NODE, true)).prefill).toBe(`codex resume ${CONVERSATION} `)
-    edit(layout => { layout.nodes[0].data = { title: 'T', program: 'pwsh', sessionId: OLD } })
+    // The card's startup (§6.1: Opções or the migration) comes before the remembered command; a Shell's is empty.
+    edit(layout => { layout.nodes[0].data.sessionId = OLD; Object.assign(layout.nodes[0].data, { preset: 'claude', startup: 'claude --model opus --advisor opus' }) })
+    expect((await reopen(W, NODE, false)).prefill).toBe('claude --model opus --advisor opus ')
+    edit(layout => { layout.nodes[0].data = { title: 'T', program: 'pwsh', sessionId: OLD, preset: 'shell', startup: '' } })
     expect((await reopen(W, NODE, false)).prefill).toBeUndefined()
     edit(layout => { layout.nodes[0].data.sessionId = OLD })
     await expect(reopen(W, NODE, true)).rejects.toThrow('conversa registrada')

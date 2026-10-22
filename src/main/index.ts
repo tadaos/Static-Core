@@ -4,7 +4,7 @@ import { basename, delimiter, isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { CapabilitySchema, LayoutSchema, LaunchSchema, type Layout, type QueueSnapshot, type ReopenResult } from '../../packages/protocol'
+import { CapabilitySchema, LayoutSchema, LaunchSchema, TerminalOptionsSchema, type Layout, type QueueSnapshot, type ReopenResult } from '../../packages/protocol'
 import { Store } from './store'
 import { Terminals, resolveCommand } from './terminals'
 import { Requests } from './requests'
@@ -18,7 +18,8 @@ import { ClaudeTrust, hashBinary, type ClaudeBinary } from './claude-trust'
 import { detectClaudeVersion, prepareClaudeLaunch, releaseClaudeLaunch } from './claude-launch'
 import { Invocations } from './invocations'
 import { invocationPreparer, type AgentCommand } from './agent-invocation'
-import { withMainData } from './card-data'
+import { configureTerminal, migrateLayout, withMainData } from './card-data'
+import { checkStartup, effectiveCwd, loadPresets, secretWarning } from './presets'
 import { onConfirmedStart } from './invocation-started'
 import { createCodexDelivery } from './codex-delivery'
 import { prepareCodexLaunch, detectCodexVersion, codexVersionInfo } from './codex-launch'
@@ -51,6 +52,8 @@ else void app.whenReady().then(() => {
   mkdirSync(app.getPath('userData'), { recursive: true })
   const runtimeDir = join(app.getPath('userData'), 'runtime')
   const store = new Store(join(app.getPath('userData'), 'workspace.sqlite'))
+  // §6.1 §5: Terminal cards from before v5 get their preset and startup, once, before any launch.
+  for (const workspace of store.list()) { const { layout, changed } = migrateLayout(workspace.layout, workspace.cwd); if (changed) store.saveLayout(workspace.id, layout) }
   const requests = new Requests(store.db)
   const window = new BrowserWindow({ width: 1450, height: 950, backgroundColor: '#12151d', title: `staticCore · ${instance}`, webPreferences: { preload: join(__dirname, '../preload/index.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false } })
   let shuttingDown = false, closed = false
@@ -99,7 +102,8 @@ else void app.whenReady().then(() => {
   // last agent commands, else what is saved for the node.
   const withProviderIds = (workspaceId: string, layout: Layout) => withMainData(layout, store.workspace(workspaceId).layout, {
     providerId: sessionId => { try { const session = registry.get(sessionId); return session.providerConfirmed && session.providerId ? session.providerId : undefined } catch { return undefined } },
-    agent: sessionId => { try { const last = registry.get(sessionId).provider === 'pwsh' ? registry.lastAgent(sessionId) : undefined; return last?.providerId ? { provider: last.provider, providerId: last.providerId } : undefined } catch { return undefined } },
+    // Every session still starts in its workspace's cwd (a card's own cwd at launch comes with A1c).
+    agent: sessionId => { try { const shell = registry.get(sessionId), last = shell.provider === 'pwsh' ? registry.lastAgent(sessionId) : undefined; return last?.providerId ? { provider: last.provider, providerId: last.providerId, cwd: store.workspace(shell.workspaceId).cwd } : undefined } catch { return undefined } },
     command: sessionId => agentCommands.get(sessionId)
   })
   // Written when it changes (SessionStart, a new agent command), in case the renderer does not save the layout again;
@@ -143,7 +147,14 @@ else void app.whenReady().then(() => {
     return store.create(basename(result.filePaths[0]), result.filePaths[0])
   })
   handle('layout:save', (workspace, layout) => { const workspaceId = id.parse(workspace); store.saveLayout(workspaceId, withProviderIds(workspaceId, LayoutSchema.parse(layout))) })
-  handle('note:save', (workspace, note, content, revision) => store.saveNote(id.parse(workspace), id.parse(note), z.string().max(65536).parse(content), z.number().int().nonnegative().parse(revision)))
+  handle('presets:list', () => loadPresets(app.getPath('userData')))
+  handle('presets:check', startup => checkStartup(startup))
+  handle('card:configure', (workspace, node, options) => {
+    const workspaceId = id.parse(workspace), parsed = TerminalOptionsSchema.parse(options)
+    store.saveLayout(workspaceId, configureTerminal(store.workspace(workspaceId).layout, id.parse(node), parsed, loadPresets(app.getPath('userData')).presets, path => effectiveCwd(path, '') === path))
+    return { warning: secretWarning(parsed.startup) }
+  })
+  handle('note:save',(workspace, note, content, revision) => store.saveNote(id.parse(workspace), id.parse(note), z.string().max(65536).parse(content), z.number().int().nonnegative().parse(revision)))
   handle('role:list', workspace => roleList(workspace).map(({ instructions: _, ...role }) => role))
   handle('terminal:launch', async input => {
     const args = LaunchSchema.parse(input)

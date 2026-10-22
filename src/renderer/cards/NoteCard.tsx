@@ -26,7 +26,7 @@ export function NoteBody({ id, data, dropTarget, ports }: CardBodyProps) {
       if (saved) { setRevision(Number(saved.data.revision ?? 0)); setMessage(`Salva no servidor: ${String(saved.data.content ?? '')}. Seu rascunho foi preservado; revise antes de salvar.`) }
     } catch (error) { setMessage(String(error)) }
   }
-  return <article className={`card note${dropTarget ? ' drop-target' : ''}`}>
+  return <article className={`card note${dropTarget ? ' drop-target' : ''}`} data-color={typeof data.color === 'string' && data.color ? data.color : undefined}>
     <header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/> <small>r{revision}</small>{confirmRemove
       ? <><button className="nodrag" onClick={() => void context.remove(id)}>Confirmar remoção</button><button className="nodrag" onClick={() => setConfirmRemove(false)}>Manter</button></>
       : <button className="nodrag" onClick={() => setConfirmRemove(true)}>Remover</button>}<CardMenu items={cardMenu(context, id, setRenaming)}/></header>{ports}

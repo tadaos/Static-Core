@@ -289,18 +289,43 @@ try {
     if (Math.abs(box.width - width) > 2 || Math.abs(box.height - height) > 2) throw new Error(`Card ${title} fora do tamanho desenhado: ${JSON.stringify({ box, node })}`)
     return node
   }
+  // A1b: a note's options are its name and color. Tab stays in the modal; Esc closes it keeping the default name.
   await draw(80, 140, 360, 240)
+  const noteDialog = page.getByRole('dialog', { name: 'Opções da nota' })
+  for (let i = 0; i < 12; i++) await page.keyboard.press('Tab')
+  if (!await noteDialog.evaluate(dialog => dialog.contains(document.activeElement))) throw new Error('O foco saiu do modal')
   await page.getByRole('textbox', { name: 'Nome do componente' }).fill('Desenhada')
+  await page.getByRole('radio', { name: 'Verde' }).check()
   await page.getByRole('button', { name: 'Concluir', exact: true }).click()
-  await sizedCard('Desenhada', 360, 240)
-  await choose('Terminal')
-  await draw(480, 140, 520, 300)
-  await page.getByRole('dialog', { name: 'Opções do componente' }).waitFor()
+  const drawnNote = await sizedCard('Desenhada', 360, 240)
+  await until('cor da nota salva', async () => (await nodes()).find(row => row.id === drawnNote.id).data.color === 'green')
+  await choose('Nota')
+  await draw(80, 420, 200, 150)
+  await noteDialog.waitFor()
   await page.keyboard.press('Escape')
   if (await page.getByRole('dialog').count()) throw new Error('Esc não fechou o modal')
-  const drawn = await sizedCard('Terminal', 520, 300)
+  await sizedCard('Nota', 200, 150)
+  // A1b: choosing a preset fills the name and the startup, both editable; a likely secret warns without blocking. Main
+  // saves the startup verbatim and a layout save from the renderer cannot change it. Nothing runs yet (A1c).
+  await choose('Terminal')
+  await draw(480, 140, 520, 300)
+  const terminalDialog = page.getByRole('dialog', { name: 'Opções do terminal' }), startupField = page.getByRole('textbox', { name: 'Comando de inicialização' })
+  await page.getByRole('combobox', { name: 'Preset' }).selectOption('claude')
+  if (await page.getByRole('textbox', { name: 'Nome do componente' }).inputValue() !== 'Claude' || await startupField.inputValue() !== 'claude') throw new Error('Preset Claude não preencheu nome e startup')
+  await startupField.fill('claude --api-key abcdef')
+  await terminalDialog.getByText(/parece conter um segredo/).waitFor()
+  const verbatim = 'claude --model opus --advisor opus'
+  await startupField.fill(verbatim)
+  await page.getByRole('button', { name: 'Concluir', exact: true }).click()
+  await terminalDialog.waitFor({ state: 'detached' })
+  const drawn = await sizedCard('Claude', 520, 300)
+  const options = async () => (await nodes()).find(row => row.id === drawn.id).data
+  await until('startup salvo verbatim', async () => { const data = await options(); return data.preset === 'claude' && data.startup === verbatim && data.autoResume === true && !('cwd' in data) })
+  await page.evaluate(async id => { const workspace = (await window.stcore.workspaces())[0]; await window.stcore.saveLayout(workspace.id, { ...workspace.layout, nodes: workspace.layout.nodes.map(node => node.id === id ? { ...node, data: { ...node.data, preset: 'shell', startup: 'calc', autoResume: false, cwd: 'C:\\' } } : node) }) }, drawn.id)
+  const kept = await options()
+  if (kept.preset !== 'claude' || kept.startup !== verbatim || kept.autoResume !== true || 'cwd' in kept) throw new Error('saveLayout alterou as opções do terminal: ' + JSON.stringify(kept))
   await until('prompt do Terminal desenhado', async () => (await page.evaluate(id => window.stcore.snapshot(id), drawn.data.sessionId)).data.includes('PS '))
-  if ((await nodes()).length !== counted + 2) throw new Error('Cards desenhados a mais')
+  if ((await nodes()).length !== counted + 3) throw new Error('Cards desenhados a mais')
   const migrated = await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.data.title === 'Legado').data)
   if (migrated.program !== 'pwsh' || migrated.agent?.provider !== 'codex' || migrated.agent?.providerId !== legacyConversation || 'providerId' in migrated) throw new Error('Card legado não migrou para Terminal: ' + JSON.stringify(migrated))
   // Checked now (PSReadLine saves each line when it runs) and again once every shell of the app ended below (a profile
@@ -309,5 +334,5 @@ try {
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'reopen after restart with remembered edge', 'remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'reopen after restart with remembered edge', 'remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)
