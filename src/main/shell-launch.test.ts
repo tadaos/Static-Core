@@ -19,6 +19,21 @@ describe('agent functions in the card shell (L4.4)', () => {
     expect(shellLaunch(undefined, process.execPath)).toEqual(plain)
     expect(shellLaunch(process.execPath, join(tmpdir(), 'missing-' + randomUUID(), 'index.cjs'))).toEqual(plain)
   })
+  it('under the smoke, isolates the card shell from the user\'s history before anything is typed; in normal use, not', async () => {
+    const isolated = shellLaunch(process.execPath, process.execPath, { isolated: true }), normal = shellLaunch(process.execPath, process.execPath)
+    expect(isolated.args[2]).toBe(`${SHELL_ISOLATION}; ${normal.args[2]}`)
+    expect(normal.args[2]).not.toContain('HistorySaveStyle')
+    expect(shellLaunch(undefined, process.execPath, { isolated: true }).args[2].startsWith(`${SHELL_ISOLATION}; `)).toBe(true)
+    const terminals = new Terminals(() => {})
+    try {
+      // The app's script as is, after -NoProfile only (this test loads no profile); it writes nothing to the history.
+      const { id } = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, { args: ['-NoProfile', ...isolated.args], env: isolated.env })
+      const screen = async () => (await terminals.inspect(id)).lines.join('\n')
+      await until(async () => /PS [^>]*>/.test(await screen()))
+      terminals.write(id, "'STYLE_' + (Get-PSReadLineOption).HistorySaveStyle + '_' + (Get-PSReadLineOption).PredictionSource\r")
+      await until(async () => (await screen()).includes('STYLE_SaveNothing_None'))
+    } finally { await terminals.close() }
+  }, 30000)
   it('says so when a Constant alias of the profile cannot be removed', async () => {
     const terminals = new Terminals(() => {})
     try {

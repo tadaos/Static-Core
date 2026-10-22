@@ -189,7 +189,8 @@ else void app.whenReady().then(() => {
       version = await detectCodexVersion()
       } else {
         // `claude`/`codex` typed in the card are functions that hand the invocation to `stcore agent` (L4.4).
-        const shell = shellLaunch(externalNode(), cliScript)
+        // Under the smoke, the shell does not touch the user's PowerShell history (shell-launch.ts).
+        const shell = shellLaunch(externalNode(), cliScript, { isolated: process.env.STCORE_SHELL_ISOLATION === '1' })
         options = shell.args; launchEnv = shell.env
       }
       // The registry entry exists before the spawn, so the session's first hook can already authenticate.

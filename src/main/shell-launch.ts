@@ -20,10 +20,15 @@ export const AGENT_FUNCTIONS = (['claude', 'codex'] as const).map(provider =>
   `else { Write-Host 'staticCore: alias ${provider} do perfil desativado neste terminal; ${provider} passa pelo canvas.' } }; ` +
   `function global:${provider} { & $env:STCORE_NODE $env:STCORE_AGENT agent ${provider} @args }`).join('; ')
 export const AGENTS_UNAVAILABLE = "Write-Host 'staticCore: Node ou o CLI stcore não encontrados; claude e codex rodam sem integração ao canvas neste terminal.'"
+// For shells driven by tests (test-shell.ts, and the app under the smoke): PSReadLine neither saves to the user's real
+// history (ConsoleHost_history.txt; -NoProfile does not turn that off) nor shows predictions from it after the cursor.
+export const SHELL_ISOLATION = 'Set-PSReadLineOption -HistorySaveStyle SaveNothing -PredictionSource None'
 
 // Without the external Node or the CLI the functions would only fail, so the agents run unmanaged, as when the user
-// bypasses them, and a line says so; the prompt mark stays, for the prefill.
-export function shellLaunch(node: string | undefined, cli: string): { args: string[]; env: Record<string, string> } {
-  if (!node || !existsSync(node) || !existsSync(cli)) return { args: ['-NoExit', '-Command', `${PROMPT_MARK}; ${AGENTS_UNAVAILABLE}`], env: {} }
-  return { args: ['-NoExit', '-Command', `${PROMPT_MARK}; ${AGENT_FUNCTIONS}`], env: { STCORE_NODE: node, STCORE_AGENT: cli } }
+// bypasses them, and a line says so; the prompt mark stays, for the prefill. isolated: the app runs under the smoke
+// (STCORE_SHELL_ISOLATION=1); the user's profile still loads, and in normal use the shell keeps its history.
+export function shellLaunch(node: string | undefined, cli: string, options: { isolated?: boolean } = {}): { args: string[]; env: Record<string, string> } {
+  const prefix = options.isolated ? `${SHELL_ISOLATION}; ` : ''
+  if (!node || !existsSync(node) || !existsSync(cli)) return { args: ['-NoExit', '-Command', `${prefix}${PROMPT_MARK}; ${AGENTS_UNAVAILABLE}`], env: {} }
+  return { args: ['-NoExit', '-Command', `${prefix}${PROMPT_MARK}; ${AGENT_FUNCTIONS}`], env: { STCORE_NODE: node, STCORE_AGENT: cli } }
 }

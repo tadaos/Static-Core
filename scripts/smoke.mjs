@@ -1,5 +1,5 @@
 import { _electron as electron } from '@playwright/test'
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
@@ -11,7 +11,12 @@ db.exec('CREATE TABLE workspaces(id TEXT PRIMARY KEY,name TEXT NOT NULL,cwd TEXT
 for (const name of ['Projeto A', 'Projeto B']) db.prepare('INSERT INTO workspaces VALUES(?,?,?,?)').run(randomUUID(), name, project, JSON.stringify({ nodes: [], edges: [] }))
 db.close()
 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(ELECTRON_RUN_AS_NODE|CLAUDE|CODEX_|MAESTRI_|STCORE_)/.test(name)))
-const start = () => electron.launch({ args: ['.'], env: { ...env, STCORE_INSTANCE: `smoke-${Date.now()}`, STCORE_DATA_DIR: directory } })
+// The app's Terminal shells must not write to the user's real PowerShell history (STCORE_SHELL_ISOLATION): every line
+// typed below carries this run's mark, which the history must not contain at the end. Other pwsh sessions of the user
+// may append to it meanwhile, so the mark is checked, not the file size.
+const historyMark = `stcore-smoke-${randomUUID()}`
+const historyFile = resolve(process.env.APPDATA ?? '', 'Microsoft', 'Windows', 'PowerShell', 'PSReadLine', 'ConsoleHost_history.txt')
+const start = () => electron.launch({ args: ['.'], env: { ...env, STCORE_INSTANCE: `smoke-${Date.now()}`, STCORE_DATA_DIR: directory, STCORE_SHELL_ISOLATION: '1' } })
 let application = await start()
 const errors = []
 try {
@@ -39,7 +44,7 @@ try {
   await until('saída renderizada no xterm', () => page.locator('.xterm-rows').innerText().then(text => text.includes('SMOKE_ação_391')))
   // Real keystrokes go through xterm's user-input path (renderer forwards only human input).
   await page.locator('.xterm-helper-textarea').focus()
-  await page.keyboard.type("Write-Output ('KEY_' + 'ação')")
+  await page.keyboard.type(`Write-Output ('KEY_' + 'ação') # ${historyMark}`)
   await page.keyboard.press('Enter')
   await until('teclado real no terminal', async () => (await screen()).includes('KEY_ação'))
   // L2.3: the fitted grid fits whole inside the card (last row and last column visible) and the PTY has the same size.
@@ -258,6 +263,9 @@ try {
   }
   const migrated = await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.data.title === 'Legado').data)
   if (migrated.program !== 'pwsh' || migrated.agent?.provider !== 'codex' || migrated.agent?.providerId !== legacyConversation || 'providerId' in migrated) throw new Error('Card legado não migrou para Terminal: ' + JSON.stringify(migrated))
+  // Every shell of the app is gone by now (window closed above, then this run's shells end with application.close
+  // below; nothing typed in them reached the history so far, as PSReadLine saves each line when it runs).
+  if (existsSync(historyFile) && readFileSync(historyFile, 'utf8').includes(historyMark)) throw new Error(`O smoke gravou no histórico real do PowerShell (${historyFile})`)
   if (errors.length) throw new Error(errors.join('\n'))
   writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'reopen after restart with remembered edge', 'remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted'], errors }, null, 2))
   console.log(`SMOKE PASS ${directory}`)
