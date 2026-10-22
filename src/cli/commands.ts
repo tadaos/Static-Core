@@ -38,9 +38,27 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     }
   }
   if (command === 'reply') return invoke('reply',{requestId:required(args.shift(),'request id'),result:await text(args)})
-  if (command === 'status' || command === 'cancel') return invoke(command,{requestId:required(args[0],'request id')})
+  const expectedAgent = () => {
+    const index=args.indexOf('--expected-agent-id')
+    if(index<0)return undefined
+    const value=required(args[index+1],'expected agent id')
+    if(value.startsWith('--'))throw new Error('Missing expected agent id')
+    args.splice(index,2)
+    if(args.includes('--expected-agent-id'))throw new Error('Duplicate expected agent id')
+    return value
+  }
+  if (command === 'status') return invoke(command,{requestId:required(args[0],'request id')})
+  if (command === 'cancel') {
+    const expectedAgentId=expectedAgent(), requestId=required(args[0],'request id')
+    if(args.length!==1)throw new Error('Unexpected cancel arguments')
+    return invoke(command,{requestId,expectedAgentId})
+  }
   if (command === 'check') return invoke('check',{target:required(args[0],'target')})
-  if (command === 'pause' || command === 'resume') return invoke('pause',{paused:command==='pause'})
+  if (command === 'pause' || command === 'resume') {
+    const expectedAgentId=expectedAgent()
+    if(args.length)throw new Error('Unexpected pause/resume arguments')
+    return invoke('pause',{paused:command==='pause',expectedAgentId})
+  }
   if (command === 'note') {
     const [action,noteId,revision,...content] = args
     if (action === 'read') return invoke('note.read',{noteId:required(noteId,'note id')})

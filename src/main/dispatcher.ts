@@ -147,8 +147,22 @@ export class Dispatcher {
       const p = z.object({ requestId: z.string(), result: z.string() }).parse(input); const row = this.requests.reply(session.id, p.requestId, p.result); void this.pump(session.id); return row
     }
     if (method === 'expire') { const p = z.object({ requestId: z.string() }).parse(input); const row = this.requests.authorize(session.id, p.requestId); if (row.origin !== session.id) throw new Error('Only origin expires'); return this.requests.expire(row.id) }
-    if (method === 'pause') { const p = z.object({ paused: z.boolean() }).parse(input); this.pause(session.id, p.paused); return { paused: p.paused } }
-    if (method === 'cancel') { const p = z.object({ requestId: z.string() }).parse(input); const row = this.requests.authorize(session.id, p.requestId); if (row.delivery_state !== 'queued' || row.outcome !== 'pending') throw new Error('Request already attempted'); return this.requests.cancel(session.id, row.id) }
+    if (method === 'pause') {
+      const p = z.object({ paused:z.boolean(), expectedAgentId:z.string().optional() }).parse(input)
+      if(session.shellId || session.provider==='pwsh' || p.expectedAgentId!==undefined) this.pauseCard(session.shellId??session.id,p.expectedAgentId??'',p.paused)
+      else this.pause(session.id,p.paused)
+      return {paused:p.paused}
+    }
+    if (method === 'cancel') {
+      const p=z.object({requestId:z.string(),expectedAgentId:z.string().optional()}).parse(input)
+      const row=this.requests.authorize(session.id,p.requestId), target=this.registry.get(row.target)
+      if(target.shellId || target.provider==='pwsh' || p.expectedAgentId!==undefined) {
+        if(p.expectedAgentId!==row.target)throw new Error('agent_changed')
+        this.registry.requireAgent(target.shellId??target.id,p.expectedAgentId)
+      }
+      if(row.delivery_state!=='queued' || row.outcome!=='pending')throw new Error('Request already attempted')
+      return this.requests.cancel(session.id,row.id)
+    }
     if (method==='note.read' || method==='note.write') {
       const p=z.object({noteId:z.string().min(1).max(200)}).passthrough().parse(input)
       input={...p,noteId:this.resolve(session,p.noteId,'note')}
