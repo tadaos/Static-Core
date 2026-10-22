@@ -217,6 +217,7 @@ export class Dispatcher {
           launch,
           hooks: preset!.hooks,
           eligible,
+          isConfirmed: () => this.requests.get(row.id).delivery_phase === 'confirmed',
           prepare: () => { this.requests.delivery.transition(row.id, 'prepare') },
           written: () => {
             this.requests.delivery.transition(row.id, 'write')

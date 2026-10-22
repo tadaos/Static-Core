@@ -14,6 +14,7 @@ export type HostAttempt = {
   hooks: boolean
   // Synchronous checks of identity, lifecycle, permissions, pause and persistent blockers.
   eligible(): string | null
+  isConfirmed?(): boolean
   // These are durable operations. A failure must prevent the corresponding PTY write.
   prepare(): void
   written(): void
@@ -61,7 +62,8 @@ export class DeliveryHost {
   confirm(evidence: ConfirmationInput): boolean {
     if (evidence.kind !== 'hook') return false
     const active = this.running.get(evidence.agentId)
-    if (!active?.wrote || active.input.signal.aborted || active.input.eligible()) return false
+    // Permission/pause/lifecycle changes stop future writes, not proof of a past delivery.
+    if (!active?.wrote) return false
     if (!active.adapter.confirm(evidence, active.context).ok) return false
     try {
       active.input.confirmed(evidence)
@@ -86,6 +88,8 @@ export class DeliveryHost {
     if (raw.rows !== size.rows || raw.cols !== size.cols) throw new Error('geometry_changed')
     const key = `${input.binding.agentId}:${input.binding.generation}`
     const before = this.typing.get(key)
+    // Inspection has no typing timestamp: first observing prior typing conservatively
+    // starts a full quiet window. Focus reports do not advance this revision.
     const at = !before ? (raw.humanInputRevision ? this.now() : null) :
       before.revision === raw.humanInputRevision ? before.at : this.now()
     this.typing.set(key, { revision: raw.humanInputRevision, at })
@@ -121,7 +125,7 @@ export class DeliveryHost {
     let entered = false
     let active: Running | undefined
     const uncertain = (reason: string): HostResult => {
-      if (active?.confirmed) return { state: 'confirmed' }
+      if (active?.confirmed || input.isConfirmed?.()) return { state: 'confirmed' }
       try {
         input.unknown(reason)
       } catch {
@@ -167,7 +171,13 @@ export class DeliveryHost {
           if (changed) throw new Error(changed)
           wrote = true
           active!.wrote = true
-          input.written()
+          try {
+            input.written()
+          } catch {
+            // The durable write intent may have committed before persistence threw.
+            // No PTY write occurred, but preserve uncertainty without exposing DB errors.
+            throw new Error('persist_failed_before_write')
+          }
           this.deps.write(input.binding.agentId, '\x1b[200~' + text + '\x1b[201~')
         },
         writeEnter: () => {

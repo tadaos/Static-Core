@@ -90,7 +90,7 @@ export class Requests {
     return this.get(id)
   }
   expire(id: string) { this.db.prepare("UPDATE agent_requests SET outcome=CASE WHEN delivery_state='queued' THEN 'pending' ELSE 'unknown' END,delivery_phase=CASE WHEN delivery_phase IN ('attempting','attempted') THEN 'unknown' ELSE delivery_phase END,reason='client_deadline',client_deadline_at=COALESCE(client_deadline_at,?) WHERE id=? AND outcome='pending'").run(Date.now(),id); return this.get(id) }
-  uncertain(id: string, reason: string) { this.db.prepare("UPDATE agent_requests SET outcome='unknown',delivery_phase=CASE WHEN delivery_phase='confirmed' THEN delivery_phase ELSE 'unknown' END,reason=? WHERE id=? AND outcome='pending'").run(reason, id); return this.get(id) }
+  uncertain(id: string, reason: string) { this.db.prepare("UPDATE agent_requests SET outcome='unknown',delivery_phase='unknown',reason=? WHERE id=? AND outcome='pending' AND delivery_phase<>'confirmed'").run(reason, id); return this.get(id) }
   failDelivery(id: string, reason: string) {this.db.prepare("UPDATE agent_requests SET outcome='failed',delivery_phase='failed',reason=? WHERE id=? AND outcome='pending' AND delivery_phase IN ('queued','attempting') AND attempted_at IS NULL").run(reason,id);return this.get(id)}
   cancel(actor: string, id: string) {
     const row = this.get(id); if (row.origin !== actor) throw new Error('Somente a origem cancela')

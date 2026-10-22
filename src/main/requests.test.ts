@@ -5,6 +5,16 @@ const stores: Store[] = []
 function open() { const store = new Store(':memory:'); stores.push(store); const requests = new Requests(store.db); requests.grant('A', 'B', 'ask'); return requests }
 afterEach(() => stores.splice(0).forEach(store => store.close()))
 describe('request contract', () => {
+  it('never downgrades an exact persisted confirmation on later uncertainty', () => {
+    const requests = open()
+    const row = requests.send('A', 'B', 'body')
+    requests.attempted(row.id)
+    expect(requests.submit('B', 'codex', renderEnvelope(row), 'turn')).toBe(true)
+    const confirmed = requests.get(row.id)
+    requests.uncertain(row.id, 'permission_revoked')
+    expect(requests.get(row.id)).toEqual(confirmed)
+    expect(confirmed).toMatchObject({ delivery_phase: 'confirmed', outcome: 'pending' })
+  })
   it('instructs shell execution with the concrete ID without changing the body hash', () => {
     const requests=open(), body='ação\n17*23', row=requests.send('A','B',body), text=renderEnvelope(row)
     const header=JSON.parse(text.split('\n')[0].slice('STCORE_REQUEST_V1 '.length))

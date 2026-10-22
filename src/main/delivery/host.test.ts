@@ -52,6 +52,30 @@ function harness(options: { validated?: boolean; confirm?: boolean; collapsed?: 
 }
 
 describe('shared delivery host', () => {
+  it('accepts exact proof after Enter even if permission or pause changed', async () => {
+    const h = harness()
+    const adapter: DeliveryAdapter = { ...h.adapter, async submit(ctx) {
+      ctx.writeEnter()
+      h.revoke()
+      h.controller.abort()
+      expect(h.host.confirm(hook({ prompt: envelope + ' extra' }))).toBe(false)
+      expect(h.host.confirm(hook())).toBe(true)
+    } }
+    expect(await h.host.attempt(adapter, h.input)).toEqual({ state: 'confirmed' })
+    expect(h.log.some(line => line.startsWith('unknown:'))).toBe(false)
+  })
+  it('returns persisted confirmation when an eligibility change ends observation', async () => {
+    const h = harness()
+    let persisted = false
+    h.input.isConfirmed = () => persisted
+    const adapter: DeliveryAdapter = { ...h.adapter, async submit(ctx) {
+      ctx.writeEnter()
+      persisted = true
+      h.revoke()
+    } }
+    expect(await h.host.attempt(adapter, h.input)).toEqual({ state: 'confirmed' })
+    expect(h.log.some(line => line.startsWith('unknown:'))).toBe(false)
+  })
   it('records before bracketed paste, waits two samples and confirms an exact hook without a human turn', async () => {
     const h = harness({ confirm: true })
     expect(await h.host.attempt(h.adapter, h.input)).toEqual({ state: 'confirmed' })
@@ -101,6 +125,12 @@ describe('shared delivery host', () => {
     h.input.prepare = h.revoke
     expect((await h.host.attempt(h.adapter, h.input)).state).toBe('not_ready')
     expect(h.log).toEqual([])
+  })
+  it('distinguishes failed write-intent persistence from an actual PTY failure', async () => {
+    const h = harness()
+    h.input.written = () => { throw new Error('private database path') }
+    expect(await h.host.attempt(h.adapter, h.input)).toEqual({ state: 'unknown', reason: 'persist_failed_before_write' })
+    expect(h.log).toEqual(['prepare', 'unknown:persist_failed_before_write'])
   })
   it('does not send Enter for a truncated paste, modal, human key or prompt after paste', async () => {
     for (const kind of ['truncated', 'modal', 'typing', 'prompt']) {
