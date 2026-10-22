@@ -245,3 +245,50 @@ Registry mantém vínculo shellId → invocationId, com APIs para consultar invo
 Testes sem modelo: reserva concorrente, owner inválido, preparação pendente com disconnect/shutdown, hooks antes de started, queued versus tentado no disconnect, fim idempotente, token antigo recusado, novo agente sem herança/replay, argv/env/exit do provedor falso, listagem única e resolução pelo alvo ativo. Typecheck + vitest focados na sandbox; suíte completa e commit pelo Fable. Nenhum código desta fase foi escrito antes deste contrato.
 
 **Contrato F1 aprovado pelo Fable (2026-10-22).** Observações que valem como parte do contrato: (1) o wrapper monta `STCORE_SESSION=<invocationId>`, `STCORE_GENERATION` e `STCORE_TOKEN` só no env do filho, a partir da resposta da reserva, e herda `STCORE_PIPE` do shell; (2) o timeout ocioso de 4 s do pipe não vale para a conexão de lifecycle depois do `reserve`, mas o limite de sockets e o tamanho de frame continuam; (3) o callback `prepare` (Claude #2, index.ts) é o único lugar que mescla argv do usuário, detecta conflito (`invocation_conflict`) e escolhe o executável real; (4) a F1 não muda a UI nem migra cards; o `list` com `agent` já pode entrar.
+### Contrato F3
+
+Proposta Codex #2, 2026-10-22; só texto, implementação após aprovação. `cardId` abaixo = `data.sessionId` da PTY, não nodeId; workspace/nodeId identificam ações de layout.
+
+**Snapshot e ações (main/renderer: Claude #2).**
+- `queue(cardId): Promise<QueueSnapshot>` captura uma vez a invocação reservada/rodando ou a própria sessão legada claude/codex.
+- Acrescentar `agent: { invocationId:string; generation:number; provider:'claude'|'codex'; state:'starting'|'active'|'exited'; version:string|null } | null`; no legado, invocationId é o id legado.
+- Manter paused, requests e `delivery:{enabled,reason,trust?,codexVersion?}`. requests só do target concreto capturado, nunca misturar invocações.
+- starting até started+SessionStart; active confirma identidade, não habilita entrega sozinho. enabled também exige pipe, ausência de pause, bootstrap/readiness e trust; reason explica o gate pendente.
+- Claude trust usa binário/hash/versão da invocação e opt-in atual, nunca hook. codexVersion known/untested/unavailable é informativo e nunca bloqueia queue.
+- Sem invocação: `agent:null, paused:false, requests:[], delivery:{enabled:false,reason:'Nenhum agente ativo neste terminal.'}`; sem trust/codexVersion antigos. PTY encerrada usa reason 'Sessão encerrada.'.
+- Sem token/bootstrapPrompt/cwd/settings no snapshot. Renderer limpa estado ao trocar invocationId e descarta refresh ultrapassado; badge/chips/fila dependem de agent, não program do card.
+- Acrescentar `expectedAgentId:string` a pauseQueue/trustClaude/cancelRequest/resolveRequest. Main exige agente atual igual ao snapshot, senão `agent_changed` e refresh; cancel/resolve também exigem row.target igual.
+- Após await, trust revalida id/geração/hash antes de mudar confiança; snapshot não concede autoridade. Histórico anterior permanece no banco, sem aparecer como fila do agente novo.
+
+**Edges por card (Codex #2; integração main/UI: Claude #2).**
+- IPC preservado: edgeStatus(workspaceId), authorizeEdge(workspaceId,edgeId,selection), revokeEdge(workspaceId,edgeId); resolver layout nodeId → cardId → identidade concreta atual.
+- EdgeStatus mantém granted/allowed/problem e acrescenta `binding:{originId:string;targetId:string}|null`; nota usa nodeId, agente invocationId, sem credenciais.
+- Status mostra grants reais do binding atual; agente novo não herda grant antigo. Target pwsh ocioso não permite ask; shell pode continuar origem das operações próprias já autorizadas.
+- Authorize captura extremos vivos e substitui/revoga binding anterior; revoke usa binding registrado mesmo após ended. Remover edge/card revoga antes de perder referência.
+- Seleção em edge.data.capabilities só vira grant por chamada explícita do main a authorize no lifecycle novo (também ao trocar origem), com layout salvo/validado; salvar layout/status nunca concede.
+- Main reaplica seleção lembrada quando ambos os extremos existem; sem seleção não inventa grant. Fim revoga grants da identidade encerrada; pedidos seguem targetExited, sem replay. Status sinaliza intervalo sem binding.
+
+**Reabrir, Continuar e legado.**
+- Registry retém por shell a última invocação efetivamente iniciada, inclusive após ended: `{invocationId,provider,providerId}`; providerId só se confirmado por SessionStart. Reserva falha não apaga última conversa.
+- Reabrir cria pwsh e pré-digita comando lembrado, sem Enter/resume. Continuar requer último providerId confirmado e mesmo provider, acrescentando resume pelo prepare; nunca inventar UUID/reutilizar token ou geração.
+- Comando/argv lembrado e persistência de providerId para reinício ficam no layout (Claude #2, sem prompt sensível); registry é memória desta execução. Sem memória, usar layout validado, nunca id antigo como identidade viva.
+- Cards antigos program claude/codex continuam listados, resolvíveis e entregáveis pelos adapters/gates existentes até encerrar; fila/capabilities usam id legado. Reabrir/Continuar migra só o card escolhido para pwsh, sem migrar pedidos/grants implicitamente.
+
+**APIs internas propostas para index.ts (Codex #2).**
+```ts
+type LastAgent = { invocationId:string; provider:'claude'|'codex'; providerId:string|null }
+// SessionRegistry; get/activeInvocation/shellFor/invocationEligible/onRevoke permanecem.
+agentForCard(cardId:string): ManagedSession | undefined // ativa ou legado; undefined ocioso/encerrado
+lastAgent(cardId:string): LastAgent | undefined // cópia sem credenciais, retida após ended
+requireAgent(cardId:string, expectedAgentId:string): ManagedSession // atual/ativo, senão agent_changed
+// Dispatcher; requests/trust/binários e montagem de QueueSnapshot continuam no main.
+pauseCard(cardId:string, expectedAgentId:string, paused:boolean): void
+// Retorno de edgeCapabilities; EdgeStatus ganha binding.
+status(workspaceId:string): Record<string, EdgeStatus>
+authorize(workspaceId:string, edgeId:string, selection:Capability[]): Capability[]
+revoke(workspaceId:string, edgeId:string): void
+```
+
+Adapters recebem invocationId; index usa shellFor para achar PTY e revalida invocação/geração antes de inspect/write/queue. shellFor não autoriza entrega em shell ocioso; Codex não tem fallback de queue para escrita na PTY.
+
+**Contrato F3 aprovado pelo Fable (2026-10-22).** Observações: (1) `queue(cardId)` com `agent:null` e razão "Nenhum agente ativo neste terminal." é o estado normal de um card pwsh ocioso e não deve aparecer como erro na UI; (2) `expectedAgentId` em pause/trust/cancel/resolve é obrigatório no IPC e no CLI (`stcore pause|resume|cancel`) com o mesmo erro `agent_changed`; (3) a migração de um card legado acontece só por Reabrir/Continuar escolhidos pelo usuário, nunca em lote; (4) Codex implementa registry/dispatcher/capabilities com `binding`; Claude #2 implementa `queue`, ações, UI e layout depois do (d).
