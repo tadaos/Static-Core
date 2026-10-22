@@ -13,7 +13,7 @@ const BIN = 'C:\\tools\\agent.exe'
 
 describe('the user argv against staticCore flags (L4.4 F1)', () => {
   it('Claude: conflicting flags refuse integration; --resume <id> becomes the expected conversation', () => {
-    for (const argv of [['--settings', 'x.json'], ['--settings=x.json'], ['--append-system-prompt-file', 'p.md'], ['-p', 'oi', '--session-id', ID]])
+    for (const argv of [['--settings', 'x.json'], ['--settings=x.json'], ['--append-system-prompt-file', 'p.md'], ['--append-system-prompt-file=p.md'], ['-p', 'oi', '--session-id', ID], [`--session-id=${ID}`], ['--resume', ID, '-r', ID], [`--resume=${ID}`, '--resume']])
       expect(() => planClaude(argv)).toThrow(/^invocation_conflict: /)
     expect(planClaude(['--model', 'opus', 'faça X'])).toEqual({ args: ['--model', 'opus', 'faça X'], unbound: false })
     expect(planClaude(['--model', 'opus', '--resume', ID])).toEqual({ args: ['--model', 'opus'], resume: ID, unbound: false })
@@ -25,8 +25,13 @@ describe('the user argv against staticCore flags (L4.4 F1)', () => {
       expect(planClaude(argv)).toEqual({ args: argv, unbound: true })
   })
   it('Codex: hooks and developer_instructions typed refuse integration, as do non-interactive subcommands', () => {
-    for (const argv of [['-c', 'hooks.Stop=[]'], ['--config', 'developer_instructions="x"'], ['--config=hooks={}'], ['-chooks.Stop=[]'], ['exec', 'faça X'], ['login'], ['queue', ID, 'oi']])
+    for (const argv of [['-c', 'hooks.Stop=[]'], ['--config', 'developer_instructions="x"'], ['--config=hooks={}'], ['-chooks.Stop=[]'], ['-c=hooks.Stop=[]'], ['-c=developer_instructions="x"'], ['exec', 'faça X'], ['login'], ['queue', ID, 'oi']])
       expect(() => planCodex(argv)).toThrow(/^invocation_conflict: /)
+    // Global options before the subcommand, in every form that carries or takes a value.
+    for (const argv of [['-m', 'o3', 'exec', 'x'], ['--search', 'login'], ['-c', 'model="o3"', '--model=o3', '-mo3', '-i', 'a.png', '-s', 'read-only', 'exec', 'x']])
+      expect(() => planCodex(argv)).toThrow(/^invocation_conflict: codex (exec|login) /)
+    // After `--` a subcommand's name is the prompt.
+    expect(planCodex(['--', 'exec'])).toEqual({ args: ['--', 'exec'], unbound: false, bootstrap: false })
     expect(planCodex(['-c', 'model="o3"', '--search'])).toEqual({ args: ['-c', 'model="o3"', '--search'], unbound: false, bootstrap: true })
   })
   it('Codex: bootstrap only without a prompt of the user; resume <id> moves ahead; resume/fork pickers bind at SessionStart', () => {
@@ -36,6 +41,8 @@ describe('the user argv against staticCore flags (L4.4 F1)', () => {
     expect(planCodex(['-i', 'a.png', '--search', 'corrija o teste'])).toMatchObject({ bootstrap: false })
     expect(planCodex(['--model=o3', 'corrija o teste'])).toMatchObject({ bootstrap: false })
     expect(planCodex(['resume', ID, '-m', 'o3'])).toEqual({ args: ['-m', 'o3'], resume: ID, unbound: false, bootstrap: false })
+    expect(planCodex(['-m', 'o3', 'resume', ID, 'continue'])).toEqual({ args: ['-m', 'o3', 'continue'], resume: ID, unbound: false, bootstrap: false })
+    expect(planCodex(['--search', 'fork'])).toEqual({ args: ['--search', 'fork'], unbound: true, bootstrap: false })
     for (const argv of [['resume'], ['resume', '--last'], ['fork', ID]]) expect(planCodex(argv)).toEqual({ args: argv, unbound: true, bootstrap: false })
   })
 })

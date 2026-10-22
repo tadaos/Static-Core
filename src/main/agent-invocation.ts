@@ -19,6 +19,8 @@ const named = (token: string, ...flags: string[]) => flags.some(flag => token ==
 export type ClaudePlan = { args: string[]; resume?: string; unbound: boolean }
 export function planClaude(argv: string[]): ClaudePlan {
   for (const token of argv) if (named(token, '--settings', '--append-system-prompt-file', '--session-id')) throw conflict(`${token.split('=')[0]} digitado substituiria o do staticCore`)
+  // Two conversations to resume leave the expected one ambiguous.
+  if (argv.filter(token => named(token, '--resume') || token === '-r').length > 1) throw conflict('mais de um --resume digitado')
   if (argv.some(token => token === '--fork-session' || token === '--continue' || token === '-c')) return { args: argv, unbound: true }
   const at = argv.findIndex(token => named(token, '--resume') || token === '-r')
   if (at < 0) return { args: argv, unbound: false }
@@ -40,26 +42,31 @@ export type CodexPlan = ClaudePlan & { bootstrap: boolean }
 export function planCodex(argv: string[]): CodexPlan {
   for (let index = 0; index < argv.length; index++) {
     const token = argv[index]
-    const value = token === '-c' || token === '--config' ? argv[index + 1] : token.startsWith('--config=') ? token.slice('--config='.length) : token.startsWith('-c') && token.length > 2 && !token.startsWith('--') ? token.slice(2) : undefined
+    // -c KEY=V, --config KEY=V, --config=KEY=V, -cKEY=V and -c=KEY=V (clap takes all of them).
+    const value = token === '-c' || token === '--config' ? argv[index + 1] : token.startsWith('--config=') ? token.slice('--config='.length) : token.startsWith('-c') && token.length > 2 && !token.startsWith('--') ? token.slice(2).replace(/^=/, '') : undefined
     const key = value?.split('=')[0].trim()
     if (key && (key === 'hooks' || key.startsWith('hooks.') || key === 'developer_instructions')) throw conflict(`-c ${key} digitado substituiria o do staticCore`)
   }
-  const [first] = argv
-  if (first !== undefined && CODEX_SUBCOMMANDS.has(first) && !CODEX_INTERACTIVE.has(first)) throw conflict(`codex ${first} não abre uma sessão no card`)
-  if (first === 'resume' && argv[1] !== undefined && UUID.test(argv[1])) return { args: argv.slice(2), resume: argv[1], unbound: false, bootstrap: false }
-  if (first !== undefined && CODEX_INTERACTIVE.has(first)) return { args: argv, unbound: true, bootstrap: false }
-  return { args: argv, unbound: false, bootstrap: !codexPrompt(argv) }
+  // Global options may come before the subcommand (`codex -m o3 exec x`); after `--` it is the prompt.
+  const { index: at, prompt } = firstPositional(argv)
+  const command = at >= 0 && !prompt ? argv[at] : undefined
+  if (command !== undefined && CODEX_SUBCOMMANDS.has(command) && !CODEX_INTERACTIVE.has(command)) throw conflict(`codex ${command} não abre uma sessão no card`)
+  if (command === 'resume' && argv[at + 1] !== undefined && UUID.test(argv[at + 1])) return { args: argv.filter((_, index) => index !== at && index !== at + 1), resume: argv[at + 1], unbound: false, bootstrap: false }
+  if (command !== undefined && CODEX_INTERACTIVE.has(command)) return { args: argv, unbound: true, bootstrap: false }
+  return { args: argv, unbound: false, bootstrap: at < 0 }
 }
-function codexPrompt(argv: string[]) {
+// The first positional token (a subcommand or the prompt), skipping options and their values; -1 if none.
+function firstPositional(argv: string[]): { index: number; prompt: boolean } {
   for (let index = 0; index < argv.length; index++) {
     const token = argv[index]
-    if (token === '--') return index + 1 < argv.length
-    if (!token.startsWith('-') || token === '-') return true
-    if (token.includes('=')) continue
+    if (token === '--') return { index: index + 1 < argv.length ? index + 1 : -1, prompt: true }
+    if (!token.startsWith('-') || token === '-') return { index, prompt: false }
+    // --opt=value, -o=value and -ovalue carry their value.
+    if (token.includes('=') || (!token.startsWith('--') && token.length > 2)) continue
     if (token === '-i' || token === '--image') { while (argv[index + 1] !== undefined && !argv[index + 1].startsWith('-')) index++; continue }
     if (CODEX_VALUE.has(token)) index++
   }
-  return false
+  return { index: -1, prompt: false }
 }
 
 export type Role = RoleInfo & { instructions: string }

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
-import { AGENT_FUNCTIONS, PROMPT_MARK, shellLaunch } from './shell-launch'
+import { AGENT_FUNCTIONS, AGENTS_UNAVAILABLE, PROMPT_MARK, shellLaunch } from './shell-launch'
 import { Terminals } from './terminals'
 import { SHELL_ISOLATION } from './test-shell'
 
@@ -14,10 +14,22 @@ async function until(predicate: () => Promise<boolean>, timeout = 10000) {
 }
 
 describe('agent functions in the card shell (L4.4)', () => {
-  it('keeps only the prompt mark when the external Node or the CLI is missing', () => {
-    expect(shellLaunch(undefined, process.execPath)).toEqual({ args: ['-NoExit', '-Command', PROMPT_MARK], env: {} })
-    expect(shellLaunch(process.execPath, join(tmpdir(), 'missing-' + randomUUID(), 'index.cjs'))).toEqual({ args: ['-NoExit', '-Command', PROMPT_MARK], env: {} })
+  it('keeps only the prompt mark, and says the agents run unmanaged, when the external Node or the CLI is missing', () => {
+    const plain = { args: ['-NoExit', '-Command', `${PROMPT_MARK}; ${AGENTS_UNAVAILABLE}`], env: {} }
+    expect(shellLaunch(undefined, process.execPath)).toEqual(plain)
+    expect(shellLaunch(process.execPath, join(tmpdir(), 'missing-' + randomUUID(), 'index.cjs'))).toEqual(plain)
   })
+  it('says so when a Constant alias of the profile cannot be removed', async () => {
+    const terminals = new Terminals(() => {})
+    try {
+      const { id } = terminals.launch(randomUUID(), 'pwsh', parse(process.cwd()).root, { args: ['-NoProfile', '-NoExit', '-Command', `${SHELL_ISOLATION}; Set-Alias codex Write-Output -Option Constant; ${PROMPT_MARK}; ${AGENT_FUNCTIONS}`], env: { STCORE_NODE: process.execPath, STCORE_AGENT: process.execPath } })
+      const screen = async () => (await terminals.inspect(id)).lines.join('\n')
+      await until(async () => /PS [^>]*>/.test(await screen()))
+      // The line wraps at 90 columns.
+      expect((await terminals.inspect(id)).lines.join('')).toContain('staticCore: alias codex do perfil é constante; codex roda sem integração ao canvas neste terminal.')
+      expect(await screen()).not.toMatch(/desativado|Remove-Item/)
+    } finally { await terminals.close() }
+  }, 30000)
   it('defines claude and codex as functions that pass the typed arguments to `stcore agent` untouched', async () => {
     // A fake CLI: prints the argv it received and the exit code the function returns to pwsh.
     const directory = mkdtempSync(join(tmpdir(), 'stcore agent '))
