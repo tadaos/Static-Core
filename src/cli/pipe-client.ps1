@@ -10,7 +10,14 @@ $client = [System.IO.Pipes.NamedPipeClientStream]::new('.', $PipePath.Substring(
 try {
   $frame = [Console]::In.ReadLine()
   if ($null -eq $frame -or $utf8.GetByteCount($frame) -gt 262143) { throw 'Frame too large' }
-  $client.Connect([Math]::Max(1,$TimeoutMs))
+  try {
+    # Reserve time for the helper to report a definitive pre-write failure before the parent deadline.
+    $client.Connect([Math]::Max(1,[int]($TimeoutMs / 2)))
+  } catch {
+    # Exit 2 is a private transport contract: no request bytes have been written.
+    [Console]::Error.WriteLine('stcore pipe connect failed before write')
+    exit 2
+  }
   $bytes = $utf8.GetBytes($frame + "`n")
   $client.Write($bytes,0,$bytes.Length)
   $client.Flush()

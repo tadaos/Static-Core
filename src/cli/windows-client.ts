@@ -14,7 +14,9 @@ export function windowsExchange(pipe: string, frame: string, timeoutMs: number, 
     child.stderr.resume()
     child.stdout.setEncoding('utf8')
     child.stdout.on('data',(data:string)=>{size+=Buffer.byteLength(data);if(size>262144){finish(new Error('RPC response too large'));return}output+=data})
-    child.on('close',code=>code===0?finish():finish(new Error('RPC transport failed')))
+    child.on('close',code=>code===0?finish():finish(code===2
+      ? new RpcTransportError('Não foi possível conectar ao staticCore; verifique se o aplicativo está aberto.',false)
+      : new RpcTransportError('RPC transport failed',true)))
     child.stdin.end(frame)
   })
 }
