@@ -39,6 +39,18 @@ Contrato L2.2: `primerText(program: 'claude'|'codex'): string` exportado de `src
 
 Fora do lote 3 (sem dor): reconexão além do reattach do renderer já aceito no M1; detector dim; whoami no hook; corrida paste/Enter; gate §8.
 
+## Lote 4: dores do segundo uso (aberto em 2026-10-22, ver `DORES.md` D4–D8)
+
+| # | Item | Dono | Revisor | Status |
+|---|---|---|---|---|
+| L4.1 | Entrega sem turno humano: um agente recém-aberto deve receber `ask`/`send` sem o usuário digitar nada. Codex: provar se `codex queue --thread` funciona antes do primeiro turno (thread existe desde o SessionStart?) e, se não, reativar o bootstrap (primeiro turno automático mínimo via argv/queue) ou outro caminho; Claude: explicar por que a entrega não ligou antes da primeira mensagem (tela inicial, diálogo de confiança, detector) e corrigir. Primeiro investigação com evidência (sem sessão paga: usar o usuário via `!` se precisar), depois código | Codex #2 (codex) · Claude Code #2 (claude) | cruzado | ⬜ |
+| L4.2 | Conectar = permitir: criar uma conexão concede por padrão todas as capabilities aplicáveis ao par (agente↔agente: `ask` nos dois sentidos; agente→nota: `read-note` + `edit-note`); o rótulo da conexão continua mostrando e permitindo revogar. Reabrir reaplica o conjunto lembrado como hoje | Claude Code #2 | Codex #2 | ⬜ |
+| L4.3 | Ligar cards sem bolinhas: alvo de conexão grande (borda inteira do card ou cabeçalho) e, principalmente, botão "Ligar a…" no card que lista os outros cards do workspace e cria a conexão sem arrastar | Claude Code #2 | Codex #2 | ⬜ |
+| L4.4 | Terminal primeiro, agente como comando (modelo do Maestri): "+ Terminal" abre um pwsh com o ambiente `STCORE_*`; escolher o agente no card (ou no botão) deixa o comando pré-digitado no terminal, sem Enter, para o usuário acrescentar flags (`--model opus --advisor opus`) e rodar. Os args do staticCore (hooks, primer, role, `--resume`) entram por wrappers `claude`/`codex` no PATH da sessão (`pathPrepend`), não pela linha visível. Registry/hook mapeiam a sessão do provedor pelo SessionStart como hoje; Reabrir/Continuar conversa pré-digitam o comando correspondente. **Design primeiro**: `progress/m2/terminal-primeiro.md` escrito a dois (Claude #2: UI, launcher, wrappers; Codex #2: registry, geração do processo, dispatcher, hooks) e aprovado pelo Fable antes de qualquer código | Claude Code #2 · Codex #2 | cruzado | ⬜ |
+| L4.5 | Renomear descobrível: ícone de lápis ao lado do nome, duplo clique e item "Renomear" no menu do card; funcionar igual em terminais e notas; confirmar no smoke | Claude Code #2 | Codex #2 | ⬜ |
+
+Ordem: L4.2 e L4.5 (pequenos) → L4.1 (investigação em paralelo) → L4.3 → L4.4 (design, depois código). Decisão do usuário registrada: conexão visual passa a valer como permissão (muda o §4.4 do plano: a edge concede por padrão; ids continuam identidade; a revogação continua no rótulo).
+
 ## Adiado (decisão do coordenador, 2026-10-21)
 - Gate de revisão com card de evidência (§8, listado no §11): não entregue no M1; fica para quando doer no uso. Começa manual, como o §8 previa.
 
@@ -76,3 +88,4 @@ Registro em `DORES.md`: cada dor vira item só depois de anotada.
 - 2026-10-21: revisão do Codex sobre a3b7eb7: REJEITADO, dois P2: (1) `end` sem memoização e `pty.kill` após exit observado (node-pty tenta AttachConsole no PID morto e, após 5 s, `process.kill` no PID antigo: PID reutilizado = processo alheio); (2) shutdown não recusa nem aguarda launches em voo (Codex em `detectCodexVersion` pode spawnar depois do snapshot de `terminals.close`). Encaminhados ao Claude #2. Codex rodou terminals.test 10/10 fora da sandbox com aprovação do usuário no próprio terminal.
 - 2026-10-22: P2-1/P2-2 do L3.1 corrigidos em 9cacbbb (typecheck e 183/183 no export; smoke PASS pelo Claude #2). Consequência aceita: o conhost do pseudoconsole de um shell encerrado fica vivo até o app fechar (node-pty solta o handle no exit). Codex re-revisa.
 - 2026-10-22: Codex aprovou 9cacbbb. **Lote 3 fechado.** Pacote regerado para `npm run install:stable`. Agentes compactados e em espera. Próximo passo é do usuário: uso diário, dores em `DORES.md`. Nada novo entra sem dor registrada (restam só as pendências herdadas sem item).
+- 2026-10-22: segundo uso real: 5 dores (D4–D8). Lote 4 aberto: entrega sem turno humano, conectar = permitir, ligar sem bolinhas, terminal primeiro com agente como comando (design antes), renomear descobrível. Despachado aos dois agentes.

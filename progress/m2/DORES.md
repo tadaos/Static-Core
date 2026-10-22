@@ -8,4 +8,9 @@ Uma linha por dor, com data, projeto e o que aconteceu. Só o que estiver aqui v
 | 2026-10-21 | staticCore (stable) | Os agentes não sabem que estão no staticCore: puxaram a skill do Maestri, rodaram `maestri list`, procuraram `MAESTRI_CLI` e leram o código-fonte para descobrir a sintaxe do `stcore`. `stcore --help` imprime só a linha de uso. | D2 → L2.2 |
 | 2026-10-21 | staticCore (stable) | O terminal dos agentes corta a última linha, como se faltasse padding no card. | D3 → L2.3 |
 | 2026-10-21 | staticCore (stable) | O que funcionou: `stcore list`, `note read` e `note write/edit` com CAS (revisão 0→1→2) nos dois agentes, de dentro da sandbox do Codex inclusive. | (evidência) |
+| 2026-10-22 | staticCore (stable) | Os agentes só conseguiram interagir entre si depois de o usuário mandar ao menos uma mensagem para cada um. Hoje a entrega ao Codex espera um turno humano (UserPromptSubmit + Stop) e a ao Claude espera prontidão positiva; sem isso a fila fica parada. | D4 → L4.1 |
+| 2026-10-22 | staticCore (stable) | Ter de marcar permissões na conexão incomoda: "só conectar já deveria ser o suficiente". | D5 → L4.2 |
+| 2026-10-22 | staticCore (stable) | Ligar cards arrastando de uma bolinha minúscula até outra é horrível. | D6 → L4.3 |
+| 2026-10-22 | staticCore (stable) | Botões "claude"/"codex" não agradam: o usuário prefere o modelo do Maestri, um botão que abre um terminal e, ao escolher o agente, deixa o comando pronto para editar (ex.: `claude --model opus --advisor opus`) antes de rodar. | D7 → L4.4 |
+| 2026-10-22 | staticCore (stable) | Usuário não encontrou como renomear terminais e notas (o clique no nome existe desde o lote 1, mas não é descoberto). | D8 → L4.5 |
 
