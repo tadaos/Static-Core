@@ -34,11 +34,26 @@ try {
   await page.getByRole('button', { name: 'Projeto A', exact: true }).waitFor()
   // L4.4: agents are typed in a Terminal; the toolbar has no agent cards (nor their role picker) any more.
   if (await page.getByRole('button', { name: /^\+ (claude|codex)$/ }).count() || await page.getByRole('combobox', { name: 'Role para novos agentes' }).count()) throw new Error('Barra ainda oferece cards de agente')
-  await page.getByRole('button', { name: '+ Nota', exact: true }).click()
+  // A2b: the old bar is gone; cards are created only from the canvas's component menu (A1a), a Terminal by main.
+  if (await page.getByRole('button', { name: /^\+ (Terminal|Nota)$|^Terminal com agente$/ }).count()) throw new Error('Barra antiga ainda cria cards')
+  const pane = await page.locator('.react-flow').boundingBox()
+  const draw = async (x, y, width, height) => { await page.mouse.move(pane.x + x, pane.y + y); await page.mouse.down(); await page.mouse.move(pane.x + x + width, pane.y + y + height, { steps: 8 }); await page.mouse.up() }
+  const choose = async name => { await page.getByRole('button', { name: 'Componentes', exact: true }).click(); await page.getByRole('menuitem', { name, exact: true }).click() }
+  // A2a: an inactive card's body is covered; its first click activates it (blue border, its menu above it).
+  const shield = name => page.locator('.card', { has: page.getByRole('button', { name: `Renomear ${name}`, exact: true }) }).locator('.card-shield')
+  const activate = async name => { if (await shield(name).count()) await shield(name).click() }
+  const actions = name => page.getByRole('toolbar', { name: `Ações de ${name}`, exact: true })
+  const created = async dialog => { await page.getByRole('dialog', { name: dialog }).waitFor(); await page.getByRole('button', { name: 'Concluir', exact: true }).click(); await page.getByRole('dialog', { name: dialog }).waitFor({ state: 'detached' }) }
+  await choose('Nota')
+  await draw(40, 90, 380, 300)
+  await created('Opções da nota')
+  await activate('Nota')
   await page.getByRole('textbox', { name: 'Conteúdo da nota' }).fill('ação 🙂 persistida')
   await page.getByRole('button', { name: 'Salvar', exact: true }).click()
   await page.getByText('Salva', { exact: true }).waitFor()
-  await page.getByRole('button', { name: '+ Terminal', exact: true }).click()
+  await choose('Terminal')
+  await draw(460, 90, 680, 420)
+  await created('Opções do terminal')
   await page.getByText('Ativo', { exact: true }).waitFor()
   const id =await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal').data.sessionId)
   // waitForFunction treats an async predicate's Promise as truthy; poll from Node instead.
@@ -51,8 +66,21 @@ try {
   await page.evaluate(async id => { await window.stcore.input(id, "Write-Output ('SMOKE_' + 'ação_391')\r") }, id)
   await until('saída no snapshot', async () => (await screen()).includes('SMOKE_ação_391'))
   await until('saída renderizada no xterm', () => page.locator('.xterm-rows').innerText().then(text => text.includes('SMOKE_ação_391')))
-  // Real keystrokes go through xterm's user-input path (renderer forwards only human input).
-  await page.locator('.xterm-helper-textarea').focus()
+  // A2a: scrolling the canvas over an inactive card does not activate it, and keys reaching an inactive terminal
+  // (focused by other means) never get to its PTY.
+  const terminalBox = await shield('Terminal').boundingBox()
+  await page.mouse.move(terminalBox.x + terminalBox.width / 2, terminalBox.y + terminalBox.height / 2)
+  await page.mouse.wheel(0, 120); await page.waitForTimeout(300); await page.mouse.wheel(0, -120); await page.waitForTimeout(300)
+  if (await page.locator('.react-flow__node.selected').count()) throw new Error('Rolar o canvas ativou um card')
+  await page.locator('.card.terminal .xterm-helper-textarea').focus()
+  await page.keyboard.type(`'INATIVO_' + 1 # ${historyMark}`)
+  await page.waitForTimeout(800)
+  if ((await screen()).includes('INATIVO_')) throw new Error('Terminal inativo recebeu teclas')
+  // Real keystrokes go through xterm's user-input path (renderer forwards only human input), once the card is active.
+  await activate('Terminal')
+  await actions('Terminal').waitFor()
+  await page.screenshot({ path: resolve(directory, 'active.png') })
+  if (!await page.locator('.card.terminal .xterm-helper-textarea').evaluate(element => element === document.activeElement)) throw new Error('Ativar o terminal não lhe deu o foco')
   await page.keyboard.type(`Write-Output ('KEY_' + 'ação') # ${historyMark}`)
   await page.keyboard.press('Enter')
   await until('teclado real no terminal', async () => (await screen()).includes('KEY_ação'))
@@ -80,14 +108,15 @@ try {
   // Card names (L1.2), renamed in the UI and persisted in the layout. Before the edge below, which is saved through
   // IPC behind the renderer's back: a later layout save from the UI would drop it.
   // L4.5: the three ways in, pencil, double click on the name and Renomear in the card menu, for both card kinds.
-  // Keyboard activation and dispatched events: the cards overlap in this layout and the note covers the terminal header.
+  // The pencil by keyboard; the double click once real (the note) and once dispatched (the terminal).
   const card = name => page.locator('.card', { has: page.getByRole('button', { name: `Renomear ${name}`, exact: true }) })
   const ways = {
     pencil: name => page.getByRole('button', { name: `Renomear ${name}`, exact: true }).press('Enter'),
-    // A real double click on the note (on top), so the canvas's zoom handler sees it; a dispatched one on the
-    // terminal, whose header the note covers (it never reaches d3-zoom, so it checks only the rename).
+    // A real double click on the note, so the canvas's zoom handler sees it; a dispatched one on the terminal (it
+    // never reaches d3-zoom, so it checks only the rename).
     doubleClick: name => name === 'Rascunho' ? card(name).locator('span.card-title').dblclick() : card(name).locator('span.card-title').dispatchEvent('dblclick'),
-    menu: async name => { await card(name).getByRole('button', { name: 'Menu do card' }).press('Enter'); await card(name).getByRole('menuitem', { name: 'Renomear' }).press('Enter') }
+    // A2b: Renomear in the active card's menu.
+    menu: async name => { await activate(name); await actions(name).getByRole('button', { name: 'Renomear', exact: true }).click() }
   }
   // The double click must not also reach the canvas's double-click zoom.
   const viewport = () => page.locator('.react-flow__viewport').evaluate(element => element.style.transform)
@@ -148,7 +177,9 @@ try {
   // The visible rows show the end of the restored screen; the first output is already in the scrollback (checked above).
   await until('saída renderizada após reload', () => page.locator('.xterm-rows').innerText().then(text => text.includes('REVOKED_False')))
   await page.screenshot({ path: resolve(directory, 'canvas.png') })
-  await page.getByRole('button', { name: 'Encerrar', exact: true }).click()
+  // A2b: Fechar in the active terminal's menu ends its session; the card stays.
+  await activate('Servidor')
+  await actions('Servidor').getByRole('button', { name: 'Fechar', exact: true }).click()
   await page.getByText(/^Encerrado/).waitFor()
   // L1.3: after an app restart the card offers Reabrir (no Continuar conversa for a shell). The new session takes over
   // the card, and the read-note the user last chose on its edge is granted again.
@@ -157,7 +188,10 @@ try {
   await page.getByText('Sessão de uma execução anterior', { exact: true }).waitFor()
   if (await page.getByRole('button', { name: 'Continuar conversa' }).count()) throw new Error('Shell comum oferece continuar conversa')
   await page.getByRole('button', { name: 'Reabrir', exact: true }).press('Enter')
-  await page.getByText('Ativo', { exact: true }).waitFor()
+  await page.getByText('Ativo', { exact: true }).waitFor().catch(async error => {
+    const saved = await page.evaluate(async () => { const node = (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal'); return { data: node.data, screen: await window.stcore.snapshot(node.data.sessionId).then(snapshot => ({ exited: snapshot.exited, tail: snapshot.data.slice(-300) }), String) } })
+    throw new Error(`${error.message}: ${JSON.stringify({ alert: await page.locator('[role=alert]').allInnerTexts(), state: await page.locator('.card.terminal header small').allInnerTexts(), saved })}`)
+  })
   const reopened = await page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0], node = workspace.layout.nodes.find(node => node.type === 'terminal'); return { workspace: workspace.id, sessionId: node.data.sessionId, title: node.data.title, status: Object.values(await window.stcore.edgeStatus(workspace.id)) } })
   if (reopened.sessionId === id || reopened.title !== 'Servidor' || JSON.stringify(reopened.status.map(edge => edge.granted)) !== '[["read-note"]]') throw new Error('Reabrir inconsistente: ' + JSON.stringify(reopened))
   // data.providerId is written only by main (SessionStart); a layout save from the renderer cannot plant one.
@@ -167,17 +201,18 @@ try {
   await until('prompt do pwsh reaberto', async () => (await fresh()).includes('PS '))
   await page.evaluate(async id => { await window.stcore.input(id, "$r = stcore note read 'Plano do dia' 2>&1; 'REOPENED_' + ([string]$r -match 'persistida')\r") }, reopened.sessionId)
   await until('nota lida pela sessão reaberta', async () => (await fresh()).includes('REOPENED_True'), 20000)
-  // Remover: only once the terminal ended; the card's connection goes with it.
-  await page.getByRole('button', { name: 'Encerrar', exact: true }).press('Enter')
-  await page.locator('.card.terminal').getByRole('button', { name: 'Remover', exact: true }).press('Enter')
+  // Remover: only once the terminal ended (Fechar, then Remover in the same menu); the card's connection goes with it.
+  await activate('Servidor')
+  await actions('Servidor').getByRole('button', { name: 'Fechar', exact: true }).click()
+  await actions('Servidor').getByRole('button', { name: 'Remover', exact: true }).click()
   await until('card e conexão removidos', () => page.evaluate(async () => { const { layout } = (await window.stcore.workspaces())[0]; return layout.nodes.length === 1 && layout.edges.length === 0 }))
   // L3.1: the window's X ends every PTY with its whole process tree (a ping attached to the pseudoconsole and one with
   // a console of its own), saves the last layout change, and the next run marks pending requests app_restarted.
-  // L4.4: "Terminal com codex" opens a Terminal with `codex ` pre-typed, not run; the card's chip does the same for
-  // claude. Each line is cleared with Ctrl+C before the next step. Only the text up to the cursor counts: PSReadLine
-  // may show a prediction after it.
-  await page.getByRole('button', { name: 'Terminal com agente', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'Terminal com codex', exact: true }).click()
+  // L4.4: a Terminal's chips pre-type `codex` or `claude`, not run. Each line is cleared with Ctrl+C before the next
+  // step. Only the text up to the cursor counts: PSReadLine may show a prediction after it.
+  await choose('Terminal')
+  await draw(460, 90, 680, 420)
+  await created('Opções do terminal')
   await page.getByText('Ativo', { exact: true }).waitFor()
   const last = await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal').data.sessionId)
   const lastScreen = () => page.evaluate(id => window.stcore.snapshot(id), last).then(snapshot => snapshot.data)
@@ -187,8 +222,8 @@ try {
     const lines = [...rows.children].map(row => row.textContent.replace(/\s/g, ''))
     return lines.slice(lines.findLastIndex(line => line.startsWith('PS'))).join('')
   })
-  for (const [agent, choose] of [['codex', async () => {}], ['claude', () => card('Terminal').getByRole('button', { name: 'claude', exact: true }).dispatchEvent('click')]]) {
-    await choose()
+  for (const agent of ['codex', 'claude']) {
+    await card('Terminal').getByRole('button', { name: agent, exact: true }).dispatchEvent('click')
     const typed = new RegExp(`^PS[^>]*>${agent}`)
     await until(`${agent} pré-digitado`, async () => typed.test(await typedLine()))
       .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ line: await typedLine(), alert: await page.locator('.card-hint, [role=alert]').allInnerTexts(), raw: (await lastScreen()).slice(-400) })}`) })
@@ -200,7 +235,7 @@ try {
   }
   if (await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal').data.title) !== 'Terminal') throw new Error('Título padrão do card não é Terminal')
   // L4.3 + L4.2: connecting without the small handles grants what applies to the pair. First a real drag from the
-  // shell's handle dropped on the note's header (off its handles), then "Ligar a…" in the card menu, which by then
+  // shell's handle dropped on the note's header (off its handles), then Conectar in the note's menu, which by then
   // shows the pair as already linked.
   const edges = () => page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0], status = await window.stcore.edgeStatus(workspace.id); return workspace.layout.edges.map(edge => ({ ...edge, granted: status[edge.id]?.granted ?? [] })) })
   const shellCard = card('Terminal'), noteCard = card('Plano do dia')
@@ -212,17 +247,17 @@ try {
   const linked = JSON.stringify([{ capabilities: ['read-note', 'edit-note'], granted: ['read-note', 'edit-note'] }])
   const summary = async () => JSON.stringify((await edges()).map(edge => ({ capabilities: edge.data?.capabilities, granted: edge.granted })))
   await until('arrastar até o corpo do card liga e concede', async () => await summary() === linked)
-  await noteCard.getByRole('button', { name: 'Menu do card' }).press('Enter')
-  await noteCard.getByRole('menuitem', { name: 'Ligar a…' }).press('Enter')
-  if (!await noteCard.getByRole('menuitem', { name: /^Terminal/ }).isDisabled()) throw new Error('Ligar a… oferece um par já ligado')
+  // A2b: Conectar in the active card's menu lists the other cards.
+  const connectMenu = async () => { await activate('Plano do dia'); await actions('Plano do dia').getByRole('button', { name: 'Conectar', exact: true }).click() }
+  await connectMenu()
+  if (!await actions('Plano do dia').getByRole('menuitem', { name: /^Terminal/ }).isDisabled()) throw new Error('Conectar oferece um par já ligado')
   await page.keyboard.press('Escape')
   await page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0]; for (const edge of workspace.layout.edges) await window.stcore.revokeEdge(workspace.id, edge.id); await window.stcore.saveLayout(workspace.id, { ...workspace.layout, edges: [] }) })
   await page.reload()
   await page.getByText('Ativo', { exact: true }).waitFor()
-  await noteCard.getByRole('button', { name: 'Menu do card' }).press('Enter')
-  await noteCard.getByRole('menuitem', { name: 'Ligar a…' }).press('Enter')
-  await noteCard.getByRole('menuitem', { name: /^Terminal/ }).press('Enter')
-  await until('Ligar a… liga e concede sem arrastar', async () => await summary() === linked)
+  await connectMenu()
+  await actions('Plano do dia').getByRole('menuitem', { name: /^Terminal/ }).click()
+  await until('Conectar liga e concede sem arrastar', async () => await summary() === linked)
   await page.evaluate(async id => { await window.stcore.input(id, "'PID_' + $PID; Start-Process -WindowStyle Hidden ping.exe '-t 127.0.0.1'; ping.exe -t 127.0.0.1\r") }, last)
   await until('pid do pwsh final', async () => /PID_\d+/.test(await lastScreen()))
   const shell = Number(/PID_(\d+)/.exec(await lastScreen())[1])
@@ -282,9 +317,7 @@ try {
   // A1a: choosing a component makes the canvas its drawing tool; the drawn area becomes the card, at the drawn size, and
   // its options open. Esc leaves the tool (a drag pans again); a rectangle below the minimum is discarded.
   const nodes = () => page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes)
-  const pane = await page.locator('.react-flow').boundingBox(), counted = (await nodes()).length
-  const draw = async (x, y, width, height) => { await page.mouse.move(pane.x + x, pane.y + y); await page.mouse.down(); await page.mouse.move(pane.x + x + width, pane.y + y + height, { steps: 8 }); await page.mouse.up() }
-  const choose = async name => { await page.getByRole('button', { name: 'Componentes', exact: true }).click(); await page.getByRole('menuitem', { name, exact: true }).click() }
+  const counted = (await nodes()).length
   await page.getByRole('button', { name: 'Componentes', exact: true }).click()
   if (!await page.getByRole('menuitem', { name: /^Portal/ }).isDisabled() || !await page.getByText('Nenhum instalado', { exact: true }).isVisible()) throw new Error('Menu de componentes oferece Portal ou customizados')
   await page.keyboard.press('Escape')
@@ -292,7 +325,8 @@ try {
   await page.getByRole('status').filter({ hasText: 'Esc cancela' }).waitFor()
   await page.keyboard.press('Escape')
   if (await page.locator('.draw-layer').count()) throw new Error('Esc não saiu do modo-ferramenta')
-  await draw(80, 140, 300, 200)
+  // On empty canvas: a drag there pans (on a card it would move the card).
+  await draw(60, 440, 300, 150)
   await page.waitForTimeout(500)
   if ((await nodes()).length !== counted || await page.getByRole('dialog').count()) throw new Error('Arrastar sem ferramenta criou um card')
   await choose('Nota')

@@ -7,11 +7,18 @@ import { forwardHumanInput } from '../human-input'
 
 // The card's xterm, attached to its session: the snapshot first, then the live events in order (a gap re-attaches).
 // Exited in this run or from an earlier run sets ended; the card then offers Reabrir / Continuar conversa / Remover.
-// onEnter runs when the human types an Enter (the card reads its agent soon after).
-export function useTerminalView(sessionId: string, onError: (message: string) => void) {
+// onEnter runs when the human types an Enter (the card reads its agent soon after). active (A2a): only the active
+// card's keys reach its PTY, and it takes the focus when activated (unless the click went to a control of the card,
+// such as its name field); focus reports still pass (the TUI learns it lost the focus).
+export function useTerminalView(sessionId: string, onError: (message: string) => void, active = true) {
   const container = useRef<HTMLDivElement>(null)
   const xterm = useRef<Terminal | null>(null)
   const onEnter = useRef(() => {})
+  const activeRef = useRef(active); activeRef.current = active
+  useEffect(() => {
+    if (!active) xterm.current?.blur()
+    else if (!container.current?.closest('.card')?.contains(document.activeElement)) xterm.current?.focus()
+  }, [active])
   const [state, setState] = useState('Conectando…')
   const [ended, setEnded] = useState(false)
   useEffect(() => {
@@ -48,7 +55,12 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
     const resize = () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (disposed || !attached) return; fit.fit(); void api.resize(sessionId, terminal.cols, terminal.rows).catch(error => onError(String(error))) }, 100) }
     const observer = new ResizeObserver(resize); observer.observe(container.current!)
     let input = { dispose() {} }
-    try { input = forwardHumanInput(terminal, text => { void api.input(sessionId, text).catch(error => onError(String(error))); if (text.includes('\r')) onEnter.current() }) }
+    try {
+      input = forwardHumanInput(terminal, text => {
+        if (!activeRef.current && text !== '\x1b[I' && text !== '\x1b[O') return
+        void api.input(sessionId, text).catch(error => onError(String(error))); if (text.includes('\r')) onEnter.current()
+      })
+    }
     catch (error) { onError(String(error)) }
     void attach()
     return () => { disposed = true; xterm.current = null; clearTimeout(resizeTimer); observer.disconnect(); input.dispose(); unsubscribe(); terminal.dispose() }

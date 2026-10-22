@@ -3,18 +3,19 @@ import type { NodeProps } from '@xyflow/react'
 import type { RoleInfo } from '../../../packages/protocol'
 import { api } from '../api'
 import { AGENT_CHANGED, DeliveryBadge, agentChanged, agentLabel } from '../queue'
-import { CardMenu, CardTitle } from '../card-title'
+import { CardTitle } from '../card-title'
 import { AgentChips, prefillAgent, type Agent } from '../agent-chips'
-import { Context, Ports, cardMenu, useDropTarget, type CardBodyProps } from './context'
+import { CardToolbar } from '../menus/CardToolbar'
+import { Context, Ports, Shield, useDropTarget, type CardBodyProps } from './context'
 import { QueueContainer, useCardQueue } from './use-card-queue'
 import { useTerminalView } from './use-terminal-view'
 
-export function TerminalBody({ id, data, dropTarget, ports }: CardBodyProps) {
+export function TerminalBody({ id, data, dropTarget, ports, active = true }: CardBodyProps) {
   const [showQueue, setShowQueue] = useState(false)
   const context = useContext(Context)
   const [working, setWorking] = useState(false)
   const sessionId = String(data.sessionId)
-  const { container, xterm, state, ended, onEnter } = useTerminalView(sessionId, context.error)
+  const { container, xterm, state, ended, onEnter } = useTerminalView(sessionId, context.error, active)
   const role = data.role as RoleInfo | undefined
   // Cards from before titles were editable carry the program only in the title.
   const program = String(data.program ?? data.title)
@@ -48,22 +49,25 @@ export function TerminalBody({ id, data, dropTarget, ports }: CardBodyProps) {
   const trust = async (trusted: boolean) => { await api.trustClaude(sessionId, agent!.invocationId, trusted).catch(error => context.error(agentChanged(error) ? AGENT_CHANGED : String(error))); await queue.refresh() }
   const actions = ended
     ? <><button className="nodrag" disabled={working} title="Abre o terminal de novo e roda o seu comando de inicialização" onClick={() => void act(() => context.reopen(id, false))}>Reabrir</button>
-      {resumable && <button className="nodrag" disabled={working || resumable === 'no_startup'} title={resumable === 'no_startup' ? 'Defina o comando de inicialização em Opções' : 'Abre o terminal de novo e roda o comando de inicialização retomando a conversa anterior'} onClick={() => void act(() => context.reopen(id, true))}>Continuar conversa</button>}
-      <button className="nodrag" disabled={working} onClick={() => void act(() => context.remove(id))}>Remover</button></>
+      {resumable && <button className="nodrag" disabled={working || resumable === 'no_startup'} title={resumable === 'no_startup' ? 'Defina o comando de inicialização em Opções' : 'Abre o terminal de novo e roda o comando de inicialização retomando a conversa anterior'} onClick={() => void act(() => context.reopen(id, true))}>Continuar conversa</button>}</>
     : <>{!agent && program === 'pwsh' && <AgentChips onPick={pick}/>}
       {agent && <small className="agent-badge" title={`Agente ativo neste terminal\nInvocação ${agent.invocationId}`}>{agentLabel(agent)}</small>}
-      {agent && <button className="nodrag" aria-expanded={showQueue} onClick={() => setShowQueue(open => !open)}>Fila</button>}
-      <button className="nodrag" onClick={() => void api.stop(sessionId).catch(error => context.error(String(error)))}>Encerrar</button></>
+      {agent && <button className="nodrag" aria-expanded={showQueue} onClick={() => setShowQueue(open => !open)}>Fila</button>}</>
+  // A running terminal closes (its session ends, the card stays); an ended one is removed with its connections.
+  const end = ended
+    ? { label: 'Remover' as const, run: () => void act(() => context.remove(id)) }
+    : { label: 'Fechar' as const, run: () => void api.stop(sessionId).catch(error => context.error(String(error))) }
   return <article className={`card terminal${dropTarget ? ' drop-target' : ''}`}>
+    <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)}/>
     <header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
       {role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}
-      <small>{state}</small>{actions}<CardMenu items={cardMenu(context, id, setRenaming)}/></header>
+      <small>{state}</small>{actions}</header>
     {hint && !ended && !agent && <p className="card-hint" role="status">{hint}</p>}
     {agent && !ended && <DeliveryBadge delivery={queue.snapshot!.delivery} onTrust={trust}/>}
-    {ports}<div className="terminal-body nodrag nowheel" ref={container}/>
+    {ports}<div className="card-body"><div className="terminal-body nodrag nowheel" ref={container}/><Shield active={active}/></div>
     {showQueue && !ended && agent && <QueueContainer key={agent.invocationId} cardId={sessionId} agent={agent} snapshot={queue.snapshot!} error={queue.error} refresh={queue.refresh}/>}
   </article>
 }
-export function TerminalNode({ id, data }: NodeProps) {
-  return <TerminalBody id={id} data={data} dropTarget={useDropTarget(id)} ports={<Ports/>}/>
+export function TerminalNode({ id, data, selected }: NodeProps) {
+  return <TerminalBody id={id} data={data} dropTarget={useDropTarget(id)} ports={<Ports/>} active={selected}/>
 }

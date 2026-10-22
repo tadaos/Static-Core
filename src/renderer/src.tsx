@@ -4,7 +4,6 @@ import type { CanvasNode, Capability, EdgeStatus, Layout, Workspace } from '../.
 import { api } from './api'
 import { normalizeTitle, renamedData, type CardMenuItem } from './card-title'
 import { connectCards, linkTargets, reopenCard, removeCard, type Layouts } from './card-actions'
-import { prefillAgent, type Agent } from './agent-chips'
 import { Context } from './cards/context'
 import { Canvas } from './canvas/Canvas'
 import { EdgeContext } from './canvas/CapabilityEdge'
@@ -20,7 +19,6 @@ function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
   const [active, setActive] = useState('')
   const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
   const saveQueue = useRef(Promise.resolve())
   useEffect(() => api.onFlush(() => saveQueue.current), [])
   const current = workspaces.find(w => w.id === active)
@@ -84,33 +82,24 @@ function App() {
     await removeCard(api, layouts, active, nodeId)
     await saveQueue.current; await refreshEdges()
   }
-  // A shell card is a "Terminal" (L4.4); with an agent chosen, its command is pre-typed once the prompt is idle. An
-  // agent typed in it gets the project's role (`stcore role set`). A drawn area (A1a) places and sizes the card, and its
-  // options open next; a drawn Terminal is created from its options instead (CardOptions, A1c).
-  const add = async (type: 'note' | 'pwsh', agent?: Agent, area?: Area) => {
-    if (!current || busy) return
-    setBusy(true)
-    try {
-      const workspaceId = active
-      const session = type === 'note' ? null : await api.launch({ workspaceId, program: type })
-      const layout = layouts.get(workspaceId)
-      if (!layout) return
-      const place = area ? { position: { x: area.x, y: area.y }, width: area.width, height: area.height } : { position: { x: 70 + layout.nodes.length * 40, y: 70 + layout.nodes.length * 50 } }
-      const node: CanvasNode = { id: crypto.randomUUID(), type: type === 'note' ? 'note' : 'terminal', schemaVersion: 1, ...place, data: { title: type === 'note' ? 'Nota' : 'Terminal', ...(session ? { program: type, sessionId: session.id } : { content: '', revision: 0 }) } }
-      updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
-      if (session && agent) void prefillAgent(api, session.id, agent).then(message => { if (message) setError(message) }, error => setError(String(error)))
-      if (area) setOptions({ workspaceId, nodeId: node.id })
-    } catch (error) { setError(String(error)) } finally { setBusy(false) }
+  // A drawn area (A1a) places and sizes the card, and its options open next. A Terminal is created by main from its
+  // options instead (CardOptions, A1c): the canvas's component menu is the only way to create one.
+  const addNote = (area: Area) => {
+    const workspaceId = active, layout = layouts.get(workspaceId)
+    if (!layout) return
+    const node: CanvasNode = { id: crypto.randomUUID(), type: 'note', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title: 'Nota', content: '', revision: 0 } }
+    updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
+    setOptions({ workspaceId, nodeId: node.id })
   }
   // Shown only over its own workspace: switching while a card is created leaves its modal there.
   const [options, setOptions] = useState<OptionsTarget | null>(null)
   const createWorkspace = () => void api.createWorkspace().then(workspace => { if (workspace) { setWorkspaces(rows => [...rows, workspace]); setActive(workspace.id) } }).catch(error => setError(String(error)))
   const noteSaved = (id: string, content: string, revision: number) => setWorkspaces(rows => rows.map(w => w.id === active ? { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, content, revision } } : n) } } : w))
   return <div className="app"><WorkspaceNav workspaces={workspaces} active={active} onSelect={setActive} onCreate={createWorkspace}/>
-    <main><Toolbar cwd={current?.cwd} disabled={!current || busy} add={(type, agent) => void add(type, agent)}/>
+    <main><Toolbar cwd={current?.cwd}/>
     {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Fechar</button></div>}
-    {current ? <Context.Provider value={{ workspace: active, error: setError, rename, reopen, remove, links, noteSaved }}>
-      <EdgeContext.Provider value={edgeActions}><Canvas key={active} layout={current.layout} onChange={update} connect={connect} disabled={busy} create={(tool, area) => tool === 'note' ? void add('note', undefined, area) : setOptions({ workspaceId: active, area })}/></EdgeContext.Provider>
+    {current ? <Context.Provider value={{ workspace: active, error: setError, rename, reopen, remove, links, noteSaved, options: nodeId => setOptions({ workspaceId: active, nodeId }) }}>
+      <EdgeContext.Provider value={edgeActions}><Canvas key={active} layout={current.layout} onChange={update} connect={connect} create={(tool, area) => tool === 'note' ? addNote(area) : setOptions({ workspaceId: active, area })}/></EdgeContext.Provider>
       {options?.workspaceId === active && <CardOptions target={options} workspaceCwd={current.cwd} layouts={layouts} warn={setError} onClose={() => setOptions(null)}/>}
       <div className="canvas-hint">Conectar concede as permissões do par; ajuste ou revogue no rótulo da conexão</div>
     </Context.Provider> : <div className="empty"><h2>Um canvas para cada projeto</h2><p>Abra uma pasta e adicione terminais ou notas.</p></div>}
