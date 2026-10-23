@@ -1,7 +1,9 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import type { NodeProps } from '@xyflow/react'
 import { ComponentHandshake, ComponentReady } from '../../../packages/protocol/components'
+import type { ComponentStatus } from '../../../packages/protocol'
 import { api } from '../api'
+import { ComponentGrants, capabilityLabel } from '../menus/ComponentGrants'
 import { CardTitle } from '../card-title'
 import { CardToolbar } from '../menus/CardToolbar'
 import { Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
@@ -25,6 +27,8 @@ const PHASES: Record<Phase, string> = { reserving: 'Abrindo…', loading: 'Conec
 // card only relays the handshake, checking the message comes from its own iframe. Like any card it takes input only
 // while active (the shield covers it otherwise) and never takes the focus by itself; Esc inside the page gives it up.
 // A change in the package reloads it (files) or waits for the user (the manifest: its permissions are reviewed first).
+// Permissions (B2 part 2): once connected the card says what the manifest asks for that was never decided; Permissões
+// opens the dialog with this instance's proof frozen. The card never opens it by itself.
 export function ComponentBody({ id, data, dropTarget, ports, active = true }: CardBodyProps) {
   const context = useContext(Context)
   const visible = useVisible(id)
@@ -35,7 +39,14 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   const [problem, setProblem] = useState<string | null>(null)
   const [renaming, setRenaming] = useState(false)
   const frame = useRef<HTMLIFrameElement>(null)
+  // B2 part 2: the connected instance's permissions, read again when its dialog closes.
+  const [status, setStatus] = useState<ComponentStatus | null>(null)
+  const [granting, setGranting] = useState<ComponentStatus | null>(null)
   const fail = (error: unknown) => { setPhase('error'); setProblem(message(error)) }
+  const instance = phase === 'connected' ? reservation?.instance : undefined
+  const readStatus = () => { if (instance) void api.componentStatus(workspaceId, id, instance).then(setStatus, () => setStatus(null)) }
+  useEffect(() => { setStatus(null); readStatus() }, [instance])
+  const undecided = status?.grants.filter(grant => grant.decision === 'undecided') ?? []
   useEffect(() => {
     let alive = true
     setReservation(null); setPhase('reserving'); setProblem(null)
@@ -51,18 +62,22 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   useEffect(() => () => { void api.componentDestroy(workspaceId, id).catch(() => {}) }, [workspaceId, id])
   useEffect(() => {
     if (!reservation) return
+    // A late answer for an instance this card already left (reloaded, revoked, unmounted) changes nothing.
+    let alive = true
+    const current = () => alive && frame.current?.dataset.componentInstance === reservation.instance
+    const failed = (error: unknown) => { if (current()) fail(error) }
     const relay = (event: MessageEvent) => {
       const view = frame.current?.contentWindow
       if (!view || event.source !== view || event.origin !== 'null') return
       if (ComponentReady.safeParse(event.data).success) {
-        void api.componentHello(workspaceId, id, reservation.instance).then(hello => { if (frame.current?.contentWindow === view) view.postMessage(hello, '*') }, fail)
+        void api.componentHello(workspaceId, id, reservation.instance).then(hello => { if (current() && frame.current?.contentWindow === view) view.postMessage(hello, '*') }, failed)
         return
       }
       const echo = ComponentHandshake.safeParse(event.data)
-      if (echo.success && echo.data.instance === reservation.instance) void api.componentEcho(workspaceId, id, echo.data).then(() => setPhase('connected'), fail)
+      if (echo.success && echo.data.instance === reservation.instance) void api.componentEcho(workspaceId, id, echo.data).then(() => { if (current()) setPhase(phase => phase === 'loading' ? 'connected' : phase) }, failed)
     }
     window.addEventListener('message', relay)
-    return () => window.removeEventListener('message', relay)
+    return () => { alive = false; window.removeEventListener('message', relay) }
   }, [reservation])
   // Main ended this instance on its own (the page tried to navigate, a protocol error): the page stays on screen but
   // is cut off; Recarregar opens a new one.
@@ -80,8 +95,11 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   const title = String(data.title)
   return <article className={`card component${dropTarget ? ' drop-target' : ''}`} data-phase={phase}>
     <CardToolbar id={id} title={title} active={active} end={{ label: 'Remover', confirm: true, run: () => void context.remove(id) }} onRename={() => setRenaming(true)}/>
-    <header><CardTitle title={title} editing={renaming} onEditing={setRenaming} onRename={next => context.rename(id, next)}/><small>{PHASES[phase]}</small></header>
+    <header><CardTitle title={title} editing={renaming} onEditing={setRenaming} onRename={next => context.rename(id, next)}/><small>{PHASES[phase]}</small>
+      {status && status.grants.length > 0 && <button className="nodrag component-grants-open" onClick={() => setGranting(status)}>Permissões</button>}</header>
     {problem && <p className="card-hint" role="status">{problem}<button className="nodrag" onClick={() => setAttempt(value => value + 1)}>Recarregar</button></p>}
+    {!problem && status && undecided.length > 0 && <p className="card-hint" role="status">Este componente pede acesso a: {undecided.map(grant => capabilityLabel(grant.capability)).join(', ')}.<button className="nodrag" onClick={() => setGranting(status)}>Revisar</button></p>}
+    {granting && <ComponentGrants workspaceId={workspaceId} nodeId={id} initial={granting} onClose={() => { setGranting(null); readStatus() }}/>}
     {ports}<div className="card-body nodrag nowheel">
       {reservation && <iframe key={reservation.instance} ref={frame} className="component-view" title={title} sandbox="allow-scripts" allow="" referrerPolicy="no-referrer" src={reservation.src} data-component-instance={reservation.instance}/>}
       <Shield active={active && visible}/></div>

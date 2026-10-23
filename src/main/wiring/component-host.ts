@@ -1,0 +1,87 @@
+import { net, safeStorage, session } from 'electron'
+import { Readable } from 'node:stream'
+import type { ComponentBinding } from '../../../packages/protocol/components'
+import { ComponentAgents } from '../components/agents'
+import { ComponentReadApi } from '../components/api'
+import type { ComponentInstance } from '../components/bridge'
+import { ComponentCredentials, componentCredentialHandlers } from '../components/credentials'
+import { ComponentDecisions } from '../components/decisions'
+import { ComponentHttp, type ComponentFetch } from '../components/http'
+import { ComponentRouter } from '../components/router'
+import { ComponentStorage } from '../components/storage'
+import { decisionKey, sameInstance } from './component-grants'
+import type { Core } from './core'
+
+// The network a component's http.request goes out by (§6.4 §7): main's network stack in its own in-memory session (no
+// Portal login, no cookies kept), never the renderer's. net.request and not session.fetch: with redirect 'manual'
+// session.fetch fails the request ("Redirect was cancelled") instead of returning the 3xx, and ComponentHttp authorizes
+// every hop itself. The system proxy applies, as for the rest of the app.
+export function componentFetch(partition = 'stcore-components'): ComponentFetch {
+  const ses = session.fromPartition(partition)
+  return (url, options) => new Promise<Response>((resolve, reject) => {
+    const signal = options.signal ?? undefined
+    if (signal?.aborted) { reject(new Error('component_timeout')); return }
+    const request = net.request({ url, method: options.method ?? 'GET', session: ses, redirect: 'manual', credentials: 'omit', useSessionCookies: false, cache: 'no-store', referrerPolicy: 'no-referrer' })
+    // Bound to the whole exchange, the body included: an abort while it is read ends the request.
+    const abort = () => { request.abort(); reject(new Error('component_timeout')) }
+    const done = () => signal?.removeEventListener('abort', abort)
+    signal?.addEventListener('abort', abort, { once: true })
+    new Headers(options.headers).forEach((value, key) => request.setHeader(key, value))
+    request.on('redirect', (status, _method, location) => { done(); request.abort(); resolve(new Response(null, { status, headers: { location } })) })
+    request.on('response', response => {
+      const headers = new Headers()
+      for (const [key, value] of Object.entries(response.headers)) for (const each of [value].flat()) headers.append(key, each)
+      // Electron's IncomingMessage is a Node Readable (its typings say less).
+      const stream = response as unknown as Readable
+      stream.on('end', done); stream.on('error', done)
+      const empty = [101, 204, 205, 304].includes(response.statusCode) || options.method === 'HEAD'
+      if (empty) stream.resume()
+      const body = empty ? null : Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>
+      resolve(new Response(body, { status: response.statusCode, headers }))
+    })
+    request.on('error', error => { done(); reject(error) })
+    if (typeof options.body === 'string') request.write(options.body)
+    request.end()
+  })
+}
+export type ComponentHost = ReturnType<typeof createComponentHost>
+// The services behind a component's port (B2 part 2), on the store's database: the persisted decisions (each change cuts
+// the tuple's operations in flight), its storage, the credentials (safeStorage), http through the network above and
+// the router that answers the port. The http origins and every decision are read from the live instance with its whole
+// identity (lookup: the bridge), never from what the iframe says. Credentials are managed only by the window's main
+// frame (core.handle).
+export function createComponentHost(core: Core, lookup: (instance: string) => ComponentInstance | undefined, theme: () => Record<string, string>) {
+  const { store, registry, handle } = core
+  const decisions = new ComponentDecisions(store.db)
+  const credentials = new ComponentCredentials(store.db, safeStorage)
+  const live = (binding: ComponentBinding) => { const value = lookup(binding.instance); return value && sameInstance(value.binding, binding) ? value : undefined }
+  const http = new ComponentHttp({
+    fetch: componentFetch(),
+    origins: binding => live(binding)?.pkg.manifest.requests.http ?? [],
+    permits: (binding, capability) => decisions.permits(decisionKey(binding, capability)),
+    credentials
+  })
+  const agents = new ComponentAgents({
+    registry,
+    cards: workspaceId => store.workspace(workspaceId).layout.nodes.filter(node => node.type === 'terminal' && typeof node.data.sessionId === 'string')
+      .map(node => ({ sessionId: node.data.sessionId!, name: String(node.data.title), preset: typeof node.data.preset === 'string' ? node.data.preset : undefined }))
+  })
+  const api = new ComponentReadApi({
+    workspace: workspaceId => { const saved = store.workspace(workspaceId); return { id: saved.id, name: saved.name, cwd: saved.cwd, closed: saved.closed } },
+    decision: key => decisions.permits(key),
+    agents, theme, http,
+    storage: new ComponentStorage(store.db)
+  })
+  const router = new ComponentRouter(api)
+  const unsubscribe = decisions.onChange(key => router.decisionChanged(key))
+  for (const [name, handler] of Object.entries(componentCredentialHandlers(credentials))) handle(name, handler)
+  // An agent's activity (§6.4 §8) comes only from a hook the dispatcher accepted (never delivery readiness); a new
+  // conversation or an ended session forgets it. The other sources are in components.ts (links.componentEvent).
+  core.links.componentHook = (session, event, payload) => {
+    if (event === 'SessionStart') agents.forget(session.id)
+    else if (!agents.hook(session, event, payload)) return
+    router.notify(session.workspaceId, 'agents')
+  }
+  core.links.componentForget = sessionId => agents.forget(sessionId)
+  return { decisions, credentials, router, close() { unsubscribe(); router.close() } }
+}

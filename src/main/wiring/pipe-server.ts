@@ -8,7 +8,7 @@ import type { CardSync } from './card-sync'
 // The CLI's named pipe: once it settles the dispatcher starts, then the boot's auto-resume (an agent typed in a card
 // reserves its invocation through it). autoResume is created later in the wiring; read when the pipe has settled.
 export function startPipeServer(core: Core, launches: Launches, { dispatcher }: Services, cards: CardSync, autoResume: () => AutoResume) {
-  const { env, state, registry, pipeName, bootCards } = core
+  const { env, state, registry, pipeName, bootCards, links } = core
   const pipe = { server: null as { close(): Promise<void> } | null, error: null as string | null }
   void startPipe({ pipe: pipeName, registry, invocations: launches.invocations, applyAcl: () => applySandboxAcl(pipeName, env.aclHelper), handler: async (session, method, params) => {
     const result = await dispatcher.rpc(session, method, params)
@@ -16,6 +16,11 @@ export function startPipeServer(core: Core, launches: Launches, { dispatcher }: 
       cards.rememberProvider(session)
       // A new agent in a Terminal card, confirmed: the card's edges bind to it.
       if (session.shellId && session.active && registry.activeInvocation(session.shellId) === session) cards.regrant(session.shellId)
+    }
+    // Only a hook the dispatcher accepted (it threw otherwise) reaches the components' view of the agents.
+    if (method === 'hook.event') {
+      const { event, payload } = params as { event?: unknown; payload?: unknown }
+      if ((event === 'SessionStart' || event === 'UserPromptSubmit' || event === 'Stop') && payload && typeof payload === 'object') links.componentHook(session, event, payload as Record<string, unknown>)
     }
     return result
   } })

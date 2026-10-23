@@ -1,0 +1,12 @@
+body { margin: 0; padding: 12px; font: 13px var(--stcore-font, system-ui, sans-serif); color: var(--stcore-fg, #e0e5f0); background: var(--stcore-bg, #12151d); }
+form { display: flex; gap: 6px; }
+input[type=text], #text { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--stcore-surface, #1b2130); border: 1px solid var(--stcore-border, #424e68); border-radius: 6px; padding: 6px 8px; }
+button { font: inherit; color: inherit; background: var(--stcore-surface, #1b2130); border: 1px solid var(--stcore-border, #424e68); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--stcore-accent, #88a6ff); outline-offset: 1px; }
+ul { list-style: none; margin: 10px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px; border-radius: 6px; background: var(--stcore-surface, #1b2130); }
+li label { display: flex; align-items: center; gap: 8px; min-width: 0; }
+li span { overflow-wrap: anywhere; }
+li input:checked + span { text-decoration: line-through; color: var(--stcore-muted, #9ba8bd); }
+li button { font-size: 11px; padding: 2px 8px; }
+#state { margin: 0; color: var(--stcore-muted, #9ba8bd); font-size: 12px; }

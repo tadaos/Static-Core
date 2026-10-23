@@ -101,6 +101,15 @@ export type ReopenResult = { session: { id: string; generation: number; version?
 export type CardArea = { x: number; y: number; width: number; height: number }
 // An installed component for the menu (§6.4): error when its package was refused (invalid manifest, duplicate id).
 export type ComponentListing = { id: string; name: string; icon: string; error?: string }
+// A component card's permissions (§6.4, B2 part 2). The proof is what the dialog froze when it opened: main grants only
+// while the card's live instance still has exactly this identity. grants: each capability the manifest asks for (http one
+// per origin, 'http:<origin>') with its persisted decision for this component, manifest and project (undecided: none
+// saved). credentials: the profiles whose origin the manifest asks for; credential: the one the host chose, if any.
+export type ComponentProof = { componentId: string; manifestHash: string; instance: string; generation: number }
+export type ComponentGrant = { capability: string; decision: 'allowed' | 'denied' | 'undecided' }
+export type ComponentCredentialInfo = { ref: string; label: string; origin: string; kind: 'jira-cloud' | 'jira-dc' }
+export type ComponentCredentialInput = { label: string; origin: string; kind: 'jira-cloud' | 'jira-dc'; email?: string; token: string }
+export type ComponentStatus = { proof: ComponentProof; name: string; grants: ComponentGrant[]; credentials: ComponentCredentialInfo[]; credential: string | null }
 export const CardAreaSchema = z.object({ x: z.number().finite(), y: z.number().finite(), width: z.number().finite().min(1).max(20000), height: z.number().finite().min(1).max(20000) })
 export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number }
 export interface DesktopApi {
@@ -181,6 +190,16 @@ export interface DesktopApi {
   onComponentEscape(callback: (node: { workspaceId: string; nodeId: string }) => void): () => void
   // An instance ended outside the card's own flow (the component navigated itself, a protocol error): Desconectado.
   onComponentRevoked(callback: (event: { node: { workspaceId: string; nodeId: string }; instance: string }) => void): () => void
+  // B2 part 2: the card's live instance's permissions; a decision (allowed or denied) or a revocation of one capability,
+  // and the credential profile it uses, each against the dialog's frozen proof (component_document_changed once the
+  // instance changed). Credentials: the user's saved profiles (the token is never returned).
+  componentStatus(workspace: string, node: string, instance: string): Promise<ComponentStatus>
+  componentAuthorize(workspace: string, node: string, proof: ComponentProof, capability: string, allowed: boolean): Promise<ComponentStatus>
+  componentRevoke(workspace: string, node: string, proof: ComponentProof, capability: string): Promise<ComponentStatus>
+  componentCredential(workspace: string, node: string, proof: ComponentProof, ref: string): Promise<ComponentStatus>
+  credentialsList(): Promise<ComponentCredentialInfo[]>
+  credentialsCreate(input: ComponentCredentialInput): Promise<ComponentCredentialInfo>
+  credentialsDelete(ref: string): Promise<void>
   onPortalProgress(callback: (progress: PortalProgress) => void): () => void
   onPortalDeactivate(callback: (node: PortalNode) => void): () => void
   // Dev only (6.2): whether this run may collect a real delivery fixture (an unpackaged run with a writable checkout),

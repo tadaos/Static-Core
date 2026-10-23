@@ -9,8 +9,14 @@ import { createServer } from 'node:http'
 const hits = { '/': 0, '/b': 0, '/form': 0 }
 // B3.3b: a page an agent reads, types into and clicks.
 const FORM = '<!doctype html><title>Fixture Form</title><p id="msg">Aguardando</p><input id="name" aria-label="Nome"><button id="go" onclick="document.getElementById(\'msg\').textContent = \'Enviado por \' + document.getElementById(\'name\').value">Enviar</button>'
+// B2 part 2: what a component's http.request reaches (the smoke's own origin, never the real network): a JSON answer,
+// a redirect to it (main follows it, authorizing the hop) and one that never answers (cut by a revocation).
+const componentHits = { slow: 0 }
 const fixture = createServer((request, response) => {
   const path = new URL(request.url ?? '/', 'http://localhost').pathname
+  if (path === '/component-data') { response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"smoke":"ok"}'); return }
+  if (path === '/component-redirect') { response.writeHead(307, { location: '/component-data' }); response.end(); return }
+  if (path === '/component-slow') { componentHits.slow++; return }
   if (path in hits) hits[path]++
   response.writeHead(path in hits ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' })
   response.end(path === '/' ? '<!doctype html><title>Fixture A</title><a href="/b">Página B</a>' : path === '/b' ? '<!doctype html><title>Fixture B</title><p>Página B</p>' : path === '/form' ? FORM : '')
@@ -20,8 +26,16 @@ const fixturePort = fixture.address().port
 // .cache may not exist yet (only a vitest run creates it otherwise).
 mkdirSync(resolve('.cache'), { recursive: true })
 const directory = mkdtempSync(resolve('.cache/smoke-'))
-// B2: the factory "Olá" component installed as a user would, by copying its folder into the app's components folder.
-cpSync(resolve('components', 'hello'), resolve(directory, 'components', 'hello'), { recursive: true })
+// B2: the factory components (Olá, Tarefas, Status do GitHub) come from the checkout's components folder. The user's
+// folder gets "Smoke", installed as a user would (a copy of Olá's files with its own manifest: storage and this
+// smoke's origin), and a package with a factory id, which must not shadow it.
+const fixtureOrigin = `http://127.0.0.1:${fixturePort}`
+const userComponent = (id, name, requests) => {
+  cpSync(resolve('components', 'hello'), resolve(directory, 'components', id), { recursive: true })
+  writeFileSync(resolve(directory, 'components', id, 'component.json'), JSON.stringify({ schemaVersion: 1, id, name, icon: 'component', defaultSize: { width: 320, height: 200 }, requests }))
+}
+userComponent('smoke', 'Smoke', { storage: true, http: [fixtureOrigin] })
+userComponent('hello', 'Falso', {})
 const project = resolve(directory, 'projeto com espaço'); mkdirSync(project)
 const db = new DatabaseSync(resolve(directory, 'workspace.sqlite'))
 db.exec('CREATE TABLE workspaces(id TEXT PRIMARY KEY,name TEXT NOT NULL,cwd TEXT NOT NULL,layout TEXT NOT NULL)')
@@ -391,6 +405,9 @@ try {
   // B3.3a: Portal is offered; B2: so is the installed custom component (read when the menu opens).
   await page.getByRole('menuitem', { name: 'Olá', exact: true }).waitFor()
   if (await page.getByRole('menuitem', { name: /^Portal/ }).isDisabled() || await page.getByRole('menuitem', { name: 'Olá', exact: true }).isDisabled()) throw new Error('Menu de componentes sem Portal ou sem o componente instalado')
+  // B2 part 2: the three factory components and the user's one; a user package with a factory id is not offered.
+  for (const name of ['Tarefas', 'Status do GitHub', 'Smoke']) if (await page.getByRole('menuitem', { name, exact: true }).isDisabled()) throw new Error(`Menu de componentes sem ${name}`)
+  if (await page.getByRole('menuitem', { name: 'Falso', exact: true }).count()) throw new Error('Um pacote do usuário encobriu um componente de fábrica')
   await page.keyboard.press('Escape')
   await choose('Terminal')
   await page.getByRole('status').filter({ hasText: 'Esc cancela' }).waitFor()
@@ -697,19 +714,19 @@ try {
   if (!refused(await portalCommand('read'))) throw new Error('Um novo agente no mesmo card herdou a permissão do Portal')
   await shown('.react-flow__edgelabel-renderer button').filter({ hasText: 'Requer confirmação' }).waitFor()
   await until('terminal de B de volta ao tamanho do canvas', async () => (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).cols === canvasB.cols)
-  // B2 part 1: the factory "Olá" component, installed in this run's components folder, is created from the menu; its
+  // B2 part 1: the user's "Smoke" component (Olá's files), installed in this run's components folder, is created from the menu; its
   // page (sandboxed iframe, CSP from the protocol, SDK at /__sdk/v1.js) completes the handshake through main and gets
   // its port; a change to one of its files reloads it as a new instance, connected again. No CSP violation is logged.
   const cspProblems = []
   page.on('console', message => { if (/Content Security Policy|Refused to (load|execute|apply|frame)/i.test(message.text())) cspProblems.push(message.text()) })
-  await choose('Olá')
+  await choose('Smoke')
   await draw(620, 470, 300, 200)
   const connected = shown('.card.component[data-phase=connected]')
   await connected.waitFor({ timeout: 20000 }).catch(async error => { throw new Error(`${error.message}: ${await shown('.card.component').innerText().catch(() => '')} ${JSON.stringify(cspProblems)}`) })
   const helloPage = page.frameLocator('.workspace-canvas:not([hidden]) iframe.component-view')
   await helloPage.locator('#state', { hasText: 'Conectado' }).waitFor()
   const firstInstance = await shown('iframe.component-view').getAttribute('data-component-instance')
-  appendFileSync(resolve(directory, 'components', 'hello', 'style.css'), '\np { font-weight: 600; }\n')
+  appendFileSync(resolve(directory, 'components', 'smoke', 'style.css'), '\np { font-weight: 600; }\n')
   await until('componente recarregado depois de mudar um arquivo', async () => {
     const instance = await shown('iframe.component-view').getAttribute('data-component-instance').catch(() => null)
     return !!instance && instance !== firstInstance && await connected.count() === 1
@@ -735,6 +752,63 @@ try {
   await connected.waitFor({ timeout: 20000 })
   if (await shown('iframe.component-view').getAttribute('data-component-instance') === helloInstance) throw new Error('Recarregar não abriu uma instância nova do componente')
   await helloPage.locator('#state', { hasText: 'Conectado' }).waitFor()
+  // B2 part 2: the router answers the port. Nothing is allowed before a decision; the card says what the manifest asks
+  // for; the dialog (proof frozen) allows storage, which a set/get then uses and which survives the card's reload; the
+  // network stays denied until its origin is allowed, a redirect is followed by main, and revoking the origin cuts a
+  // request in flight. Calls are made from inside the component's page, with its SDK.
+  const componentFrame = async () => {
+    const instance = await shown('iframe.component-view').getAttribute('data-component-instance')
+    const frame = page.frames().find(each => each.url().startsWith(`stcore-component://${instance}/`))
+    if (!frame) throw new Error('Frame do componente não encontrado')
+    return frame
+  }
+  const sdk = async (method, ...args) => (await componentFrame()).evaluate(async ([method, args]) => {
+    const [area, name] = method.split('.')
+    try { return { ok: true, value: await window.staticcore[area][name](...args) } } catch (error) { return { ok: false, code: error.message, mayHaveActed: error.mayHaveActed } }
+  }, [method, args])
+  const expectCode = async (what, call, code) => { const result = await call; if (result.ok || result.code !== code) throw new Error(`${what}: ${JSON.stringify(result)}`) }
+  const grantsDialog = page.getByRole('dialog', { name: 'Permissões: Smoke' })
+  // An allowed capability's other button says Revogar; once denied it says Negar again, pressed.
+  const decide = async (capability, button, pressed = button) => {
+    await grantsDialog.getByRole('group', { name: capability, exact: true }).getByRole('button', { name: button, exact: true }).click()
+    await grantsDialog.getByRole('group', { name: capability, exact: true }).getByRole('button', { name: pressed, exact: true, pressed: true }).waitFor()
+  }
+  const network = `Rede: ${fixtureOrigin}`
+  await expectCode('storage.set antes de qualquer decisão', sdk('storage.set', 'nota', { n: 1 }), 'component_permission_denied')
+  await expectCode('http.request sem concessão', sdk('http.request', { url: `${fixtureOrigin}/component-data` }), 'component_permission_denied')
+  const asks = shown('.card.component .card-hint').filter({ hasText: 'pede acesso a' })
+  await asks.filter({ hasText: 'Armazenamento' }).filter({ hasText: network }).waitFor()
+  await asks.getByRole('button', { name: 'Revisar', exact: true }).click()
+  await decide('Armazenamento', 'Permitir')
+  await grantsDialog.getByRole('button', { name: 'Concluir', exact: true }).click()
+  await grantsDialog.waitFor({ state: 'detached' })
+  const set = await sdk('storage.set', 'nota', { n: 1 })
+  if (!set.ok) throw new Error('storage.set com concessão: ' + JSON.stringify(set))
+  if (JSON.stringify((await sdk('storage.get', 'nota')).value) !== '{"n":1}') throw new Error('storage.get não leu o que o set gravou')
+  await expectCode('http.request só com storage concedido', sdk('http.request', { url: `${fixtureOrigin}/component-data` }), 'component_permission_denied')
+  const storedInstance = await shown('iframe.component-view').getAttribute('data-component-instance')
+  appendFileSync(resolve(directory, 'components', 'smoke', 'style.css'), '\nh1 { font-weight: 700; }\n')
+  await until('componente recarregado (parte 2)', async () => {
+    const instance = await shown('iframe.component-view').getAttribute('data-component-instance').catch(() => null)
+    return !!instance && instance !== storedInstance && await connected.count() === 1
+  }, 20000)
+  await helloPage.locator('#state', { hasText: 'Conectado' }).waitFor()
+  if (JSON.stringify((await sdk('storage.get', 'nota')).value) !== '{"n":1}') throw new Error('O storage do componente não sobreviveu ao reload do card')
+  await asks.filter({ hasText: network }).waitFor()
+  if (await asks.filter({ hasText: 'Armazenamento' }).count()) throw new Error('A concessão de storage não sobreviveu ao reload do card')
+  await shown('.card.component').getByRole('button', { name: 'Permissões', exact: true }).click()
+  await decide(network, 'Permitir')
+  await grantsDialog.getByRole('button', { name: 'Concluir', exact: true }).click()
+  const fetched = await sdk('http.request', { url: `${fixtureOrigin}/component-redirect` })
+  if (!fetched.ok || fetched.value.status !== 200 || fetched.value.body !== '{"smoke":"ok"}') throw new Error('http.request concedido (com redirect): ' + JSON.stringify(fetched))
+  await (await componentFrame()).evaluate(url => { window.smokeSlow = window.staticcore.http.request({ url }).then(() => ({ ok: true }), error => ({ ok: false, code: error.message })); return true }, `${fixtureOrigin}/component-slow`)
+  await until('requisição lenta chegou ao servidor', async () => componentHits.slow > 0)
+  await shown('.card.component').getByRole('button', { name: 'Permissões', exact: true }).click()
+  await decide(network, 'Revogar', 'Negar')
+  await grantsDialog.getByRole('button', { name: 'Concluir', exact: true }).click()
+  const cutShort = await (await componentFrame()).evaluate(() => window.smokeSlow)
+  if (cutShort.ok || cutShort.code !== 'component_permission_denied') throw new Error('A revogação não cortou a requisição em voo: ' + JSON.stringify(cutShort))
+  await expectCode('http.request depois da revogação', sdk('http.request', { url: `${fixtureOrigin}/component-data` }), 'component_permission_denied')
   await page.getByRole('button', { name: 'Projeto…', exact: true }).click()
   const projectDialog = page.getByRole('dialog', { name: 'Opções do projeto' })
   await projectDialog.getByRole('textbox', { name: 'Nome do projeto' }).fill('Projeto Beta')
@@ -768,5 +842,5 @@ try {
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close(); fixture.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, identity dialog before the grant, band, Interromper revokes, new agent does not inherit (B3.3b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)','real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, identity dialog before the grant, band, Interromper revokes, new agent does not inherit (B3.3b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight (B2 part 2)','real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)

@@ -31,6 +31,7 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
     const workspaceId = id.parse(workspace), { name, cwd } = z.object({ name: WorkspaceNameSchema, cwd: z.string().trim().min(1).max(1024) }).strict().parse(input)
     if (!isAbsolute(cwd) || !isDirectory(cwd)) throw new Error('A pasta do projeto precisa ser um caminho absoluto existente')
     store.rename(workspaceId, name); store.setCwd(workspaceId, cwd)
+    links.componentEvent(workspaceId, 'workspace')
     return store.workspace(workspaceId)
   })
   handle('workspace:pick-folder', async (workspace) => {
@@ -56,6 +57,7 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
       const left = running().length
       if (left) throw new Error(`${left === 1 ? '1 terminal não encerrou' : `${left} terminais não encerraram`}: o projeto continua aberto; tente Fechar de novo`)
       store.setClosed(workspaceId, true)
+      links.componentEvent(workspaceId, 'workspace')
     } finally { closing.delete(workspaceId); publishLive() }
   })
   handle('workspace:reopen', workspace => { const workspaceId = id.parse(workspace); store.setClosed(workspaceId, false); return store.workspace(workspaceId) })
@@ -66,11 +68,16 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
     if (z.string().parse(typed).trim() !== name) throw new Error('Digite o nome do projeto para confirmar')
     interruptPortals(workspaceId)
     store.remove(workspaceId)
+    links.componentEvent(workspaceId, 'workspace')
   })
   // Live terminals by workspace (the sidebar's indicator), sent when a terminal starts or ends.
   handle('workspace:live', () => liveCounts())
   function liveCounts() { return Object.fromEntries(store.list().map(workspace => [workspace.id, registry.list(workspace.id).filter(session => session.active && !session.shellId).length])) }
-  function publishLive() { if (!window.isDestroyed()) window.webContents.send('workspace:live', liveCounts()) }
+  // A terminal starting or ending also changes what a component sees of the project's agents.
+  function publishLive() {
+    if (!window.isDestroyed()) window.webContents.send('workspace:live', liveCounts())
+    for (const workspace of store.list()) links.componentEvent(workspace.id, 'agents')
+  }
   links.publishLive = publishLive
   // Nodes main created (terminal:create) that the renderer has not saved yet: it learns them when the call returns,
   // so a save it sent before that (even one crossing the reply) does not remove them.
@@ -83,6 +90,8 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
       else parsed.nodes.push(node)
     }
     store.saveLayout(workspaceId, cards.withProviderIds(workspaceId, parsed))
+    // Card names are part of a component's agents.
+    links.componentEvent(workspaceId, 'agents')
   })
   return { creating }
 }

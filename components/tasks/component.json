@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "id": "tasks",
+  "name": "Tarefas",
+  "icon": "storage",
+  "defaultSize": { "width": 320, "height": 360 },
+  "requests": { "storage": true }
+}

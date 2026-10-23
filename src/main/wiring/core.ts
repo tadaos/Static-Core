@@ -7,7 +7,7 @@ import { Store } from '../store'
 import { Terminals } from '../terminals'
 import { Requests } from '../requests'
 import { roles } from '../roles'
-import { SessionRegistry } from '../session-registry'
+import { SessionRegistry, type ManagedSession } from '../session-registry'
 import { instancePipe } from '../pipe'
 import { ClaudeTrust, type ClaudeBinary } from '../claude-trust'
 import { releaseClaudeLaunch } from '../claude-launch'
@@ -17,8 +17,15 @@ import type { LaunchBaseline } from '../delivery/host'
 import type { Environment } from './environment'
 
 // What the wiring modules share. links: functions a later module provides (the live count, the card data written by
-// main, the remembered edges granted again), called only at run time, once every module is wired.
-export type Links = { publishLive(): void; persistCardData(workspaceId: string): void; regrant(cardId: string): void }
+// main, the remembered edges granted again, a change custom components subscribe to), called only at run time, once
+// every module is wired.
+export type Links = {
+  publishLive(): void; persistCardData(workspaceId: string): void; regrant(cardId: string): void
+  componentEvent(workspaceId: string, topic: 'agents' | 'workspace'): void
+  // An agent's activity for components: a hook the dispatcher accepted, or the session ended.
+  componentHook(session: ManagedSession, event: 'SessionStart' | 'UserPromptSubmit' | 'Stop', payload: Record<string, unknown>): void
+  componentForget(sessionId: string): void
+}
 
 // The store (migrated before any launch), the window, the registry and the terminals, in the order they must exist.
 export function createCore(env: Environment) {
@@ -34,7 +41,7 @@ export function createCore(env: Environment) {
   const bootCards = store.list().filter(workspace => !workspace.closed).flatMap(workspace => workspace.layout.nodes.filter(node => node.type === 'terminal').map(node => ({ workspaceId: workspace.id, nodeId: node.id })))
   const window = new BrowserWindow({ width: 1450, height: 950, backgroundColor: '#12151d', title: `staticCore · ${env.instance}`, webPreferences: { preload: join(__dirname, '../preload/index.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: true } })
   const state = { shuttingDown: false, closed: false }
-  const links: Links = { publishLive() {}, persistCardData() {}, regrant() {} }
+  const links: Links = { publishLive() {}, persistCardData() {}, regrant() {}, componentEvent() {}, componentHook() {}, componentForget() {} }
   const id = z.string().uuid()
   const pipeName = instancePipe(env.instance)
   const registry = new SessionRegistry(pipeName)
@@ -46,6 +53,7 @@ export function createCore(env: Environment) {
     claudeBinaries.delete(id)
     shellPrompts.delete(id)
     try { const session = registry.get(id); if (session.active) registry.revoke(id); if (session.provider === 'claude') releaseClaudeLaunch(runtimeDir, id) } catch {}
+    links.componentForget(id)
     links.publishLive()
   })
   // Each shell's last prompt (OSC 633;A), registered before any launch: the baseline of a raw launch (§6.2 §7) and

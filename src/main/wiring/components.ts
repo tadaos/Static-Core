@@ -1,10 +1,14 @@
 import { app, MessageChannelMain, protocol, webContents, type MessagePortMain } from 'electron'
 import { join } from 'node:path'
-import { ComponentHandshake, ComponentId } from '../../../packages/protocol/components'
-import { ComponentBridge, type ComponentPort } from '../components/bridge'
+import { z } from 'zod'
+import { ComponentCredentialRef, ComponentHandshake, ComponentId } from '../../../packages/protocol/components'
+import type { ComponentStatus } from '../../../packages/protocol'
+import { ComponentBridge, type ComponentInstance, type ComponentPort } from '../components/bridge'
 import { componentProtocol, componentScheme } from '../components/protocol'
-import { listPackages, loadPackage } from '../components/packages'
+import { listPackages, loadInstalledPackage } from '../components/packages'
 import { watchComponent } from '../components/watch'
+import { asked, decisionKey, grants, proofOf, proven } from './component-grants'
+import { createComponentHost } from './component-host'
 import type { Core } from './core'
 
 // Before the app is ready: stcore-component is a standard, secure scheme with fetch and CORS (never bypassCSP).
@@ -17,14 +21,16 @@ const theme = () => ({
   '--stcore-font': 'Segoe UI, system-ui, sans-serif', '--stcore-mono': 'Cascadia Mono, Consolas, monospace'
 })
 
-// Custom components (§6.4, B2 part 1): the packages installed under <userData>/components, one reserved instance per
+// Custom components (§6.4, B2): the packages installed under <userData>/components and the factory ones (read only,
+// in the app's resources; the checkout's components folder in dev), which always win an id. One reserved instance per
 // card, its document served by the stcore-component protocol and bound to its iframe on the first authorized
 // navigation, and the handshake through the window's main frame. The port goes from main to the preload, which hands
-// it only to the iframe of that instance. A change in the package's files invalidates the instance at once and tells
-// the card (reload for files; the manifest asks for review).
+// it only to the iframe of that instance; the router answers it. A change in the package's files invalidates the
+// instance at once and tells the card (reload for files; the manifest asks for review).
 export function wireComponents(core: Core) {
   const { store, window, id, handle } = core
   const directory = join(app.getPath('userData'), 'components')
+  const factory = app.isPackaged ? join(process.resourcesPath, 'components') : join(app.getAppPath(), 'components')
   const node = (workspace: unknown, nodeId: unknown) => {
     const workspaceId = id.parse(workspace), saved = store.workspace(workspaceId)
     const card = saved.layout.nodes.find(each => each.id === id.parse(nodeId) && each.type === 'component')
@@ -37,6 +43,7 @@ export function wireComponents(core: Core) {
   // card: it shows Desconectado.
   const expected = new Set<string>()
   const end = (instance: string) => { expected.add(instance); bridge.destroy(instance); expected.delete(instance) }
+  const host = createComponentHost(core, instance => bridge.get(instance), theme)
   const bridge = new ComponentBridge({
     channel: () => new MessageChannelMain() as unknown as { port1: ComponentPort; port2: ComponentPort },
     transfer: (embedder, message, port) => {
@@ -45,7 +52,8 @@ export function wireComponents(core: Core) {
       contents.postMessage('component:port', message, [port as unknown as MessagePortMain])
     },
     escape: binding => send('component:escape', { workspaceId: binding.workspaceId, nodeId: binding.nodeId }),
-    destroyed: binding => { if (!expected.has(binding.instance)) send('component:revoked', { node: { workspaceId: binding.workspaceId, nodeId: binding.nodeId }, instance: binding.instance }) }
+    destroyed: binding => { if (!expected.has(binding.instance)) send('component:revoked', { node: { workspaceId: binding.workspaceId, nodeId: binding.nodeId }, instance: binding.instance }) },
+    router: host.router
   })
   bridge.bindWindow(window.webContents)
   protocol.handle(componentScheme.scheme, componentProtocol(bridge, theme))
@@ -58,13 +66,20 @@ export function wireComponents(core: Core) {
     return value
   }
   handle('components:list', async () => {
-    const { packages, rejected } = await listPackages([directory])
+    const { packages, rejected } = await listPackages([directory], factory)
     return [...packages.map(pkg => ({ id: pkg.manifest.id, name: pkg.manifest.name, icon: pkg.manifest.icon })), ...rejected.map(id => ({ id, name: id, icon: 'component', error: 'component_manifest_invalid' }))]
   })
+  // Each card's epoch: a reservation is valid only while no later reservation or end of the card happened. The package
+  // is read with an await; anything since (the card removed, unmounted, its project closed, another reservation) makes
+  // the late reservation refused before it creates an instance or a watcher.
+  const epochs = new Map<string, number>()
+  const epoch = (at: string) => { const next = (epochs.get(at) ?? 0) + 1; epochs.set(at, next); return next }
+  let closed = false
   handle('component:reserve', async (workspace, nodeId) => {
-    const target = node(workspace, nodeId)
-    const pkg = await loadPackage(directory, target.componentId).catch(() => { throw new Error('component_manifest_invalid') })
-    const at = key(target.workspaceId, target.nodeId), card = cards.get(at)
+    const target = node(workspace, nodeId), at = key(target.workspaceId, target.nodeId), mine = epoch(at)
+    const pkg = await loadInstalledPackage(directory, target.componentId, factory).catch(() => { throw new Error('component_manifest_invalid') })
+    if (closed || epochs.get(at) !== mine || node(workspace, nodeId).componentId !== target.componentId) throw new Error('component_document_changed')
+    const card = cards.get(at)
     // reserve ends the card's previous instance itself: an end the card asked for.
     if (card) expected.add(card.instance)
     let reservation
@@ -85,8 +100,63 @@ export function wireComponents(core: Core) {
   })
   handle('component:destroy', (workspace, nodeId) => {
     const at = key(id.parse(workspace), id.parse(nodeId)), card = cards.get(at)
+    // Also with no entry yet: a reservation still reading its package is superseded.
+    epoch(at)
     if (!card) return
     cards.delete(at); card.stop(); end(card.instance)
   })
-  return { close() { for (const card of cards.values()) { card.stop(); expected.add(card.instance) } cards.clear(); bridge.close() } }
+  // What changes a component's snapshots (§6.4 §8), no polling: the terminals running, named or active in a project
+  // (agents), the project itself (workspace: name, cwd, closed); decisions go through router.decisionChanged. The theme
+  // changes only with the visual identity (C1). A project closed or removed ends its instances.
+  core.links.componentEvent = (workspaceId, topic) => {
+    if (topic === 'workspace' && !store.list().some(each => each.id === workspaceId && !each.closed)) {
+      for (const [at, card] of cards) if (at.startsWith(`${workspaceId}:`)) { cards.delete(at); epoch(at); card.stop(); end(card.instance) }
+    }
+    host.router.notify(workspaceId, topic)
+  }
+  // B2 part 2: permissions. The card's current instance (the one its watcher follows), checked against the proof the
+  // dialog froze; a decision is saved under the projected tuple only, and only for a capability its manifest asks for.
+  const current = (workspace: unknown, nodeId: unknown) => {
+    const target = node(workspace, nodeId), instance = cards.get(key(target.workspaceId, target.nodeId))?.instance
+    return { target, value: instance ? bridge.get(instance) : undefined }
+  }
+  const status = ({ binding, pkg }: ComponentInstance): ComponentStatus => {
+    const origins = pkg.manifest.requests.http ?? []
+    return {
+      proof: proofOf(binding), name: pkg.manifest.name,
+      grants: grants(pkg.manifest, host.decisions.list(binding)),
+      credentials: host.credentials.list().filter(each => origins.includes(each.origin)),
+      credential: host.credentials.selected(binding)?.ref ?? null
+    }
+  }
+  const decide = (workspace: unknown, nodeId: unknown, proof: unknown, capability: unknown, allowed: boolean) => {
+    const { target, value } = current(workspace, nodeId), binding = proven(value?.binding, target, proof)
+    const asking = z.string().parse(capability)
+    if (!asked(value!.pkg.manifest).includes(asking)) throw new Error('component_permission_denied')
+    host.decisions.decide(decisionKey(binding, asking), allowed)
+    return status(value!)
+  }
+  handle('component:status', (workspace, nodeId, instance) => {
+    const { value } = current(workspace, nodeId)
+    if (!value || value.binding.instance !== instance) throw new Error('component_document_changed')
+    return status(value)
+  })
+  handle('component:authorize', (workspace, nodeId, proof, capability, allowed) => decide(workspace, nodeId, proof, capability, z.boolean().parse(allowed)))
+  handle('component:revoke', (workspace, nodeId, proof, capability) => decide(workspace, nodeId, proof, capability, false))
+  // The credential profile a component uses: chosen here by the user, never named by the component; only one whose
+  // origin its manifest asks for. A new manifest inherits none.
+  handle('component:credential', (workspace, nodeId, proof, ref) => {
+    const { target, value } = current(workspace, nodeId), binding = proven(value?.binding, target, proof)
+    const chosen = host.credentials.list().find(each => each.ref === ComponentCredentialRef.parse(ref))
+    if (!chosen || !(value!.pkg.manifest.requests.http ?? []).includes(chosen.origin)) throw new Error('component_credential_unavailable')
+    host.credentials.select(binding, chosen.ref)
+    return status(value!)
+  })
+  return {
+    close() {
+      closed = true
+      for (const card of cards.values()) { card.stop(); expected.add(card.instance) }
+      cards.clear(); host.close(); bridge.close()
+    }
+  }
 }
