@@ -139,7 +139,8 @@ export type PreparerDeps = {
   hookCommand(shell: 'bash' | 'powershell'): string | null
   // The codex preset's hooks flag (5.10: off by default, no hooks by argv).
   codexHooks?(): boolean
-  primer(provider: 'codex'): string
+  // Installs (or keeps) the stcore skill the provider reads (D16, primer.ts); never throws.
+  skill(provider: 'claude' | 'codex'): unknown
   // The role for this invocation (the project's default for the provider), or undefined.
   role(workspaceId: string, provider: 'claude' | 'codex'): Role | undefined
   // The real executable with the final argv; throws when only a .cmd wrapper exists (cmd.exe would re-parse the argv).
@@ -158,6 +159,7 @@ export function invocationPreparer(deps: PreparerDeps): PrepareInvocation {
     if (input.provider !== invocation.provider) throw new Error('Provedor da invocação divergente')
     const role = deps.role(shell.workspaceId, input.provider)
     const frozen = role ? { name: role.name, hash: role.hash, source: role.source, path: role.path } : undefined
+    deps.skill(input.provider)
     const prepared = await (input.provider === 'claude' ? claude(deps, invocation.id, input, role, frozen) : codex(deps, input, role, frozen))
     try { deps.remember?.(shell.id, { provider: input.provider, argv: rememberedArgv(input.provider, input.argv) }) } catch {}
     return prepared
@@ -180,8 +182,8 @@ async function claude(deps: PreparerDeps, invocationId: string, input: Invocatio
 }
 async function codex(deps: PreparerDeps, input: InvocationInput, role: Role | undefined, frozen: PreparedInvocation['role']): Promise<PreparedInvocation> {
   const plan = planCodex(input.argv)
-  // Primer precedes the role; delivery needs neither a bootstrap nor a human turn.
-  const prepared = prepareCodexLaunch({ primerText: deps.primer('codex'), roleText: role?.instructions, dispatcherCommand: deps.hookCommand('powershell'), hooks: deps.codexHooks?.() ?? false, resume: plan.resume })
+  // Only the role (the stcore skill replaces the primer, D16); delivery needs neither a bootstrap nor a human turn.
+  const prepared = prepareCodexLaunch({ roleText: role?.instructions, dispatcherCommand: deps.hookCommand('powershell'), hooks: deps.codexHooks?.() ?? false, resume: plan.resume })
   const command = deps.resolve('codex', [...prepared.args, ...plan.args])
   const version = await deps.codexVersion()
   const launch: InvocationLaunch = { file: command.file, args: command.args, env: {}, preparedFiles: [], version, sha256: null }

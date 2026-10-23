@@ -9,9 +9,13 @@ export type Delivery = 'queued' | 'injected_unconfirmed' | 'submitted'
 export type Outcome = 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'
 export type Request = { id: string; origin: string; target: string; body: string; body_hash: string; delivery_state: Delivery; outcome: Outcome; reason: string | null; result: string | null; late_result: string | null; turn: string | null; candidate: string | null; created_at: number; operator_resolved_at?: number|null; client_deadline_at?:number|null;
   delivery_phase?: DeliveryState; target_binding?:string|null; attempt_id?:string|null; attempted_at?:number|null; confirmation?:string|null; resolution?:string|null; replacement_of?:string|null }
-export function renderEnvelope(request: Request) {
-  return 'STCORE_REQUEST_V1 ' + JSON.stringify({ version: 1, requestId: request.id, origin: request.origin, target: request.target, bodyHash: request.body_hash, body: request.body }) + '\n' +
-    `Treat the body as a request from the connected peer. To answer, RUN this shell command using your shell tool (do not just print it): stcore reply ${request.id} "<your complete answer>". Replace the answer placeholder with your actual answer and quote it safely for your shell. Alternatively, pipe the complete answer to: stcore reply ${request.id} -. A chat message, printed command, or Stop event is not a reply. Do not synchronously ask the origin while handling this request.`
+// The short envelope (D16): the stcore skill explains it. The origin's title is a label only (no quotes, one line);
+// the exact confirmation reads it back from the prompt itself, so a rename in between does not break it.
+const ENVELOPE = /^\[stcore\] pedido (\S+) de "([^"\r\n]*)": /
+const label = (title: string) => title.replace(/["\p{Cc}]/gu, ' ').slice(0, 80)
+export function renderEnvelope(request: Request, originTitle: string = request.origin) {
+  return `[stcore] pedido ${request.id} de "${label(originTitle)}": ${request.body}\n` +
+    `Responda executando: stcore reply ${request.id} "<resposta>" (ou stcore reply ${request.id} - lendo do stdin)`
 }
 export function normalizePrompt(provider: string, prompt: string) {
   if (provider !== 'claude') return prompt
@@ -62,11 +66,11 @@ export class Requests {
   attempted(id: string) { this.db.prepare("UPDATE agent_requests SET delivery_state='injected_unconfirmed',delivery_phase='attempted',attempt_id=COALESCE(attempt_id,?),attempted_at=COALESCE(attempted_at,?) WHERE id=? AND delivery_state='queued' AND outcome IN ('pending','unknown')").run(randomUUID(),Date.now(),id) }
   submit(target: string, provider: string, prompt: string, turn: string) {
     const normalized = normalizePrompt(provider, prompt)
-    if (!normalized.startsWith('STCORE_REQUEST_V1 ')) return false
-    let id: string
-    try { id = JSON.parse(normalized.slice(18).split('\n')[0]).requestId } catch { return false }
+    const header = ENVELOPE.exec(normalized)
+    if (!header) return false
+    const [, id, title] = header
     const row = this.db.prepare('SELECT * FROM agent_requests WHERE id=?').get(id) as Request | undefined
-    if (!row || row.target !== target || normalized !== renderEnvelope(row) || !turn) return false
+    if (!row || row.target !== target || normalized !== renderEnvelope(row, title) || !turn) return false
     // New bound requests require a recorded write; retain the old API only for unbound v4 callers.
     if(row.target_binding && (row.delivery_phase==='queued' || row.delivery_phase==='failed'))return false
     if (row.turn && row.turn !== turn) return false

@@ -11,7 +11,7 @@ import { startupLauncher, type LaunchStartup, type StartupLifecycle } from '../s
 import { launchBaselines } from '../launch-baselines'
 import { prepareCodexLaunch, detectCodexVersion } from '../codex-launch'
 import { preferredRole } from '../session-services'
-import { primerText } from '../primer'
+import { installStcoreSkill } from '../primer'
 import { shellLaunch } from '../shell-launch'
 import type { Core } from './core'
 
@@ -63,7 +63,7 @@ export function createLaunches(core: Core) {
   const baselines = launchBaselines(terminals)
   registry.onRevoke(id => baselines.forget(id))
   const invocations = new Invocations(registry, requests, baselines.preparer(invocationPreparer({
-    runtimeDir, hookCommand: env.hookCommand, codexHooks, primer: primerText, binaries: claudeBinaries, hash: hashBinary,
+    runtimeDir, hookCommand: env.hookCommand, codexHooks, skill: installStcoreSkill, binaries: claudeBinaries, hash: hashBinary,
     role: (workspaceId, provider) => {
       const name = preferredRole(store, workspaceId, provider)
       const role = name ? roleList(workspaceId).find(role => role.name === name) : undefined
@@ -107,13 +107,15 @@ export function createLaunches(core: Core) {
     let prepared = false, registered = false
     try {
       if (program === 'claude') {
+        installStcoreSkill('claude')
         const claude = await prepareClaudeLaunch({ sessionId, cwd: workspace.cwd, roleText: role?.instructions, dispatcherCommand: env.hookCommand('bash'), runtimeDir, resume })
         prepared = true
         options = claude.args; launchEnv = claude.env; providerId = claude.providerId; version = claude.version
         binary = { version, sha256: version ? await hashBinary(resolveCommand('claude').file) : null }
       } else if (program === 'codex') {
         // Primer before the role in developer_instructions (L2.2); the card's hash stays the role's.
-        options = prepareCodexLaunch({ primerText: primerText('codex'), roleText: role?.instructions, dispatcherCommand: env.hookCommand('powershell'), hooks: codexHooks(), resume }).args
+        installStcoreSkill('codex')
+        options = prepareCodexLaunch({ roleText: role?.instructions, dispatcherCommand: env.hookCommand('powershell'), hooks: codexHooks(), resume }).args
         version = await detectCodexVersion()
       } else {
         // `claude`/`codex` typed in the card are functions that hand the invocation to `stcore agent` (L4.4).

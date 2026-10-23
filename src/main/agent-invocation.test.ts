@@ -100,7 +100,7 @@ function deps(over: Partial<PreparerDeps> = {}) {
   const value: PreparerDeps = {
     runtimeDir: mkdtempSync(join(tmpdir(), 'stcore-invocation-')),
     hookCommand: shell => `node stcore hook --shell ${shell}`,
-    primer: () => 'PRIMER',
+    skill: () => 'unchanged',
     role: () => ({ name: 'revisor', hash: 'f'.repeat(64), source: 'project', path: 'C:\\repo\\.stcore\\roles\\revisor.md', instructions: 'ROLE' }),
     resolve: (_, args) => { resolved.push(args); return { file: BIN, args } },
     claudeVersion: async () => '2.1.305',
@@ -158,7 +158,7 @@ describe('preparing the reserved invocation', () => {
   it('Codex: primer and role, hooks, user argv without bootstrap; resume; null hash', async () => {
     const { value, resolved } = deps(), { sessions, shell } = registry()
     const fresh = await invocationPreparer(value)({ shell, invocation: sessions.reserveInvocation(shell.id, 'codex', 'C:\\repo'), input: { provider: 'codex', argv: ['-m', 'o3'], cwd: 'C:\\repo' } })
-    expect(resolved[0].slice(0, 2)).toEqual(['-c', 'developer_instructions=' + JSON.stringify('PRIMER\n\nROLE')])
+    expect(resolved[0].slice(0, 2)).toEqual(['-c', 'developer_instructions=' + JSON.stringify('ROLE')])
     expect(resolved[0].slice(-2)).toEqual(['-m', 'o3'])
     expect(fresh).not.toHaveProperty('bootstrapPrompt')
     expect(fresh.launch).toMatchObject({ env: {}, preparedFiles: [], version: '0.163.0', sha256: null })

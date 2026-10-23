@@ -1,6 +1,6 @@
 // Prepares a Claude Code launch for a staticCore session (M0 T5/T6): the provider id is fixed with --session-id,
-// hooks come from a per-session --settings file (merged with user/project hooks; no trust prompt), and the environment
-// primer followed by the optional role from --append-system-prompt-file (L2.2). The cwd is never changed and no global or repository settings are written; no
+// hooks come from a per-session --settings file (merged with user/project hooks; no trust prompt), and the optional
+// role from --append-system-prompt-file (L2.2; the stcore primer became a skill, D16). The cwd is never changed and no global or repository settings are written; no
 // permission is granted. Files live only under runtimeDir/claude/<sessionId>.
 // Not yet verified inside the app: the merge of --settings hooks and the combination with --session-id (M0 used the harness).
 import { execFile } from 'node:child_process'
@@ -9,7 +9,6 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { claudeHookSettings } from '../hooks/settings'
 import { agentEnvironment, resolveCommand } from './terminals'
-import { primerText } from './primer'
 
 // Without a dispatcher command no hooks are configured: SessionStart never arrives, so delivery stays off.
 // resume: an earlier provider id ("Continuar conversa"); Claude reopens that conversation with --resume instead of a new
@@ -67,10 +66,12 @@ export async function prepareClaudeLaunch(input: ClaudeLaunchInput, detectVersio
       write(settingsFile, settings, { flag: 'wx' })
       args.push('--settings', settingsFile)
     }
-    // Always present: the primer says where the session runs and how stcore works; the role, if any, comes after it.
-    const instructionsFile = join(directory, 'instructions.md')
-    write(instructionsFile, [primerText('claude'), input.roleText].filter(Boolean).join('\n\n'), { flag: 'wx' })
-    args.push('--append-system-prompt-file', instructionsFile)
+    // Only the role: how stcore works is in the stcore skill (D16, primer.ts), not in the system prompt.
+    if (input.roleText) {
+      const instructionsFile = join(directory, 'instructions.md')
+      write(instructionsFile, input.roleText, { flag: 'wx' })
+      args.push('--append-system-prompt-file', instructionsFile)
+    }
     return { args, env: { DISABLE_AUTOUPDATER: '1' }, version, providerId, directory }
   } catch (error) { rmSync(directory, { recursive: true, force: true }); throw error }
 }

@@ -244,7 +244,7 @@ export class Dispatcher {
         const result = await this.host.attempt(adapter, {
           binding,
           requestId: row.id,
-          envelope: renderEnvelope(row),
+          envelope: renderEnvelope(row, this.cardName(s, row.origin)),
           signal: this.abort.signal,
           launch,
           hooks: preset!.hooks,
@@ -267,7 +267,7 @@ export class Dispatcher {
         if (result.state === 'not_ready' && current.delivery_phase === 'attempting' && current.attempted_at === null) this.requests.delivery.transition(row.id, 'defer', result.reason)
         return
       }
-      const result = await deliver!({ sessionId: id, generation: s.generation, envelope: renderEnvelope(row), signal: this.abort.signal, onAttempt: () => {
+      const result = await deliver!({ sessionId: id, generation: s.generation, envelope: renderEnvelope(row, this.cardName(s, row.origin)), signal: this.abort.signal, onAttempt: () => {
         const current = this.requests.get(row.id)
         if (!s.active || s.generation!==generation || !this.registry.invocationEligible(id) || s.paused || s.providerChanged || this.abort.signal.aborted || current.outcome !== 'pending' || current.delivery_phase !== 'queued') throw new Error('Delivery no longer eligible')
         if(binding && !this.requests.permits(row.origin,id,'ask'))throw new Error('Delivery no longer eligible')

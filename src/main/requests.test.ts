@@ -16,12 +16,11 @@ describe('request contract', () => {
     expect(confirmed).toMatchObject({ delivery_phase: 'confirmed', outcome: 'pending' })
   })
   it('instructs shell execution with the concrete ID without changing the body hash', () => {
-    const requests=open(), body='ação\n17*23', row=requests.send('A','B',body), text=renderEnvelope(row)
-    const header=JSON.parse(text.split('\n')[0].slice('STCORE_REQUEST_V1 '.length))
-    expect(header).toMatchObject({requestId:row.id,body,bodyHash:digest(body)})
-    expect(text).toContain(`RUN this shell command using your shell tool (do not just print it): stcore reply ${row.id}`)
-    expect(text).toContain(`pipe the complete answer to: stcore reply ${row.id} -`)
+    const requests=open(), body='ação\n17*23', row=requests.send('A','B',body), text=renderEnvelope(row,'Revisor "A"\nx')
+    expect(text).toBe(`[stcore] pedido ${row.id} de "Revisor  A  x": ação\n17*23\nResponda executando: stcore reply ${row.id} "<resposta>" (ou stcore reply ${row.id} - lendo do stdin)`)
+    expect(renderEnvelope(row)).toContain(`de "A": `)
     expect(text).not.toContain('<requestId>')
+    // The title is read back from the prompt: a rename after the delivery still confirms it.
     expect(requests.submit('B','codex',text,'turn-shell')).toBe(true)
     expect(requests.get(row.id)).toMatchObject({body_hash:digest(body),delivery_state:'submitted',outcome:'pending'})
   })
