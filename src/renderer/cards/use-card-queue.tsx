@@ -24,12 +24,14 @@ export function useCardQueue(workspaceId: string, nodeId: string, sessionId: str
     void refresh(); const timer = setInterval(() => void refresh(), withAgent ? 3000 : 15000)
     return () => { clearInterval(timer); latest.current++ }
   }, [refresh, withAgent, sessionId, visible])
-  // The agent takes a moment to reserve its invocation after the Enter; two reads cover it without a fast poll.
+  // The agent takes a moment to reserve its invocation after the Enter; two reads cover it without a fast poll. Hidden
+  // (A4), the card is not read: pending reads are dropped and none is scheduled.
+  const visibleRef = useRef(visible); visibleRef.current = visible
   const nudge = useCallback(() => {
     for (const timer of nudged.current) clearTimeout(timer)
-    nudged.current = [1000, 4000].map(delay => setTimeout(() => void refresh(), delay))
+    nudged.current = visibleRef.current ? [1000, 4000].map(delay => setTimeout(() => { if (visibleRef.current) void refresh() }, delay)) : []
   }, [refresh])
-  useEffect(() => () => { for (const timer of nudged.current) clearTimeout(timer) }, [refresh])
+  useEffect(() => () => { for (const timer of nudged.current) clearTimeout(timer); nudged.current = [] }, [refresh, visible])
   return { snapshot, error, refresh, nudge }
 }
 

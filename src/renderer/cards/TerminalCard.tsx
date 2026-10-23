@@ -17,7 +17,9 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
   const context = useContext(Context)
   const [working, setWorking] = useState(false)
   const sessionId = String(data.sessionId)
-  const { container, xterm, state, ended, onEnter } = useTerminalView(sessionId, context.error, active)
+  // A hidden workspace's canvas keeps its selection (A4): its card takes no keys there (an IME or paste still pending
+  // when the user switched never reaches the PTY); focus reports still pass.
+  const { container, xterm, state, ended, onEnter } = useTerminalView(sessionId, context.error, active && context.visible !== false)
   const role = data.role as RoleInfo | undefined
   // Cards from before titles were editable carry the program only in the title.
   const program = String(data.program ?? data.title)

@@ -45,7 +45,10 @@ export class Store {
   remove(id: string) {
     const workspace = this.workspace(id)
     if (!workspace.closed) throw new Error('Feche o projeto antes de removê-lo')
-    const ids = [...new Set(workspace.layout.nodes.flatMap(node => [node.id, ...(typeof node.data.sessionId === 'string' ? [node.data.sessionId] : [])]))]
+    // A card id another workspace also has (a layout copied with its ids) is that one's too: its rows stay.
+    const cardIds = (layout: Layout) => layout.nodes.flatMap(node => [node.id, ...(typeof node.data.sessionId === 'string' ? [node.data.sessionId] : [])])
+    const others = new Set(this.list().filter(other => other.id !== id).flatMap(other => cardIds(other.layout)))
+    const ids = [...new Set(cardIds(workspace.layout))].filter(card => !others.has(card))
     const mine = `json_extract(target_binding,'$.workspaceId')=?`
     this.db.exec('BEGIN IMMEDIATE')
     try {

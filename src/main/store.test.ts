@@ -35,6 +35,15 @@ describe('workspaces (A4)', () => {
     expect([count('SELECT count(*) n FROM notes'), count('SELECT count(*) n FROM agent_requests'), count('SELECT count(*) n FROM delivery_resolutions'), count('SELECT count(*) n FROM capabilities'), count('SELECT count(*) n FROM role_preferences')]).toEqual([1, 1, 0, 1, 1])
     expect(store.workspace(b.id).layout.nodes).toEqual([])
   })
+  it('a card id both layouts have (a copied layout) keeps the other workspace’s grants and requests', () => {
+    const store = open(), a = store.create('A', 'C:/A'), b = store.create('B', 'C:/B')
+    const note = randomUUID(), sessionA = randomUUID(), sessionB = randomUUID()
+    const layout = (session: string) => ({ nodes: [{ id: randomUUID(), type: 'terminal', schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title: 't', sessionId: session } }, { id: note, type: 'note', schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title: 'n' } }], edges: [] })
+    store.saveLayout(a.id, layout(sessionA)); store.saveLayout(b.id, layout(sessionB))
+    for (const session of [sessionA, sessionB]) store.db.prepare("INSERT INTO capabilities VALUES(?,?,'read-note')").run(session, note)
+    store.setClosed(a.id, true); store.remove(a.id)
+    expect(store.db.prepare('SELECT origin FROM capabilities').all()).toEqual([{ origin: sessionB }])
+  })
 })
 describe('workspace persistence', () => {
   it('keeps projects independent and preserves unknown module configuration', () => {

@@ -265,12 +265,23 @@ else void app.whenReady().then(() => {
   })
   // Fechar: its boot items stop, its terminals end (with their agents), and it leaves the sidebar; nothing is deleted
   // (uncertain requests stay until Remover).
+  // The gate comes before the first await: a launch already preparing is refused before it spawns (or spawned and is
+  // stopped here). A stop only asks; the workspace closes once every terminal of it was seen ending (its exit revokes
+  // the session), else Fechar fails and the workspace stays open with what still runs.
   handle('workspace:close', async workspace => {
     const workspaceId = id.parse(workspace), { layout } = store.workspace(workspaceId)
-    for (const node of layout.nodes) await autoResume.cancel(workspaceId, node.id)
-    store.setClosed(workspaceId, true)
-    await Promise.allSettled(registry.list(workspaceId).filter(session => session.active && !session.shellId).map(session => terminals.stop(session.id)))
-    publishLive()
+    if (closing.has(workspaceId)) throw new Error('Este projeto já está sendo fechado')
+    closing.add(workspaceId)
+    try {
+      for (const node of layout.nodes) await autoResume.cancel(workspaceId, node.id)
+      await Promise.allSettled([...launching].filter(([, owner]) => owner === workspaceId).map(([started]) => started))
+      const running = () => registry.list(workspaceId).filter(session => session.active && !session.shellId)
+      await Promise.allSettled(running().map(session => terminals.stop(session.id)))
+      for (const until = Date.now() + 5000; running().length && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100))
+      const left = running().length
+      if (left) throw new Error(`${left === 1 ? '1 terminal não encerrou' : `${left} terminais não encerraram`}: o projeto continua aberto; tente Fechar de novo`)
+      store.setClosed(workspaceId, true)
+    } finally { closing.delete(workspaceId); publishLive() }
   })
   handle('workspace:reopen', workspace => { const workspaceId = id.parse(workspace); store.setClosed(workspaceId, false); return store.workspace(workspaceId) })
   // Remover: only a closed workspace, confirmed by typing its name.
@@ -338,18 +349,24 @@ else void app.whenReady().then(() => {
   // resume: the provider conversation to continue ("Continuar conversa"); the role is looked up again by name, so its
   // hash is recomputed. The registry pre-binds the id, but only the SessionStart hook confirms it (L1.3b).
   // Launches still preparing (version probes, hashing) when the app starts closing; the shutdown waits for them.
-  const launching = new Set<Promise<unknown>>()
+  // Each one with its workspace: Fechar waits for that workspace's own.
+  const launching = new Map<Promise<unknown>, string>()
+  // Workspaces Fechar is closing (A4): from its first step on, no launch of theirs starts, and one already preparing is
+  // refused right before it registers and spawns.
+  const closing = new Set<string>()
+  const closedError = () => new Error('Projeto fechado: abra-o de novo para iniciar terminais')
   // cwd: a Terminal card's effective cwd (§6.1 §1), the workspace's when absent; remembered for its agents' cwd.
   function launch(workspaceId: string, program: 'pwsh' | 'claude' | 'codex', roleName: string | null, resume?: string, cwd?: string) {
     if (shuttingDown) return Promise.reject(new Error('O app está encerrando: nenhum terminal novo foi aberto'))
+    if (closing.has(workspaceId)) return Promise.reject(closedError())
     const started = prepareAndLaunch(workspaceId, program, roleName, resume, cwd)
-    launching.add(started)
+    launching.set(started, workspaceId)
     void started.catch(() => {}).finally(() => launching.delete(started))
     return started
   }
   async function prepareAndLaunch(workspaceId: string, program: 'pwsh' | 'claude' | 'codex', roleName: string | null, resume?: string, cwd?: string) {
     const workspace = store.workspace(workspaceId)
-    if (workspace.closed) throw new Error('Projeto fechado: abra-o de novo para iniciar terminais')
+    if (workspace.closed) throw closedError()
     const role = roleName ? roleList(workspace.id).find(role => role.name === roleName) : undefined
     if (roleName && !role) throw new Error(`Role ${roleName} não encontrada`)
     if (role && program === 'pwsh') throw new Error('Role disponível apenas para agentes')
@@ -375,6 +392,8 @@ else void app.whenReady().then(() => {
         const shell = shellLaunch(externalNode(), cliScript, { isolated: process.env.STCORE_SHELL_ISOLATION === '1' })
         options = shell.args; launchEnv = shell.env
       }
+      // Fechar may have started during the awaits above: checked again with nothing registered or spawned yet.
+      if (closing.has(workspace.id) || store.workspace(workspace.id).closed) throw closedError()
       // The registry entry exists before the spawn, so the session's first hook can already authenticate.
       const session = registry.create(workspace.id, program, { id: sessionId, providerId, version: version ?? undefined })
       registered = true
@@ -560,7 +579,7 @@ else void app.whenReady().then(() => {
     // Launches in flight either spawn before terminals.close (and are ended with the rest) or are refused by it.
     // The boot's queue and its observers stop first (§6.5 §3); an item in a launch ends with it, bounded.
     const resumed = Promise.race([autoResume.close(), new Promise(resolve => setTimeout(resolve, 5000))])
-    const launched = resumed.then(() => Promise.race([Promise.allSettled([...launching]), new Promise(resolve => setTimeout(resolve, 10000))]))
+    const launched = resumed.then(() => Promise.race([Promise.allSettled([...launching.keys()]), new Promise(resolve => setTimeout(resolve, 10000))]))
     void flushLayout().then(() => launched).then(() => dispatcher.close()).catch(() => {}).then(() => invocations.close()).catch(() => {}).then(() => pipe?.close()).catch(() => {})
       .then(() => { registry.close(); return terminals.close() }).catch(() => {}).finally(() => {
         store.close()
