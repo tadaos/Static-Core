@@ -24,6 +24,12 @@ describe('card data owned by main (L1.3, L4.4)', () => {
     sent.nodes[0].data = { ...sent.nodes[0].data, program: 'pwsh', sessionId: 'new' }
     expect(withMainData(sent, saved, none).nodes[0].data).toEqual({ title: 't', program: 'codex', sessionId: 'old', providerId: ID })
   })
+  it('a Portal’s url is main’s (§6.3): a save keeps the saved one and cannot plant one', () => {
+    const saved: Layout = { nodes: [node('p', 'portal', { url: 'http://localhost:1/a' }), node('q', 'portal', {}), node('n', 'note', {})], edges: [] }
+    const planted = clone(saved)
+    for (const each of planted.nodes) each.data.url = 'https://evil.example/'
+    expect(withMainData(planted, saved, none).nodes.map(node => node.data.url)).toEqual(['http://localhost:1/a', undefined, undefined])
+  })
   it('the session id is main’s (§6.5 §1): a save keeps the saved one; only main’s own write sets a new one', () => {
     const saved: Layout = { nodes: [node('t', 'terminal', { program: 'pwsh', sessionId: 'current', preset: 'shell', startup: '', autoResume: false }), node('u', 'terminal', { program: 'pwsh', preset: 'shell', startup: '', autoResume: false })], edges: [] }
     const stale = clone(saved)

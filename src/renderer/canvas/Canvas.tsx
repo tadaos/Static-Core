@@ -6,18 +6,21 @@ import { ComponentMenu } from '../menus/ComponentMenu'
 import { DrawLayer, type Area, type ToolKind } from './DrawLayer'
 import { NoteNode } from '../cards/NoteCard'
 import { TerminalNode } from '../cards/TerminalCard'
+import { PortalNode } from '../cards/PortalCard'
+import { api } from '../api'
 import { CapabilityEdge } from './CapabilityEdge'
 
 function UnknownNode({ data }: NodeProps) { return <article className="card"><header>{String(data.title)}</header><p>Módulo indisponível. Configuração preservada.</p><Ports/></article> }
 // Internal registry only; no external plugin execution.
-const nodeTypes = { terminal: TerminalNode, note: NoteNode, unknown: UnknownNode }
+const nodeTypes = { terminal: TerminalNode, note: NoteNode, portal: PortalNode, unknown: UnknownNode }
 const edgeTypes = { capability: CapabilityEdge }
 // Esc where the keys belong to something else (a terminal, a field, a menu, a modal) is theirs, not the canvas's.
 const OWNS_ESCAPE = '.xterm, input, textarea, select, [role=menu], [role=dialog], .card-menu'
 
-// The infinite canvas of one workspace: its cards and their connections. Remounted per workspace (key), which also
-// leaves the tool mode. A card with a drawn area fills it ('sized'). A2a: the active card is React Flow's selection,
-// one at a time and never saved: only it takes the keyboard and shows its menu; a click on the pane or Esc ends it.
+// The infinite canvas of one workspace: its cards and their connections, mounted while the workspace is open (A4). A
+// card with a drawn area fills it ('sized'). A2a: the active card is React Flow's selection, one at a time and never
+// saved: only it takes the keyboard and shows its menu; a click on the pane or Esc ends it, Esc in a Portal's page too
+// (main says so: the page has the keys).
 export function Canvas({ layout, onChange, connect, create }: { layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area): void }) {
   const [tool, setTool] = useState<ToolKind | null>(null)
   const [active, setActive] = useState<string | null>(null)
@@ -25,7 +28,8 @@ export function Canvas({ layout, onChange, connect, create }: { layout: Layout; 
   useEffect(() => {
     const leave = (event: KeyboardEvent) => { if (event.key === 'Escape' && !(event.target instanceof Element && event.target.closest(OWNS_ESCAPE))) setActive(null) }
     window.addEventListener('keydown', leave)
-    return () => window.removeEventListener('keydown', leave)
+    const portal = api.onPortalDeactivate(node => setActive(current => current === node.portalId ? null : current))
+    return () => { window.removeEventListener('keydown', leave); portal() }
   }, [])
   const choose = (kind: ToolKind | null) => { setActive(null); setTool(kind) }
   return <ReactFlow nodes={layout.nodes.map(n => ({ ...n, type: n.type in nodeTypes ? n.type : 'unknown', selected: n.id === active, className: n.width && n.height ? 'sized' : undefined }))} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', markerEnd: { type: MarkerType.ArrowClosed } }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}

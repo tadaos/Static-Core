@@ -118,8 +118,15 @@ function App() {
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
       setOptions({ workspaceId, nodeId: node.id })
     }
+    // A Portal (§6.3) is drawn like a note; its page is chosen in its own URL bar.
+    const addPortal = (area: Area) => {
+      const layout = layouts.get(workspaceId)
+      if (!layout) return
+      const node: CanvasNode = { id: crypto.randomUUID(), type: 'portal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title: 'Portal' } }
+      updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
+    }
     const context: CardContext = {
-      workspace: workspaceId, visible: workspaceId === active, error: setError, rename, links, capture,
+      workspace: workspaceId, visible: workspaceId === active, error: setError, rename, links, capture, settled: () => saveQueue.current,
       async reopen(nodeId, resume) {
         await reopenCard(api, layouts, workspaceId, nodeId, resume).then(message => { if (message) setError(message) }, error => setError(String(error)))
         await saveQueue.current; await refresh()
@@ -130,7 +137,7 @@ function App() {
       autoResume: nodeId => resumes[`${workspaceId}/${nodeId}`],
       cancelAutoResume: nodeId => api.cancelAutoResume(workspaceId, nodeId).then(() => {}, error => setError(String(error)))
     }
-    return { context, edges, connect, create: (tool: string, area: Area) => tool === 'note' ? addNote(area) : setOptions({ workspaceId, area }) }
+    return { context, edges, connect, create: (tool: string, area: Area) => tool === 'note' ? addNote(area) : tool === 'portal' ? addPortal(area) : setOptions({ workspaceId, area }) }
   }
   // A4: the folder's project (a closed one opens again), its modal, Fechar (it leaves the sidebar, nothing is deleted),
   // the closed ones opened again or removed.

@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import type { ToolKind } from '../canvas/DrawLayer'
 
-// The floating menu of components (A1a): choosing a type turns the canvas into its drawing tool. Portal arrives with
-// B3 and custom components with B2; until then they are listed but not offered.
+// The floating menu of components (A1a): choosing a type turns the canvas into its drawing tool. Custom components
+// arrive with B2; until then they are listed but not offered.
 export function ComponentMenu({ tool, disabled, choose }: { tool: ToolKind | null; disabled: boolean; choose(tool: ToolKind | null): void }) {
   const [open, setOpen] = useState(false)
   const pick = (kind: ToolKind) => { setOpen(false); choose(kind) }
@@ -12,7 +12,7 @@ export function ComponentMenu({ tool, disabled, choose }: { tool: ToolKind | nul
     {open && <div role="menu" aria-label="Componentes">
       <button role="menuitem" onClick={() => pick('terminal')}>Terminal</button>
       <button role="menuitem" onClick={() => pick('note')}>Nota</button>
-      <button role="menuitem" disabled title="Disponível em uma próxima versão">Portal<small>em breve</small></button>
+      <button role="menuitem" onClick={() => pick('portal')}>Portal</button>
       <p>Customizados</p>
       <p className="component-menu-empty">Nenhum instalado</p>
     </div>}

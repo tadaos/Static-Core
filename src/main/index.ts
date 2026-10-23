@@ -1,11 +1,11 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, session } from 'electron'
 import { accessSync, constants, existsSync, mkdirSync } from 'node:fs'
 import { basename, delimiter, isAbsolute, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { performance } from 'node:perf_hooks'
-import { AutoResumeCancelInput, AutoResumeSnapshotInput, CapabilitySchema, DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, ResolveDelivery, WorkspaceNameSchema, type DeliveryQueueSnapshot, CardAreaSchema, LayoutSchema, LaunchSchema, TerminalOptionsSchema, type DeliveryBinding, type Layout, type QueueSnapshot, type ReopenResult, type StartupResult } from '../../packages/protocol'
+import { AutoResumeCancelInput, AutoResumeSnapshotInput, CapabilitySchema, DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, PortalNode, ResolveDelivery, WorkspaceNameSchema, type DeliveryQueueSnapshot, CardAreaSchema, LayoutSchema, LaunchSchema, TerminalOptionsSchema, type DeliveryBinding, type Layout, type QueueSnapshot, type ReopenResult, type StartupResult } from '../../packages/protocol'
 import { Store } from './store'
 import { Terminals, resolveCommand } from './terminals'
 import { Requests } from './requests'
@@ -22,6 +22,8 @@ import { checkStartup, effectiveCwd, isDirectory, loadPresets, presetFor, secret
 import { startupLauncher, type LaunchStartup, type StartupLifecycle } from './startup-launch'
 import { AutoResume } from './auto-resume'
 import { FixtureCapture } from './delivery/capture'
+import { PortalViews } from './portal/views'
+import { PortalNavigation } from './portal/navigation'
 import { launchBaselines } from './launch-baselines'
 import type { LaunchBaseline } from './delivery/host'
 import { onConfirmedStart } from './invocation-started'
@@ -74,7 +76,7 @@ else void app.whenReady().then(() => {
   // §6.5 §3: the Terminal cards the boot restores, in the saved order of workspaces and nodes, taken before any launch.
   // A closed workspace (A4) is not restored.
   const bootCards = store.list().filter(workspace => !workspace.closed).flatMap(workspace => workspace.layout.nodes.filter(node => node.type === 'terminal').map(node => ({ workspaceId: workspace.id, nodeId: node.id })))
-  const window = new BrowserWindow({ width: 1450, height: 950, backgroundColor: '#12151d', title: `staticCore · ${instance}`, webPreferences: { preload: join(__dirname, '../preload/index.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false } })
+  const window = new BrowserWindow({ width: 1450, height: 950, backgroundColor: '#12151d', title: `staticCore · ${instance}`, webPreferences: { preload: join(__dirname, '../preload/index.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: true } })
   let shuttingDown = false, closed = false
   const id = z.string().uuid()
   const pipeName = instancePipe(instance)
@@ -460,6 +462,34 @@ else void app.whenReady().then(() => {
       return { binding: { workspaceId: input.workspaceId, nodeId: input.nodeId, cardId, agentId: agent.id, generation: agent.generation }, preset: agent.provider }
     }
   })
+  // Portal cards (§6.3, B3.3a): PortalViews owns each card's <webview> guest (attach token, partition per workspace,
+  // navigation policy). Only a Portal node of an open workspace's saved layout gets one; data.url is main's, written
+  // as each navigation commits. Local network: localhost yes, private addresses only by a workspace policy (none yet).
+  const portalNode = (workspace: unknown, node: unknown) => PortalNode.parse({ workspaceId: workspace, portalId: node })
+  const portals = new PortalViews({
+    embedder: window.webContents,
+    ownsNode: node => { try { const workspace = store.workspace(node.workspaceId); return !workspace.closed && workspace.layout.nodes.some(each => each.id === node.portalId && each.type === 'portal') } catch { return false } },
+    sessionForPartition: partition => session.fromPartition(partition),
+    navigation: new PortalNavigation(() => ({ allowPrivate: false })),
+    deactivate: node => { if (!window.isDestroyed()) window.webContents.send('portal:deactivate', { workspaceId: node.workspaceId, portalId: node.portalId }) },
+    persistUrl: (node, url) => {
+      const layout = store.workspace(node.workspaceId).layout, saved = layout.nodes.find(each => each.id === node.portalId && each.type === 'portal')
+      if (!saved) throw new Error('portal_not_found')
+      if (saved.data.url === url) return
+      saved.data.url = url
+      store.saveLayout(node.workspaceId, layout)
+    }
+  })
+  portals.lifecycle.onProgress(progress => { if (!window.isDestroyed()) window.webContents.send('portal:progress', progress) })
+  handle('portal:create', (workspace, node) => {
+    const target = portalNode(workspace, node), saved = store.workspace(target.workspaceId).layout.nodes.find(each => each.id === target.portalId)
+    return portals.create(target, typeof saved?.data.url === 'string' && saved.data.url ? saved.data.url : undefined)
+  })
+  handle('portal:bounds', input => portals.updateBounds(input))
+  handle('portal:navigate', input => portals.navigate(input))
+  handle('portal:history', input => portals.history(input))
+  handle('portal:state', (workspace, node) => { try { return portals.lifecycle.snapshot(portalNode(workspace, node)) } catch { return null } })
+  handle('portal:destroy', (workspace, node) => { try { portals.destroy(portals.lifecycle.snapshot(portalNode(workspace, node)).binding) } catch { /* Already gone. */ } })
   handle('delivery:capture:available', () => captureAvailable())
   handle('delivery:capture', async input => {
     if (!captureAvailable()) throw new Error('capture_unavailable')

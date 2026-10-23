@@ -4,6 +4,17 @@ import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
+import { createServer } from 'node:http'
+// B3.3a: the Portal's pages, from an ephemeral local server (no external network); hits count each page's loads.
+const hits = { '/': 0, '/b': 0 }
+const fixture = createServer((request, response) => {
+  const path = new URL(request.url ?? '/', 'http://localhost').pathname
+  if (path in hits) hits[path]++
+  response.writeHead(path in hits ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' })
+  response.end(path === '/' ? '<!doctype html><title>Fixture A</title><a href="/b">Página B</a>' : path === '/b' ? '<!doctype html><title>Fixture B</title><p>Página B</p>' : '')
+})
+await new Promise(done => fixture.listen(0, '127.0.0.1', done))
+const fixturePort = fixture.address().port
 const directory = mkdtempSync(resolve('.cache/smoke-'))
 const project = resolve(directory, 'projeto com espaço'); mkdirSync(project)
 const db = new DatabaseSync(resolve(directory, 'workspace.sqlite'))
@@ -351,7 +362,8 @@ try {
   const nodes = () => page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes)
   const counted = (await nodes()).length
   await page.getByRole('button', { name: 'Componentes', exact: true }).click()
-  if (!await page.getByRole('menuitem', { name: /^Portal/ }).isDisabled() || !await page.getByText('Nenhum instalado', { exact: true }).isVisible()) throw new Error('Menu de componentes oferece Portal ou customizados')
+  // B3.3a: Portal is offered; custom components (B2) are not yet.
+  if (await page.getByRole('menuitem', { name: /^Portal/ }).isDisabled() || !await page.getByText('Nenhum instalado', { exact: true }).isVisible()) throw new Error('Menu de componentes sem Portal ou oferecendo customizados')
   await page.keyboard.press('Escape')
   await choose('Terminal')
   await page.getByRole('status').filter({ hasText: 'Esc cancela' }).waitFor()
@@ -492,6 +504,39 @@ try {
   await page.evaluate(async id => { await window.stcore.input(id, "$l = @(stcore list | ConvertFrom-Json); 'BLIST_' + $l.Count + '_' + $l[0].title\r") }, projectB.session)
   await until('stcore list restrito a B', async () => (await screenB()).includes('BLIST_1_Terminal'), 20000)
     .catch(async error => { throw new Error(`${error.message}: ${(await screenB()).slice(-400)}`) })
+  // B3.3a: a Portal drawn in B attaches, opens the local server by its URL bar (a host alone becomes http for
+  // localhost), navigates by the bar, goes back and forward, and main saves the page as data.url. An address the
+  // network policy refuses is said on the card. Zoomed in, the page stays inside its card.
+  await choose('Portal')
+  await draw(620, 90, 520, 360)
+  const portalCard = shown('.card.portal')
+  const portal = () => page.evaluate(async () => {
+    const workspace = (await window.stcore.workspaces()).find(w => w.name === 'Projeto B'), node = workspace.layout.nodes.find(node => node.type === 'portal')
+    return { url: node?.data.url ?? null, progress: node ? await window.stcore.portalState(workspace.id, node.id) : null }
+  })
+  const portalUntil = (label, predicate) => until(label, async () => predicate((await portal()).progress), 20000).catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await portal())}`) })
+  await portalUntil('Portal anexado', progress => progress?.attached === true)
+  const bar = portalCard.getByRole('textbox', { name: 'Endereço do Portal' })
+  const open = async address => { await bar.fill(address); await bar.press('Enter') }
+  await open(`localhost:${fixturePort}/`)
+  await portalUntil('Portal abriu a página A', progress => progress?.title === 'Fixture A')
+  await open(`http://localhost:${fixturePort}/b`)
+  await portalUntil('Portal abriu a página B', progress => progress?.title === 'Fixture B' && progress.canGoBack)
+  await until('data.url salvo pelo main', async () => (await portal()).url === `http://localhost:${fixturePort}/b`)
+  await portalCard.getByRole('button', { name: 'Voltar', exact: true }).click()
+  await portalUntil('Portal voltou', progress => progress?.title === 'Fixture A' && progress.canGoForward)
+  await portalCard.getByRole('button', { name: 'Avançar', exact: true }).click()
+  await portalUntil('Portal avançou', progress => progress?.title === 'Fixture B')
+  await open('http://10.0.0.1/')
+  await portalCard.getByText('Endereço recusado pela política de rede do Portal.', { exact: true }).waitFor()
+  if ((await portal()).progress.title !== 'Fixture B') throw new Error('Endereço recusado trocou a página do Portal')
+  for (let i = 0; i < 3; i++) await shown('.react-flow__controls-zoomin').click()
+  await page.waitForTimeout(300)
+  const inside = await portalCard.evaluate(card => { const body = card.querySelector('.card-body').getBoundingClientRect(), view = card.querySelector('webview').getBoundingClientRect(); return view.left >= body.left - 1 && view.top >= body.top - 1 && view.right <= body.right + 1 && view.bottom <= body.bottom + 1 })
+  await page.screenshot({ path: resolve(directory, 'portal.png') })
+  if (!inside) throw new Error('A página do Portal saiu do card com zoom')
+  for (let i = 0; i < 3; i++) await shown('.react-flow__controls-zoomout').click()
+  const portalBefore = { loads: hits['/b'], progress: (await portal()).progress }
   await page.evaluate(async id => { await window.stcore.input(id, "'HIDDEN_' + (6 * 7)\r") }, hiddenShell)
   const liveA = page.getByRole('button', { name: 'Projeto A', exact: true })
   await until('A oculto conta terminais vivos', async () => /\d+ terminais rodando/.test(await liveA.getAttribute('aria-describedby').then(id => id ? page.locator(`[id="${id}"]`).innerText() : '')))
@@ -499,6 +544,9 @@ try {
   await until('saída de A produzida enquanto oculto', () => titled('Só shell').locator('.xterm-rows').innerText().then(text => text.includes('HIDDEN_42')))
   if (await page.evaluate(id => window.stcore.snapshot(id).then(snapshot => snapshot.exited), hiddenShell)) throw new Error('Trocar de projeto encerrou um terminal de A')
   await page.getByRole('button', { name: 'Projeto B', exact: true }).click()
+  // Back in B, the Portal is the same page, not reloaded (its canvas stayed mounted).
+  const portalAfter = (await portal()).progress
+  if (hits['/b'] !== portalBefore.loads || portalAfter.binding.instance !== portalBefore.progress.binding.instance || portalAfter.epoch !== portalBefore.progress.epoch || portalAfter.title !== 'Fixture B' || !portalAfter.attached) throw new Error('Trocar de projeto recarregou o Portal: ' + JSON.stringify({ portalBefore, portalAfter, loads: hits['/b'] }))
   await page.getByRole('button', { name: 'Projeto…', exact: true }).click()
   const projectDialog = page.getByRole('dialog', { name: 'Opções do projeto' })
   await projectDialog.getByRole('textbox', { name: 'Nome do projeto' }).fill('Projeto Beta')
@@ -513,7 +561,7 @@ try {
   await closeProject()
   await until('terminal de B encerrado ao fechar', () => page.evaluate(id => window.stcore.snapshot(id).then(snapshot => snapshot.exited, () => true), projectB.session))
   const stored = () => page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id) ?? null, projectB.id)
-  if (!(await stored())?.closed || (await stored()).layout.nodes.length !== 1 || await page.getByRole('button', { name: 'Projeto Beta', exact: true }).count()) throw new Error('Fechar projeto inconsistente: ' + JSON.stringify(await stored()))
+  if (!(await stored())?.closed || (await stored()).layout.nodes.length !== 2 || await page.getByRole('button', { name: 'Projeto Beta', exact: true }).count()) throw new Error('Fechar projeto inconsistente: ' + JSON.stringify(await stored()))
   await page.getByText(/^Fechados/).click()
   await page.getByRole('button', { name: 'Abrir', exact: true }).click()
   await page.getByRole('button', { name: 'Projeto Beta', exact: true }).waitFor()
@@ -530,7 +578,7 @@ try {
   // with SaveAtExit would write on exit).
   historyUntouched()
   if (errors.length) throw new Error(errors.join('\n'))
-} finally { await application.close() }
+} finally { await application.close(); fixture.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)','real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)','real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)

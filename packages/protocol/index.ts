@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { AutoResumeCancelResult, AutoResumeDetailCode, AutoResumeProgress, AutoResumeReason, AutoResumeSnapshot } from './auto-resume'
 import type { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, DeliveryCaptureSaveResult } from './delivery-capture'
 import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } from './delivery'
+import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
 export * from './invocations'
 export * from './delivery'
 export * from './auto-resume'
@@ -139,6 +140,19 @@ export interface DesktopApi {
   autoResumeState(workspace: string): Promise<z.infer<typeof AutoResumeSnapshot>>
   cancelAutoResume(workspace: string, node: string): Promise<z.infer<typeof AutoResumeCancelResult>>
   onAutoResume(callback: (progress: AutoResumeProgress) => void): () => void
+  // A Portal card (§6.3, B3.3a). create: the reservation its <webview> attaches with (src, partition, single-use token;
+  // mount one at a time, the next after progress attached or destroyed); bounds: where it is and whether it is on
+  // screen/active (revision grows per instance); navigate/history: the human's own navigation, under the same policy as
+  // an agent's; state: the last progress (null before create); destroy: the card's guest goes. Events: progress, and
+  // deactivate (Esc in the page gives the card up).
+  portalCreate(workspace: string, node: string): Promise<z.infer<typeof PortalAttachResult>>
+  portalBounds(input: PortalBounds): Promise<boolean>
+  portalNavigate(input: z.infer<typeof PortalNavigateInput>): Promise<void>
+  portalHistory(input: z.infer<typeof PortalHistoryInput>): Promise<void>
+  portalState(workspace: string, node: string): Promise<PortalProgress | null>
+  portalDestroy(workspace: string, node: string): Promise<void>
+  onPortalProgress(callback: (progress: PortalProgress) => void): () => void
+  onPortalDeactivate(callback: (node: PortalNode) => void): () => void
   // Dev only (6.2): whether this run may collect a real delivery fixture (an unpackaged run with a writable checkout),
   // the sanitized capture of a card's agent screen, and its save once the user confirmed that preview.
   captureAvailable(): Promise<boolean>

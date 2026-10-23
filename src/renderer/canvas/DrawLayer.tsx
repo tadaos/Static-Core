@@ -2,10 +2,10 @@ import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { useReactFlow } from '@xyflow/react'
 
 export type Area = { x: number; y: number; width: number; height: number }
-export type ToolKind = 'terminal' | 'note'
+export type ToolKind = 'terminal' | 'note' | 'portal'
 // Smallest card that can be drawn, in flow units; a smaller rectangle is discarded and the tool stays on.
 export const MIN_AREA = { width: 160, height: 120 }
-const NAMES: Record<ToolKind, string> = { terminal: 'o Terminal', note: 'a Nota' }
+const NAMES: Record<ToolKind, string> = { terminal: 'o Terminal', note: 'a Nota', portal: 'o Portal' }
 
 // The tool mode (A1a): over the whole canvas while a component type is chosen, dragging draws the new card's area.
 // Esc cancels, during the drag too. Sizes are converted to flow units, so the card has the drawn size at any zoom.

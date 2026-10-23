@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AutoResumeProgress, DesktopApi, TerminalEvent } from '../../packages/protocol'
+import type { AutoResumeProgress, DesktopApi, PortalNode, PortalProgress, TerminalEvent } from '../../packages/protocol'
 const api: DesktopApi = {
   workspaces: () => ipcRenderer.invoke('workspace:list'),
   createWorkspace: () => ipcRenderer.invoke('workspace:create'),
@@ -34,6 +34,14 @@ const api: DesktopApi = {
   revokeEdge: (workspace, edgeId) => ipcRenderer.invoke('edge:revoke', workspace, edgeId),
   onFlush: callback => { const listener = () => { void Promise.resolve().then(callback).catch(() => {}).finally(() => ipcRenderer.send('app:flushed')) }; ipcRenderer.on('app:flush', listener); return () => ipcRenderer.removeListener('app:flush', listener) },
   onTerminal: callback => { const listener = (_event: unknown, event: TerminalEvent) => callback(event); ipcRenderer.on('terminal:event', listener); return () => ipcRenderer.removeListener('terminal:event', listener) },
+  portalCreate: (workspace, node) => ipcRenderer.invoke('portal:create', workspace, node),
+  portalBounds: input => ipcRenderer.invoke('portal:bounds', input),
+  portalNavigate: input => ipcRenderer.invoke('portal:navigate', input),
+  portalHistory: input => ipcRenderer.invoke('portal:history', input),
+  portalState: (workspace, node) => ipcRenderer.invoke('portal:state', workspace, node),
+  portalDestroy: (workspace, node) => ipcRenderer.invoke('portal:destroy', workspace, node),
+  onPortalProgress: callback => { const listener = (_event: unknown, progress: PortalProgress) => callback(progress); ipcRenderer.on('portal:progress', listener); return () => ipcRenderer.removeListener('portal:progress', listener) },
+  onPortalDeactivate: callback => { const listener = (_event: unknown, node: PortalNode) => callback(node); ipcRenderer.on('portal:deactivate', listener); return () => ipcRenderer.removeListener('portal:deactivate', listener) },
   captureAvailable: () => ipcRenderer.invoke('delivery:capture:available'),
   captureDelivery: input => ipcRenderer.invoke('delivery:capture', input),
   saveDeliveryCapture: input => ipcRenderer.invoke('delivery:capture:save', input),
