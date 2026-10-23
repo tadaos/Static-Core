@@ -1,10 +1,10 @@
-import type { ComponentBinding, ComponentReadCapability, ComponentRequest } from '../../../packages/protocol/components'
+import type { ComponentBinding, ComponentRequest } from '../../../packages/protocol/components'
 import type { ComponentAgents } from './agents'
 import { ComponentGit } from './git'
 import type { ComponentStorage } from './storage'
 import type { ComponentHttp } from './http'
 
-export type ComponentDecision = Pick<ComponentBinding, 'componentId' | 'manifestHash' | 'workspaceId'> & { capability: ComponentReadCapability }
+export type ComponentDecision = Pick<ComponentBinding, 'componentId' | 'manifestHash' | 'workspaceId'> & { capability: string }
 export type ComponentWorkspace = { id: string, name: string, cwd: string, closed?: boolean }
 export class ComponentReadApi {
   readonly git = new ComponentGit()
@@ -17,7 +17,7 @@ export class ComponentReadApi {
     storage?: ComponentStorage
     http?: ComponentHttp
   }) {}
-  permits(binding: ComponentBinding, capability: ComponentReadCapability) {
+  permits(binding: ComponentBinding, capability: string) {
     return this.deps.decision({ componentId: binding.componentId, manifestHash: binding.manifestHash, workspaceId: binding.workspaceId, capability }) === true
   }
   workspace(binding: ComponentBinding) {

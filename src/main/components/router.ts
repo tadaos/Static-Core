@@ -8,7 +8,7 @@ type Connection = {
   manifest: ComponentManifest
   send: (message: unknown) => void
   alive: () => boolean
-  inflight: Set<string>
+  inflight: Map<string, { controller: AbortController, capability?: ComponentReadCapability | 'http:*' }>
   seen: Map<string, number>
   subscriptions: Set<Topic>
   timers: Map<Topic, ReturnType<typeof setTimeout>>
@@ -22,7 +22,7 @@ export class ComponentRouter {
   constructor(private api: ComponentReadApi, private now = Date.now) {}
   attach(binding: ComponentBinding, manifest: ComponentManifest, send: (message: unknown) => void, alive: () => boolean) {
     this.detach(binding.instance)
-    const connection: Connection = { binding, manifest, send, alive, inflight: new Set(), seen: new Map(), subscriptions: new Set(), timers: new Map(), count: 0, window: this.now(), seq: 0, abort: new AbortController() }
+    const connection: Connection = { binding, manifest, send, alive, inflight: new Map(), seen: new Map(), subscriptions: new Set(), timers: new Map(), count: 0, window: this.now(), seq: 0, abort: new AbortController() }
     this.connections.set(binding.instance, connection)
   }
   detach(instance: string) {
@@ -58,10 +58,11 @@ export class ComponentRouter {
     // Validate only plain structured-clone data. No renderer-supplied binding is accepted.
     let request: ComponentRequest
     try {
-      if (Buffer.byteLength(JSON.stringify(input)) > 2097152) throw new Error()
+      const bytes = Buffer.byteLength(JSON.stringify(input))
+      if (bytes > 2097152) throw new Error()
       request = ComponentRequest.parse(input)
-      if (!request.method.startsWith('storage.') && request.method !== 'http.request' && Buffer.byteLength(JSON.stringify(input)) > 65536) throw new Error()
-      if (request.method.startsWith('storage.') && Buffer.byteLength(JSON.stringify(input)) > 270336) throw new Error()
+      if (!request.method.startsWith('storage.') && request.method !== 'http.request' && bytes > 65536) throw new Error()
+      if (request.method.startsWith('storage.') && bytes > 270336) throw new Error()
     } catch {
       this.detach(instance)
       return false
@@ -83,15 +84,16 @@ export class ComponentRouter {
       return true
     }
     connection.seen.set(request.requestId, this.now() + 60000)
-    connection.inflight.add(request.requestId)
     const capability = this.capability(request)
     const mutable = ['storage.set', 'storage.remove', 'http.request', 'jira.search'].includes(request.method)
     const network = request.method === 'http.request' || request.method === 'jira.search'
+    const controller = new AbortController()
+    connection.inflight.set(request.requestId, { controller, capability: network ? 'http:*' : capability })
     let invoked = false
     let completed = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const deadline = new AbortController()
-    const signal = AbortSignal.any([connection.abort.signal, deadline.signal])
+    const signal = AbortSignal.any([connection.abort.signal, controller.signal, deadline.signal])
     let onAbort: (() => void) | undefined
     try {
       if (!this.allowed(connection, capability)) throw new Error('component_permission_denied')
@@ -119,6 +121,7 @@ export class ComponentRouter {
       }
       completed = true
       if (!this.active(connection)) return true
+      if (controller.signal.aborted) throw new Error('component_permission_denied')
       if (!this.allowed(connection, capability)) throw new Error('component_permission_denied')
       // workspace.info can lose git permission during an await; rebuild instead of leaking cwd.
       if (request.method === 'workspace.info' && !this.allowed(connection, 'git')) {
@@ -153,9 +156,11 @@ export class ComponentRouter {
     for (const connection of this.connections.values()) {
       const binding = connection.binding
       if (binding.workspaceId !== key.workspaceId || binding.componentId !== key.componentId || binding.manifestHash !== key.manifestHash) continue
-      const previous = connection.abort
-      connection.abort = new AbortController()
-      previous.abort('component_permission_denied')
+      if (this.api.permits(binding, key.capability)) continue
+      const capability = key.capability.startsWith('http:') ? 'http:*' : key.capability
+      for (const request of connection.inflight.values()) {
+        if (request.capability === capability) request.controller.abort('component_permission_denied')
+      }
     }
     this.notify(key.workspaceId, 'agents')
     this.notify(key.workspaceId, 'workspace')

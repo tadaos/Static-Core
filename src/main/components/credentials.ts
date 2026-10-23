@@ -53,6 +53,10 @@ export class ComponentCredentials {
     const row = this.db.prepare('SELECT c.ref,c.label,c.origin,c.kind FROM component_credentials c JOIN component_credential_profiles p ON c.ref=p.ref WHERE p.component_id=? AND p.manifest_hash=? AND p.workspace_id=?').get(binding.componentId, binding.manifestHash, binding.workspaceId)
     return row ? ComponentCredentialList.parse([row])[0] : undefined
   }
+  unselect(input: ComponentBinding): void {
+    const binding = ComponentBinding.parse(input)
+    this.db.prepare('DELETE FROM component_credential_profiles WHERE component_id=? AND manifest_hash=? AND workspace_id=?').run(binding.componentId, binding.manifestHash, binding.workspaceId)
+  }
   // Host only: no bridge method accepts a ref or returns this authorization value.
   authorization(origin: string, ref?: string): string {
     try {

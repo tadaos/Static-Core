@@ -18,7 +18,10 @@ function publicAddress(raw: string) {
     return !(a === 0 || a === 10 || a === 127 || a === 169 && b === 254 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168 || a === 100 && b >= 64 && b <= 127 || a === 198 && [18, 19].includes(b) || a >= 224)
   }
   // Only global unicast, excluding IPv4-mapped/compatible, link-local and unique-local.
-  return isIP(host) === 6 && /^[23][a-f0-9]{0,3}:/.test(host)
+  return isIP(host) === 6 && /^[23][a-f0-9]{3}:/.test(host) && !/^2002:/.test(host)
+}
+function abortError(signal: AbortSignal) {
+  return new Error(signal.reason === 'component_permission_denied' ? 'component_permission_denied' : 'component_timeout')
 }
 export class ComponentHttp {
   constructor(private deps: {
@@ -37,7 +40,7 @@ export class ComponentHttp {
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || !this.granted(binding, url.origin)) throw new Error('component_permission_denied')
     if (localhost(url.hostname) && url.protocol !== 'http:') throw new Error('component_http_denied')
     if (!localhost(url.hostname)) {
-      if (url.hostname.endsWith('.local')) throw new Error('component_http_denied')
+      if (url.hostname.replace(/\.+$/, '').endsWith('.local')) throw new Error('component_http_denied')
       const hostname = url.hostname.replace(/^\[|\]$/g, '')
       let addresses: string[]
       try {
@@ -45,7 +48,7 @@ export class ComponentHttp {
       } catch { throw new Error('component_http_denied') }
       if (!addresses.length || addresses.some(address => !publicAddress(address))) throw new Error('component_http_denied')
     }
-    if (signal.aborted) throw new Error('component_timeout')
+    if (signal.aborted) throw abortError(signal)
     if (!this.granted(binding, url.origin)) throw new Error('component_permission_denied')
     return url
   }
@@ -72,7 +75,7 @@ export class ComponentHttp {
         const response = await this.deps.fetch(url.href, { method, headers, body, redirect: 'manual', credentials: 'omit', signal, cache: 'no-store', referrerPolicy: 'no-referrer' })
         if (signal.aborted) {
           await response.body?.cancel()
-          throw new Error('component_timeout')
+          throw abortError(signal)
         }
         if (!this.granted(binding, url.origin)) {
           await response.body?.cancel()
@@ -98,7 +101,7 @@ export class ComponentHttp {
             const chunk = await reader.read()
             if (signal.aborted) {
               await reader.cancel()
-              throw new Error('component_timeout')
+              throw abortError(signal)
             }
             if (chunk.done) break
             const available = 1048576 - size
@@ -112,7 +115,7 @@ export class ComponentHttp {
             chunks.push(chunk.value)
           }
         } finally { reader?.releaseLock() }
-        if (signal.aborted) throw new Error('component_timeout')
+        if (signal.aborted) throw abortError(signal)
         if (!this.granted(binding, url.origin)) throw new Error('component_permission_denied')
         const permitted: Record<string, string> = {}
         response.headers.forEach((value, key) => {
@@ -127,13 +130,13 @@ export class ComponentHttp {
       return await Promise.race([
         operation(),
         new Promise<never>((_resolve, reject) => {
-          abort = () => reject(new Error('component_timeout'))
+          abort = () => reject(abortError(signal))
           if (signal.aborted) abort()
           else signal.addEventListener('abort', abort, { once: true })
         })
       ])
     } catch (error) {
-      const code = (error as Error)?.message
+      const code = signal.aborted ? abortError(signal).message : (error as Error)?.message
       const closed = ['component_permission_denied', 'component_http_denied', 'component_limit_exceeded', 'component_timeout'].includes(code) ? code : 'component_http_failed'
       throw Object.assign(new Error(closed), { mayHaveActed })
     } finally {

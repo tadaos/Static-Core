@@ -86,7 +86,14 @@ export const ComponentJiraInput = z.object({
 }).strict()
 export const ComponentCredentialCreate = z.object({
   label: z.string().min(1).max(128),
-  origin: ComponentOrigin,
+  origin: ComponentOrigin.refine(value => {
+    try {
+      const url = new URL(value)
+      return url.protocol === 'https:' || url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)
+    } catch {
+      return false
+    }
+  }),
   kind: z.enum(['jira-cloud', 'jira-dc']),
   email: z.string().email().max(320).optional(),
   token: z.string().min(1).max(8192).regex(/^[^\x00-\x1f\x7f]+$/)
@@ -99,6 +106,12 @@ export const ComponentCredentialMetadata = z.object({
   kind: z.enum(['jira-cloud', 'jira-dc'])
 }).strict()
 export const ComponentCredentialDelete = z.object({ ref: ComponentCredentialRef }).strict()
+// The main resolves the live binding from workspace/node and checks the frozen proof before unselect.
+export const ComponentCredentialUnselect = z.object({
+  workspaceId: z.string().uuid(),
+  nodeId: z.string().uuid(),
+  proof: ComponentBinding.pick({ componentId: true, manifestHash: true, instance: true, generation: true }).strict()
+}).strict()
 export const ComponentCredentialList = z.array(ComponentCredentialMetadata)
 export const ComponentGitInput = z.object({
   cursor: z.string().uuid().optional(),

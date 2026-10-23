@@ -3,7 +3,7 @@ import { createServer, type Server, type RequestListener } from 'node:http'
 import { once } from 'node:events'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
-import { ComponentBinding, ComponentHttpInput, ComponentJiraInput } from '../../../packages/protocol/components'
+import { ComponentBinding, ComponentHttpInput, ComponentJiraInput, ComponentCredentialCreate, ComponentCredentialUnselect } from '../../../packages/protocol/components'
 import { migrate } from '../database'
 import { ComponentCredentials } from './credentials'
 import { ComponentHttp } from './http'
@@ -32,6 +32,54 @@ function credentials() {
   return { db, safe, service: new ComponentCredentials(db, safe) }
 }
 describe('component mediated HTTP and host credentials', () => {
+  it('rejects non-global IPv6, 6to4 and .local. before contacting the transport', async () => {
+    const fetcher = vi.fn(fetch)
+    for (const address of ['2::1', '3:4::', '2002:7f00:1::', '2002:a00:1::']) {
+      const http = new ComponentHttp({ fetch: fetcher, origins: () => ['https://public.test'], permits: () => true, resolve: async () => [address] })
+      await expect(http.request(binding, ComponentHttpInput.parse({ url: 'https://public.test' }))).rejects.toThrow('component_http_denied')
+    }
+    const resolver = vi.fn(async () => ['2606:4700:4700::1111'])
+    const local = new ComponentHttp({ fetch: fetcher, origins: () => ['https://x.local.'], permits: () => true, resolve: resolver })
+    await expect(local.request(binding, ComponentHttpInput.parse({ url: 'https://x.local.' }))).rejects.toThrow('component_http_denied')
+    expect(resolver).not.toHaveBeenCalled()
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+  it('preserves permission revocation as the abort error, including after dispatch', async () => {
+    const controller = new AbortController()
+    let started!: () => void
+    const dispatched = new Promise<void>(resolve => { started = resolve })
+    const http = new ComponentHttp({ fetch: async () => {
+      started()
+      return new Promise<Response>(() => {})
+    }, origins: () => ['http://localhost:1234'], permits: () => true })
+    const pending = http.request(binding, ComponentHttpInput.parse({ url: 'http://localhost:1234', method: 'POST', body: 'x' }), controller.signal)
+    const asserted = expect(pending).rejects.toMatchObject({ message: 'component_permission_denied', mayHaveActed: true })
+    await dispatched
+    controller.abort('component_permission_denied')
+    await asserted
+  })
+  it('requires HTTPS for credentials except explicit HTTP localhost and unselects only the profile tuple', () => {
+    const input = { label: 'Jira', origin: 'https://jira.test', kind: 'jira-dc', token: 'secret' }
+    for (const origin of ['http://jira.test', 'http://10.0.0.1', 'http://localhost.evil', 'http://[::1]']) {
+      expect(ComponentCredentialCreate.safeParse({ ...input, origin }).success).toBe(false)
+    }
+    for (const origin of ['https://jira.test', 'http://localhost:8080', 'http://127.0.0.1:8080']) {
+      expect(ComponentCredentialCreate.safeParse({ ...input, origin }).success).toBe(true)
+    }
+    const s = credentials()
+    const profile = s.service.create(input)
+    const other = { ...binding, manifestHash: 'b'.repeat(64) }
+    s.service.select(binding, profile.ref)
+    s.service.select(other, profile.ref)
+    s.service.unselect(binding)
+    s.service.unselect(binding)
+    expect(s.service.selected(binding)).toBeUndefined()
+    expect(s.service.selected(other)?.ref).toBe(profile.ref)
+    expect(s.service.list()).toEqual([profile])
+    const { componentId, manifestHash, instance, generation } = binding
+    expect(ComponentCredentialUnselect.parse({ workspaceId: binding.workspaceId, nodeId: binding.nodeId, proof: { componentId, manifestHash, instance, generation } })).toBeDefined()
+    s.db.close()
+  })
   it('requires exact manifest and grant, omits credential headers and filters responses on a real local server', async () => {
     let received: any
     const origin = await serve((request, response) => {

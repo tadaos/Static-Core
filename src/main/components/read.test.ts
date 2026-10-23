@@ -53,6 +53,62 @@ function setup() {
 }
 afterEach(() => vi.useRealTimers())
 describe('component readonly bridge', () => {
+  it('preserves requests on grants/unrelated revocations and cancels only the revoked capability', async () => {
+    const s = setup()
+    s.grant('git')
+    s.grant('agents')
+    const signals = new Map<string, AbortSignal>()
+    let completeGit!: (value: unknown) => void
+    vi.spyOn(s.api, 'invoke').mockImplementation((_binding, request, signal) => {
+      signals.set(request.method, signal!)
+      return new Promise(resolve => {
+        if (request.method === 'git.log') completeGit = resolve
+      })
+    })
+    const git = s.call('git.log')
+    const agents = s.call('agents.list')
+    const key = { componentId: s.target.componentId, manifestHash: s.target.manifestHash, workspaceId: s.target.workspaceId }
+    s.grant('storage')
+    s.router.decisionChanged({ ...key, capability: 'storage' })
+    s.router.decisionChanged({ ...key, capability: 'git' })
+    expect(signals.get('git.log')!.aborted).toBe(false)
+    expect(signals.get('agents.list')!.aborted).toBe(false)
+    for (const saved of s.grants) if (saved.endsWith(':agents')) s.grants.delete(saved)
+    s.router.decisionChanged({ ...key, capability: 'agents' })
+    expect((await agents)?.code).toBe('component_permission_denied')
+    expect(signals.get('agents.list')!.aborted).toBe(true)
+    expect(signals.get('git.log')!.aborted).toBe(false)
+    completeGit({ commits: [] })
+    expect((await git)?.ok).toBe(true)
+    s.router.close()
+  })
+  it('groups HTTP and Jira for HTTP revocations while leaving git in flight', async () => {
+    const s = setup()
+    s.grant('git')
+    s.grant('http:https://a.test')
+    const signals = new Map<string, AbortSignal>()
+    let completeGit!: (value: unknown) => void
+    vi.spyOn(s.api, 'invoke').mockImplementation((_binding, request, signal) => {
+      signals.set(request.method, signal!)
+      return new Promise(resolve => {
+        if (request.method === 'git.log') completeGit = resolve
+      })
+    })
+    const http = s.call('http.request', { url: 'https://a.test' })
+    const jira = s.call('jira.search', { jql: '', fields: [] })
+    const git = s.call('git.log')
+    const key = { componentId: s.target.componentId, manifestHash: s.target.manifestHash, workspaceId: s.target.workspaceId }
+    s.router.decisionChanged({ ...key, capability: 'http:https://a.test' })
+    expect(signals.get('http.request')!.aborted).toBe(false)
+    s.router.decisionChanged({ ...key, capability: 'http:https://b.test' })
+    await Promise.all([http, jira])
+    expect(signals.get('http.request')!.aborted).toBe(true)
+    expect(signals.get('jira.search')!.aborted).toBe(true)
+    expect(signals.get('git.log')!.aborted).toBe(false)
+    completeGit({ commits: [] })
+    await git
+    s.router.close()
+  })
   it('aborts in-flight work on a persisted decision event while keeping the instance usable', async () => {
     const s = setup()
     s.grant('agents')
