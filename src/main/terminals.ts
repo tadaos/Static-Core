@@ -47,7 +47,7 @@ export type Inspection = {
 }
 // The state a prefill wrote over (§6.1 §4); submit presses Enter only if nothing of it changed since.
 export type PrefillTicket = { generation: number; humanInputRevision: number; promptRevision: number; seq: number }
-export type PrefillResult = { ok: true; ticket: PrefillTicket } | { ok: false; reason: 'busy' | 'timeout' | 'exited' | 'rejected' | 'human_typed' }
+export type PrefillResult = { ok: true; ticket: PrefillTicket } | { ok: false; reason: 'busy' | 'timeout' | 'exited' | 'rejected' | 'human_typed' | 'cancelled' }
 export type SubmitResult = { submitted: true; seq: number } | { submitted: false; reason: 'human_typed' | 'changed' | 'prompt_changed' | 'generation_changed' | 'exited' | 'reserve_failed' } | { submitted: 'unknown'; reason: 'write_failed' }
 export type ShellPrompt = { sessionId: string; generation: number; seq: number; promptRevision: number }
 type Session = { id: string; workspaceId: string; generation: number; pty: pty.IPty; terminal: InstanceType<typeof headless.Terminal>; serialize: InstanceType<typeof serializer.SerializeAddon>; seq: number; parsed: number; parsing: number; pending: Promise<void>; exited: boolean; exit: Promise<void>; ending: Promise<void> | null; queuedBytes: number; paused: boolean; lastOutputAt: number | null; lastHumanInputAt: number | null; lastTypedAt: number | null; program: 'pwsh' | 'claude' | 'codex'; prefilling: boolean; atPrompt: boolean; humanInputRevision: number; promptRevision: number; promptSeq: number }
@@ -163,7 +163,8 @@ export class Terminals {
   // a prompt with no Enter since (a program run from it draws no mark), once its last line is a bare `PS <path>> `
   // with the cursor right after it and no output for `quiet` ms. Gives up when the human types after the request, on
   // exit or after `timeout`; it never writes over a line the user is editing. The ticket records what it wrote over.
-  async prefill(id: string, text: string, { timeout = 10000, quiet = 300 } = {}): Promise<PrefillResult> {
+  // signal (auto-resume's cancel or deadline): checked right before the write, with no await between them.
+  async prefill(id: string, text: string, { timeout = 10000, quiet = 300, signal }: { timeout?: number; quiet?: number; signal?: AbortSignal } = {}): Promise<PrefillResult> {
     const s = this.get(id)
     if (!/^[^\p{Cc}\p{Cf}]{1,512}$/u.test(text)) throw new Error('Texto pré-digitado recusado')
     if (s.program !== 'pwsh') return { ok: false, reason: 'rejected' }
@@ -174,6 +175,7 @@ export class Terminals {
     try {
       for (const deadline = requested + timeout; performance.now() < deadline; await new Promise(resolve => setTimeout(resolve, 50))) {
         await s.pending
+        if (signal?.aborted) return { ok: false, reason: 'cancelled' }
         if (s.exited) return { ok: false, reason: 'exited' }
         if (s.humanInputRevision !== typed) return { ok: false, reason: 'human_typed' }
         if (s.atPrompt && s.lastOutputAt !== null && performance.now() - s.lastOutputAt >= quiet && idlePrompt(s.terminal)) {

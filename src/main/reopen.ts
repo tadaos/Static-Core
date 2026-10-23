@@ -26,11 +26,15 @@ export type ReopenDeps = {
   isDirectory?(path: string): boolean
 }
 
-export type ReopenOptions = { resume: boolean; enter?: boolean }
+// signal: the boot item's cancel and deadline (§6.5), carried to launchStartup.
+export type ReopenOptions = { resume: boolean; enter?: boolean; signal?: AbortSignal }
+// What the line is composed from and whether it runs by itself: a change to any of them (card:configure) during the
+// reopen makes the attempt stale, and launchStartup writes nothing more.
+const configuration = (data: Record<string, unknown>, workspaceCwd: string) => { const { preset, startup, cwd, autoResume } = migrateTerminal(data, workspaceCwd); return JSON.stringify([preset, startup, cwd, autoResume]) }
 export function cardReopener(deps: ReopenDeps) {
   // One reopen per card at a time: a second click while the first launch is pending would start a second session.
   const inFlight = new Set<string>()
-  async function reopen(workspaceId: string, nodeId: string, { resume, enter }: ReopenOptions): Promise<ReopenResult> {
+  async function reopen(workspaceId: string, nodeId: string, { resume, enter, signal }: ReopenOptions): Promise<ReopenResult> {
     const node = deps.layout(workspaceId).nodes.find(node => node.id === nodeId)
     if (node?.type !== 'terminal') throw new Error('Card de terminal inexistente')
     const before = node.data.sessionId
@@ -39,7 +43,7 @@ export function cardReopener(deps: ReopenDeps) {
     const program = String(previous?.provider ?? node.data.program ?? node.data.title)
     if (!PROGRAMS.includes(program)) throw new Error('Programa do card desconhecido')
     const workspaceCwd = deps.workspaceCwd(workspaceId)
-    const options = migrateTerminal(node.data, workspaceCwd)
+    const options = migrateTerminal(node.data, workspaceCwd), composedFrom = configuration(node.data, workspaceCwd)
     const cwd = effectiveCwd(options.cwd, workspaceCwd, deps.isDirectory)
     const preset = presetFor(deps.presets(), options.preset), startup = typeof options.startup === 'string' ? options.startup : ''
     // A Shell (or a card with no startup) has no conversation to continue.
@@ -67,7 +71,10 @@ export function cardReopener(deps: ReopenDeps) {
       // its agent (granted again at its SessionStart). The label shows what is in effect.
       try { granted[edge.id] = deps.authorize(workspaceId, edge.id, remembered) } catch {}
     }
-    const result = await deps.launchStartup({ workspaceId, nodeId, sessionId: session.id, preset: preset.id }, line.line, { enter })
+    const current = () => {
+      try { const saved = deps.layout(workspaceId).nodes.find(node => node.id === nodeId); return !!saved && saved.data.sessionId === session.id && configuration(saved.data, workspaceCwd) === composedFrom } catch { return false }
+    }
+    const result = await deps.launchStartup({ workspaceId, nodeId, sessionId: session.id, preset: preset.id }, line.line, { enter, signal, current })
     const { line: _, ...info } = line
     return { session, program: 'pwsh', granted, startup: result, ...(resume ? { resume: info } : {}) }
   }

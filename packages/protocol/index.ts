@@ -85,12 +85,13 @@ export type Capability = z.infer<typeof CapabilitySchema>
 export type EdgeStatus = { granted: Capability[]; allowed: Capability[]; problem: string | null; binding: { originId: string; targetId: string } | null; portal?: { originId: string; originGeneration: number; binding: PortalBinding } }
 // The card's startup command typed with Enter (§6.1 §4); submitted false/unknown carries why, shown on the card.
 // no_autorun: STCORE_NO_AUTORUN=1, the command was typed without Enter. opt_out: typed without Enter on purpose (a card
-// with autoResume off, restored at boot, §6.5 §3).
+// with autoResume off, restored at boot, §6.5 §3). cancelled: the boot item was cancelled or ran out of time;
+// config_changed: the card's options changed (card:configure) while it was being launched; neither writes after it.
 export type StartupResult =
   | { prefilled: true; submitted: true; seq: number }
-  | { prefilled: true; submitted: false; reason: 'no_autorun' | 'opt_out' | 'human_typed' | 'changed' | 'prompt_changed' | 'generation_changed' | 'exited' | 'reserve_failed' }
+  | { prefilled: true; submitted: false; reason: 'no_autorun' | 'opt_out' | 'human_typed' | 'changed' | 'prompt_changed' | 'generation_changed' | 'exited' | 'reserve_failed' | 'cancelled' | 'config_changed' }
   | { prefilled: true; submitted: 'unknown'; reason: 'write_failed' }
-  | { prefilled: false; submitted: false; reason: 'empty' | 'busy' | 'timeout' | 'exited' | 'rejected' | 'human_typed' }
+  | { prefilled: false; submitted: false; reason: 'empty' | 'busy' | 'timeout' | 'exited' | 'rejected' | 'human_typed' | 'cancelled' | 'config_changed' }
 // How Continuar composed its line (§6.1 §3); indeterminate ran the startup alone, for `reason` (closed codes, §6.5 §5).
 export type ResumeInfo = { resume: 'exact' | 'none' | 'indeterminate'; reason?: AutoResumeReason; detailCode?: AutoResumeDetailCode }
 // Result of "Reabrir"/"Continuar conversa": the new session, the remembered edge capabilities granted again, and the

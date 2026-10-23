@@ -122,4 +122,19 @@ describe('reopen a card (§6.1 §3-4)', () => {
     expect(calls.authorized).toEqual([])
     expect(calls.startups).toEqual([])
   })
+  it('the attempt is bound to the options it was composed from: a card:configure during the launch makes it stale; the signal goes to the launcher', async () => {
+    const pending = deferred(), seen: { current?: () => boolean; signal?: AbortSignal }[] = []
+    const { deps, edit } = setup({ launch: async () => pending.promise })
+    deps.launchStartup = async (_, __, options) => { seen.push({ current: options?.current, signal: options?.signal }); return { prefilled: true, submitted: true, seq: 1 } }
+    const signal = new AbortController().signal
+    const reopening = cardReopener(deps)(W, NODE, { resume: false, enter: true, signal })
+    await Promise.resolve()
+    pending.resolve({ id: 'new-1', generation: 1 })
+    await reopening
+    expect(seen[0].signal).toBe(signal)
+    expect(seen[0].current!()).toBe(true)
+    // autoResume turned off (or the startup, preset or cwd changed) by card:configure: the line is no longer current.
+    edit(layout => { Object.assign(layout.nodes[0].data, { preset: 'claude', startup: 'claude', autoResume: false }) })
+    expect(seen[0].current!()).toBe(false)
+  })
 })

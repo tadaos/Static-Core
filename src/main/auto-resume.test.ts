@@ -6,7 +6,7 @@ const W = '00000000-0000-4000-8000-00000000000a'
 const node = (n: number) => `00000000-0000-4000-8000-00000000000${n}`
 const session = (n: number) => `00000000-0000-4000-8000-0000000000${n}0`
 const entered: StartupResult = { prefilled: true, submitted: true, seq: 3 }
-type Setup = { cards: Record<string, BootCard>; noAutorun?: boolean; reopen?: (nodeId: string, options: { resume: boolean; enter: boolean }) => Promise<ReopenResult> | ReopenResult; ready?: (binding: DeliveryBinding, signal: AbortSignal) => Promise<AutoResumeReadyResult>; association?: AutoResumeDeps['association'] }
+type Setup = { cards: Record<string, BootCard>; noAutorun?: boolean; reopen?: (nodeId: string, options: { resume: boolean; enter: boolean; signal: AbortSignal }) => Promise<ReopenResult> | ReopenResult; ready?: (binding: DeliveryBinding, signal: AbortSignal) => Promise<AutoResumeReadyResult>; association?: AutoResumeDeps['association'] }
 function setup(over: Setup) {
   const calls = { reopen: [] as [string, { resume: boolean; enter: boolean }][], ready: [] as string[], events: [] as AutoResumeProgress[] }
   const budgets: AbortController[] = []
@@ -17,9 +17,9 @@ function setup(over: Setup) {
     deadline: (_, parent) => { const budget = new AbortController(); budgets.push(budget); parent.addEventListener('abort', () => budget.abort()); return budget.signal },
     noAutorun: over.noAutorun ?? false,
     card: (_, nodeId) => over.cards[nodeId],
-    reopen: async (_, nodeId, { resume, enter }) => {
+    reopen: async (_, nodeId, { resume, enter, signal }) => {
       calls.reopen.push([nodeId, { resume, enter }])
-      if (over.reopen) return over.reopen(nodeId, { resume, enter })
+      if (over.reopen) return over.reopen(nodeId, { resume, enter, signal })
       const n = Object.keys(over.cards).indexOf(nodeId) + 1
       return { session: { id: session(n), generation: 1 }, program: 'pwsh', granted: {}, startup: enter ? entered : over.cards[nodeId].startup ? { prefilled: true, submitted: false, reason: over.noAutorun ? 'no_autorun' : 'opt_out' } : { prefilled: false, submitted: false, reason: 'empty' }, ...(resume ? { resume: over.cards[nodeId].agent ? { resume: 'exact' } : { resume: 'indeterminate', reason: 'indeterminate', detailCode: 'no_saved_agent' } } : {}) } as ReopenResult
     },
@@ -124,6 +124,30 @@ describe('the boot auto-resume (§6.5 §3)', () => {
     await late.resume.close()
     await pending
     expect([node(1), node(2), node(3)].map(nodeId => late.states(nodeId).at(-1))).toEqual(['cancelled/shutdown', 'cancelled/shutdown', 'cancelled/shutdown'])
+  })
+  it('the item’s budget reaches the launch in flight: a cancel or the deadline aborts its signal (the launcher then writes no Enter); a config change during it is superseded', async () => {
+    const list = cards(claude, codex, claude)
+    const signals: AbortSignal[] = []
+    let launching!: () => void
+    const inLaunch = new Promise<void>(done => { launching = done })
+    const run = setup({ cards: list, reopen: (nodeId, { signal }) => {
+      signals.push(signal)
+      const result = (startup: StartupResult): ReopenResult => ({ session: { id: session(1), generation: 1 }, program: 'pwsh', granted: {}, startup })
+      // Card 1: cancelled by the user while its launch waits for the echo; card 2: its deadline runs out meanwhile.
+      if (nodeId !== node(3)) { if (nodeId === node(1)) launching(); return new Promise(done => signal.addEventListener('abort', () => done(result({ prefilled: true, submitted: false, reason: 'cancelled' })))) }
+      return result({ prefilled: true, submitted: false, reason: 'config_changed' })
+    } })
+    const running = run.resume.start(all(list))
+    await inLaunch
+    await run.resume.cancel(W, node(1))
+    expect(signals[0].aborted).toBe(true)
+    expect(run.states(node(1)).at(-1)).toBe('cancelled/superseded')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    run.expire()
+    await running
+    expect(signals[1].aborted).toBe(true)
+    expect(run.states(node(2)).at(-1)).toBe('waiting_user/timeout')
+    expect(run.states(node(3)).at(-1)).toBe('cancelled/superseded')
   })
   it('a ready agent whose SessionStart confirmed shows the confirmed association; an invalid saved id shows invalidated', async () => {
     const list = cards(claude, { ...claude, agent: true })

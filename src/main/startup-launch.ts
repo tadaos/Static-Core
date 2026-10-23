@@ -28,24 +28,40 @@ export type StartupDeps = {
 export function startupLauncher(deps: StartupDeps) {
   const echo = deps.echo ?? { timeout: 3000, interval: 50 }
   // enter false (a card restored at boot with autoResume off, §6.5 §3): typed only, nothing reserved.
-  return async function launchStartup(card: StartupCard, command: string, options: { enter?: boolean } = {}): Promise<StartupResult> {
+  // signal: the boot item's cancel and deadline; current: whether the card's options are still the ones this line was
+  // composed from (card:configure may change them meanwhile). Both are checked synchronously before the prefill's write
+  // (in prefill), before the reservation and right before the Enter: once either says stop, nothing more is written.
+  return async function launchStartup(card: StartupCard, command: string, options: { enter?: boolean; signal?: AbortSignal; current?: () => boolean } = {}): Promise<StartupResult> {
     if (command === '') return { prefilled: false, submitted: false, reason: 'empty' }
+    const stop = (): 'cancelled' | 'config_changed' | null => options.signal?.aborted ? 'cancelled' : options.current && !options.current() ? 'config_changed' : null
+    const early = stop()
+    if (early) return { prefilled: false, submitted: false, reason: early }
     let prefilled
-    try { prefilled = await deps.terminals.prefill(card.sessionId, command, deps.prefill) } catch { return { prefilled: false, submitted: false, reason: 'rejected' } }
+    try { prefilled = await deps.terminals.prefill(card.sessionId, command, { ...deps.prefill, signal: options.signal }) } catch { return { prefilled: false, submitted: false, reason: 'rejected' } }
     if (!prefilled.ok) return { prefilled: false, submitted: false, reason: prefilled.reason }
     if (deps.noAutorun) return { prefilled: true, submitted: false, reason: 'no_autorun' }
     if (options.enter === false) return { prefilled: true, submitted: false, reason: 'opt_out' }
     const { ticket } = prefilled
     const preset = deps.presets().find(preset => preset.id === card.preset)
     const raw = !!deps.lifecycle && !!preset && !preset.hooks && preset.delivery === 'tui' && startsPreset(command, preset.binary)
-    let reservation: RawReservation | undefined
-    const beforeEnter = () => { if (raw) reservation = deps.lifecycle!.reserve(card, ticket) }
+    let reservation: RawReservation | undefined, stopped: 'cancelled' | 'config_changed' | null = null
+    // After every check of submit and right before its write: a stop here keeps the Enter (and the reservation) out.
+    const beforeEnter = () => {
+      stopped = stop()
+      if (stopped) throw new Error(stopped)
+      if (raw) reservation = deps.lifecycle!.reserve(card, ticket)
+    }
+    const attempt = () => {
+      const result = deps.terminals.submit(card.sessionId, command, ticket, beforeEnter)
+      return stopped && result.submitted === false && result.reason === 'reserve_failed' ? { submitted: false as const, reason: stopped } : result
+    }
     // submit reads the screen as parsed: until the prefill's echo is, the line differs ('changed') and nothing is
-    // written, so asking again is safe. Any other refusal is final.
-    let result = deps.terminals.submit(card.sessionId, command, ticket, beforeEnter)
+    // written, so asking again is safe. Any other refusal is final; so is a stop while waiting for the echo.
+    let result = attempt()
     for (const deadline = Date.now() + echo.timeout; result.submitted === false && result.reason === 'changed' && Date.now() < deadline;) {
       await new Promise(resolve => setTimeout(resolve, echo.interval))
-      result = deps.terminals.submit(card.sessionId, command, ticket, beforeEnter)
+      const waiting = stop()
+      result = waiting ? { submitted: false, reason: waiting } : attempt()
     }
     if (reservation) {
       if (result.submitted === true) deps.lifecycle!.submitted(reservation, { seq: result.seq })

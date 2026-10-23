@@ -99,6 +99,47 @@ describe('launchStartup (§6.1 §4)', () => {
     expect(await launcher(unknown.terminals, { lifecycle: unknown.lifecycle() })(card('opencode'), 'opencode')).toEqual({ prefilled: true, submitted: 'unknown', reason: 'write_failed' })
     expect(unknown.calls.events).toEqual(['reserve', 'enter opencode', 'cancelled write_failed true'])
   })
+  it('a cancel or a deadline stops it with no Enter afterwards: before, during the prefill, while waiting for the echo, right before the Enter', async () => {
+    const changed: SubmitResult = { submitted: false, reason: 'changed' }
+    // Already cancelled: nothing typed.
+    const before = fake(ok), aborted = new AbortController(); aborted.abort('cancelled')
+    expect(await launcher(before.terminals)(card('claude'), 'claude', { signal: aborted.signal })).toEqual({ prefilled: false, submitted: false, reason: 'cancelled' })
+    expect(before.calls.prefill).toEqual([])
+    // During the prefill: the signal reaches it (Terminals.prefill checks it right before its write).
+    const during = fake(ok), cancel = new AbortController()
+    let seen: AbortSignal | undefined
+    during.terminals.prefill = async (_, __, options) => { seen = options?.signal; cancel.abort('cancelled'); return options?.signal?.aborted ? { ok: false, reason: 'cancelled' } : ok }
+    expect(await launcher(during.terminals)(card('claude'), 'claude', { signal: cancel.signal })).toEqual({ prefilled: false, submitted: false, reason: 'cancelled' })
+    expect(seen).toBe(cancel.signal)
+    expect(during.calls.submit).toBe(0)
+    // While the echo is awaited: the echo arriving afterwards writes no Enter (and reserves nothing).
+    const echo = fake(ok, [changed, 'enter', 'enter']), waiting = new AbortController()
+    const submit = echo.terminals.submit
+    echo.terminals.submit = (...args) => { const result = submit(...args); waiting.abort('cancelled'); return result }
+    expect(await launcher(echo.terminals, { lifecycle: echo.lifecycle() })(card('opencode'), 'opencode', { signal: waiting.signal })).toEqual({ prefilled: true, submitted: false, reason: 'cancelled' })
+    expect(echo.calls.events).toEqual([])
+    // Between submit's checks and its write: beforeEnter refuses, no reservation and no Enter.
+    const last = fake(ok), late = new AbortController()
+    last.terminals.prefill = async () => { late.abort('cancelled'); return ok }
+    expect(await launcher(last.terminals, { lifecycle: last.lifecycle() })(card('opencode'), 'opencode', { signal: late.signal })).toEqual({ prefilled: true, submitted: false, reason: 'cancelled' })
+    expect(last.calls.events).toEqual([])
+    // The deadline (an AbortSignal.timeout of the boot item) while the echo is awaited.
+    const slow = fake(ok, Array(100).fill(changed))
+    expect(await launcher(slow.terminals, { echo: { timeout: 2000, interval: 10 } })(card('claude'), 'claude', { signal: AbortSignal.timeout(40) })).toEqual({ prefilled: true, submitted: false, reason: 'cancelled' })
+    expect(slow.calls.events).toEqual([])
+  })
+  it('a change of the card’s options during the launch makes the attempt stale: config_changed, no Enter', async () => {
+    const changed: SubmitResult = { submitted: false, reason: 'changed' }
+    const stale = fake(ok)
+    expect(await launcher(stale.terminals)(card('claude'), 'claude', { current: () => false })).toEqual({ prefilled: false, submitted: false, reason: 'config_changed' })
+    expect(stale.calls.prefill).toEqual([])
+    let configured = true
+    const during = fake(ok, [changed, 'enter'])
+    const submit = during.terminals.submit
+    during.terminals.submit = (...args) => { const result = submit(...args); configured = false; return result }
+    expect(await launcher(during.terminals)(card('claude'), 'claude', { current: () => configured })).toEqual({ prefilled: true, submitted: false, reason: 'config_changed' })
+    expect(during.calls.events).toEqual([])
+  })
   it('runs the command in a real shell with Enter: a fake claude CLI gets exactly the startup’s arguments', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'stcore-startup-'))
     writeFileSync(join(directory, 'claude.cmd'), '@echo FAKE_CLAUDE_RAN %*\r\n')

@@ -18,7 +18,8 @@ export type AutoResumeDeps = {
   // STCORE_NO_AUTORUN=1, read at boot: every startup is typed without Enter, and nothing waits for an agent.
   noAutorun: boolean
   card(workspaceId: string, nodeId: string): BootCard | undefined
-  reopen(workspaceId: string, nodeId: string, options: { resume: boolean; enter: boolean; operationId: string }): Promise<ReopenResult>
+  // signal: the item's budget (its cancel and its deadline), down to the launcher's last check before the Enter.
+  reopen(workspaceId: string, nodeId: string, options: { resume: boolean; enter: boolean; operationId: string; signal: AbortSignal }): Promise<ReopenResult>
   // The card's agent once it runs (its execution's binding), after the Enter; null when the card's shell ended.
   waitBinding(workspaceId: string, nodeId: string, cardId: string, signal: AbortSignal): Promise<DeliveryBinding | null>
   observeReady(binding: DeliveryBinding, signal: AbortSignal): Promise<AutoResumeReadyResult>
@@ -128,7 +129,7 @@ export class AutoResume {
     const resume = !shell && card.autoResume
     this.publish(item, { state: enter ? 'launching' : 'prefilling', association: card.agent ? 'saved' : 'absent', deadlineAt: Math.round(this.deps.clock.wallNow() + AUTO_RESUME_BUDGET) })
     let result: ReopenResult
-    try { result = await this.deps.reopen(workspaceId, nodeId, { resume, enter, operationId }) } catch (error) {
+    try { result = await this.deps.reopen(workspaceId, nodeId, { resume, enter, operationId, signal: budget }) } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       if (TAKEN.test(message)) return void this.publish(item, { state: 'cancelled', reason: 'superseded' })
       return void this.publish(item, { state: 'waiting_user', reason: 'launch_failed', detailCode: PTY_LIMIT.test(message) ? 'pty_limit' : null })
@@ -143,6 +144,8 @@ export class AutoResume {
     if (this.stopped(item, budget)) return
     const startup = result.startup
     if (shell) return void this.publish(item, { state: 'skipped', reason: 'empty' })
+    // The user changed the card's options during the launch: the item gives way to them, nothing was entered.
+    if (startup.submitted === false && startup.reason === 'config_changed') return void this.publish(item, { state: 'cancelled', reason: 'superseded' })
     if (!enter) {
       if (startup.prefilled) return void this.publish(item, { state: 'prefilled', reason: this.deps.noAutorun ? 'no_autorun' : 'opt_out' })
       return void this.publish(item, { state: 'waiting_user', ...notEntered(startup as Exclude<StartupResult, { submitted: true }>) })

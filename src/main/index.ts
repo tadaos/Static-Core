@@ -507,7 +507,7 @@ else void app.whenReady().then(() => {
         return { preset: String(data.preset), startup: typeof data.startup === 'string' ? data.startup : '', autoResume: data.autoResume === true, agent: Boolean(data.agent) }
       } catch { return undefined }
     },
-    reopen: (workspaceId, nodeId, { resume, enter }) => reopen(workspaceId, nodeId, { resume, enter }),
+    reopen: (workspaceId, nodeId, { resume, enter, signal }) => reopen(workspaceId, nodeId, { resume, enter, signal }),
     waitBinding,
     observeReady: (binding, signal) => dispatcher.observeResumeReady(binding, signal),
     providers: preset => { const { detector } = presetFor(loadPresets(app.getPath('userData')).presets, preset); return { detector: detector === 'claude' || detector === 'codex' } },
