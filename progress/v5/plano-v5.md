@@ -162,7 +162,7 @@ Cada contrato é um arquivo em `progress/v5/contratos/` com exemplos; a aprovaç
 
 - **Lote 5.1 completo:** A0, A1(a–c), A2, A5(a–d) + wiring do host de entrega no main. Claude e Codex seguem em *paste-only* até a captura real de tela (menu Dev do card, depende do usuário).
 - **Lote 5.2 completo:** A3 (coordenador de boot serial, associação da conversa, auto-resume com teto de 60 s; aceite real com sessões pagas pendente do usuário) e A4 (workspaces: fechar/reabrir/remover, cwd, terminais vivos, um canvas montado por projeto).
-- **Lote 5.3 (Portal):** spike decidido por `<webview>`; B3.1, B3.2 e PortalCard na main; falta B3.3(b) (diálogo de identidade, faixa "Agente dirigindo", Interromper), em curso.
+- **Lote 5.3 (Portal) completo em código:** spike decidido por `<webview>`; B3.1, B3.2, PortalCard e B3.3(b) (confirmação de identidade, faixa "Agente dirigindo", Interromper) na main; faltam as correções do B3.2 apontadas na revisão (type com foco, mensagens da CLI) e o gate visual real.
 - **Lote 5.5 completo:** B1 modo grade.
 - **Lote 5.4:** contrato §6.4 (ponte de componentes) em revisão; código não iniciado.
 - **Lote 5.6 (identidade visual):** não iniciado.
