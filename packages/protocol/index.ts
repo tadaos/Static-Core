@@ -197,6 +197,7 @@ export interface DesktopApi {
   componentAuthorize(workspace: string, node: string, proof: ComponentProof, capability: string, allowed: boolean): Promise<ComponentStatus>
   componentRevoke(workspace: string, node: string, proof: ComponentProof, capability: string): Promise<ComponentStatus>
   componentCredential(workspace: string, node: string, proof: ComponentProof, ref: string): Promise<ComponentStatus>
+  componentCredentialUnselect(workspace: string, node: string, proof: ComponentProof): Promise<ComponentStatus>
   credentialsList(): Promise<ComponentCredentialInfo[]>
   credentialsCreate(input: ComponentCredentialInput): Promise<ComponentCredentialInfo>
   credentialsDelete(ref: string): Promise<void>

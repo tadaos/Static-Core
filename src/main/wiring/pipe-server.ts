@@ -4,13 +4,16 @@ import type { Core } from './core'
 import type { Launches } from './launches'
 import type { Services } from './dispatcher'
 import type { CardSync } from './card-sync'
+import { observedInvocations } from './component-events'
 
 // The CLI's named pipe: once it settles the dispatcher starts, then the boot's auto-resume (an agent typed in a card
 // reserves its invocation through it). autoResume is created later in the wiring; read when the pipe has settled.
 export function startPipeServer(core: Core, launches: Launches, { dispatcher }: Services, cards: CardSync, autoResume: () => AutoResume) {
   const { env, state, registry, pipeName, bootCards, links } = core
   const pipe = { server: null as { close(): Promise<void> } | null, error: null as string | null }
-  void startPipe({ pipe: pipeName, registry, invocations: launches.invocations, applyAcl: () => applySandboxAcl(pipeName, env.aclHelper), handler: async (session, method, params) => {
+  // The invocation lifecycle the CLI reports (reserve, started, ended) changes a shell's agent for components (§6.4 §8).
+  const invocations = observedInvocations(launches.invocations, workspaceId => links.componentEvent(workspaceId, 'agents'))
+  void startPipe({ pipe: pipeName, registry, invocations, applyAcl: () => applySandboxAcl(pipeName, env.aclHelper), handler: async (session, method, params) => {
     const result = await dispatcher.rpc(session, method, params)
     if (method === 'hook.event' && (params as { event?: unknown }).event === 'SessionStart' && session.providerConfirmed) {
       cards.rememberProvider(session)

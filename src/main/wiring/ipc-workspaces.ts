@@ -90,8 +90,8 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
       else parsed.nodes.push(node)
     }
     store.saveLayout(workspaceId, cards.withProviderIds(workspaceId, parsed))
-    // Card names are part of a component's agents.
-    links.componentEvent(workspaceId, 'agents')
+    // Card names are part of a component's agents; a move, a resize or an edge is not (componentCards compares).
+    links.componentCards(workspaceId)
   })
   return { creating }
 }

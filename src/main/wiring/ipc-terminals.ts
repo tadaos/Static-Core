@@ -14,7 +14,7 @@ import type { CardSync } from './card-sync'
 
 // Terminal cards: create, options, Reabrir/Continuar, and the PTY's own channel (snapshot, input, resize, stop).
 export function wireTerminals(core: Core, launches: Launches, { capabilities }: Edges, cards: CardSync, creating: Map<string, Set<string>>, autoResume: () => AutoResume) {
-  const { store, id, registry, terminals, roleList, handle } = core
+  const { store, id, registry, terminals, roleList, handle, links } = core
   const { launch, launchStartup } = launches
   // A drawn Terminal (A1c, §6.1 §8): the shell starts in the card's effective cwd, main saves the node (as Reabrir
   // does) and runs its startup with Enter.
@@ -33,6 +33,7 @@ export function wireTerminals(core: Core, launches: Launches, { capabilities }: 
       const layout = store.workspace(workspaceId).layout
       layout.nodes.push({ id: nodeId, type: 'terminal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { ...draft.nodes[0].data, sessionId: session.id } })
       store.saveLayout(workspaceId, layout)
+      links.componentCards(workspaceId)
     } catch (error) { pending.delete(nodeId); void terminals.stop(session.id).catch(() => {}); throw error }
     // The node is saved: the renderer must learn it, so a startup that throws is reported as not run.
     const startup: StartupResult = await launchStartup({ workspaceId, nodeId, sessionId: session.id, preset: options.preset }, options.startup)
@@ -44,6 +45,7 @@ export function wireTerminals(core: Core, launches: Launches, { capabilities }: 
   handle('card:configure', (workspace, node, options) => {
     const workspaceId = id.parse(workspace), parsed = TerminalOptionsSchema.parse(options)
     store.saveLayout(workspaceId, configureTerminal(store.workspace(workspaceId).layout, id.parse(node), parsed, loadPresets(app.getPath('userData')).presets, isDirectory))
+    links.componentCards(workspaceId)
     return { warning: secretWarning(parsed.startup) }
   })
   handle('note:save',(workspace, note, content, revision) => store.saveNote(id.parse(workspace), id.parse(note), z.string().max(65536).parse(content), z.number().int().nonnegative().parse(revision)))
@@ -58,7 +60,7 @@ export function wireTerminals(core: Core, launches: Launches, { capabilities }: 
   const reopen = cardReopener({
     layout: workspaceId => store.workspace(workspaceId).layout,
     // Reopen sets the card's new session: main's own write.
-    save: (workspaceId, layout) => store.saveLayout(workspaceId, cards.withProviderIds(workspaceId, layout, 'layout')),
+    save: (workspaceId, layout) => { store.saveLayout(workspaceId, cards.withProviderIds(workspaceId, layout, 'layout')); links.componentCards(workspaceId) },
     sessions: workspaceId => registry.list(workspaceId),
     launch: (workspaceId, program, roleName, cwd) => launch(workspaceId, program, roleName, undefined, cwd),
     stop: sessionId => terminals.stop(sessionId),

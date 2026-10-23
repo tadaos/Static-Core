@@ -22,9 +22,10 @@ import type { Environment } from './environment'
 export type Links = {
   publishLive(): void; persistCardData(workspaceId: string): void; regrant(cardId: string): void
   componentEvent(workspaceId: string, topic: 'agents' | 'workspace'): void
-  // An agent's activity for components: a hook the dispatcher accepted, or the session ended.
+  // A project's layout saved by main or the renderer: notifies agents only if its terminal cards changed.
+  componentCards(workspaceId: string): void
+  // An agent's activity for components: a hook the dispatcher accepted.
   componentHook(session: ManagedSession, event: 'SessionStart' | 'UserPromptSubmit' | 'Stop', payload: Record<string, unknown>): void
-  componentForget(sessionId: string): void
 }
 
 // The store (migrated before any launch), the window, the registry and the terminals, in the order they must exist.
@@ -41,7 +42,7 @@ export function createCore(env: Environment) {
   const bootCards = store.list().filter(workspace => !workspace.closed).flatMap(workspace => workspace.layout.nodes.filter(node => node.type === 'terminal').map(node => ({ workspaceId: workspace.id, nodeId: node.id })))
   const window = new BrowserWindow({ width: 1450, height: 950, backgroundColor: '#12151d', title: `staticCore · ${env.instance}`, webPreferences: { preload: join(__dirname, '../preload/index.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: true } })
   const state = { shuttingDown: false, closed: false }
-  const links: Links = { publishLive() {}, persistCardData() {}, regrant() {}, componentEvent() {}, componentHook() {}, componentForget() {} }
+  const links: Links = { publishLive() {}, persistCardData() {}, regrant() {}, componentEvent() {}, componentCards() {}, componentHook() {} }
   const id = z.string().uuid()
   const pipeName = instancePipe(env.instance)
   const registry = new SessionRegistry(pipeName)
@@ -53,7 +54,6 @@ export function createCore(env: Environment) {
     claudeBinaries.delete(id)
     shellPrompts.delete(id)
     try { const session = registry.get(id); if (session.active) registry.revoke(id); if (session.provider === 'claude') releaseClaudeLaunch(runtimeDir, id) } catch {}
-    links.componentForget(id)
     links.publishLive()
   })
   // Each shell's last prompt (OSC 633;A), registered before any launch: the baseline of a raw launch (§6.2 §7) and

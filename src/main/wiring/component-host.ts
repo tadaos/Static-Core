@@ -9,6 +9,7 @@ import { ComponentDecisions } from '../components/decisions'
 import { ComponentHttp, type ComponentFetch } from '../components/http'
 import { ComponentRouter } from '../components/router'
 import { ComponentStorage } from '../components/storage'
+import { watchAgents } from './component-events'
 import { decisionKey, sameInstance } from './component-grants'
 import type { Core } from './core'
 
@@ -73,15 +74,19 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
     storage: new ComponentStorage(store.db)
   })
   const router = new ComponentRouter(api)
-  const unsubscribe = decisions.onChange(key => router.decisionChanged(key))
+  const unsubscribe = [
+    decisions.onChange(key => router.decisionChanged(key)),
+    // An agent or a shell revoked (it ended, the shell may stay open) or a card's association changed (§6.4 §8).
+    watchAgents(registry, agents, workspaceId => router.notify(workspaceId, 'agents'))
+  ]
   for (const [name, handler] of Object.entries(componentCredentialHandlers(credentials))) handle(name, handler)
   // An agent's activity (§6.4 §8) comes only from a hook the dispatcher accepted (never delivery readiness); a new
-  // conversation or an ended session forgets it. The other sources are in components.ts (links.componentEvent).
+  // conversation forgets it, and so does a revocation (watchAgents). The other sources are in components.ts
+  // (links.componentEvent, links.componentCards) and the pipe (the invocation lifecycle).
   core.links.componentHook = (session, event, payload) => {
     if (event === 'SessionStart') agents.forget(session.id)
     else if (!agents.hook(session, event, payload)) return
     router.notify(session.workspaceId, 'agents')
   }
-  core.links.componentForget = sessionId => agents.forget(sessionId)
-  return { decisions, credentials, router, close() { unsubscribe(); router.close() } }
+  return { decisions, credentials, router, close() { for (const each of unsubscribe) each(); router.close() } }
 }

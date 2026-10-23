@@ -53,6 +53,7 @@ const api: DesktopApi = {
   componentAuthorize: (workspace, node, proof, capability, allowed) => ipcRenderer.invoke('component:authorize', workspace, node, proof, capability, allowed),
   componentRevoke: (workspace, node, proof, capability) => ipcRenderer.invoke('component:revoke', workspace, node, proof, capability),
   componentCredential: (workspace, node, proof, ref) => ipcRenderer.invoke('component:credential', workspace, node, proof, ref),
+  componentCredentialUnselect: (workspaceId, nodeId, proof) => ipcRenderer.invoke('component:credential:unselect', { workspaceId, nodeId, proof }),
   credentialsList: () => ipcRenderer.invoke('credentials:list'),
   credentialsCreate: input => ipcRenderer.invoke('credentials:create', input),
   credentialsDelete: ref => ipcRenderer.invoke('credentials:delete', { ref }),

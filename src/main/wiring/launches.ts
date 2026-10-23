@@ -46,6 +46,8 @@ export function createLaunches(core: Core) {
       const preset = rawPresets.get(reservation.launchId)
       rawPresets.delete(reservation.launchId)
       if (preset) launchedIn(reservation.binding.cardId, preset)
+      // A raw agent now runs in the card: components see it (§6.4 §8).
+      links.componentEvent(reservation.binding.workspaceId, 'agents')
     },
     cancelled: (reservation, info) => { rawPresets.delete(reservation.launchId); rawLifecycle.cancelled(reservation, info) }
   }

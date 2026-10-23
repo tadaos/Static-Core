@@ -56,8 +56,9 @@ export function ComponentGrants({ workspaceId, nodeId, initial, onClose }: { wor
         </li>)}
       </ul>
       {network && <label>Credencial (receitas como o Jira)
-        <select aria-label="Credencial do componente" value={status.credential ?? ''} disabled={busy || stale || !status.credentials.length} onChange={event => void run(() => api.componentCredential(workspaceId, nodeId, proof, event.target.value))}>
-          <option value="" disabled>{status.credentials.length ? 'Escolha uma credencial' : 'Nenhuma credencial para estas origens'}</option>
+        <select aria-label="Credencial do componente" value={status.credential ?? ''} disabled={busy || stale || !status.credentials.length && !status.credential}
+          onChange={event => void run(() => event.target.value ? api.componentCredential(workspaceId, nodeId, proof, event.target.value) : api.componentCredentialUnselect(workspaceId, nodeId, proof))}>
+          <option value="">{status.credentials.length || status.credential ? 'Nenhuma' : 'Nenhuma credencial para estas origens'}</option>
           {status.credentials.map(each => <option key={each.ref} value={each.ref}>{each.label} · {each.origin}</option>)}
         </select></label>}
       {problem && <p className="modal-error" role="alert">{problem}</p>}

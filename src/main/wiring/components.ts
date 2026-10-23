@@ -1,7 +1,7 @@
 import { app, MessageChannelMain, protocol, webContents, type MessagePortMain } from 'electron'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { ComponentCredentialRef, ComponentHandshake, ComponentId } from '../../../packages/protocol/components'
+import { ComponentCredentialRef, ComponentCredentialUnselect, ComponentHandshake, ComponentId } from '../../../packages/protocol/components'
 import type { ComponentStatus } from '../../../packages/protocol'
 import { ComponentBridge, type ComponentInstance, type ComponentPort } from '../components/bridge'
 import { componentProtocol, componentScheme } from '../components/protocol'
@@ -9,6 +9,7 @@ import { listPackages, loadInstalledPackage } from '../components/packages'
 import { watchComponent } from '../components/watch'
 import { asked, decisionKey, grants, proofOf, proven } from './component-grants'
 import { createComponentHost } from './component-host'
+import { cardProjections } from './component-events'
 import type { Core } from './core'
 
 // Before the app is ready: stcore-component is a standard, secure scheme with fetch and CORS (never bypassCSP).
@@ -114,6 +115,7 @@ export function wireComponents(core: Core) {
     }
     host.router.notify(workspaceId, topic)
   }
+  core.links.componentCards = cardProjections(workspaceId => store.workspace(workspaceId).layout, workspaceId => host.router.notify(workspaceId, 'agents'))
   // B2 part 2: permissions. The card's current instance (the one its watcher follows), checked against the proof the
   // dialog froze; a decision is saved under the projected tuple only, and only for a capability its manifest asks for.
   const current = (workspace: unknown, nodeId: unknown) => {
@@ -150,6 +152,14 @@ export function wireComponents(core: Core) {
     const chosen = host.credentials.list().find(each => each.ref === ComponentCredentialRef.parse(ref))
     if (!chosen || !(value!.pkg.manifest.requests.http ?? []).includes(chosen.origin)) throw new Error('component_credential_unavailable')
     host.credentials.select(binding, chosen.ref)
+    return status(value!)
+  })
+  // Nenhuma: the component keeps no profile (jira answers component_credential_unavailable). The same proof check; the
+  // profile itself stays saved, and other components keep theirs.
+  handle('component:credential:unselect', input => {
+    const request = ComponentCredentialUnselect.parse(input)
+    const { target, value } = current(request.workspaceId, request.nodeId), binding = proven(value?.binding, target, request.proof)
+    host.credentials.unselect(binding)
     return status(value!)
   })
   return {
