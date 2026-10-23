@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { agentQueue, agentTerminal, NO_AGENT } from './agent-queue'
+import { agentQueue, agentTerminal, deliveryQueueState, NO_AGENT } from './agent-queue'
+import { Requests } from './requests'
+import { DatabaseSync } from 'node:sqlite'
 import { SessionRegistry } from './session-registry'
 import type { Request } from './requests'
 import type { Inspection } from './terminals'
@@ -17,6 +19,22 @@ function setup() {
 }
 
 describe('queue(cardId) by the card\'s current agent (L4.4 F3)', () => {
+  it('keeps both projections starting when SessionStart arrives before started, then active only after running', () => {
+    const { registry, queue, shell, run } = setup()
+    const { agent } = run('codex')
+    const db = new DatabaseSync(':memory:'), requests = new Requests(db)
+    const binding = { workspaceId: WORKSPACE, nodeId: CONVERSATION, cardId: shell.id, agentId: agent.id, generation: agent.generation }
+    const state = () => deliveryQueueState(requests, WORKSPACE, CONVERSATION, { agent, binding }).agent?.state
+    try {
+      registry.bind(agent.id, CONVERSATION)
+      expect(queue.snapshot(shell.id).agent?.state).toBe('starting')
+      expect(state()).toBe('starting')
+      agent.invocationState = 'running'
+      registry.invocationStarted(agent.id)
+      expect(queue.snapshot(shell.id).agent?.state).toBe('active')
+      expect(state()).toBe('active')
+    } finally { db.close() }
+  })
   it('an idle shell has no agent, no requests and delivery off, as its normal state; an ended one says so', () => {
     const { registry, queue, shell } = setup()
     expect(queue.snapshot(shell.id)).toEqual({ agent: null, paused: false, requests: [], delivery: { enabled: false, reason: NO_AGENT } })

@@ -2,8 +2,14 @@ import type { DeliveryAdapter, DeliveryScreen, PasteEvidence } from './adapter'
 
 function composer(screen: DeliveryScreen) {
   // Synthetic negative fixture only. Recognition can stop an observer, never approve a hook.
-  const title = screen.lines.findIndex(line => /^\s*(?:[╭│┃]\s*)?(?:review (?:your )?hooks|hooks? (?:review|require approval|need approval))\s*[.!?:]?\s*$/i.test(line))
-  if (title >= 0 && screen.lines.slice(title + 1).some(line => /\b(?:approve|trust|enable|allow|enter to confirm|esc to cancel)\b/i.test(line))) {
+  const title = screen.lines.findLastIndex(line => /^\s*(?:[╭│┃]\s*)?(?:review (?:your )?hooks|hooks? (?:review|require approval|need approval))\s*[.!?:]?\s*$/i.test(line))
+  const panel = title < 0 ? [] : screen.lines.slice(title + 1, title + 9)
+  const choice = panel.findIndex(line => /^\s*(?:[›❯]\s*)?\d+\.\s+(?:trust|approve|enable|allow)\b/i.test(line))
+  const controls = panel.findIndex(line => /^\s*Enter to confirm\s*[·•|]\s*Esc to cancel\s*$/i.test(line))
+  // Require the panel's numbered choice, exact controls and cursor within it. A title in
+  // history or a multiline composer containing "review hooks" / "approve" is not a review panel.
+  const composerRow = screen.lines.findLastIndex(line => /^› (?!\d+\.)/.test(line))
+  if (title >= 0 && choice >= 0 && controls > choice && composerRow < 0 && screen.cursor.y > title && screen.cursor.y <= title + 1 + controls) {
     return { row: -1, reason: 'hooks_review' }
   }
   if (screen.styled.length !== screen.rows) return { row: -1, reason: 'styles_unavailable' }
