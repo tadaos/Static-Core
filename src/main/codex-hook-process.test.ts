@@ -28,7 +28,7 @@ it.skipIf(process.platform !== 'win32')('runs the real generated Codex hook unde
     const credentials = registry.credentials(agent.id)
     const env = invocationEnvironment(process.env, credentials, {})
     for (const key of Object.keys(env)) if (/^(CODEX_EXEC_SERVER_NOISE_AUTH_TOKEN|NODE_REPL_AUTH_TOKEN|CODEX_GUARDIAN_DECISIONS_API_KEY|OPENAI_FEDERATION_RULE_ID|OPENAI_IDENTITY_TOKEN_FILE|OPENAI_WORKLOAD_IDENTITY_CONTEXT)$/i.test(key)) delete env[key as keyof typeof env]
-    const args = prepareCodexLaunch({ dispatcherCommand: dispatcherCommand(node, cli, 'powershell'), resume: randomUUID() }).args
+    const args = prepareCodexLaunch({ dispatcherCommand: dispatcherCommand(node, cli, 'powershell'), hooks: true, resume: randomUUID() }).args
     const command = JSON.parse(/command=("(?:\\.|[^"\\])*")/.exec(args.find(arg => arg.startsWith('hooks.SessionStart='))!)![1]) as string
     expect(JSON.stringify(args)).not.toContain(credentials.token)
     expect(Buffer.from(command.split(' ').at(-1)!, 'base64').toString('utf16le')).not.toContain(credentials.token)

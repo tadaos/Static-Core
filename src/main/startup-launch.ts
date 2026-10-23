@@ -1,11 +1,13 @@
 // launchStartup (contract §6.1 §4): the only place that types a card's startup command with Enter. It pre-types the
 // command at the shell's idle prompt (terminals.prefill), waits for its echo, and presses Enter (terminals.submit) only
 // if nothing changed since: no typing, no new prompt, the same PTY and the line exactly the prompt plus the command.
-// A preset without hooks whose command starts with its binary gets a raw execution reserved right before the Enter
+// A preset other than Claude and Codex whose command starts with its binary gets a raw execution reserved right before the Enter
 // (lifecycle, §6.2); Claude and Codex are identified by their own `stcore agent` invocation instead. Never retried.
 import type { Preset, StartupResult } from '../../packages/protocol'
 import { startsPreset } from './presets'
 import type { PrefillTicket, Terminals } from './terminals'
+// Not the hooks flag: Codex runs without hooks by default (5.10) and still goes through its `stcore agent` invocation.
+const INVOKED: readonly string[] = ['claude', 'codex']
 
 export type StartupCard = { workspaceId: string; nodeId: string; sessionId: string; preset: string }
 export type RawReservation = { launchId: string; binding: { workspaceId: string; nodeId: string; cardId: string; agentId: string; generation: number } }
@@ -44,7 +46,7 @@ export function startupLauncher(deps: StartupDeps) {
     if (options.enter === false) return { prefilled: true, submitted: false, reason: 'opt_out' }
     const { ticket } = prefilled
     const preset = deps.presets().find(preset => preset.id === card.preset)
-    const raw = !!deps.lifecycle && !!preset && !preset.hooks && preset.delivery === 'tui' && startsPreset(command, preset.binary)
+    const raw = !!deps.lifecycle && !!preset && !INVOKED.includes(preset.id) && preset.delivery === 'tui' && startsPreset(command, preset.binary)
     let reservation: RawReservation | undefined, stopped: 'cancelled' | 'config_changed' | null = null
     // After every check of submit and right before its write: a stop here keeps the Enter (and the reservation) out.
     const beforeEnter = () => {

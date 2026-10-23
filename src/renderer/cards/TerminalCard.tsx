@@ -2,7 +2,7 @@ import { useContext, useEffect, useState } from 'react'
 import type { NodeProps } from '@xyflow/react'
 import type { RoleInfo } from '../../../packages/protocol'
 import { api } from '../api'
-import { AGENT_CHANGED, DeliveryBadge, agentChanged, agentLabel } from '../queue'
+import { AGENT_CHANGED, AgentStatus, DeliveryBadge, agentChanged, agentLabel, cardStatus } from '../queue'
 import { CardTitle } from '../card-title'
 import { AgentChips, prefillAgent, type Agent } from '../agent-chips'
 import { autoResumeStatus } from '../auto-resume'
@@ -65,7 +65,8 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
     ? <><button className="nodrag" disabled={working} title="Abre o terminal de novo e roda o seu comando de inicialização" onClick={() => void act(() => context.reopen(id, false))}>Reabrir</button>
       {resumable && <button className="nodrag" disabled={working || resumable === 'no_startup'} title={resumable === 'no_startup' ? 'Defina o comando de inicialização em Opções' : 'Abre o terminal de novo e roda o comando de inicialização retomando a conversa anterior'} onClick={() => void act(() => context.reopen(id, true))}>Continuar conversa</button>}</>
     : <>{!agent && program === 'pwsh' && <AgentChips onPick={pick}/>}
-      {agent && <small className="agent-badge" title={`Agente ativo neste terminal\nInvocação ${agent.binding.agentId}`}>{agentLabel(agent)}</small>}</>
+      {agent && <small className="agent-badge" title={`Agente ativo neste terminal\nInvocação ${agent.binding.agentId}`}>{agentLabel(agent)}</small>}
+      {agent && <AgentStatus status={cardStatus(agent, queue.snapshot!.delivery, queue.snapshot!.requests)}/>}</>
   const fila = (agent || blocked) && <button className="nodrag" aria-expanded={showQueue} onClick={() => setShowQueue(open => !open)}>Fila</button>
   // A running terminal closes (its session ends, the card stays); an ended one is removed with its connections.
   const end = ended
@@ -79,7 +80,7 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
       <small>{state}</small>{actions}{fila}</header>
     {hint && !ended && !agent && <p className="card-hint" role="status">{hint}</p>}
     {resumeStatus && <p className="card-hint auto-resume" role="status">{resumeStatus.text}{resumeStatus.running && <button className="nodrag" onClick={() => void context.cancelAutoResume(id)}>Parar</button>}</p>}
-    {agent && !ended && <DeliveryBadge delivery={queue.snapshot!.delivery} onTrust={trust}/>}
+    {agent && !ended && <DeliveryBadge delivery={queue.snapshot!.delivery} requests={queue.snapshot!.requests} onTrust={trust}/>}
     {ports}<div className="card-body"><div className="terminal-body nodrag nowheel" ref={container}/><Shield active={active}/></div>
     {showQueue && (agent || blocked) && <QueueContainer key={agent?.binding.agentId ?? 'no-agent'} cardId={sessionId} snapshot={queue.snapshot!} error={queue.error} refresh={queue.refresh}/>}
   </article>

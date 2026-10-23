@@ -71,7 +71,17 @@ writeFileSync(resolve(fakeScript, 'codex.js'), [
   "    const result = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })",
   "    writeFileSync(join(process.env.SMOKE_AGENT_OUT, name), JSON.stringify({ status: result.status, stdout: result.stdout, stderr: result.stderr }))",
   "  }",
-  "}, 100)", ''].join('\n'))
+  "}, 100)",
+  // 5.10 modo Maestri: delivery pastes and presses Enter. Each line it submits lands in SMOKE_AGENT_OUT/received-<its
+  // STCORE_SESSION>.log, so the smoke sees whether anything was typed into it.
+  "if (process.stdin.isTTY) process.stdin.setRawMode(true)",
+  "let line = ''",
+  "process.stdin.on('data', chunk => { for (const char of String(chunk).replace(/\\x1b\\[20[01]~/g, '')) {",
+  "  if (char === '\\x03') process.exit(130)",
+  "  if (char !== '\\r') { line += char; continue }",
+  "  if (process.env.SMOKE_AGENT_OUT) require('node:fs').appendFileSync(join(process.env.SMOKE_AGENT_OUT, `received-${process.env.STCORE_SESSION ?? 'none'}.log`), line + '\\n')",
+  "  console.log('FAKE_CODEX_GOT ' + line.length); line = ''",
+  "} })", ''].join('\n'))
 const pathKey = Object.keys(env).find(name => /^path$/i.test(name)) ?? 'Path'
 env[pathKey] = `${fakeBin};${env[pathKey] ?? ''}`
 const start = () => electron.launch({ args: ['.'], env: { ...env, STCORE_INSTANCE: `smoke-${Date.now()}`, STCORE_DATA_DIR: directory, STCORE_SHELL_ISOLATION: '1', STCORE_NO_AUTORUN: '1', SMOKE_AGENT_OUT: agentOut } })
@@ -511,8 +521,9 @@ try {
   if ((await nodes()).length !== counted + 4) throw new Error('Cards desenhados a mais')
   const migrated = await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.data.title === 'Legado').data)
   if (migrated.program !== 'pwsh' || migrated.agent?.provider !== 'codex' || migrated.agent?.providerId !== legacyConversation || 'providerId' in migrated) throw new Error('Card legado não migrou para Terminal: ' + JSON.stringify(migrated))
-  // A5b: `stcore send` from a shell to a card running (the fake) Codex is queued for the TUI delivery host, which
-  // waits for the agent's SessionStart; a dispatcher without the host would say so instead.
+  // A5b, 5.10: `stcore send` from a shell to a card running (the fake) Codex is queued for the TUI delivery host. The
+  // fake shows no composer: the screen is not ready, so the request is held and nothing is pasted into it (no hook is
+  // needed nor waited for; a dispatcher without the host would say so instead).
   const ends = await page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0], find = title => workspace.layout.nodes.find(node => node.data.title === title); return { workspace: workspace.id, origin: find('Só shell'), target: find('Legado') } })
   await page.evaluate(async id => { await window.stcore.input(id, '\r') }, ends.target.data.sessionId)
   const delivery = () => page.evaluate(({ workspace, target }) => window.stcore.queue(workspace, target.id), ends)
@@ -525,8 +536,11 @@ try {
   }, ends)
   if (askEdge.join() !== 'ask') throw new Error('Ask não concedido ao Codex falso: ' + JSON.stringify(askEdge))
   await page.evaluate(async id => { await window.stcore.input(id, "$s = stcore send Legado 'SMOKE_SEND' | ConvertFrom-Json; 'SENT_' + $s.outcome\r") }, ends.origin.data.sessionId)
-  await until('pedido na fila do host', async () => { const queue = await delivery(); return queue.requests.length === 1 && queue.requests[0].deliveryState === 'queued' && queue.requests[0].outcome === 'pending' && queue.delivery.enabled === false && queue.agent?.state === 'starting' && queue.delivery.hooks?.sessionStart === 'never' && queue.delivery.hooks.lastHookAt === null }, 20000)
+  await until('pedido na fila do host', async () => { const queue = await delivery(); return queue.requests.length === 1 && queue.requests[0].deliveryState === 'queued' && queue.requests[0].outcome === 'pending' && queue.agent?.preset === 'codex' }, 20000)
     .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ queue: await delivery(), screen: await page.evaluate(id => window.stcore.snapshot(id), ends.origin.data.sessionId).then(snapshot => snapshot.data.slice(-400)) })}`) })
+  await page.waitForTimeout(1500)
+  const held = await delivery(), received = resolve(agentOut, `received-${held.agent?.binding.agentId}.log`)
+  if (held.requests[0]?.deliveryState !== 'queued' || existsSync(received)) throw new Error('Tela não pronta e o pedido saiu da fila: ' + JSON.stringify(held.requests[0]) + (existsSync(received) ? ' ' + readFileSync(received, 'utf8') : ''))
   // 6.2 §5: the card's Fila shows the request waiting for a ready box, cancellable while queued, with no other action.
   await titled('Legado').getByRole('button', { name: 'Fila', exact: true }).press('Enter')
   const filaItem = titled('Legado').getByRole('listitem').filter({ hasText: 'Aguardando caixa pronta' })

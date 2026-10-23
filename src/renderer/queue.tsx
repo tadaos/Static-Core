@@ -70,7 +70,7 @@ export function describeRequest(request: QueueRequest): RequestView {
     case 'attempted': return { ...base, status: 'Tentativa iniciada; verificando o envio', tone: 'progress' }
     case 'confirmed': return { ...base, status: confirmed ?? 'Entrega confirmada', tone: 'progress', notes: ['Aguardando a resposta do agente.'] }
     case 'failed': return { ...base, status: 'Não enviado', tone: 'error', notes: ['Nada foi escrito no alvo.'] }
-    case 'unknown': return { ...base, status: 'Não confirmado; fila bloqueada', tone: 'warn', canResolve: true, notes: ['Não é sucesso: o agente pode ter recebido. Confira o terminal antes de decidir.', 'Bloqueia novas entregas a este card até ser resolvido.'] }
+    case 'unknown': return { ...base, status: 'Não confirmado', tone: 'warn', canResolve: true, notes: ['Não é sucesso: o agente pode ter recebido. Confira o terminal antes de decidir.', 'É um aviso: as próximas entregas seguem.'] }
   }
 }
 
@@ -157,12 +157,34 @@ function HookDetails({ hooks }: { hooks: HookDiagnostics }) {
 
 // L4.1: why automatic delivery is off, on the card itself; the Fila keeps the details. Gone once delivery is on. A
 // version outside the tested ones offers the same confirmed opt-in as the Fila.
-export function DeliveryBadge({ delivery, onTrust }: { delivery: Pick<DeliveryQueueSnapshot['delivery'], 'enabled' | 'reason' | 'trust'> | null; onTrust(trusted: boolean): Promise<void> }) {
+// The card's agent in three states (5.10 modo Maestri): pronto, ocupado (starting, busy screen, a delivery in flight)
+// or aguardando você (a version to trust, a request left unconfirmed). The reason rides in the title; the hooks stay in
+// the Fila's details.
+export type CardStatus = { label: 'pronto' | 'ocupado' | 'aguardando você'; tone: Tone; why: string | null }
+type BadgeDelivery = Pick<DeliveryQueueSnapshot['delivery'], 'enabled' | 'reason' | 'trust'>
+const unconfirmed = (requests: readonly QueueRequest[]) => requests.filter(request => request.deliveryState === 'unknown' && !request.resolution && request.outcome !== 'replied' && request.outcome !== 'cancelled').length
+export function cardStatus(agent: Pick<QueueAgent, 'state'>, delivery: BadgeDelivery, requests: readonly QueueRequest[] = []): CardStatus {
+  const open = unconfirmed(requests)
+  if (delivery.trust?.state === 'available') return { label: 'aguardando você', tone: 'warn', why: delivery.reason }
+  if (open) return { label: 'aguardando você', tone: 'warn', why: `${open === 1 ? 'Um pedido não confirmado' : `${open} pedidos não confirmados`}: confira o terminal e resolva na Fila.` }
+  const flying = requests.some(request => request.outcome === 'pending' && ['attempting', 'attempted', 'confirmed'].includes(request.deliveryState))
+  if (agent.state === 'starting' || !delivery.enabled || flying) return { label: 'ocupado', tone: 'progress', why: delivery.reason ?? (agent.state === 'starting' ? 'O agente está iniciando.' : flying ? 'Entregando um pedido.' : null) }
+  return { label: 'pronto', tone: 'ok', why: null }
+}
+export function AgentStatus({ status }: { status: CardStatus }) {
+  return <small className={`queue-badge agent-status tone-${status.tone}`} role="status" title={status.why ?? undefined}>{status.label}</small>
+}
+// The yellow strip under the card's header: a version to trust (its button) or an unconfirmed request. A warning only:
+// the Fila keeps delivering; the resolution buttons are in the Fila.
+export function DeliveryBadge({ delivery, requests = [], onTrust }: { delivery: BadgeDelivery | null; requests?: readonly QueueRequest[]; onTrust(trusted: boolean): Promise<void> }) {
   const [busy, setBusy] = useState(false)
-  if (!delivery || delivery.enabled || !delivery.reason) return null
-  return <div className="delivery-off nodrag" role="status" aria-label="Entrega desligada">
-    <p title={delivery.reason}><strong>Entrega desligada:</strong> {delivery.reason}</p>
-    {delivery.trust?.state === 'available' && <TrustVersion offer={delivery.trust} busy={busy} onTrust={trusted => { setBusy(true); void onTrust(trusted).finally(() => setBusy(false)) }}/>}
+  if (!delivery) return null
+  const offer = delivery.trust?.state === 'available' ? delivery.trust : null, open = unconfirmed(requests)
+  if (!offer && !open) return null
+  return <div className="delivery-off nodrag" role="status" aria-label="Aviso de entrega">
+    {offer && delivery.reason && <p title={delivery.reason}>{delivery.reason}</p>}
+    {open > 0 && <p>{open === 1 ? 'Um pedido não foi confirmado' : `${open} pedidos não foram confirmados`}: confira o terminal e resolva na Fila.</p>}
+    {offer && <TrustVersion offer={offer} busy={busy} onTrust={trusted => { setBusy(true); void onTrust(trusted).finally(() => setBusy(false)) }}/>}
   </div>
 }
 

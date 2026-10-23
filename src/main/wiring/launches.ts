@@ -52,6 +52,7 @@ export function createLaunches(core: Core) {
     cancelled: (reservation, info) => { rawPresets.delete(reservation.launchId); rawLifecycle.cancelled(reservation, info) }
   }
   const noAutorun = process.env.STCORE_NO_AUTORUN === '1'
+  const codexHooks = () => loadPresets(app.getPath('userData')).presets.find(preset => preset.id === 'codex')?.hooks ?? false
   const startup = startupLauncher({ terminals, noAutorun, presets: () => loadPresets(app.getPath('userData')).presets, lifecycle })
   const launchStartup: LaunchStartup = async (card, command, options) => {
     const result = await startup(card, command, options)
@@ -62,7 +63,7 @@ export function createLaunches(core: Core) {
   const baselines = launchBaselines(terminals)
   registry.onRevoke(id => baselines.forget(id))
   const invocations = new Invocations(registry, requests, baselines.preparer(invocationPreparer({
-    runtimeDir, hookCommand: env.hookCommand, primer: primerText, binaries: claudeBinaries, hash: hashBinary,
+    runtimeDir, hookCommand: env.hookCommand, codexHooks, primer: primerText, binaries: claudeBinaries, hash: hashBinary,
     role: (workspaceId, provider) => {
       const name = preferredRole(store, workspaceId, provider)
       const role = name ? roleList(workspaceId).find(role => role.name === name) : undefined
@@ -112,7 +113,7 @@ export function createLaunches(core: Core) {
         binary = { version, sha256: version ? await hashBinary(resolveCommand('claude').file) : null }
       } else if (program === 'codex') {
         // Primer before the role in developer_instructions (L2.2); the card's hash stays the role's.
-        options = prepareCodexLaunch({ primerText: primerText('codex'), roleText: role?.instructions, dispatcherCommand: env.hookCommand('powershell'), resume }).args
+        options = prepareCodexLaunch({ primerText: primerText('codex'), roleText: role?.instructions, dispatcherCommand: env.hookCommand('powershell'), hooks: codexHooks(), resume }).args
         version = await detectCodexVersion()
       } else {
         // `claude`/`codex` typed in the card are functions that hand the invocation to `stcore agent` (L4.4).

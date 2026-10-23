@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { agentChanged, agentLabel, codexVersionLabel, DeliveryBadge, describeRequest, hookLines, QueuePanel, type QueueAgent, type QueueRequest, type QueueState } from './queue'
+import { agentChanged, agentLabel, cardStatus, codexVersionLabel, DeliveryBadge, describeRequest, hookLines, QueuePanel, type QueueAgent, type QueueRequest, type QueueState } from './queue'
 
 const SESSION = '7d1c5a52-3f0e-4a8e-9a0c-2b3c4d5e6f70', NODE = '00000000-0000-4000-8000-000000000001', W = '00000000-0000-4000-8000-00000000000a'
 const binding = (agentId = SESSION, generation = 1) => ({ workspaceId: W, nodeId: NODE, cardId: '00000000-0000-4000-8000-0000000000c1', agentId, generation })
@@ -29,7 +29,7 @@ describe('request presentation (6.2 §5)', () => {
   })
   it('never presents unknown as success, even with a candidate; only an unresolved one has actions', () => {
     const view = describeRequest(unknown({ reason: 'client_deadline', candidate: 'Feito!' }))
-    expect(view).toMatchObject({ status: 'Não confirmado; fila bloqueada', tone: 'warn', answer: null, diagnostic: 'Feito!', canResolve: true, reason: 'o prazo de espera do cliente acabou' })
+    expect(view).toMatchObject({ status: 'Não confirmado', tone: 'warn', answer: null, diagnostic: 'Feito!', canResolve: true, reason: 'o prazo de espera do cliente acabou' })
     expect(view.notes.join(' ')).toMatch(/Não é sucesso/)
     for (const over of [{}, { deliveryState: 'confirmed' }, { outcome: 'replied' }, { outcome: 'cancelled' }] as Partial<QueueRequest>[]) expect(describeRequest(request(over)).canResolve).toBe(false)
   })
@@ -116,17 +116,30 @@ describe('Codex version label', () => {
   })
 })
 
-describe('delivery badge on the card (L4.1)', () => {
-  const badge = (delivery: Parameters<typeof DeliveryBadge>[0]['delivery']) => renderToStaticMarkup(createElement(DeliveryBadge, { delivery, onTrust: noop }))
-  it('shows why delivery is off, with the confirmed opt-in only for an untested version', () => {
-    const html = badge({ enabled: false, reason: 'Claude 2.1.308 não está entre as versões testadas (2.1.305): entrega automática desligada.', trust: { state: 'available', version: '2.1.308', sha256: 'ab'.repeat(32) } })
-    expect(html).toContain('Entrega desligada:')
+describe('delivery badge on the card (L4.1, 5.10)', () => {
+  const badge = (delivery: Parameters<typeof DeliveryBadge>[0]['delivery'], requests: QueueRequest[] = []) => renderToStaticMarkup(createElement(DeliveryBadge, { delivery, requests, onTrust: noop }))
+  const trust = { state: 'available' as const, version: '2.1.308', sha256: 'ab'.repeat(32) }
+  it('offers the confirmed opt-in for an untested version', () => {
+    const html = badge({ enabled: false, reason: 'Claude 2.1.308 não está entre as versões testadas (2.1.305): entrega automática desligada.', trust })
     expect(html).toContain('Confiar nesta versão…')
-    expect(badge({ enabled: false, reason: 'O agente ainda está iniciando.' })).not.toContain('Confiar')
+    expect(html).toContain('2.1.308 não está entre')
   })
-  it('disappears once delivery is on', () => {
+  it('a busy screen is no strip; an unconfirmed request is a warning, not a block', () => {
     expect(badge(null)).toBe('')
-    expect(badge({ enabled: true, reason: 'Última tentativa adiada: claude_not_ready:busy-spinner' })).toBe('')
+    expect(badge({ enabled: false, reason: 'O agente ainda está iniciando.' })).toBe('')
+    expect(badge({ enabled: true, reason: null })).toBe('')
+    const html = badge({ enabled: true, reason: null }, [request({ deliveryState: 'unknown', outcome: 'unknown' })])
+    expect(html).toContain('Um pedido não foi confirmado')
+    expect(html).not.toContain('Entrega desligada')
+  })
+  it('card states: pronto, ocupado, aguardando você', () => {
+    const active = { state: 'active' as const }
+    expect(cardStatus(active, { enabled: true, reason: null })).toMatchObject({ label: 'pronto', tone: 'ok' })
+    expect(cardStatus({ state: 'starting' }, { enabled: false, reason: null })).toMatchObject({ label: 'ocupado', why: 'O agente está iniciando.' })
+    expect(cardStatus(active, { enabled: false, reason: 'Tela ocupada' })).toMatchObject({ label: 'ocupado', why: 'Tela ocupada' })
+    expect(cardStatus(active, { enabled: true, reason: null }, [request({ deliveryState: 'attempted', outcome: 'pending' })]).label).toBe('ocupado')
+    expect(cardStatus(active, { enabled: true, reason: null }, [request({ deliveryState: 'unknown', outcome: 'unknown' })])).toMatchObject({ label: 'aguardando você', tone: 'warn' })
+    expect(cardStatus(active, { enabled: false, reason: 'x', trust }).label).toBe('aguardando você')
   })
 })
 

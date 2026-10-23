@@ -137,6 +137,8 @@ export type Role = RoleInfo & { instructions: string }
 export type PreparerDeps = {
   runtimeDir: string
   hookCommand(shell: 'bash' | 'powershell'): string | null
+  // The codex preset's hooks flag (5.10: off by default, no hooks by argv).
+  codexHooks?(): boolean
   primer(provider: 'codex'): string
   // The role for this invocation (the project's default for the provider), or undefined.
   role(workspaceId: string, provider: 'claude' | 'codex'): Role | undefined
@@ -179,7 +181,7 @@ async function claude(deps: PreparerDeps, invocationId: string, input: Invocatio
 async function codex(deps: PreparerDeps, input: InvocationInput, role: Role | undefined, frozen: PreparedInvocation['role']): Promise<PreparedInvocation> {
   const plan = planCodex(input.argv)
   // Primer precedes the role; delivery needs neither a bootstrap nor a human turn.
-  const prepared = prepareCodexLaunch({ primerText: deps.primer('codex'), roleText: role?.instructions, dispatcherCommand: deps.hookCommand('powershell'), resume: plan.resume })
+  const prepared = prepareCodexLaunch({ primerText: deps.primer('codex'), roleText: role?.instructions, dispatcherCommand: deps.hookCommand('powershell'), hooks: deps.codexHooks?.() ?? false, resume: plan.resume })
   const command = deps.resolve('codex', [...prepared.args, ...plan.args])
   const version = await deps.codexVersion()
   const launch: InvocationLaunch = { file: command.file, args: command.args, env: {}, preparedFiles: [], version, sha256: null }
