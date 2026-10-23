@@ -2,6 +2,9 @@ import { expect, it } from 'vitest'
 import { DeliveryHost } from './host'
 import { createClaudeAdapter } from './claude'
 import { binding, inspection } from './test-screens'
+import { createCodexAdapter } from './codex'
+import { codexInspection } from './codex.test-screens'
+import hooksReview from '../fixtures/delivery/codex/hooks-review.synthetic.json'
 
 it('waits for started before inspecting and reports shutdown cancellation', async () => {
   let started = false
@@ -77,4 +80,27 @@ it('resets stability after typing and rechecks the binding after each asynchrono
     return inspection()
   }, resolveResume: () => current ? { binding, adapter, launch: { promptRevision: 1, promptSeq: 1 } } : undefined })
   expect((await changed.observeResumeReady(binding, new AbortController().signal)).reason).toBe('generation_changed')
+})
+
+it('returns a closed hooks_review observation immediately without writing or approving', async () => {
+  const observed: unknown[] = []
+  const host = new DeliveryHost({
+    inspect: async () => codexInspection(undefined, { lines: hooksReview.lines, rows: hooksReview.lines.length, cursor: hooksReview.cursor,
+      styled: hooksReview.lines.map((text, row) => ({ row, runs: [{ text, fg: -1, bg: -1, dim: false, italic: false, inverse: row === 3 }] })) }),
+    write() { throw new Error('must never approve hooks') },
+    sleep() { throw new Error('must not wait the whole budget') },
+    resolveResume: () => ({ binding, adapter, launch: { promptRevision: 1, promptSeq: 1 } })
+  })
+  const adapter = createCodexAdapter({ submitValidated: true })
+  expect(await host.observeResumeReady(binding, new AbortController().signal, reason => observed.push(reason))).toEqual({ ready: false, reason: null, detailCode: null, readinessReason: 'hooks_review' })
+  expect(observed).toEqual(['inspect_pending', 'hooks_review'])
+})
+
+it('keeps the last detector diagnostic as a closed code when the budget expires', async () => {
+  const controller = new AbortController()
+  const adapter = createCodexAdapter()
+  const host = new DeliveryHost({ write() {}, inspect: async () => codexInspection(undefined, { lines: ['unknown real footer'], rows: 1, styled: [{ row: 0, runs: [] }] }),
+    sleep: async () => { controller.abort(new DOMException('expired', 'TimeoutError')) },
+    resolveResume: () => ({ binding, adapter, launch: { promptRevision: 1, promptSeq: 1 } }) })
+  expect(await host.observeResumeReady(binding, controller.signal)).toEqual({ ready: false, reason: 'timeout', detailCode: null, readinessReason: 'no_composer' })
 })

@@ -1,6 +1,11 @@
 import type { DeliveryAdapter, DeliveryScreen, PasteEvidence } from './adapter'
 
 function composer(screen: DeliveryScreen) {
+  // Synthetic negative fixture only. Recognition can stop an observer, never approve a hook.
+  const title = screen.lines.findIndex(line => /^\s*(?:[╭│┃]\s*)?(?:review (?:your )?hooks|hooks? (?:review|require approval|need approval))\s*[.!?:]?\s*$/i.test(line))
+  if (title >= 0 && screen.lines.slice(title + 1).some(line => /\b(?:approve|trust|enable|allow|enter to confirm|esc to cancel)\b/i.test(line))) {
+    return { row: -1, reason: 'hooks_review' }
+  }
   if (screen.styled.length !== screen.rows) return { row: -1, reason: 'styles_unavailable' }
   if (screen.styled.some(row => row.cells.some(run => run.inverse || (run.bg !== -1 && run.text.trim())))) {
     return { row: -1, reason: 'selection_or_overlay' }

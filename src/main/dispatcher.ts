@@ -8,7 +8,7 @@ import { createClaudeAdapter } from './delivery/claude'
 import { createCodexAdapter } from './delivery/codex'
 import type { DeliveryAdapter } from './delivery/adapter'
 import { readJson, sameBinding } from './delivery/records'
-import type { AutoResumeReadyResult } from '../../packages/protocol/auto-resume'
+import type { AutoResumeReadyResult, AutoResumeReadinessReason } from '../../packages/protocol/auto-resume'
 import { PortalCommandInput } from '../../packages/protocol/portal'
 import type { PortalBroker } from './portal/broker'
 import type { PortalLifecycle } from './portal/lifecycle'
@@ -62,9 +62,9 @@ export class Dispatcher {
     // The v5 host replaces, rather than races, any legacy transport supplied by main.
     this.delivery = {}
   }
-  observeResumeReady(binding: DeliveryBinding, signal: AbortSignal): Promise<AutoResumeReadyResult> {
+  observeResumeReady(binding: DeliveryBinding, signal: AbortSignal, onReadiness?: (reason: AutoResumeReadinessReason | null) => void): Promise<AutoResumeReadyResult> {
     if (!this.host) return Promise.resolve({ ready: false, reason: 'detector_unavailable', detailCode: 'adapter_absent' })
-    return this.host.observeResumeReady(binding, AbortSignal.any([signal, this.abort.signal]))
+    return this.host.observeResumeReady(binding, AbortSignal.any([signal, this.abort.signal]), onReadiness)
   }
   deliveryStatus(agentId:string): {enabled:boolean;reason:string|null} {
     const agent = this.registry.get(agentId)
@@ -72,7 +72,7 @@ export class Dispatcher {
     if (!this.host || !this.tui) return {enabled:false,reason:'delivery_host_required'}
     if (agent.paused) return {enabled:false,reason:'paused'}
     if (agent.providerChanged) return {enabled:false,reason:'provider_session_changed'}
-    if (!this.registry.invocationEligible(agentId)) return {enabled:false,reason:'awaiting_session_start'}
+    if (!this.registry.invocationEligible(agentId)) return {enabled:false,reason:agent.shellId && agent.invocationState !== 'running' ? 'awaiting_invocation_start' : 'awaiting_session_start'}
     const preset = this.tui.preset(agent)
     if (preset?.delivery !== 'tui' || !preset.detector) return {enabled:false,reason:'delivery_disabled'}
     if (preset.hooks && !agent.providerConfirmed) return {enabled:false,reason:'awaiting_session_start'}
@@ -195,7 +195,11 @@ export class Dispatcher {
   private async runPump(id: string) {
     if (this.busy.has(id) || this.abort.signal.aborted) return
     const s = this.registry.get(id)
-    if (!s.active || s.paused || (s.provider === 'pwsh' && !s.rawPreset) || !this.registry.invocationEligible(id)) return
+    if (!s.active || s.paused || (s.provider === 'pwsh' && !s.rawPreset)) return
+    if (!this.registry.invocationEligible(id)) {
+      s.deliveryReason = s.shellId && s.invocationState !== 'running' ? 'awaiting_invocation_start' : 'awaiting_session_start'
+      return
+    }
     const generation = s.generation
     const binding=this.binding(id)
     if(binding && this.requests.delivery.blockedBy(binding.workspaceId,binding.nodeId).length)return

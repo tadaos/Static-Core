@@ -3,6 +3,7 @@ import { createCodexAdapter } from './codex'
 import { deliveryScreen } from './host'
 import { context, hook } from './test-screens'
 import { codexInspection } from './codex.test-screens'
+import hooksReview from '../fixtures/delivery/codex/hooks-review.synthetic.json'
 
 it('defaults to paste-only and recognizes only an empty, styled, idle composer', () => {
   const adapter = createCodexAdapter()
@@ -34,4 +35,20 @@ it('proves full text with whitespace and LF intact, never a truncated or guessed
   expect(adapter.confirm(hook({generation:2}), ctx).ok).toBe(false)
   expect(adapter.confirm(hook({prompt:ctx.envelope + 'x'}), ctx).ok).toBe(false)
   expect(adapter.confirm({kind:'screen', beforeEnter:ctx.baseline, afterEnter:ctx.baseline}, ctx).ok).toBe(false)
+})
+
+function hooksReviewInspection() {
+  return codexInspection(undefined, {
+    lines: hooksReview.lines, rows: hooksReview.lines.length, cols: hooksReview.cols, cursor: hooksReview.cursor,
+    styled: hooksReview.lines.map((text, row) => ({ row, runs: [{ text, fg: -1, bg: -1, dim: false, italic: false, inverse: row === 3 }] }))
+  })
+}
+
+it('classifies synthetic hook review before overlay/composer guards and never treats it as ready', () => {
+  const adapter = createCodexAdapter({ submitValidated: true })
+  const screen = deliveryScreen(hooksReviewInspection(), 0, null)
+  expect(adapter.ready(screen)).toEqual({ ready: false, reason: 'hooks_review' })
+  expect(adapter.verify(screen, context())).toMatchObject({ ok: false, reason: 'hooks_review' })
+  const ordinary = codexInspection('Please review hooks in the project')
+  expect(adapter.ready(deliveryScreen(ordinary, 0, null)).reason).toBe('cursor_not_at_start')
 })

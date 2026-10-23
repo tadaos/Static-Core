@@ -3,7 +3,8 @@ import { performance } from 'node:perf_hooks'
 import type { DeliveryBinding } from '../../../packages/protocol/delivery'
 import type { Inspection } from '../terminals'
 import type { AttemptContext, ConfirmationInput, DeliveryAdapter, DeliveryScreen, PasteEvidence } from './adapter'
-import type { AutoResumeReadyResult } from '../../../packages/protocol/auto-resume'
+import { AutoResumeReadinessReason, type AutoResumeReadyResult } from '../../../packages/protocol/auto-resume'
+import { abortableResumeStep } from '../resume/abortable'
 
 export type LaunchBaseline = { promptRevision: number; promptSeq: number }
 export type HostAttempt = {
@@ -82,10 +83,12 @@ export class DeliveryHost {
     }
   }
 
-  private async inspect(input: Pick<HostAttempt, 'binding'>): Promise<DeliveryScreen> {
+  private async inspect(input: Pick<HostAttempt, 'binding'>, signal?: AbortSignal): Promise<DeliveryScreen> {
     // Request every viewport row: a popup need not overlap the composer itself.
-    const size = await this.deps.inspect(input.binding.agentId, { styled: [] })
-    const raw = await this.deps.inspect(input.binding.agentId, { styled: Array.from({ length: size.rows }, (_, i) => i) })
+    const read = (styled: number[]) => signal ? abortableResumeStep(signal, () => this.deps.inspect(input.binding.agentId, { styled })) : this.deps.inspect(input.binding.agentId, { styled })
+    const size = await read([])
+    const raw = await read(Array.from({ length: size.rows }, (_, i) => i))
+    signal?.throwIfAborted()
     if (raw.generation !== input.binding.generation) throw new Error('generation_changed')
     if (raw.rows !== size.rows || raw.cols !== size.cols) throw new Error('geometry_changed')
     const key = `${input.binding.agentId}:${input.binding.generation}`
@@ -98,45 +101,72 @@ export class DeliveryHost {
     return deliveryScreen(raw, this.now(), at)
   }
 
-  async observeResumeReady(binding: DeliveryBinding, signal: AbortSignal): Promise<AutoResumeReadyResult> {
+  async observeResumeReady(binding: DeliveryBinding, signal: AbortSignal, onReadiness?: (reason: AutoResumeReadinessReason | null) => void): Promise<AutoResumeReadyResult> {
     const same = (other: DeliveryBinding) => other.workspaceId === binding.workspaceId && other.nodeId === binding.nodeId && other.cardId === binding.cardId && other.agentId === binding.agentId && other.generation === binding.generation
     let previous: DeliveryScreen | undefined
     let initial: LaunchBaseline | undefined
-    while (!signal.aborted) {
-      const resolved = this.deps.resolveResume?.(binding)
-      if (!resolved || !same(resolved.binding)) return { ready: false, reason: 'generation_changed', detailCode: null }
-      if (resolved.state === 'not_started') {
-        previous = undefined
-        await this.sleep(Math.max(150, this.pollMs))
-        continue
-      }
-      if (!resolved.adapter) return { ready: false, reason: 'detector_unavailable', detailCode: 'adapter_absent' }
-      initial ??= { ...resolved.launch }
-      if (initial.promptRevision !== resolved.launch.promptRevision || initial.promptSeq !== resolved.launch.promptSeq) return { ready: false, reason: 'generation_changed', detailCode: null }
-      let screen: DeliveryScreen
-      try {
-        screen = await this.inspect({ binding })
-      } catch {
-        if (signal.aborted) break
-        return { ready: false, reason: 'generation_changed', detailCode: null }
-      }
-      if (signal.aborted) break
-      // Re-resolve after the asynchronous inspection; a replacement must never inherit readiness.
-      const current = this.deps.resolveResume?.(binding)
-      if (current && same(current.binding) && current.state === 'not_started') {
-        previous = undefined
-        await this.sleep(Math.max(150, this.pollMs))
-        continue
-      }
-      if (!current || !same(current.binding) || current.adapter !== resolved.adapter || current.launch.promptRevision !== initial.promptRevision || current.launch.promptSeq !== initial.promptSeq) return { ready: false, reason: 'generation_changed', detailCode: null }
-      if (screen.seq < initial.promptSeq) return { ready: false, reason: 'generation_changed', detailCode: null }
-      if (screen.exited || screen.promptRevision !== initial.promptRevision || screen.promptSeq !== initial.promptSeq) return { ready: false, reason: 'target_exited', detailCode: null }
-      const ready = screen.styled.length === screen.rows && new Set(screen.styled.map(row => row.row)).size === screen.rows && resolved.adapter.ready(screen).ready
-      if (ready && previous && screen.humanInputRevision === previous.humanInputRevision && screen.seq >= previous.seq && screen.cols === previous.cols && screen.rows === previous.rows && screen.altScreen === previous.altScreen && screen.cursor.x === previous.cursor.x && screen.cursor.y === previous.cursor.y && JSON.stringify(screen.styled) === JSON.stringify(previous.styled)) return { ready: true, reason: null, detailCode: null }
-      previous = ready ? screen : undefined
-      await this.sleep(Math.max(150, this.pollMs))
+    let readinessReason: AutoResumeReadinessReason | null = null
+    const observe = (reason: AutoResumeReadinessReason | null) => {
+      if (reason === readinessReason) return
+      readinessReason = reason
+      onReadiness?.(reason)
     }
-    return { ready: false, reason: signal.reason === 'shutdown' ? 'shutdown' : 'superseded', detailCode: null }
+    const sleep = () => abortableResumeStep(signal, () => this.sleep(Math.max(150, this.pollMs)))
+    try {
+      while (!signal.aborted) {
+        const resolved = this.deps.resolveResume?.(binding)
+        if (!resolved || !same(resolved.binding)) return { ready: false, reason: 'generation_changed', detailCode: null }
+        if (resolved.state === 'not_started') {
+          previous = undefined
+          observe('not_started')
+          await sleep()
+          continue
+        }
+        if (!resolved.adapter) return { ready: false, reason: 'detector_unavailable', detailCode: 'adapter_absent' }
+        initial ??= { ...resolved.launch }
+        if (initial.promptRevision !== resolved.launch.promptRevision || initial.promptSeq !== resolved.launch.promptSeq) return { ready: false, reason: 'generation_changed', detailCode: null }
+        let screen: DeliveryScreen
+        try {
+          // Preserve the last detector reason during a later pending read; the initial read has its own code.
+          if (!readinessReason) observe('inspect_pending')
+          screen = await this.inspect({ binding }, signal)
+        } catch {
+          if (signal.aborted) break
+          return { ready: false, reason: 'generation_changed', detailCode: null }
+        }
+        if (signal.aborted) break
+        // Re-resolve after the asynchronous inspection; a replacement must never inherit readiness.
+        const current = this.deps.resolveResume?.(binding)
+        if (current && same(current.binding) && current.state === 'not_started') {
+          previous = undefined
+          observe('not_started')
+          await sleep()
+          continue
+        }
+        if (!current || !same(current.binding) || current.adapter !== resolved.adapter || current.launch.promptRevision !== initial.promptRevision || current.launch.promptSeq !== initial.promptSeq) return { ready: false, reason: 'generation_changed', detailCode: null }
+        if (screen.seq < initial.promptSeq) return { ready: false, reason: 'generation_changed', detailCode: null }
+        if (screen.exited || screen.promptRevision !== initial.promptRevision || screen.promptSeq !== initial.promptSeq) return { ready: false, reason: 'target_exited', detailCode: null }
+        const verdict = resolved.adapter.ready(screen)
+        const styles = screen.styled.length === screen.rows && new Set(screen.styled.map(row => row.row)).size === screen.rows
+        if (verdict.reason === 'hooks_review') {
+          observe('hooks_review')
+          return { ready: false, reason: null, detailCode: null, readinessReason }
+        }
+        const ready = styles && verdict.ready
+        if (ready && previous && screen.humanInputRevision === previous.humanInputRevision && screen.seq >= previous.seq && screen.cols === previous.cols && screen.rows === previous.rows && screen.altScreen === previous.altScreen && screen.cursor.x === previous.cursor.x && screen.cursor.y === previous.cursor.y && JSON.stringify(screen.styled) === JSON.stringify(previous.styled)) {
+          observe(null)
+          return { ready: true, reason: null, detailCode: null }
+        }
+        const closed = AutoResumeReadinessReason.safeParse(verdict.reason)
+        observe(!styles ? 'styles_unavailable' : ready ? 'screen_unstable' : closed.success ? closed.data : resolved.adapter.preset === 'claude' ? 'claude_layout_unrecognized' : 'readiness_unrecognized')
+        previous = ready ? screen : undefined
+        await sleep()
+      }
+    } catch (error) {
+      if (!signal.aborted) throw error
+    }
+    const reason = signal.reason === 'shutdown' ? 'shutdown' : signal.reason === 'timeout' || signal.reason?.name === 'TimeoutError' ? 'timeout' : 'superseded'
+    return { ready: false, reason, detailCode: null, ...(readinessReason ? { readinessReason } : {}) }
   }
 
   private guard(input: HostAttempt, screen: DeliveryScreen, baseline?: DeliveryScreen): string | null {

@@ -8,6 +8,9 @@ export const AutoResumeDetailCode = z.enum(['no_saved_agent', 'provider_mismatch
 export type AutoResumeDetailCode = z.infer<typeof AutoResumeDetailCode>
 export const AUTO_RESUME_REASONS = AutoResumeReason.options
 export const AUTO_RESUME_DETAIL_CODES = AutoResumeDetailCode.options
+// Observational diagnostics, independent of launch/resume composition details. Never TUI text.
+export const AutoResumeReadinessReason = z.enum(['inspect_pending', 'not_started', 'styles_unavailable', 'screen_unstable', 'hooks_review', 'no_composer', 'unknown_footer', 'cursor_not_at_start', 'human_draft', 'selection_or_overlay', 'modal_or_busy', 'claude_layout_unrecognized', 'placeholder_style_unrecognized', 'readiness_unrecognized'])
+export type AutoResumeReadinessReason = z.infer<typeof AutoResumeReadinessReason>
 export const AutoResumeProgress = z.object({
   bootId: z.string().uuid(),
   workspaceId: z.string().uuid(),
@@ -22,6 +25,7 @@ export const AutoResumeProgress = z.object({
   reason: AutoResumeReason.nullable(),
   warnings: z.array(AutoResumeReason).max(8),
   detailCode: AutoResumeDetailCode.nullable(),
+  readinessReason: AutoResumeReadinessReason.nullable().optional(),
   fallbackUsed: z.boolean(),
   at: z.number().int().nonnegative(),
   deadlineAt: z.number().int().nonnegative().nullable()
@@ -31,4 +35,4 @@ export const AutoResumeSnapshotInput = z.object({ workspaceId: z.string().uuid()
 export const AutoResumeSnapshot = z.object({ bootId: z.string().uuid(), items: z.array(AutoResumeProgress).max(10000) }).strict()
 export const AutoResumeCancelInput = z.object({ workspaceId: z.string().uuid(), nodeId: z.string().uuid() }).strict()
 export const AutoResumeCancelResult = z.object({ cancelled: z.boolean(), operationId: z.string().uuid().nullable() }).strict()
-export type AutoResumeReadyResult = { ready: boolean; reason: AutoResumeReason | null; detailCode: AutoResumeDetailCode | null }
+export type AutoResumeReadyResult = { ready: boolean; reason: AutoResumeReason | null; detailCode: AutoResumeDetailCode | null; readinessReason?: AutoResumeReadinessReason | null }
