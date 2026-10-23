@@ -26,7 +26,7 @@ export async function removeCard(api: Pick<DesktopApi, 'revokeEdge'>, layouts: L
   for (const edge of layouts.get(workspaceId)?.edges ?? []) if (edge.source === nodeId || edge.target === nodeId) await api.revokeEdge(workspaceId, edge.id).catch(() => {})
   const layout = layouts.get(workspaceId)
   if (!layout) return
-  layouts.set(workspaceId, { nodes: layout.nodes.filter(node => node.id !== nodeId), edges: layout.edges.filter(edge => edge.source !== nodeId && edge.target !== nodeId) })
+  layouts.set(workspaceId, { ...layout, nodes: layout.nodes.filter(node => node.id !== nodeId), edges: layout.edges.filter(edge => edge.source !== nodeId && edge.target !== nodeId) })
 }
 
 // Connecting is permitting (L4.2, the user's change to Plano §4.4): an edge gets by default every capability that

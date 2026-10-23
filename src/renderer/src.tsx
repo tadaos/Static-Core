@@ -7,6 +7,7 @@ import { connectCards, linkTargets, reopenCard, removeCard, type Layouts } from 
 import { Context, type CardContext } from './cards/context'
 import { Canvas } from './canvas/Canvas'
 import { EdgeContext } from './canvas/CapabilityEdge'
+import { CAPABILITY_LABELS, edgeLabel } from './edge-label'
 import type { Area } from './canvas/DrawLayer'
 import { CardOptions, type OptionsTarget } from './menus/CardOptions'
 import { Toolbar } from './menus/Toolbar'
@@ -109,6 +110,21 @@ function App() {
       const layout = layouts.get(workspaceId)
       return layout ? linkTargets(layout, nodeId).map(target => ({ label: target.title, hint: target.hint, disabled: Boolean(target.hint), onSelect: () => connect(nodeId, target.id) })) : []
     }
+    // The grid draws no edges (B1): the card's menu lists its connections, each with its permissions (applied as on the
+    // edge's label) and Remover conexão.
+    const connections = (nodeId: string): CardMenuItem[] => {
+      const layout = layouts.get(workspaceId)
+      if (!layout) return []
+      const title = (id: string) => String(layout.nodes.find(node => node.id === id)?.data.title ?? '')
+      return layout.edges.filter(edge => edge.source === nodeId || edge.target === nodeId).map(edge => {
+        const status = edges.status[edge.id], label = edgeLabel(status, edge.data?.capabilities ?? []), granted = label.granted ? status!.granted : []
+        const toggle = (capability: Capability) => granted.includes(capability) ? granted.filter(item => item !== capability) : [...granted, capability]
+        return { label: edge.source === nodeId ? `→ ${title(edge.target)}` : `← ${title(edge.source)}`, hint: label.text, children: () => [
+          ...(status?.allowed ?? []).map(capability => ({ label: `${granted.includes(capability) ? '☑' : '☐'} ${CAPABILITY_LABELS[capability]}`, onSelect: () => void edges.authorize(edge.id, toggle(capability)) })),
+          { label: 'Remover conexão', onSelect: () => void edges.remove(edge.id) }
+        ] }
+      })
+    }
     // A drawn area (A1a) places and sizes the card, and its options open next. A Terminal is created by main from its
     // options instead (CardOptions, A1c): the canvas's component menu is the only way to create one.
     const addNote = (area: Area) => {
@@ -127,6 +143,7 @@ function App() {
     }
     const context: CardContext = {
       workspace: workspaceId, visible: workspaceId === active, error: setError, rename, links, capture, settled: () => saveQueue.current,
+      grid: layouts.get(workspaceId)?.view?.mode === 'grid', connections,
       async reopen(nodeId, resume) {
         await reopenCard(api, layouts, workspaceId, nodeId, resume).then(message => { if (message) setError(message) }, error => setError(String(error)))
         await saveQueue.current; await refresh()

@@ -12,9 +12,12 @@ export function CardToolbar({ id, title, active, end, onRename, dev = [] }: { id
   const context = useContext(Context)
   const [confirming, setConfirming] = useState(false)
   const links = active ? context.links(id) : []
+  // In the grid (B1) the edges are not drawn: Conexões lists the card's, each with its permissions and Remover.
+  const connections = active && context.grid ? context.connections?.(id) ?? [] : null
   return <NodeToolbar isVisible={active} position={Position.Top} align="start" offset={8}>
     <div className="card-toolbar nodrag nokey" role="toolbar" aria-label={`Ações de ${title}`}>
-      <CardMenu label="Conectar" name="Conectar" hint="Liga a outro card (ou arraste de uma alça até ele)" items={links.length ? links : [{ label: 'Nenhum outro card neste projeto', disabled: true }]}/>
+      <CardMenu label="Conectar" name="Conectar" hint={context.grid ? 'Liga a outro card' : 'Liga a outro card (ou arraste de uma alça até ele)'} items={links.length ? links : [{ label: 'Nenhum outro card neste projeto', disabled: true }]}/>
+      {connections && <CardMenu label="Conexões" name="Conexões" hint="As conexões deste card e suas permissões" items={connections.length ? connections : [{ label: 'Nenhuma conexão', disabled: true }]}/>}
       <button onClick={onRename}>Renomear</button>
       <button onClick={() => context.options(id)}>Opções</button>
       {dev.length > 0 && <CardMenu label="Dev" name="Dev" hint="Ações de desenvolvimento" items={dev}/>}

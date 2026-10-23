@@ -19,7 +19,15 @@ export const NodeSchema = z.object({
 })
 export const CapabilitySchema = z.enum(['ask', 'read-note', 'edit-note', 'portal'])
 // data.capabilities is the user's last explicit selection for display; it never grants anything by itself.
-export const LayoutSchema = z.object({ nodes: z.array(NodeSchema).max(100), edges: z.array(z.object({ id: z.string().max(200), source: z.string().uuid(), target: z.string().uuid(), data: z.object({ capabilities: z.array(CapabilitySchema).max(4) }).optional() })).max(500) })
+// Grid mode (B1, plano §4.6): the workspace's view, saved with its layout (absent = the canvas). A card's place in the
+// grid is its data.grid (GridDataSchema), next to its position on the canvas, which the grid never changes.
+export const GridSplitSchema = z.enum(['2x2', '3x3', '1+2', '2+1'])
+export const LayoutViewSchema = z.object({ mode: z.enum(['canvas', 'grid']), split: GridSplitSchema })
+// out: taken off the grid by the user; slot stays its preferred place.
+export const GridDataSchema = z.object({ slot: z.number().int().nonnegative().max(8), out: z.literal(true).optional() })
+export const LayoutSchema = z.object({ nodes: z.array(NodeSchema).max(100), edges: z.array(z.object({ id: z.string().max(200), source: z.string().uuid(), target: z.string().uuid(), data: z.object({ capabilities: z.array(CapabilitySchema).max(4) }).optional() })).max(500), view: LayoutViewSchema.optional() })
+export type GridSplit = z.infer<typeof GridSplitSchema>
+export type LayoutView = z.infer<typeof LayoutViewSchema>
 export const LaunchSchema = z.object({ workspaceId: z.string().uuid(), program: z.enum(['pwsh', 'claude', 'codex']), role: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).nullable().optional() })
 // Terminal card options and presets (contract §6.1 §1-2). preset/startup/cwd/autoResume belong to main: only
 // card:configure changes them, a layout save never does.
@@ -38,7 +46,7 @@ export const TerminalDataSchema = TerminalOptionsSchema.extend({
   program: z.literal('pwsh'),
   sessionId: z.string().uuid().optional(),
   agent: CardAgentSchema.optional(),
-  grid: z.object({ slot: z.number().int().nonnegative() }).optional()
+  grid: GridDataSchema.optional()
 }).passthrough()
 export type TerminalOptions = z.infer<typeof TerminalOptionsSchema>
 export type TerminalData = z.infer<typeof TerminalDataSchema>

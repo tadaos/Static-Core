@@ -547,6 +547,56 @@ try {
   // Back in B, the Portal is the same page, not reloaded (its canvas stayed mounted).
   const portalAfter = (await portal()).progress
   if (hits['/b'] !== portalBefore.loads || portalAfter.binding.instance !== portalBefore.progress.binding.instance || portalAfter.epoch !== portalBefore.progress.epoch || portalAfter.title !== 'Fixture B' || !portalAfter.attached) throw new Error('Trocar de projeto recarregou o Portal: ' + JSON.stringify({ portalBefore, portalAfter, loads: hits['/b'] }))
+  // B1: grid mode. B gets two notes, one connected to its terminal. Grade places the four cards in the quadrants of the
+  // same React Flow (nothing remounts): the terminal keeps its session and screen and refits, the Portal keeps its
+  // instance and page inside its cell, the connection is listed in the card's menu. 1+2 leaves a card off the grid;
+  // clicking it swaps it with the active card (which stays alive off the grid). Canvas again restores every position,
+  // the viewport and the drawn edge.
+  const inB = name => shown('.card').filter({ has: page.getByRole('button', { name: `Renomear ${name}`, exact: true }) })
+  const actionsB = name => shown(`[role=toolbar][aria-label="Ações de ${name}"]`)
+  const activateB = async name => { const shield = inB(name).locator('.card-shield'); if (await shield.count()) await shield.click() }
+  for (const [title, x, width] of [['Rascunho B', 60, 320], ['Extra B', 400, 200]]) {
+    await choose('Nota')
+    await draw(x, 430, width, 180)
+    await page.getByRole('dialog', { name: 'Opções da nota' }).getByRole('textbox', { name: 'Nome do componente' }).fill(title)
+    await created('Opções da nota')
+  }
+  await activateB('Terminal')
+  await actionsB('Terminal').getByRole('button', { name: 'Conectar', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Rascunho B', exact: true }).click()
+  const layoutB = () => page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id).layout, projectB.id)
+  await until('conexão terminal → nota em B', async () => (await layoutB()).edges.length === 1)
+  await page.evaluate(async id => { await window.stcore.input(id, "'GRID_' + (6 * 7)\r") }, projectB.session)
+  await until('marca no terminal de B', async () => (await inB('Terminal').locator('.xterm-rows').innerText()).includes('GRID_42'))
+  const canvasB = { positions: Object.fromEntries((await layoutB()).nodes.map(node => [node.id, node.position])), viewport: await shown('.react-flow__viewport').evaluate(element => element.style.transform), cols: (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).cols, portal: (await portal()).progress, loads: hits['/b'] }
+  const modes = shown('[role=group][aria-label="Modo de exibição"]')
+  await modes.getByRole('button', { name: 'Grade', exact: true }).click()
+  await until('grade salva com uma vaga por card', async () => { const layout = await layoutB(); const slots = layout.nodes.map(node => node.data.grid?.slot); return layout.view?.mode === 'grid' && new Set(slots).size === 4 && slots.every(slot => slot >= 0 && slot < 4) })
+  if (await shown('.react-flow__edge').count()) throw new Error('A grade desenhou as arestas')
+  await until('xterm refez fit na grade', async () => (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).cols !== canvasB.cols)
+  if (!(await inB('Terminal').locator('.xterm-rows').innerText()).includes('GRID_42') || (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).exited) throw new Error('A grade perdeu o terminal de B')
+  const gridded = await shown('.card.portal').evaluate(card => { const node = card.closest('.react-flow__node').getBoundingClientRect(), body = card.querySelector('.card-body').getBoundingClientRect(), view = card.querySelector('webview').getBoundingClientRect(); return { node: [node.width, node.height], inside: view.left >= body.left - 1 && view.top >= body.top - 1 && view.right <= body.right + 1 && view.bottom <= body.bottom + 1 } })
+  if (!gridded.inside || gridded.node[0] < pane.width / 2 - 40) throw new Error('O Portal não ocupa sua vaga na grade: ' + JSON.stringify(gridded))
+  await page.screenshot({ path: resolve(directory, 'grid.png') })
+  await activateB('Terminal')
+  await actionsB('Terminal').getByRole('button', { name: 'Conexões', exact: true }).click()
+  await page.getByRole('menuitem', { name: /^→ Rascunho B/ }).waitFor()
+  await page.screenshot({ path: resolve(directory, 'grid-menu.png') })
+  await page.keyboard.press('Escape')
+  await modes.getByRole('button', { name: 'Grade 1+2', exact: true }).click()
+  const offList = shown('.off-grid-list')
+  await offList.getByRole('button', { name: 'Extra B', exact: true }).waitFor()
+  await activateB('Terminal')
+  await offList.getByRole('button', { name: 'Extra B', exact: true }).click()
+  await offList.getByRole('button', { name: 'Terminal', exact: true }).waitFor()
+  const swapped = await layoutB(), byTitle = title => swapped.nodes.find(node => node.data.title === title)
+  if (JSON.stringify(byTitle('Terminal').data.grid) !== JSON.stringify({ slot: 0, out: true }) || byTitle('Extra B').data.grid?.slot !== 0 || (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).exited) throw new Error('Troca com a lista fora da grade inconsistente: ' + JSON.stringify(swapped.nodes.map(node => [node.data.title, node.data.grid])))
+  await modes.getByRole('button', { name: 'Canvas', exact: true }).click()
+  await until('canvas restaurado', async () => (await layoutB()).view?.mode === 'canvas' && await shown('.react-flow__edge').count() === 1)
+  const back = { positions: Object.fromEntries((await layoutB()).nodes.map(node => [node.id, node.position])), viewport: await shown('.react-flow__viewport').evaluate(element => element.style.transform), portal: (await portal()).progress }
+  if (JSON.stringify(back.positions) !== JSON.stringify(canvasB.positions) || back.viewport !== canvasB.viewport) throw new Error('Voltar ao canvas não restaurou as posições: ' + JSON.stringify({ canvasB, back }))
+  if (hits['/b'] !== canvasB.loads || back.portal.binding.instance !== canvasB.portal.binding.instance || back.portal.epoch !== canvasB.portal.epoch || !back.portal.attached) throw new Error('A grade recarregou o Portal: ' + JSON.stringify({ before: canvasB.portal, after: back.portal }))
+  await until('terminal de B de volta ao tamanho do canvas', async () => (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).cols === canvasB.cols)
   await page.getByRole('button', { name: 'Projeto…', exact: true }).click()
   const projectDialog = page.getByRole('dialog', { name: 'Opções do projeto' })
   await projectDialog.getByRole('textbox', { name: 'Nome do projeto' }).fill('Projeto Beta')
@@ -561,7 +611,7 @@ try {
   await closeProject()
   await until('terminal de B encerrado ao fechar', () => page.evaluate(id => window.stcore.snapshot(id).then(snapshot => snapshot.exited, () => true), projectB.session))
   const stored = () => page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id) ?? null, projectB.id)
-  if (!(await stored())?.closed || (await stored()).layout.nodes.length !== 2 || await page.getByRole('button', { name: 'Projeto Beta', exact: true }).count()) throw new Error('Fechar projeto inconsistente: ' + JSON.stringify(await stored()))
+  if (!(await stored())?.closed || (await stored()).layout.nodes.length !== 4 || await page.getByRole('button', { name: 'Projeto Beta', exact: true }).count()) throw new Error('Fechar projeto inconsistente: ' + JSON.stringify(await stored()))
   await page.getByText(/^Fechados/).click()
   await page.getByRole('button', { name: 'Abrir', exact: true }).click()
   await page.getByRole('button', { name: 'Projeto Beta', exact: true }).waitFor()
@@ -580,5 +630,5 @@ try {
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close(); fixture.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)','real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)','real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)
