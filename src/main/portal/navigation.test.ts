@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { PortalNavigation, addressAllowed, publicPortalUrl } from './navigation'
+import { PortalNavigation, addressAllowed, persistedPortalUrl, publicPortalUrl } from './navigation'
 
 it('allows only the specified loopback addresses by default, and public destinations', async () => {
   const navigation = new PortalNavigation(() => ({ allowPrivate: false }), async () => ['93.184.216.34'], async () => {})
@@ -22,7 +22,9 @@ it('private policy is workspace scoped, DNS errors fail closed, and exposed URLs
   await expect(navigation.authorize('other', 'http://printer.local/')).rejects.toThrow('portal_navigation_denied')
   const broken = new PortalNavigation(() => ({ allowPrivate: true }), async () => { throw new Error('private internal DNS detail') })
   await expect(broken.authorize('ws', 'https://example.org')).rejects.toThrow(/^portal_navigation_denied$/)
-  expect(publicPortalUrl('https://user:pass@example.org/path?token=secret#secret')).toBe('https://example.org/path')
+  expect(persistedPortalUrl('https://user:pass@example.org/path?token=secret#section')).toBe('https://example.org/path?token=secret#section')
+  expect(publicPortalUrl('https://user:pass@example.org/path?page=2&token=secret#section')).toBe('https://example.org/path?page=2&token=%5Bredacted%5D#section')
+  expect(publicPortalUrl('https://example.org/#access_token=secret')).not.toContain('secret')
   const unpinned = new PortalNavigation(() => ({ allowPrivate: false }), async () => ['93.184.216.34'])
   await expect(unpinned.authorize('ws', 'https://example.org')).resolves.toBe('https://example.org')
   const loopbackAlias = new PortalNavigation(() => ({ allowPrivate: true }), async () => ['93.184.216.34', '127.0.0.1'])

@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import type { Session, WebContents, WebPreferences } from 'electron'
 import { PortalAttachResult, PortalBounds, PortalErrorCode, PortalHistoryInput, PortalNavigateInput, PortalNode, type PortalBinding } from '../../../packages/protocol/portal'
 import { PortalLifecycle, type PortalInvalidation } from './lifecycle'
-import { PortalNavigation, publicPortalUrl } from './navigation'
+import { PortalNavigation, persistedPortalUrl, publicPortalUrl } from './navigation'
 
 type Entry = {
   binding: PortalBinding
@@ -51,6 +51,8 @@ export class PortalViews {
     if (this.closing) throw new Error('portal_shutdown')
     if (!this.deps.ownsNode(node)) throw new Error('portal_forbidden')
     if (initialUrl !== undefined) PortalNavigateInput.parse({ ...node, url: initialUrl })
+    const previous = this.entries.get(nodeKey(node))
+    if (previous) this.destroy(previous.binding)
     for (const [token, ticket] of this.tokens) {
       if (ticket.expires <= this.now()) {
         this.tokens.delete(token)
@@ -109,6 +111,8 @@ export class PortalViews {
       backgroundThrottling: false
     })
     entry.session = session
+    // Embedder must serialize pending webviews until attached/destroyed progress.
+    // Never reuse this unpaired slot: did-attach carries no reservation token.
     this.attaching = entry
   }
   private didAttach = (_event: unknown, guest: WebContents): void => {
@@ -144,10 +148,7 @@ export class PortalViews {
       const owner = [...this.entries.values()].find(entry => entry.guest?.id === guest.id)
       if (owner) this.error(owner, 'portal_permission_denied')
     }
-    session.setPermissionCheckHandler(guest => {
-      permissionDenied(guest)
-      return false
-    })
+    session.setPermissionCheckHandler(() => false)
     session.setPermissionRequestHandler((guest, _permission, callback) => {
       permissionDenied(guest)
       callback(false)
@@ -191,15 +192,8 @@ export class PortalViews {
       this.error(entry, 'portal_navigation_denied')
       return { action: 'deny' }
     })
-    const navigation = (event: { preventDefault(): void }, url: string) => {
-      // Prevent then authorize asynchronously; loadURL does not re-emit will-navigate.
-      event.preventDefault()
-      void this.navigate({ workspaceId: entry.binding.workspaceId, portalId: entry.binding.portalId, url }).catch(() => {})
-    }
-    on('will-navigate', navigation)
-    on('will-redirect', (event, url, _inPlace, mainFrame) => {
-      if (mainFrame) navigation(event, url)
-    })
+    // Do not replace will-navigate/redirect with loadURL: POST and 307/308
+    // must preserve Chromium's method/body. Session webRequest gates each hop.
     on('did-start-navigation', (_event, url: string, _inPlace: boolean, mainFrame: boolean) => {
       if (mainFrame) this.origin(entry, url)
     })
@@ -208,7 +202,7 @@ export class PortalViews {
       this.origin(entry, url)
       const safe = publicPortalUrl(url)
       this.lifecycle.update(entry.binding, { url: safe, canGoBack: guest.navigationHistory.canGoBack(), canGoForward: guest.navigationHistory.canGoForward() })
-      try { this.deps.persistUrl(entry.binding, safe) } catch { this.error(entry, 'portal_transport_failed') }
+      try { this.deps.persistUrl(entry.binding, persistedPortalUrl(url)) } catch { this.error(entry, 'portal_transport_failed') }
     }
     on('did-navigate', committed)
     on('did-navigate-in-page', committed)
@@ -293,7 +287,12 @@ export class PortalViews {
             abort()
             return
           }
-          void guest.loadURL(url).catch(() => {
+          void guest.loadURL(url).catch(error => {
+            if (isAbortedLoad(error)) {
+              cleanup()
+              reject(new Error('portal_cancelled'))
+              return
+            }
             cleanup()
             reject(new Error('portal_transport_failed'))
           })
@@ -301,6 +300,7 @@ export class PortalViews {
       } else await entry.guest!.loadURL(url)
     } catch (error) {
       if (revision !== entry.navigationRevision) throw new Error('portal_cancelled')
+      if (isAbortedLoad(error)) return
       const code = PortalErrorCode.safeParse(error instanceof Error ? error.message : '')
       if (code.success && code.data === 'portal_navigation_denied') this.error(entry, 'portal_navigation_denied')
       else if (!code.success || code.data === 'portal_transport_failed') this.error(entry, 'portal_transport_failed')
@@ -363,4 +363,9 @@ export class PortalViews {
     for (const { dispose } of this.sessions.values()) dispose()
     this.sessions.clear()
   }
+}
+
+function isAbortedLoad(error: unknown): boolean {
+  return typeof error === 'object' && error !== null &&
+    ('errno' in error && error.errno === -3 || 'code' in error && error.code === 'ERR_ABORTED')
 }

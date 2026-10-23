@@ -30,18 +30,34 @@ export function addressAllowed(input: string, policy: PortalNetworkPolicy): bool
   }
   return false
 }
-export function publicPortalUrl(input: string): string {
+export function persistedPortalUrl(input: string): string {
   try {
     const url = new URL(input)
     if (!['http:', 'https:'].includes(url.protocol)) return ''
     url.username = ''
     url.password = ''
-    url.search = ''
-    url.hash = ''
     return url.href.slice(0, 4096)
   } catch {
     return ''
   }
+}
+export function publicPortalUrl(input: string): string {
+  const safe = persistedPortalUrl(input)
+  if (!safe) return ''
+  const url = new URL(safe)
+  const sensitive = /^(token|code|access_token|id_token|refresh_token|key|api_key|apikey|sig|signature|password|passwd|auth|authorization|secret|client_secret)$/i
+  const redact = (params: URLSearchParams) => {
+    for (const key of [...params.keys()]) {
+      if (sensitive.test(key)) params.set(key, '[redacted]')
+    }
+  }
+  redact(url.searchParams)
+  if (url.hash.includes('=')) {
+    const fragment = new URLSearchParams(url.hash.slice(1))
+    redact(fragment)
+    url.hash = fragment.toString()
+  }
+  return url.href.slice(0, 4096)
 }
 export class PortalNavigation {
   constructor(private policy: (workspaceId: string) => PortalNetworkPolicy, private resolve: ResolveAddresses = async hostname => (await lookup(hostname, { all: true })).map(item => item.address), private pin?: PinPortalHost) {}
