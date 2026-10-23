@@ -68,7 +68,8 @@ export function ComponentGrants({ workspaceId, nodeId, initial, onClose }: { wor
 
 // The user's credential profiles (B2(d)): created here, kept encrypted by main (safeStorage); the token is never shown
 // again, only its label, origin and kind. Deleting one takes it from every component that used it.
-export function CredentialManager({ onBack }: { onBack(): void }) {
+// back: Voltar from a component's permissions, Fechar from the components menu.
+export function CredentialManager({ onBack, back = 'Voltar' }: { onBack(): void; back?: string }) {
   const [list, setList] = useState<ComponentCredentialInfo[]>([])
   const [form, setForm] = useState({ label: '', origin: '', kind: 'jira-cloud' as keyof typeof KINDS, email: '', token: '' })
   const [deleting, setDeleting] = useState<string | null>(null)
@@ -102,7 +103,7 @@ export function CredentialManager({ onBack }: { onBack(): void }) {
     <label>Token<input aria-label="Token da credencial" type="password" autoComplete="off" value={form.token} onChange={field('token')}/></label>
     <p className="modal-note">O token fica cifrado pelo sistema e não é mostrado de novo; só o app o usa, e nunca o entrega ao componente.</p>
     {problem && <p className="modal-error" role="alert">{problem}</p>}
-    <div className="modal-actions"><button type="button" onClick={onBack}>Voltar</button>
+    <div className="modal-actions"><button type="button" onClick={onBack}>{back}</button>
       <button type="submit" disabled={busy || !form.label.trim() || !form.origin.trim() || !form.token || form.kind === 'jira-cloud' && !form.email.trim()}>Salvar credencial</button></div>
   </Modal>
 }

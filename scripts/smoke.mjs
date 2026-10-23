@@ -408,6 +408,25 @@ try {
   // B2 part 2: the three factory components and the user's one; a user package with a factory id is not offered.
   for (const name of ['Tarefas', 'Status do GitHub', 'Smoke']) if (await page.getByRole('menuitem', { name, exact: true }).isDisabled()) throw new Error(`Menu de componentes sem ${name}`)
   if (await page.getByRole('menuitem', { name: 'Falso', exact: true }).count()) throw new Error('Um pacote do usuário encobriu um componente de fábrica')
+  // The credential manager from the menu, with no component: a profile is created (encrypted by main, its token never
+  // shown again), listed by label and origin, and deleted after a confirmation.
+  await page.getByRole('menuitem', { name: 'Credenciais…', exact: true }).click()
+  const credentialsDialog = page.getByRole('dialog', { name: 'Credenciais' })
+  await credentialsDialog.getByText('Nenhuma credencial salva.').waitFor()
+  await credentialsDialog.getByRole('textbox', { name: 'Nome da credencial' }).fill('Jira smoke')
+  await credentialsDialog.getByRole('textbox', { name: 'Endereço da credencial' }).fill('https://jira.example.test')
+  await credentialsDialog.getByRole('textbox', { name: 'E-mail da credencial' }).fill('smoke@example.test')
+  await credentialsDialog.getByLabel('Token da credencial').fill('smoke-token-never-shown')
+  await credentialsDialog.getByRole('button', { name: 'Salvar credencial', exact: true }).click()
+  await credentialsDialog.getByRole('list', { name: 'Credenciais salvas' }).getByText('https://jira.example.test · Jira Cloud').waitFor()
+  if (await credentialsDialog.getByLabel('Token da credencial').inputValue() !== '' || (await credentialsDialog.innerText()).includes('smoke-token-never-shown')) throw new Error('O token da credencial ficou à mostra depois de salvar')
+  await credentialsDialog.getByRole('button', { name: 'Apagar Jira smoke', exact: true }).click()
+  await credentialsDialog.getByRole('button', { name: 'Confirmar: apagar Jira smoke', exact: true }).click()
+  await credentialsDialog.getByText('Nenhuma credencial salva.').waitFor()
+  await credentialsDialog.getByRole('button', { name: 'Fechar', exact: true }).click()
+  await credentialsDialog.waitFor({ state: 'detached' })
+  await page.getByRole('button', { name: 'Componentes', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Olá', exact: true }).waitFor()
   await page.keyboard.press('Escape')
   await choose('Terminal')
   await page.getByRole('status').filter({ hasText: 'Esc cancela' }).waitFor()
@@ -842,5 +861,5 @@ try {
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close(); fixture.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, identity dialog before the grant, band, Interromper revokes, new agent does not inherit (B3.3b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight (B2 part 2)','real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, identity dialog before the grant, band, Interromper revokes, new agent does not inherit (B3.3b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight, credential manager from the menu creates, lists and deletes a profile without showing the token (B2 part 2)','real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)

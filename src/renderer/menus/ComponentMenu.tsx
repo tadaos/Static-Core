@@ -1,14 +1,18 @@
 import { useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { ComponentListing } from '../../../packages/protocol'
 import { api } from '../api'
 import type { ToolKind } from '../canvas/DrawLayer'
+import { CredentialManager } from './ComponentGrants'
 
 // The floating menu of components (A1a): choosing a type turns the canvas into its drawing tool. Custom components
 // (§6.4) are the packages installed in the app's components folder, read each time the menu opens; a refused package
-// is listed, disabled, with why.
+// is listed, disabled, with why. Credenciais… opens the credential manager (B2 part 2) with no component, the same
+// dialog as from a component's permissions.
 export function ComponentMenu({ tool, disabled, choose }: { tool: ToolKind | null; disabled: boolean; choose(tool: ToolKind | null): void }) {
   const [open, setOpen] = useState(false)
   const [custom, setCustom] = useState<ComponentListing[] | null>(null)
+  const [credentials, setCredentials] = useState(false)
   const pick = (kind: ToolKind) => { setOpen(false); choose(kind) }
   const toggle = () => {
     if (open) return setOpen(false)
@@ -27,6 +31,8 @@ export function ComponentMenu({ tool, disabled, choose }: { tool: ToolKind | nul
         : !custom.length ? <p className="component-menu-empty">Nenhum instalado</p>
         : custom.map(item => <button role="menuitem" key={item.id} disabled={Boolean(item.error)} title={item.error ? 'Pacote recusado: manifesto inválido ou id repetido' : undefined}
           onClick={() => pick(`component:${item.id}`)}>{item.name}{item.error && <small>indisponível</small>}</button>)}
+      <button role="menuitem" onClick={() => { setOpen(false); setCredentials(true) }}>Credenciais…</button>
     </div>}
+    {credentials && createPortal(<div className="nokey nodrag nowheel"><CredentialManager back="Fechar" onBack={() => setCredentials(false)}/></div>, document.body)}
   </div>
 }
