@@ -8,9 +8,10 @@ import { ConversationIdSchema, PresetSchema, PresetsFileSchema, StartupSchema, t
 export const DEFAULT_PRESETS: readonly Preset[] = [
   { id: 'claude', label: 'Claude', defaultName: 'Claude', startup: 'claude', binary: 'claude', delivery: 'tui', resume: { kind: 'flag', template: '--resume {id}', last: '--continue' }, hooks: true, detector: 'claude' },
   { id: 'codex', label: 'Codex', defaultName: 'Codex', startup: 'codex', binary: 'codex', delivery: 'tui', resume: { kind: 'subcommand', template: 'resume {id}', last: 'resume --last' }, hooks: true, detector: 'codex' },
-  // OpenCode and Antigravity: binaries and flags still to be confirmed with the installed tools (A3c/A5c).
+  // Flags confirmed against the installed CLIs on 2026-10-23 (`opencode --help`, `agy --help`). The Antigravity CLI
+  // binary is `agy` (%LOCALAPPDATA%\agy\bin\agy.exe); `antigravity-ide` is the IDE launcher, not the agent.
   { id: 'opencode', label: 'OpenCode', defaultName: 'OpenCode', startup: 'opencode', binary: 'opencode', delivery: 'tui', resume: { kind: 'flag', template: '--session {id}', last: '--continue' }, hooks: false, detector: 'opencode' },
-  { id: 'antigravity', label: 'Antigravity', defaultName: 'Antigravity', startup: 'antigravity', binary: 'antigravity', delivery: 'tui', resume: { kind: 'flag', template: '--conversation {id}', last: '--continue' }, hooks: false, detector: 'antigravity' },
+  { id: 'antigravity', label: 'Antigravity', defaultName: 'Antigravity', startup: 'agy', binary: 'agy', delivery: 'tui', resume: { kind: 'flag', template: '--conversation {id}', last: '--continue' }, hooks: false, detector: 'antigravity' },
   { id: 'shell', label: 'Shell', defaultName: 'Terminal', startup: '', binary: null, delivery: 'none', resume: { kind: 'none', template: null, last: null }, hooks: false, detector: null }
 ]
 export const INVALID_FILE = 'presets.json inválido; usando os presets padrão.'
