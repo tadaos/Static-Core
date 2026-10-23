@@ -7,7 +7,7 @@ import type { Services } from './dispatcher'
 import type { PipeState } from './pipe-server'
 
 // The window's guards, the ordered shutdown and the renderer's load.
-export function wireShutdown(core: Core, launches: Launches, { dispatcher }: Services, autoResume: AutoResume, pipe: PipeState) {
+export function wireShutdown(core: Core, launches: Launches, { dispatcher }: Services, autoResume: AutoResume, pipe: PipeState, components: { close(): void }) {
   const { store, window, state, registry, terminals } = core
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', event => event.preventDefault())
@@ -24,6 +24,8 @@ export function wireShutdown(core: Core, launches: Launches, { dispatcher }: Ser
     const launched = resumed.then(() => Promise.race([Promise.allSettled([...launches.launching.keys()]), new Promise(resolve => setTimeout(resolve, 10000))]))
     void flushLayout().then(() => launched).then(() => dispatcher.close()).catch(() => {}).then(() => launches.invocations.close()).catch(() => {}).then(() => pipe.server?.close()).catch(() => {})
       .then(() => { registry.close(); return terminals.close() }).catch(() => {}).finally(() => {
+        // Component ports and package watchers go before the db, like every other part.
+        try { components.close() } catch { /* Closing anyway. */ }
         store.close()
         state.closed = true; app.quit()
       })

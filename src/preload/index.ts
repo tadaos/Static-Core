@@ -42,6 +42,13 @@ const api: DesktopApi = {
   portalDestroy: (workspace, node) => ipcRenderer.invoke('portal:destroy', workspace, node),
   portalInterrupt: node => ipcRenderer.invoke('portal:interrupt', node),
   portalRecover: node => ipcRenderer.invoke('portal:recover', node),
+  componentsList: () => ipcRenderer.invoke('components:list'),
+  componentReserve: (workspace, node) => ipcRenderer.invoke('component:reserve', workspace, node),
+  componentHello: (workspace, node, instance) => ipcRenderer.invoke('component:hello', workspace, node, instance),
+  componentEcho: (workspace, node, message) => ipcRenderer.invoke('component:echo', workspace, node, message),
+  componentDestroy: (workspace, node) => ipcRenderer.invoke('component:destroy', workspace, node),
+  onComponentChanged: callback => { const listener = (_event: unknown, change: Parameters<typeof callback>[0]) => callback(change); ipcRenderer.on('component:changed', listener); return () => ipcRenderer.removeListener('component:changed', listener) },
+  onComponentEscape: callback => { const listener = (_event: unknown, node: Parameters<typeof callback>[0]) => callback(node); ipcRenderer.on('component:escape', listener); return () => ipcRenderer.removeListener('component:escape', listener) },
   onPortalProgress: callback => { const listener = (_event: unknown, progress: PortalProgress) => callback(progress); ipcRenderer.on('portal:progress', listener); return () => ipcRenderer.removeListener('portal:progress', listener) },
   onPortalDeactivate: callback => { const listener = (_event: unknown, node: PortalNode) => callback(node); ipcRenderer.on('portal:deactivate', listener); return () => ipcRenderer.removeListener('portal:deactivate', listener) },
   captureAvailable: () => ipcRenderer.invoke('delivery:capture:available'),
@@ -52,3 +59,13 @@ const api: DesktopApi = {
   onAutoResume: callback => { const listener = (_event: unknown, progress: AutoResumeProgress) => callback(progress); ipcRenderer.on('auto-resume:progress', listener); return () => ipcRenderer.removeListener('auto-resume:progress', listener) }
 }
 contextBridge.exposeInMainWorld('stcore', api)
+// A component's port (§6.4): main sends it here after the handshake; it goes only to the iframe of that instance
+// (marked by its card), never to the page, which only relays the handshake.
+const INSTANCE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+ipcRenderer.on('component:port', (event, message: { kind?: unknown; binding?: { instance?: unknown } } | undefined) => {
+  const instance = message?.binding?.instance
+  const target = message?.kind === 'component:port' && event.ports.length === 1 && typeof instance === 'string' && INSTANCE.test(instance)
+    ? document.querySelector<HTMLIFrameElement>(`iframe[data-component-instance="${instance}"]`)?.contentWindow : null
+  if (!target) { for (const port of event.ports) port.close(); return }
+  target.postMessage({ version: 1, kind: 'component:port', instance }, '*', [event.ports[0]])
+})

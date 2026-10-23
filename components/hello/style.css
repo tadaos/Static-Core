@@ -1,0 +1,3 @@
+body { margin: 0; padding: 16px; background: var(--stcore-bg); color: var(--stcore-fg); font-family: var(--stcore-font); }
+h1 { margin: 0 0 8px; font-size: 18px; color: var(--stcore-accent); }
+p { margin: 0; color: var(--stcore-muted); }

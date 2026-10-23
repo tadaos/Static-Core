@@ -166,6 +166,14 @@ function App() {
       const node: CanvasNode = { id: crypto.randomUUID(), type: 'portal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title: 'Portal' } }
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
     }
+    // A custom component (§6.4) is drawn the same way, named after its manifest; its package gives it its page.
+    const addComponent = async (componentId: string, area: Area) => {
+      const name = (await api.componentsList().catch(() => [])).find(item => item.id === componentId)?.name ?? componentId
+      const layout = layouts.get(workspaceId)
+      if (!layout) return
+      const node: CanvasNode = { id: crypto.randomUUID(), type: 'component', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title: name, componentId } }
+      updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
+    }
     const context: CardContext = {
       workspace: workspaceId, visible: workspaceId === active, error: setError, rename, links, capture, settled: () => saveQueue.current,
       grid: layouts.get(workspaceId)?.view?.mode === 'grid', connections,
@@ -179,7 +187,11 @@ function App() {
       autoResume: nodeId => resumes[`${workspaceId}/${nodeId}`],
       cancelAutoResume: nodeId => api.cancelAutoResume(workspaceId, nodeId).then(() => {}, error => setError(String(error)))
     }
-    return { context, edges, connect, create: (tool: string, area: Area) => tool === 'note' ? addNote(area) : tool === 'portal' ? addPortal(area) : setOptions({ workspaceId, area }) }
+    const create = (tool: string, area: Area) => {
+      if (tool.startsWith('component:')) return void addComponent(tool.slice('component:'.length), area)
+      return tool === 'note' ? addNote(area) : tool === 'portal' ? addPortal(area) : setOptions({ workspaceId, area })
+    }
+    return { context, edges, connect, create }
   }
   // A4: the folder's project (a closed one opens again), its modal, Fechar (it leaves the sidebar, nothing is deleted),
   // the closed ones opened again or removed.

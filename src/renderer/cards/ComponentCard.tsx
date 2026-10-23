@@ -1,0 +1,86 @@
+import { useContext, useEffect, useRef, useState } from 'react'
+import type { NodeProps } from '@xyflow/react'
+import { ComponentHandshake, ComponentReady } from '../../../packages/protocol/components'
+import { api } from '../api'
+import { CardTitle } from '../card-title'
+import { CardToolbar } from '../menus/CardToolbar'
+import { Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
+
+const clean = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+// What the card says for each closed code (§6.4 §5); anything else is shown as a generic failure, never raw text.
+const ERRORS: Record<string, string> = {
+  component_not_found: 'Componente não encontrado neste projeto.',
+  component_manifest_invalid: 'Pacote do componente ausente ou inválido na pasta de componentes.',
+  component_handshake_failed: 'O componente não completou a conexão com o app a tempo.',
+  component_document_changed: 'O documento do componente mudou durante a conexão.',
+  component_transport_failed: 'A conexão com o componente falhou.'
+}
+const message = (error: unknown) => ERRORS[clean(error).match(/\bcomponent_[a-z_]+/)?.[0] ?? ''] ?? 'O componente não pôde ser aberto.'
+type Phase = 'reserving' | 'loading' | 'connected' | 'error' | 'manifest'
+const PHASES: Record<Phase, string> = { reserving: 'Abrindo…', loading: 'Conectando…', connected: 'Conectado', error: 'Falhou', manifest: 'Manifesto mudou' }
+
+// A custom component (§6.4, B2 part 1): its package's page in a sandboxed iframe (scripts only, an opaque origin), from
+// the instance main reserved for this card. The page says ready; the card asks main for the hello and passes it in;
+// the page's echo goes back to main, which hands the port to the preload, and the preload to this iframe alone. The
+// card only relays the handshake, checking the message comes from its own iframe. Like any card it takes input only
+// while active (the shield covers it otherwise) and never takes the focus by itself; Esc inside the page gives it up.
+// A change in the package reloads it (files) or waits for the user (the manifest: its permissions are reviewed first).
+export function ComponentBody({ id, data, dropTarget, ports, active = true }: CardBodyProps) {
+  const context = useContext(Context)
+  const visible = useVisible(id)
+  const workspaceId = context.workspace
+  const [attempt, setAttempt] = useState(0)
+  const [reservation, setReservation] = useState<{ instance: string; src: string } | null>(null)
+  const [phase, setPhase] = useState<Phase>('reserving')
+  const [problem, setProblem] = useState<string | null>(null)
+  const [renaming, setRenaming] = useState(false)
+  const frame = useRef<HTMLIFrameElement>(null)
+  const fail = (error: unknown) => { setPhase('error'); setProblem(message(error)) }
+  useEffect(() => {
+    let alive = true
+    setReservation(null); setPhase('reserving'); setProblem(null)
+    // Main reserves only for a component node it has saved.
+    void (async () => {
+      await context.settled?.()
+      if (!alive) return
+      const reserved = await api.componentReserve(workspaceId, id)
+      if (alive) { setReservation({ instance: reserved.binding.instance, src: reserved.src }); setPhase('loading') }
+    })().catch(error => { if (alive) fail(error) })
+    return () => { alive = false }
+  }, [workspaceId, id, attempt])
+  useEffect(() => () => { void api.componentDestroy(workspaceId, id).catch(() => {}) }, [workspaceId, id])
+  useEffect(() => {
+    if (!reservation) return
+    const relay = (event: MessageEvent) => {
+      const view = frame.current?.contentWindow
+      if (!view || event.source !== view || event.origin !== 'null') return
+      if (ComponentReady.safeParse(event.data).success) {
+        void api.componentHello(workspaceId, id, reservation.instance).then(hello => { if (frame.current?.contentWindow === view) view.postMessage(hello, '*') }, fail)
+        return
+      }
+      const echo = ComponentHandshake.safeParse(event.data)
+      if (echo.success && echo.data.instance === reservation.instance) void api.componentEcho(workspaceId, id, echo.data).then(() => setPhase('connected'), fail)
+    }
+    window.addEventListener('message', relay)
+    return () => window.removeEventListener('message', relay)
+  }, [reservation])
+  useEffect(() => api.onComponentChanged(change => {
+    if (change.node.workspaceId !== workspaceId || change.node.nodeId !== id) return
+    if (change.reason === 'files') setAttempt(value => value + 1)
+    else { setPhase('manifest'); setProblem('O manifesto do componente mudou: recarregue para revisar o que ele pede.') }
+  }), [workspaceId, id])
+  // Given up (another card, the pane, Esc in the page): the page lets the keys go.
+  useEffect(() => { if (!active && document.activeElement === frame.current) frame.current?.blur() }, [active])
+  const title = String(data.title)
+  return <article className={`card component${dropTarget ? ' drop-target' : ''}`} data-phase={phase}>
+    <CardToolbar id={id} title={title} active={active} end={{ label: 'Remover', confirm: true, run: () => void context.remove(id) }} onRename={() => setRenaming(true)}/>
+    <header><CardTitle title={title} editing={renaming} onEditing={setRenaming} onRename={next => context.rename(id, next)}/><small>{PHASES[phase]}</small></header>
+    {problem && <p className="card-hint" role="status">{problem}<button className="nodrag" onClick={() => setAttempt(value => value + 1)}>Recarregar</button></p>}
+    {ports}<div className="card-body nodrag nowheel">
+      {reservation && <iframe key={reservation.instance} ref={frame} className="component-view" title={title} sandbox="allow-scripts" allow="" referrerPolicy="no-referrer" src={reservation.src} data-component-instance={reservation.instance}/>}
+      <Shield active={active && visible}/></div>
+  </article>
+}
+export function ComponentNode({ id, data, selected }: NodeProps) {
+  return <ComponentBody id={id} data={data} dropTarget={useDropTarget(id)} ports={<Ports/>} active={selected}/>
+}

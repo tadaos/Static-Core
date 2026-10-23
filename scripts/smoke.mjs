@@ -1,5 +1,5 @@
 import { _electron as electron } from '@playwright/test'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
@@ -18,6 +18,8 @@ const fixture = createServer((request, response) => {
 await new Promise(done => fixture.listen(0, '127.0.0.1', done))
 const fixturePort = fixture.address().port
 const directory = mkdtempSync(resolve('.cache/smoke-'))
+// B2: the factory "Olá" component installed as a user would, by copying its folder into the app's components folder.
+cpSync(resolve('components', 'hello'), resolve(directory, 'components', 'hello'), { recursive: true })
 const project = resolve(directory, 'projeto com espaço'); mkdirSync(project)
 const db = new DatabaseSync(resolve(directory, 'workspace.sqlite'))
 db.exec('CREATE TABLE workspaces(id TEXT PRIMARY KEY,name TEXT NOT NULL,cwd TEXT NOT NULL,layout TEXT NOT NULL)')
@@ -382,8 +384,9 @@ try {
   const nodes = () => page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes)
   const counted = (await nodes()).length
   await page.getByRole('button', { name: 'Componentes', exact: true }).click()
-  // B3.3a: Portal is offered; custom components (B2) are not yet.
-  if (await page.getByRole('menuitem', { name: /^Portal/ }).isDisabled() || !await page.getByText('Nenhum instalado', { exact: true }).isVisible()) throw new Error('Menu de componentes sem Portal ou oferecendo customizados')
+  // B3.3a: Portal is offered; B2: so is the installed custom component (read when the menu opens).
+  await page.getByRole('menuitem', { name: 'Olá', exact: true }).waitFor()
+  if (await page.getByRole('menuitem', { name: /^Portal/ }).isDisabled() || await page.getByRole('menuitem', { name: 'Olá', exact: true }).isDisabled()) throw new Error('Menu de componentes sem Portal ou sem o componente instalado')
   await page.keyboard.press('Escape')
   await choose('Terminal')
   await page.getByRole('status').filter({ hasText: 'Esc cancela' }).waitFor()
@@ -689,6 +692,26 @@ try {
   if (!refused(await portalCommand('read'))) throw new Error('Um novo agente no mesmo card herdou a permissão do Portal')
   await shown('.react-flow__edgelabel-renderer button').filter({ hasText: 'Requer confirmação' }).waitFor()
   await until('terminal de B de volta ao tamanho do canvas', async () => (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).cols === canvasB.cols)
+  // B2 part 1: the factory "Olá" component, installed in this run's components folder, is created from the menu; its
+  // page (sandboxed iframe, CSP from the protocol, SDK at /__sdk/v1.js) completes the handshake through main and gets
+  // its port; a change to one of its files reloads it as a new instance, connected again. No CSP violation is logged.
+  const cspProblems = []
+  page.on('console', message => { if (/Content Security Policy|Refused to (load|execute|apply|frame)/i.test(message.text())) cspProblems.push(message.text()) })
+  await choose('Olá')
+  await draw(620, 470, 300, 200)
+  const connected = shown('.card.component[data-phase=connected]')
+  await connected.waitFor({ timeout: 20000 }).catch(async error => { throw new Error(`${error.message}: ${await shown('.card.component').innerText().catch(() => '')} ${JSON.stringify(cspProblems)}`) })
+  const helloPage = page.frameLocator('.workspace-canvas:not([hidden]) iframe.component-view')
+  await helloPage.locator('#state', { hasText: 'Conectado' }).waitFor()
+  const firstInstance = await shown('iframe.component-view').getAttribute('data-component-instance')
+  appendFileSync(resolve(directory, 'components', 'hello', 'style.css'), '\np { font-weight: 600; }\n')
+  await until('componente recarregado depois de mudar um arquivo', async () => {
+    const instance = await shown('iframe.component-view').getAttribute('data-component-instance').catch(() => null)
+    return !!instance && instance !== firstInstance && await connected.count() === 1
+  }, 20000)
+  await helloPage.locator('#state', { hasText: 'Conectado' }).waitFor()
+  await page.screenshot({ path: resolve(directory, 'component.png') })
+  if (cspProblems.length) throw new Error('Violação de CSP ao carregar o componente: ' + JSON.stringify(cspProblems))
   await page.getByRole('button', { name: 'Projeto…', exact: true }).click()
   const projectDialog = page.getByRole('dialog', { name: 'Opções do projeto' })
   await projectDialog.getByRole('textbox', { name: 'Nome do projeto' }).fill('Projeto Beta')
@@ -703,7 +726,7 @@ try {
   await closeProject()
   await until('terminal de B encerrado ao fechar', () => page.evaluate(id => window.stcore.snapshot(id).then(snapshot => snapshot.exited, () => true), projectB.session))
   const stored = () => page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id) ?? null, projectB.id)
-  if (!(await stored())?.closed || (await stored()).layout.nodes.length !== 4 || await page.getByRole('button', { name: 'Projeto Beta', exact: true }).count()) throw new Error('Fechar projeto inconsistente: ' + JSON.stringify(await stored()))
+  if (!(await stored())?.closed || (await stored()).layout.nodes.length !== 5 || await page.getByRole('button', { name: 'Projeto Beta', exact: true }).count()) throw new Error('Fechar projeto inconsistente: ' + JSON.stringify(await stored()))
   await page.getByText(/^Fechados/).click()
   await page.getByRole('button', { name: 'Abrir', exact: true }).click()
   await page.getByRole('button', { name: 'Projeto Beta', exact: true }).waitFor()
@@ -722,5 +745,5 @@ try {
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close(); fixture.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, identity dialog before the grant, band, Interromper revokes, new agent does not inherit (B3.3b)','real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, identity dialog before the grant, band, Interromper revokes, new agent does not inherit (B3.3b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)','real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)

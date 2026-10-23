@@ -2,10 +2,11 @@ import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { useReactFlow } from '@xyflow/react'
 
 export type Area = { x: number; y: number; width: number; height: number }
-export type ToolKind = 'terminal' | 'note' | 'portal'
+// component:<id>: an installed custom component (§6.4).
+export type ToolKind = 'terminal' | 'note' | 'portal' | `component:${string}`
 // Smallest card that can be drawn, in flow units; a smaller rectangle is discarded and the tool stays on.
 export const MIN_AREA = { width: 160, height: 120 }
-const NAMES: Record<ToolKind, string> = { terminal: 'o Terminal', note: 'a Nota', portal: 'o Portal' }
+const NAMES: Record<string, string> = { terminal: 'o Terminal', note: 'a Nota', portal: 'o Portal' }
 
 // The tool mode (A1a): over the whole canvas while a component type is chosen, dragging draws the new card's area.
 // Esc cancels, during the drag too. Sizes are converted to flow units, so the card has the drawn size at any zoom.
@@ -38,8 +39,9 @@ export function DrawLayer({ tool, onDraw, onCancel }: { tool: ToolKind; onDraw(a
   }
   const box = layer.current?.getBoundingClientRect()
   const rect = drag && box && { left: Math.min(drag.x0, drag.x1) - box.left, top: Math.min(drag.y0, drag.y1) - box.top, width: Math.abs(drag.x1 - drag.x0), height: Math.abs(drag.y1 - drag.y0) }
-  return <div ref={layer} className="draw-layer" aria-label={`Desenhar ${NAMES[tool]}`} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => setDrag(null)}>
-    <p className="draw-hint" role="status">{tooSmall ? `Área pequena demais: o mínimo é ${MIN_AREA.width}×${MIN_AREA.height}. Desenhe de novo ou tecle Esc.` : `Arraste para desenhar ${NAMES[tool]} · Esc cancela`}</p>
+  const name = NAMES[tool] ?? 'o componente'
+  return <div ref={layer} className="draw-layer" aria-label={`Desenhar ${name}`} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => setDrag(null)}>
+    <p className="draw-hint" role="status">{tooSmall ? `Área pequena demais: o mínimo é ${MIN_AREA.width}×${MIN_AREA.height}. Desenhe de novo ou tecle Esc.` : `Arraste para desenhar ${name} · Esc cancela`}</p>
     {rect && <div className="draw-rect" style={rect}/>}
   </div>
 }

@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "id": "hello",
+  "name": "Olá",
+  "icon": "component",
+  "defaultSize": { "width": 320, "height": 200 },
+  "requests": {}
+}

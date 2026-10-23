@@ -12,6 +12,7 @@ import { wireTerminals } from './wiring/ipc-terminals'
 import { wireBoot } from './wiring/boot'
 import { wireDelivery } from './wiring/ipc-delivery'
 import { wireShutdown } from './wiring/shutdown'
+import { registerComponentScheme, wireComponents } from './wiring/components'
 
 // The main process, composed in the order its parts must exist (each module's comments say why):
 // 1. the store, migrated before any launch, with the boot's cards taken; the window; the registry; the terminals and
@@ -21,9 +22,11 @@ import { wireShutdown } from './wiring/shutdown'
 // 4. PortalViews, then the edges' capabilities (a portal grant binds the Portal's instance), then the CDP broker;
 // 5. the card data main writes and the remembered edges, kept in step with the registry;
 // 6. the CLI's pipe, which starts the dispatcher and then the boot's auto-resume;
-// 7. the renderer's IPC (workspaces, terminals, the boot, delivery), and last the ordered shutdown and the load.
+// 7. the renderer's IPC (workspaces, terminals, the boot, delivery, custom components; their scheme is registered
+//    before the app is ready), and last the ordered shutdown and the load.
 // A module that needs a later one gets it through core.links or a getter, read only at run time.
 const env = configureInstance()
+registerComponentScheme()
 if (!app.requestSingleInstanceLock()) app.quit()
 else void app.whenReady().then(() => {
   const core = createCore(env)
@@ -38,6 +41,7 @@ else void app.whenReady().then(() => {
   const { reopen } = wireTerminals(core, launches, edges, cards, creating, boot)
   autoResume = wireBoot(core, launches, services, reopen)
   wireDelivery(core, services, pipe)
-  wireShutdown(core, launches, services, autoResume, pipe)
+  const components = wireComponents(core)
+  wireShutdown(core, launches, services, autoResume, pipe, components)
 })
 app.on('window-all-closed', () => app.quit())

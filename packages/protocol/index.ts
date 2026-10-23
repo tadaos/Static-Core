@@ -4,6 +4,7 @@ import type { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveIn
 import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } from './delivery'
 import type { PortalBinding, PortalGrantConfirmation } from './portal'
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
+import type { ComponentBinding, ComponentChanged, ComponentHandshake } from './components'
 export * from './invocations'
 export * from './delivery'
 export * from './auto-resume'
@@ -98,6 +99,8 @@ export type ResumeInfo = { resume: 'exact' | 'none' | 'indeterminate'; reason?: 
 // card's startup (Continuar: with the resume) run in it.
 export type ReopenResult = { session: { id: string; generation: number; version?: string | null; role?: RoleInfo }; program: 'pwsh' | 'claude' | 'codex'; granted: Record<string, Capability[]>; startup: StartupResult; resume?: ResumeInfo }
 export type CardArea = { x: number; y: number; width: number; height: number }
+// An installed component for the menu (§6.4): error when its package was refused (invalid manifest, duplicate id).
+export type ComponentListing = { id: string; name: string; icon: string; error?: string }
 export const CardAreaSchema = z.object({ x: z.number().finite(), y: z.number().finite(), width: z.number().finite().min(1).max(20000), height: z.number().finite().min(1).max(20000) })
 export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number }
 export interface DesktopApi {
@@ -165,6 +168,17 @@ export interface DesktopApi {
   // cancelled; no binding needed) and Retomar automação after DevTools closed (portal_debugger_detached).
   portalInterrupt(node: PortalNode): Promise<void>
   portalRecover(node: PortalNode): Promise<void>
+  // Custom components (§6.4, B2): the installed packages (error: a package refused, listed but not offered), a card's
+  // reserved instance (its iframe's src), the handshake's two steps through main (hello for the iframe's ready, then
+  // its echo; main transfers the port to the preload), and the card's end. Events: a package that changed (files: the
+  // card reloads; manifest: review first) and Esc inside a component (it gives the card up).
+  componentsList(): Promise<ComponentListing[]>
+  componentReserve(workspace: string, node: string): Promise<{ binding: ComponentBinding; src: string; name: string }>
+  componentHello(workspace: string, node: string, instance: string): Promise<z.infer<typeof ComponentHandshake>>
+  componentEcho(workspace: string, node: string, message: z.infer<typeof ComponentHandshake>): Promise<void>
+  componentDestroy(workspace: string, node: string): Promise<void>
+  onComponentChanged(callback: (event: z.infer<typeof ComponentChanged>) => void): () => void
+  onComponentEscape(callback: (node: { workspaceId: string; nodeId: string }) => void): () => void
   onPortalProgress(callback: (progress: PortalProgress) => void): () => void
   onPortalDeactivate(callback: (node: PortalNode) => void): () => void
   // Dev only (6.2): whether this run may collect a real delivery fixture (an unpackaged run with a writable checkout),

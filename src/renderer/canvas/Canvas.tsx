@@ -7,13 +7,14 @@ import { DrawLayer, type Area, type ToolKind } from './DrawLayer'
 import { NoteNode } from '../cards/NoteCard'
 import { TerminalNode } from '../cards/TerminalCard'
 import { PortalNode } from '../cards/PortalCard'
+import { ComponentNode } from '../cards/ComponentCard'
 import { api } from '../api'
 import { CapabilityEdge } from './CapabilityEdge'
 import { SPLITS, cellRect, gridPlacement, placeInGrid, splitOf, withSlots } from './grid'
 
 function UnknownNode({ data }: NodeProps) { return <article className="card"><header>{String(data.title)}</header><p>Módulo indisponível. Configuração preservada.</p><Ports/></article> }
 // Internal registry only; no external plugin execution.
-const nodeTypes = { terminal: TerminalNode, note: NoteNode, portal: PortalNode, unknown: UnknownNode }
+const nodeTypes = { terminal: TerminalNode, note: NoteNode, portal: PortalNode, component: ComponentNode, unknown: UnknownNode }
 const edgeTypes = { capability: CapabilityEdge }
 // Esc where the keys belong to something else (a terminal, a field, a menu, a modal) is theirs, not the canvas's.
 const OWNS_ESCAPE = '.xterm, input, textarea, select, [role=menu], [role=dialog], .card-menu'
@@ -23,8 +24,8 @@ const GRID_TOP = 100, OFF_WIDTH = 216
 
 // The infinite canvas of one workspace: its cards and their connections, mounted while the workspace is open (A4). A
 // card with a drawn area fills it ('sized'). A2a: the active card is React Flow's selection, one at a time and never
-// saved: only it takes the keyboard and shows its menu; a click on the pane or Esc ends it, Esc in a Portal's page too
-// (main says so: the page has the keys).
+// saved: only it takes the keyboard and shows its menu; a click on the pane or Esc ends it, Esc in a Portal's page or a
+// custom component too (main says so: the page has the keys).
 // Grid mode (B1, plano §4.6) is the same React Flow with the same nodes, each one placed in its quadrant at zoom 1: no
 // card remounts, so terminals and Portals go on as they were, and the canvas positions are never touched.
 export function Canvas(props: { layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area): void }) {
@@ -38,7 +39,8 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     const leave = (event: KeyboardEvent) => { if (event.key === 'Escape' && !(event.target instanceof Element && event.target.closest(OWNS_ESCAPE))) setActive(null) }
     window.addEventListener('keydown', leave)
     const portal = api.onPortalDeactivate(node => setActive(current => current === node.portalId ? null : current))
-    return () => { window.removeEventListener('keydown', leave); portal() }
+    const component = api.onComponentEscape(node => setActive(current => current === node.nodeId ? null : current))
+    return () => { window.removeEventListener('keydown', leave); portal(); component() }
   }, [])
   const choose = (kind: ToolKind | null) => { setActive(null); setTool(kind) }
   const grid = layout.view?.mode === 'grid', split = splitOf(layout), count = SPLITS[split].cells.length
