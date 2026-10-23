@@ -33,8 +33,9 @@ export type ReopenOptions = { resume: boolean; enter?: boolean; signal?: AbortSi
 const configuration = (data: Record<string, unknown>, workspaceCwd: string) => { const { preset, startup, cwd, autoResume } = migrateTerminal(data, workspaceCwd); return JSON.stringify([preset, startup, cwd, autoResume]) }
 export function cardReopener(deps: ReopenDeps) {
   // One reopen per card at a time: a second click while the first launch is pending would start a second session.
-  const inFlight = new Set<string>()
-  async function reopen(workspaceId: string, nodeId: string, { resume, enter, signal }: ReopenOptions): Promise<ReopenResult> {
+  // The lease is per operation: an aborted one gives it up at once, and its late continuation frees only its own.
+  const inFlight = new Map<string, symbol>()
+  async function reopen(workspaceId: string, nodeId: string, { resume, enter, signal }: ReopenOptions, owns: () => boolean): Promise<ReopenResult> {
     const node = deps.layout(workspaceId).nodes.find(node => node.id === nodeId)
     if (node?.type !== 'terminal') throw new Error('Card de terminal inexistente')
     const before = node.data.sessionId
@@ -53,6 +54,8 @@ export function cardReopener(deps: ReopenDeps) {
     // The card may have changed while the launch was pending; then the new session belongs to nobody.
     let layout: Layout
     try {
+      // A cancelled or timed-out boot item lost its lease: its late launch stops only the session it just made.
+      if (signal?.aborted || !owns()) throw new Error('A reabertura foi cancelada')
       layout = deps.layout(workspaceId)
       const saved = layout.nodes.find(node => node.id === nodeId)
       if (!saved) throw new Error('O card foi removido durante a reabertura')
@@ -81,7 +84,9 @@ export function cardReopener(deps: ReopenDeps) {
   return async (workspaceId: string, nodeId: string, options: ReopenOptions) => {
     const key = `${workspaceId}/${nodeId}`
     if (inFlight.has(key)) throw new Error('Este card já está sendo reaberto')
-    inFlight.add(key)
-    try { return await reopen(workspaceId, nodeId, options) } finally { inFlight.delete(key) }
+    const lease = Symbol(key), release = () => { if (inFlight.get(key) === lease) inFlight.delete(key) }
+    inFlight.set(key, lease)
+    options.signal?.addEventListener('abort', release, { once: true })
+    try { return await reopen(workspaceId, nodeId, options, () => inFlight.get(key) === lease) } finally { options.signal?.removeEventListener('abort', release); release() }
   }
 }

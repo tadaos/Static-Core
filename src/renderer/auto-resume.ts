@@ -1,4 +1,4 @@
-import type { AutoResumeDetailCode, AutoResumeProgress, AutoResumeReason } from '../../packages/protocol'
+import type { AutoResumeDetailCode, AutoResumeProgress, AutoResumeReadinessReason, AutoResumeReason } from '../../packages/protocol'
 
 // The auto-resume's closed codes (§6.5 §5) in the user's words: main sends codes only, the renderer words them.
 export const REASONS: Record<AutoResumeReason, string> = {
@@ -40,6 +40,23 @@ export const DETAILS: Record<AutoResumeDetailCode, string> = {
   resume_error_exact: 'erro de retomada reconhecido',
   persist_failed: 'falha ao salvar o card'
 }
+// What the readiness observer last saw (diagnostic only; hooks_review is the agent asking the user, never approved here).
+export const READINESS: Record<AutoResumeReadinessReason, string> = {
+  inspect_pending: 'lendo a tela',
+  not_started: 'o agente ainda não começou',
+  styles_unavailable: 'tela sem estilos legíveis',
+  screen_unstable: 'tela ainda mudando',
+  hooks_review: 'o agente pede que você revise os hooks no terminal; nada é aprovado automaticamente',
+  no_composer: 'caixa de mensagem não encontrada',
+  unknown_footer: 'rodapé não reconhecido',
+  cursor_not_at_start: 'cursor fora do início da caixa',
+  human_draft: 'há texto seu na caixa',
+  selection_or_overlay: 'seleção ou menu aberto na tela',
+  modal_or_busy: 'o agente está ocupado ou com um diálogo aberto',
+  claude_layout_unrecognized: 'tela do Claude não reconhecida',
+  placeholder_style_unrecognized: 'dica da caixa não reconhecida',
+  readiness_unrecognized: 'prontidão não reconhecida'
+}
 // Why a resume was left out: the detail when there is one, else the reason.
 export function resumeWhy(reason: AutoResumeReason | null | undefined, detailCode?: AutoResumeDetailCode | null): string {
   return detailCode ? DETAILS[detailCode] : reason ? REASONS[reason] : 'sem motivo'
@@ -55,7 +72,15 @@ export function autoResumeStatus(progress: AutoResumeProgress | undefined): { te
   const running = RUNNING.has(progress.state)
   const launchDetail = progress.reason && LAUNCH.has(progress.reason) ? progress.detailCode : null
   const left = progress.warnings.filter(warning => warning !== progress.reason).map((warning, i) => `Retomada indeterminada: ${resumeWhy(warning, i === 0 && !launchDetail ? progress.detailCode : null)}.`)
-  if (progress.state === 'waiting_user') return { text: [`Aguardando você: ${resumeWhy(progress.reason, launchDetail)}.`, ...left].join(' '), running: false, alert: true }
-  if (running) return { text: [{ queued: 'Retomada na fila…', prefilling: 'Abrindo o terminal…', launching: 'Retomando…', waiting_ready: 'Aguardando o agente ficar pronto…' }[progress.state as string], ...left].join(' '), running, alert: false }
+  const seen = progress.readinessReason ? READINESS[progress.readinessReason] : null
+  if (progress.state === 'waiting_user') {
+    // hooks_review comes with no reason: the agent itself asks the user. Otherwise the reason, then the last code seen.
+    const why = !progress.reason && seen ? seen : `${resumeWhy(progress.reason, launchDetail)}${seen ? ` (último sinal: ${seen})` : ''}`
+    return { text: [`Aguardando você: ${why}.`, ...left].join(' '), running: false, alert: true }
+  }
+  if (running) {
+    const status = { queued: 'Retomada na fila…', prefilling: 'Abrindo o terminal…', launching: 'Retomando…', waiting_ready: 'Aguardando o agente ficar pronto…' }[progress.state as string]
+    return { text: [progress.state === 'waiting_ready' && seen ? `${status} (${seen})` : status, ...left].join(' '), running, alert: false }
+  }
   return left.length ? { text: left.join(' '), running: false, alert: false } : null
 }

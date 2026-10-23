@@ -17,6 +17,7 @@ const DELIVERY_REASONS: Record<string, string> = {
   delivery_host_required: 'Entrega automática indisponível nesta execução.',
   paused: 'Entrega pausada neste card.',
   awaiting_session_start: 'O agente ainda está iniciando.',
+  awaiting_invocation_start: 'Aguardando o agente começar a rodar neste terminal.',
   delivery_disabled: 'Este terminal não recebe pedidos de LLM (shell ou preset sem entrega).',
   detector_unavailable: 'Entrega automática ainda não validada para este agente.',
   launch_baseline_unavailable: 'Agente iniciado sem referência do prompt do shell: entrega automática desligada.',

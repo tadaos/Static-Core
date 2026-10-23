@@ -6,7 +6,8 @@
 // the user ("aguardando você") and the queue goes on, its process alive. Nothing is retried. A manual action on a card
 // cancels its item and waits for it first (cancel). Progress goes out as closed codes (AutoResumeProgress).
 import { randomUUID } from 'node:crypto'
-import type { AutoResumeDetailCode, AutoResumeProgress, AutoResumeReadyResult, AutoResumeReason, AutoResumeState, DeliveryBinding, ReopenResult, StartupResult } from '../../packages/protocol'
+import type { AutoResumeDetailCode, AutoResumeProgress, AutoResumeReadinessReason, AutoResumeReadyResult, AutoResumeReason, AutoResumeState, DeliveryBinding, ReopenResult, StartupResult } from '../../packages/protocol'
+import { abortableResumeStep } from './resume/abortable'
 
 export const AUTO_RESUME_BUDGET = 60000
 // What the queue reads of a card when its turn comes; undefined when it is gone or no longer a closed Terminal.
@@ -22,14 +23,17 @@ export type AutoResumeDeps = {
   reopen(workspaceId: string, nodeId: string, options: { resume: boolean; enter: boolean; operationId: string; signal: AbortSignal }): Promise<ReopenResult>
   // The card's agent once it runs (its execution's binding), after the Enter; null when the card's shell ended.
   waitBinding(workspaceId: string, nodeId: string, cardId: string, signal: AbortSignal): Promise<DeliveryBinding | null>
-  observeReady(binding: DeliveryBinding, signal: AbortSignal): Promise<AutoResumeReadyResult>
+  // onReadiness: each change of the closed readiness diagnostic while it observes (never TUI text).
+  observeReady(binding: DeliveryBinding, signal: AbortSignal, onReadiness: (reason: AutoResumeReadinessReason | null) => void): Promise<AutoResumeReadyResult>
   // Whether the preset's agent has a readiness detector; without one the card ends launched, with no alarm.
   providers(preset: string): { detector: boolean }
   // The card's conversation as the registry knows it now (§6.5 §1).
   association(cardId: string): 'confirmed' | 'invalidated' | 'unchanged'
   emit(progress: AutoResumeProgress): void
 }
-type Item = { workspaceId: string; nodeId: string; operationId: string; controller: AbortController; done: Promise<void>; finish(): void; last: AutoResumeProgress; started: boolean; ended: boolean }
+// settled: the item published its final state; nothing after it (an abandoned turn's late step) is emitted.
+type Item = { workspaceId: string; nodeId: string; operationId: string; controller: AbortController; done: Promise<void>; finish(): void; last: AutoResumeProgress; started: boolean; ended: boolean; settled: boolean }
+const FINAL: readonly AutoResumeState[] = ['ready', 'launched', 'prefilled', 'skipped', 'waiting_user', 'cancelled']
 const PTY_LIMIT = /Limite de terminais/
 const TAKEN = /ainda está ativo|já está sendo reaberto/
 
@@ -56,7 +60,7 @@ export class AutoResume {
       if (this.items.has(key)) continue
       let finish!: () => void
       const done = new Promise<void>(resolve => { finish = resolve })
-      const item: Item = { workspaceId, nodeId, operationId: randomUUID(), controller: new AbortController(), done, finish, started: false, ended: false, last: undefined! }
+      const item: Item = { workspaceId, nodeId, operationId: randomUUID(), controller: new AbortController(), done, finish, started: false, ended: false, settled: false, last: undefined! }
       item.last = this.progress(item, { state: 'queued' })
       this.items.set(key, item)
       this.order.push(item)
@@ -97,29 +101,35 @@ export class AutoResume {
       cardId: last?.cardId ?? null, generation: last?.generation ?? null, seq: (last?.seq ?? -1) + 1,
       resume: last?.resume ?? 'none', association: last?.association ?? 'absent', reason: null, warnings: last?.warnings ?? [],
       detailCode: last?.detailCode ?? null, fallbackUsed: false, at: Math.max(0, Math.round(this.deps.clock.wallNow())), deadlineAt: last?.deadlineAt ?? null,
+      ...(last?.readinessReason !== undefined ? { readinessReason: last.readinessReason } : {}),
       ...change
     }
   }
   private publish(item: Item, change: Partial<AutoResumeProgress> & { state: AutoResumeState }) {
+    if (item.settled) return
+    item.settled = FINAL.includes(change.state)
     item.last = this.progress(item, change)
     this.deps.emit(item.last)
   }
-  // An abort says who stopped the item: a manual action or the shutdown (cancelled), else the budget (timeout).
-  private stopped(item: Item, budget: AbortSignal): boolean {
-    const reason = item.controller.signal.aborted ? item.controller.signal.reason as AutoResumeReason : budget.aborted ? 'timeout' : null
-    if (!reason) return false
-    this.publish(item, reason === 'timeout' ? { state: 'waiting_user', reason } : { state: 'cancelled', reason })
-    return true
+  // After every await of a turn: an item stopped by a manual action, the shutdown or its budget goes no further (run
+  // publishes why), and a late step of an abandoned turn changes nothing.
+  private check(item: Item, budget: AbortSignal) {
+    if (item.ended || item.settled || budget.aborted) throw new Error('auto_resume_stopped')
   }
 
+  // One budget per item, from the start of its turn and never renewed; the turn races it, so a dependency that ignores
+  // the signal cannot hold the queue: the item ends at the deadline and the queue goes on without waiting for it.
   private async run(item: Item): Promise<void> {
-    if (item.ended) return
+    if (item.ended || item.started) return
     item.started = true
-    try { await this.turn(item) } catch { this.publish(item, { state: 'waiting_user', reason: 'launch_failed' }) } finally { item.ended = true; item.finish() }
+    const budget = this.deps.deadline(this.deps.clock.now() + AUTO_RESUME_BUDGET, item.controller.signal)
+    try { await abortableResumeStep(budget, () => this.turn(item, budget)) } catch {
+      // A manual action or the shutdown (cancelled), else the budget (timeout), else a failure of the launch.
+      const reason = item.controller.signal.aborted ? item.controller.signal.reason as AutoResumeReason : budget.aborted ? 'timeout' : null
+      this.publish(item, reason === 'timeout' ? { state: 'waiting_user', reason } : reason ? { state: 'cancelled', reason } : { state: 'waiting_user', reason: 'launch_failed' })
+    } finally { item.ended = true; item.finish() }
   }
-  private async turn(item: Item): Promise<void> {
-    const started = this.deps.clock.now()
-    const budget = this.deps.deadline(started + AUTO_RESUME_BUDGET, item.controller.signal)
+  private async turn(item: Item, budget: AbortSignal): Promise<void> {
     const card = this.deps.card(item.workspaceId, item.nodeId)
     if (!card) return void this.publish(item, { state: 'cancelled', reason: 'superseded' })
     const { workspaceId, nodeId, operationId } = item
@@ -130,10 +140,12 @@ export class AutoResume {
     this.publish(item, { state: enter ? 'launching' : 'prefilling', association: card.agent ? 'saved' : 'absent', deadlineAt: Math.round(this.deps.clock.wallNow() + AUTO_RESUME_BUDGET) })
     let result: ReopenResult
     try { result = await this.deps.reopen(workspaceId, nodeId, { resume, enter, operationId, signal: budget }) } catch (error) {
+      this.check(item, budget)
       const message = error instanceof Error ? error.message : String(error)
       if (TAKEN.test(message)) return void this.publish(item, { state: 'cancelled', reason: 'superseded' })
       return void this.publish(item, { state: 'waiting_user', reason: 'launch_failed', detailCode: PTY_LIMIT.test(message) ? 'pty_limit' : null })
     }
+    this.check(item, budget)
     const composed = result.resume
     const warnings = composed?.resume === 'indeterminate' && composed.reason ? [composed.reason] : []
     this.publish(item, {
@@ -141,7 +153,6 @@ export class AutoResume {
       // A saved id the provider would not take was dropped when reopen saved the card.
       ...(composed?.reason === 'invalid_id' ? { association: 'invalidated' as const } : {})
     })
-    if (this.stopped(item, budget)) return
     const startup = result.startup
     if (shell) return void this.publish(item, { state: 'skipped', reason: 'empty' })
     // The user changed the card's options during the launch: the item gives way to them, nothing was entered.
@@ -154,14 +165,19 @@ export class AutoResume {
     if (!this.deps.providers(card.preset).detector) return void this.publish(item, { state: 'launched' })
     this.publish(item, { state: 'waiting_ready' })
     const binding = await this.deps.waitBinding(workspaceId, nodeId, result.session.id, budget)
-    if (this.stopped(item, budget)) return
+    this.check(item, budget)
     if (!binding) return void this.publish(item, { state: 'waiting_user', reason: 'target_exited' })
-    const ready = await this.deps.observeReady(binding, budget)
-    if (this.stopped(item, budget)) return
+    // The last readiness code goes out with the progress, and stays for the deadline even if the observer never returns.
+    const ready = await this.deps.observeReady(binding, budget, readinessReason => {
+      if (!item.settled && !budget.aborted && readinessReason !== (item.last.readinessReason ?? null)) this.publish(item, { state: 'waiting_ready', readinessReason })
+    })
+    this.check(item, budget)
     const association = this.deps.association(result.session.id)
     const known = association === 'unchanged' ? {} : { association }
-    if (ready.ready) return void this.publish(item, { state: 'ready', ...known })
+    if (ready.ready) return void this.publish(item, { state: 'ready', readinessReason: null, ...known })
     if (ready.reason === 'detector_unavailable') return void this.publish(item, { state: 'launched', ...known })
-    this.publish(item, { state: 'waiting_user', reason: ready.reason ?? 'generation_changed', detailCode: ready.detailCode ?? item.last.detailCode, ...known })
+    // The agent asks the user to review its hooks: left to them, its process alive, the queue goes on.
+    if (ready.readinessReason === 'hooks_review') return void this.publish(item, { state: 'waiting_user', reason: null, readinessReason: 'hooks_review', ...known })
+    this.publish(item, { state: 'waiting_user', reason: ready.reason ?? 'generation_changed', detailCode: ready.detailCode ?? item.last.detailCode, ...(ready.readinessReason !== undefined ? { readinessReason: ready.readinessReason } : {}), ...known })
   }
 }

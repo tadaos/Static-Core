@@ -38,7 +38,7 @@ export function wireBoot(core: Core, launches: Launches, { dispatcher }: Service
     },
     reopen: (workspaceId, nodeId, { resume, enter, signal }) => reopen(workspaceId, nodeId, { resume, enter, signal }),
     waitBinding,
-    observeReady: (binding, signal) => dispatcher.observeResumeReady(binding, signal),
+    observeReady: (binding, signal, onReadiness) => dispatcher.observeResumeReady(binding, signal, onReadiness),
     providers: preset => { const { detector } = presetFor(loadPresets(app.getPath('userData')).presets, preset); return { detector: detector === 'claude' || detector === 'codex' } },
     association: cardId => { try { return registry.associationForCard(cardId).state } catch { return 'unchanged' } },
     emit: progress => { if (!window.isDestroyed()) window.webContents.send('auto-resume:progress', progress) }

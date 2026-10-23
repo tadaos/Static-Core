@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { AutoResumeProgress, type AutoResumeReadyResult, type DeliveryBinding, type ReopenResult, type StartupResult } from '../../packages/protocol'
+import { AutoResumeProgress, type AutoResumeReadinessReason, type AutoResumeReadyResult, type DeliveryBinding, type ReopenResult, type StartupResult } from '../../packages/protocol'
 import { AutoResume, type AutoResumeDeps, type BootCard } from './auto-resume'
 
 const W = '00000000-0000-4000-8000-00000000000a'
 const node = (n: number) => `00000000-0000-4000-8000-00000000000${n}`
 const session = (n: number) => `00000000-0000-4000-8000-0000000000${n}0`
 const entered: StartupResult = { prefilled: true, submitted: true, seq: 3 }
-type Setup = { cards: Record<string, BootCard>; noAutorun?: boolean; reopen?: (nodeId: string, options: { resume: boolean; enter: boolean; signal: AbortSignal }) => Promise<ReopenResult> | ReopenResult; ready?: (binding: DeliveryBinding, signal: AbortSignal) => Promise<AutoResumeReadyResult>; association?: AutoResumeDeps['association'] }
+type Setup = { cards: Record<string, BootCard>; noAutorun?: boolean; reopen?: (nodeId: string, options: { resume: boolean; enter: boolean; signal: AbortSignal }) => Promise<ReopenResult> | ReopenResult; ready?: (binding: DeliveryBinding, signal: AbortSignal, onReadiness: (reason: AutoResumeReadinessReason | null) => void) => Promise<AutoResumeReadyResult>; association?: AutoResumeDeps['association'] }
 function setup(over: Setup) {
   const calls = { reopen: [] as [string, { resume: boolean; enter: boolean }][], ready: [] as string[], events: [] as AutoResumeProgress[] }
   const budgets: AbortController[] = []
@@ -24,7 +24,7 @@ function setup(over: Setup) {
       return { session: { id: session(n), generation: 1 }, program: 'pwsh', granted: {}, startup: enter ? entered : over.cards[nodeId].startup ? { prefilled: true, submitted: false, reason: over.noAutorun ? 'no_autorun' : 'opt_out' } : { prefilled: false, submitted: false, reason: 'empty' }, ...(resume ? { resume: over.cards[nodeId].agent ? { resume: 'exact' } : { resume: 'indeterminate', reason: 'indeterminate', detailCode: 'no_saved_agent' } } : {}) } as ReopenResult
     },
     waitBinding: async (workspaceId, nodeId, cardId) => ({ workspaceId, nodeId, cardId, agentId: `${cardId}-agent`, generation: 1 }),
-    observeReady: (binding, signal) => { calls.ready.push(binding.nodeId); return over.ready ? over.ready(binding, signal) : Promise.resolve({ ready: true, reason: null, detailCode: null }) },
+    observeReady: (binding, signal, onReadiness) => { calls.ready.push(binding.nodeId); return over.ready ? over.ready(binding, signal, onReadiness) : Promise.resolve({ ready: true, reason: null, detailCode: null }) },
     providers: preset => ({ detector: preset === 'claude' || preset === 'codex' }),
     association: over.association ?? (() => 'unchanged'),
     emit: progress => { calls.events.push(AutoResumeProgress.parse(progress)) }
@@ -155,5 +155,51 @@ describe('the boot auto-resume (§6.5 §3)', () => {
     await run.resume.start(all(list))
     expect(run.last(node(1))).toMatchObject({ state: 'ready', association: 'confirmed' })
     expect(run.last(node(2))).toMatchObject({ state: 'ready', association: 'invalidated', warnings: ['invalid_id'] })
+  })
+})
+
+describe('the auto-resume ceiling and readiness (5.7)', () => {
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+  it('a reopen that never settles ends at the deadline as waiting_user/timeout; the queue goes on and the late result publishes nothing', async () => {
+    let late!: (result: ReopenResult) => void
+    const run = setup({ cards: cards(claude, codex), reopen: nodeId => nodeId === node(1) ? new Promise(resolve => { late = resolve }) : { session: { id: session(2), generation: 1 }, program: 'pwsh', granted: {}, startup: entered } })
+    const done = run.resume.start(all(cards(claude, codex)))
+    await settle()
+    run.expire()
+    await settle()
+    expect(run.last(node(1))).toMatchObject({ state: 'waiting_user', reason: 'timeout' })
+    await settle()
+    run.expire() // the second card's budget; its own turn already ended, nothing changes
+    await done
+    expect(run.calls.reopen.map(([id]) => id)).toEqual([node(1), node(2)])
+    const before = run.states(node(1))
+    late({ session: { id: session(1), generation: 1 }, program: 'pwsh', granted: {}, startup: entered })
+    await settle()
+    expect(run.states(node(1))).toEqual(before)
+    expect(run.calls.ready).not.toContain(node(1))
+  })
+  it('the deadline keeps the last readiness code even though the observer never returns', async () => {
+    const run = setup({ cards: cards(codex, shell), ready: (_, __, onReadiness) => { onReadiness('modal_or_busy'); return new Promise(() => {}) } })
+    const done = run.resume.start(all(cards(codex, shell)))
+    await settle()
+    expect(run.last(node(1))).toMatchObject({ state: 'waiting_ready', readinessReason: 'modal_or_busy' })
+    run.expire()
+    await done
+    expect(run.last(node(1))).toMatchObject({ state: 'waiting_user', reason: 'timeout', readinessReason: 'modal_or_busy' })
+    expect(run.last(node(2))).toMatchObject({ state: 'skipped' })
+  })
+  it('a hooks review is left to the user with no reason and no fallback; the next card goes on', async () => {
+    const run = setup({ cards: cards(codex, claude), ready: async binding => binding.nodeId === node(1) ? { ready: false, reason: null, detailCode: null, readinessReason: 'hooks_review' } : { ready: true, reason: null, detailCode: null } })
+    await run.resume.start(all(cards(codex, claude)))
+    expect(run.last(node(1))).toMatchObject({ state: 'waiting_user', reason: null, readinessReason: 'hooks_review' })
+    expect(run.last(node(2))).toMatchObject({ state: 'ready' })
+  })
+  it('cancel aborts a hung turn before giving it up; it ends cancelled exactly once', async () => {
+    const run = setup({ cards: cards(claude), reopen: () => new Promise(() => {}) })
+    const done = run.resume.start(all(cards(claude)))
+    await settle()
+    expect(await run.resume.cancel(W, node(1))).toMatchObject({ cancelled: true })
+    await done
+    expect(run.states(node(1)).filter(state => state.startsWith('cancelled'))).toEqual(['cancelled/superseded'])
   })
 })
