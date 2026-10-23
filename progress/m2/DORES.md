@@ -13,4 +13,7 @@ Uma linha por dor, com data, projeto e o que aconteceu. Só o que estiver aqui v
 | 2026-10-22 | staticCore (stable) | Ligar cards arrastando de uma bolinha minúscula até outra é horrível. | D6 → L4.3 |
 | 2026-10-22 | staticCore (stable) | Botões "claude"/"codex" não agradam: o usuário prefere o modelo do Maestri, um botão que abre um terminal e, ao escolher o agente, deixa o comando pronto para editar (ex.: `claude --model opus --advisor opus`) antes de rodar. | D7 → L4.4 |
 | 2026-10-22 | staticCore (stable) | Usuário não encontrou como renomear terminais e notas (o clique no nome existe desde o lote 1, mas não é descoberto). | D8 → L4.5 |
+| 2026-10-22 | staticCore (stable) | Não é possível redimensionar os componentes | D9 → 5.7 |
+| 2026-10-22 | staticCore (stable) | Quarto passo do roteiro de uso: Dois agentes conversando. Mandei "stcore ask Codex "diga oi"" para o claude, ele começou a pensar mas não conseguiu interagir com o Codex | D10 → 5.7 |
+| 2026-10-22 | staticCore (stable) | Auto-resume: Fechei a janela com 3 terminais (Claude, Codes e um shell), ao reabrir, claude abriu primeiro com --resume, voltou a conversa anterior, mas ficou com status de iniciando e travou o reinicio dos outros terminais. Quando codex conseguiu abrir, ficou preso na tela de review hooks | D11 → 5.7 |
 
