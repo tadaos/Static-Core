@@ -157,3 +157,13 @@ Cada contrato é um arquivo em `progress/v5/contratos/` com exemplos; a aprovaç
 - **Capacidade / aresta:** permissão entre dois componentes; conectar = permitir; rótulo revoga; **binding:** identidades concretas das pontas.
 - **Fila:** painel de pedidos por card (queued, attempting, attempted, confirmed, unknown, failed, paused).
 - **Gate:** typecheck + vitest + smoke no export exato + varredura + revisão cruzada, pelo Fable.
+
+## 10. Estado (2026-10-22, fim do dia)
+
+- **Lote 5.1 completo:** A0, A1(a–c), A2, A5(a–d) + wiring do host de entrega no main. Claude e Codex seguem em *paste-only* até a captura real de tela (menu Dev do card, depende do usuário).
+- **Lote 5.2 completo:** A3 (coordenador de boot serial, associação da conversa, auto-resume com teto de 60 s; aceite real com sessões pagas pendente do usuário) e A4 (workspaces: fechar/reabrir/remover, cwd, terminais vivos, um canvas montado por projeto).
+- **Lote 5.3 (Portal):** spike decidido por `<webview>`; B3.1, B3.2 e PortalCard na main; falta B3.3(b) (diálogo de identidade, faixa "Agente dirigindo", Interromper), em curso.
+- **Lote 5.5 completo:** B1 modo grade.
+- **Lote 5.4:** contrato §6.4 (ponte de componentes) em revisão; código não iniciado.
+- **Lote 5.6 (identidade visual):** não iniciado.
+- Detalhe por checkpoint em `progress/v5/PROGRESS.md`; contratos em `progress/v5/contratos/`.
