@@ -1,3 +1,3 @@
-body { margin: 0; padding: 16px; background: var(--stcore-bg); color: var(--stcore-fg); font-family: var(--stcore-font); }
-h1 { margin: 0 0 8px; font-size: 18px; color: var(--stcore-accent); }
-p { margin: 0; color: var(--stcore-muted); }
+body { margin: 0; padding: 16px; background: var(--stcore-bg, #090c10); color: var(--stcore-fg, #e6f9f7); font-family: var(--stcore-font, IBM Plex Sans, Segoe UI, system-ui, sans-serif); }
+h1 { margin: 0 0 8px; font-size: 18px; color: var(--stcore-accent, #e6d94c); }
+p { margin: 0; color: var(--stcore-muted, #778283); }
