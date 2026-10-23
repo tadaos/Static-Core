@@ -164,6 +164,6 @@ Cada contrato é um arquivo em `progress/v5/contratos/` com exemplos; a aprovaç
 - **Lote 5.2 completo:** A3 (coordenador de boot serial, associação da conversa, auto-resume com teto de 60 s; aceite real com sessões pagas pendente do usuário) e A4 (workspaces: fechar/reabrir/remover, cwd, terminais vivos, um canvas montado por projeto).
 - **Lote 5.3 (Portal) completo em código:** spike decidido por `<webview>`; B3.1, B3.2, PortalCard e B3.3(b) (confirmação de identidade, faixa "Agente dirigindo", Interromper) na main; faltam as correções do B3.2 apontadas na revisão (type com foco, mensagens da CLI) e o gate visual real.
 - **Lote 5.5 completo:** B1 modo grade.
-- **Lote 5.4:** contrato §6.4 (ponte de componentes) em revisão; código não iniciado.
-- **Lote 5.6 (identidade visual):** não iniciado.
+- **Lote 5.4 (componentes) em curso:** contrato §6.4 aprovado com ajustes; na main B2(a) host (pacotes, protocolo `stcore-component://` por instância com CSP, ponte MessageChannelMain, watcher), B2(b) APIs só leitura (workspace, agentes com contexto `unknown`, git log) e a UI parte 1 (ComponentCard em iframe isolado, menu Customizados, componente "Olá"); faltam B2(c) storage + decisões persistidas, B2(d) HTTP mediado + `jira.search` + credenciais, e a UI parte 2 (permissões, credenciais, 3 componentes de fábrica).
+- **Lote 5.6 (identidade visual):** proposta com três direções na nota "Identidade visual" do canvas; aguarda a escolha do usuário.
 - Detalhe por checkpoint em `progress/v5/PROGRESS.md`; contratos em `progress/v5/contratos/`.
