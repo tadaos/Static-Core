@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ReactFlow, ReactFlowProvider, Background, Controls, ConnectionMode, Panel, applyNodeChanges, MarkerType, useReactFlow, useStore, type NodeProps, type Viewport } from '@xyflow/react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
+import { ReactFlow, ReactFlowProvider, Background, Controls, ConnectionMode, NodeResizer, Panel, applyNodeChanges, MarkerType, useReactFlow, useStore, type NodeProps, type Viewport } from '@xyflow/react'
 import type { CanvasNode, GridSplit, Layout, LayoutView } from '../../../packages/protocol'
 import { OffGrid, Ports } from '../cards/context'
 import { ComponentMenu } from '../menus/ComponentMenu'
@@ -13,8 +13,19 @@ import { CapabilityEdge } from './CapabilityEdge'
 import { SPLITS, cellRect, gridPlacement, placeInGrid, splitOf, withSlots } from './grid'
 
 function UnknownNode({ data }: NodeProps) { return <article className="card"><header>{String(data.title)}</header><p>Módulo indisponível. Configuração preservada.</p><Ports/></article> }
+// D9: every card resizes on the canvas from its edges and corners, down to its kind's minimum; the new size is saved
+// with the layout like a move. In the grid the size is the cell's, so the handles are off.
+const GridMode = createContext(false)
+function resizable(Card: ComponentType<NodeProps>, minWidth: number, minHeight: number) {
+  return function Resizable(props: NodeProps) {
+    const grid = useContext(GridMode)
+    // While resizing, pages (a Portal's webview, a component's iframe) let the pointer through so the drag never stalls.
+    return <><NodeResizer isVisible={!grid} minWidth={minWidth} minHeight={minHeight}
+      onResizeStart={() => document.body.classList.add('card-resizing')} onResizeEnd={() => document.body.classList.remove('card-resizing')}/><Card {...props}/></>
+  }
+}
 // Internal registry only; no external plugin execution.
-const nodeTypes = { terminal: TerminalNode, note: NoteNode, portal: PortalNode, component: ComponentNode, unknown: UnknownNode }
+const nodeTypes = { terminal: resizable(TerminalNode, 320, 180), note: resizable(NoteNode, 200, 140), portal: resizable(PortalNode, 320, 200), component: resizable(ComponentNode, 220, 140), unknown: resizable(UnknownNode, 200, 100) }
 const edgeTypes = { capability: CapabilityEdge }
 // Esc where the keys belong to something else (a terminal, a field, a menu, a modal) is theirs, not the canvas's.
 const OWNS_ESCAPE = '.xterm, input, textarea, select, [role=menu], [role=dialog], .card-menu'
@@ -69,7 +80,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     const slot = active !== null && placement.slots[active] !== undefined ? placement.slots[active] : count - 1
     onChange(placeInGrid(layout, nodeId, slot, count)); setActive(nodeId)
   }
-  return <OffGrid.Provider value={off}><ReactFlow nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: grid, markerEnd: { type: MarkerType.ArrowClosed } }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
+  return <GridMode.Provider value={grid}><OffGrid.Provider value={off}><ReactFlow nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: grid, markerEnd: { type: MarkerType.ArrowClosed } }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
     panOnDrag={!tool && !grid} zoomOnScroll={!grid} zoomOnPinch={!grid} zoomOnDoubleClick={!grid} nodesDraggable={!grid} nodesConnectable={!grid}
     multiSelectionKeyCode={null} selectionKeyCode={null} onPaneClick={() => setActive(null)} className={grid ? 'grid-mode' : undefined}
     onNodesChange={changes => {
@@ -96,7 +107,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
         return <li key={nodeId}><button title={active && placement.slots[active] !== undefined ? 'Troca com o card ativo' : 'Vai para a última vaga'} onClick={() => bring(nodeId)}>{title}</button></li> })}</ul>
     </Panel>}
     {tool && <DrawLayer tool={tool} onCancel={cancel} onDraw={area => { setTool(null); create(tool, area) }}/>}
-  </ReactFlow></OffGrid.Provider>
+  </ReactFlow></OffGrid.Provider></GridMode.Provider>
 }
 
 // The canvas's viewport is kept while the grid shows (at zoom 1, unmoved) and comes back with the canvas.
