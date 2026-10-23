@@ -36,7 +36,9 @@ try {
   if (await page.getByRole('button', { name: /^\+ (claude|codex)$/ }).count() || await page.getByRole('combobox', { name: 'Role para novos agentes' }).count()) throw new Error('Barra ainda oferece cards de agente')
   // A2b: the old bar is gone; cards are created only from the canvas's component menu (A1a), a Terminal by main.
   if (await page.getByRole('button', { name: /^\+ (Terminal|Nota)$|^Terminal com agente$/ }).count()) throw new Error('Barra antiga ainda cria cards')
-  const pane = await page.locator('.react-flow').boundingBox()
+  // A4: every open workspace keeps its canvas mounted; the one on screen is the one not hidden.
+  const shown = selector => page.locator(`.workspace-canvas:not([hidden]) ${selector}`)
+  const pane = await shown('.react-flow').boundingBox()
   const draw = async (x, y, width, height) => { await page.mouse.move(pane.x + x, pane.y + y); await page.mouse.down(); await page.mouse.move(pane.x + x + width, pane.y + y + height, { steps: 8 }); await page.mouse.up() }
   const choose = async name => { await page.getByRole('button', { name: 'Componentes', exact: true }).click(); await page.getByRole('menuitem', { name, exact: true }).click() }
   // A2a: an inactive card's body is covered; its first click activates it (blue border, its menu above it).
@@ -123,7 +125,7 @@ try {
     menu: async name => { await activate(name); await actions(name).getByRole('button', { name: 'Renomear', exact: true }).click() }
   }
   // The double click must not also reach the canvas's double-click zoom.
-  const viewport = () => page.locator('.react-flow__viewport').evaluate(element => element.style.transform)
+  const viewport = () => shown('.react-flow__viewport').evaluate(element => element.style.transform)
   for (const [way, from, to] of [['pencil', 'Nota', 'Rascunho'], ['doubleClick', 'Rascunho', 'Lista'], ['menu', 'Lista', 'Plano do dia'], ['menu', 'Terminal', 'Tela'], ['doubleClick', 'Tela', 'Servidor']]) {
     const before = await viewport()
     await ways[way](from)
@@ -466,17 +468,68 @@ try {
   await captureDialog.getByRole('textbox', { name: 'Versão do CLI' }).fill('0.0.0')
   await captureDialog.getByRole('button', { name: 'Capturar', exact: true }).click()
   await captureDialog.getByRole('alert').filter({ hasText: /^capture_/ }).waitFor()
-  await page.keyboard.press('Escape')
+  await captureDialog.getByRole('button', { name: 'Fechar', exact: true }).click()
+  await captureDialog.waitFor({ state: 'detached' })
   const forged = await page.evaluate(async ({ workspace, target }) => {
     const { agent } = await window.stcore.queue(workspace, target.id)
     return window.stcore.captureDelivery({ workspaceId: workspace, nodeId: target.id, binding: { ...agent.binding, generation: agent.binding.generation + 1 }, version: '0.0.0' }).then(() => 'captured', String)
   }, ends)
   if (!/capture_target_changed/.test(forged) || existsSync(fixtureFile)) throw new Error('Captura de fixture aceitou o que devia recusar: ' + forged)
+  // A4: two projects open. Projeto B gets a terminal of its own; `stcore list` there sees only B's card. Projeto A's
+  // terminals keep running while hidden (a line run meanwhile shows when A is back) and the sidebar counts them.
+  // Projeto B is renamed in its modal, closed (its terminal ends, nothing deleted), opened again from Fechados, closed
+  // again and removed by typing its name.
+  const workspaceA = ends.workspace, hiddenShell = ends.origin.data.sessionId
+  await page.getByRole('button', { name: 'Projeto B', exact: true }).click()
+  await choose('Terminal')
+  await draw(60, 90, 520, 300)
+  await created('Opções do terminal')
+  await shown('.card.terminal').getByText('Ativo', { exact: true }).waitFor()
+  const projectB = await page.evaluate(async () => { const workspace = (await window.stcore.workspaces()).find(w => w.name === 'Projeto B'); return { id: workspace.id, session: workspace.layout.nodes[0].data.sessionId } })
+  const screenB = () => page.evaluate(id => window.stcore.snapshot(id), projectB.session).then(snapshot => snapshot.data)
+  await until('prompt do pwsh em B', async () => (await screenB()).includes('PS '))
+  await page.evaluate(async id => { await window.stcore.input(id, "$l = @(stcore list | ConvertFrom-Json); 'BLIST_' + $l.Count + '_' + $l[0].title\r") }, projectB.session)
+  await until('stcore list restrito a B', async () => (await screenB()).includes('BLIST_1_Terminal'), 20000)
+    .catch(async error => { throw new Error(`${error.message}: ${(await screenB()).slice(-400)}`) })
+  await page.evaluate(async id => { await window.stcore.input(id, "'HIDDEN_' + (6 * 7)\r") }, hiddenShell)
+  const liveA = page.getByRole('button', { name: 'Projeto A', exact: true })
+  await until('A oculto conta terminais vivos', async () => /\d+ terminais rodando/.test(await liveA.getAttribute('aria-describedby').then(id => id ? page.locator(`[id="${id}"]`).innerText() : '')))
+  await liveA.click()
+  await until('saída de A produzida enquanto oculto', () => titled('Só shell').locator('.xterm-rows').innerText().then(text => text.includes('HIDDEN_42')))
+  if (await page.evaluate(id => window.stcore.snapshot(id).then(snapshot => snapshot.exited), hiddenShell)) throw new Error('Trocar de projeto encerrou um terminal de A')
+  await page.getByRole('button', { name: 'Projeto B', exact: true }).click()
+  await page.getByRole('button', { name: 'Projeto…', exact: true }).click()
+  const projectDialog = page.getByRole('dialog', { name: 'Opções do projeto' })
+  await projectDialog.getByRole('textbox', { name: 'Nome do projeto' }).fill('Projeto Beta')
+  await projectDialog.getByRole('button', { name: 'Salvar', exact: true }).click()
+  await page.getByRole('button', { name: 'Projeto Beta', exact: true }).waitFor()
+  const closeProject = async () => {
+    await page.getByRole('button', { name: 'Projeto…', exact: true }).click()
+    await projectDialog.getByRole('button', { name: 'Fechar projeto…', exact: true }).click()
+    await projectDialog.getByRole('button', { name: 'Confirmar: fechar projeto', exact: true }).click()
+    await projectDialog.waitFor({ state: 'detached' })
+  }
+  await closeProject()
+  await until('terminal de B encerrado ao fechar', () => page.evaluate(id => window.stcore.snapshot(id).then(snapshot => snapshot.exited, () => true), projectB.session))
+  const stored = () => page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id) ?? null, projectB.id)
+  if (!(await stored())?.closed || (await stored()).layout.nodes.length !== 1 || await page.getByRole('button', { name: 'Projeto Beta', exact: true }).count()) throw new Error('Fechar projeto inconsistente: ' + JSON.stringify(await stored()))
+  await page.getByText(/^Fechados/).click()
+  await page.getByRole('button', { name: 'Abrir', exact: true }).click()
+  await page.getByRole('button', { name: 'Projeto Beta', exact: true }).waitFor()
+  await closeProject()
+  await page.getByText(/^Fechados/).click()
+  await page.getByRole('button', { name: 'Remover Projeto Beta', exact: true }).click()
+  const removeDialog = page.getByRole('dialog', { name: 'Remover projeto' })
+  if (await removeDialog.getByRole('button', { name: 'Remover projeto', exact: true }).isEnabled()) throw new Error('Remover sem digitar o nome')
+  await removeDialog.getByRole('textbox', { name: 'Nome do projeto a remover' }).fill('Projeto Beta')
+  await removeDialog.getByRole('button', { name: 'Remover projeto', exact: true }).click()
+  await until('projeto removido', async () => await stored() === null)
+  if (await page.evaluate(async id => (await window.stcore.workspaces()).some(w => w.id === id), workspaceA) !== true) throw new Error('Remover levou outro projeto')
   // Checked now (PSReadLine saves each line when it runs) and again once every shell of the app ended below (a profile
   // with SaveAtExit would write on exit).
   historyUntouched()
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)','real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)','real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)

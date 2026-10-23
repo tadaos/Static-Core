@@ -55,7 +55,9 @@ export const PresetsFileSchema = z.object({ version: z.literal(1), presets: z.ar
 export type Preset = z.infer<typeof PresetSchema>
 export type CanvasNode = z.infer<typeof NodeSchema>
 export type Layout = z.infer<typeof LayoutSchema>
-export type Workspace = { id: string; name: string; cwd: string; layout: Layout }
+// closed (A4): kept with its data, off the sidebar (the "Fechados" list) and the boot; its terminals ended.
+export type Workspace = { id: string; name: string; cwd: string; closed: boolean; layout: Layout }
+export const WorkspaceNameSchema = z.string().trim().min(1).max(80).regex(/^[^\p{Cc}\p{Cf}]*$/u)
 export type RoleInfo = { name: string; source: 'global' | 'project'; path: string; hash: string }
 export type Snapshot = { sessionId: string; data: string; seq: number; cols: number; rows: number; exited: boolean }
 export type QueueRequest = { id: string; origin: string; target: string; deliveryState: 'queued' | 'injected_unconfirmed' | 'submitted'; outcome: 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'; reason: string | null; createdAt: number; result: string | null; lateResult: string | null; candidate: string | null; operatorResolvedAt?: number | null }
@@ -88,8 +90,18 @@ export type CardArea = { x: number; y: number; width: number; height: number }
 export const CardAreaSchema = z.object({ x: z.number().finite(), y: z.number().finite(), width: z.number().finite().min(1).max(20000), height: z.number().finite().min(1).max(20000) })
 export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number }
 export interface DesktopApi {
+  // Every workspace, closed ones included. createWorkspace: the folder's project, opened again if it was closed.
   workspaces(): Promise<Workspace[]>
   createWorkspace(): Promise<Workspace | null>
+  // A4: name and cwd (the workspace's modal), a folder picked for it, Fechar (its terminals end, nothing is deleted),
+  // reopening a closed one, Remover (closed only, confirmed by its name), and the live terminals by workspace.
+  updateWorkspace(workspace: string, input: { name: string; cwd: string }): Promise<Workspace>
+  pickWorkspaceFolder(workspace: string): Promise<string | null>
+  closeWorkspace(workspace: string): Promise<void>
+  reopenWorkspace(workspace: string): Promise<Workspace>
+  removeWorkspace(workspace: string, typedName: string): Promise<void>
+  liveTerminals(): Promise<Record<string, number>>
+  onLiveTerminals(callback: (live: Record<string, number>) => void): () => void
   saveLayout(id: string, layout: Layout): Promise<void>
   saveNote(workspace: string, id: string, content: string, revision: number): Promise<{ revision: number }>
   roles(workspace: string): Promise<RoleInfo[]>

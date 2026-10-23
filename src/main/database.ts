@@ -2,9 +2,20 @@ import type { DatabaseSync } from 'node:sqlite'
 import { migrateDelivery } from './delivery/states'
 export function migrate(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as {user_version:number}).user_version
-  if(version>5) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
+  if(version>6) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
   db.exec('PRAGMA foreign_keys=ON')
-  if(version===5) return
+  if(version<5) migrateV5(db)
+  // v6 (A4): a closed workspace keeps its data, off the sidebar and the boot.
+  if(version<6) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const columns=db.prepare('PRAGMA table_info(workspaces)').all() as {name:string}[]
+      if(!columns.some(c=>c.name==='closed')) db.exec('ALTER TABLE workspaces ADD COLUMN closed INTEGER NOT NULL DEFAULT 0')
+      db.exec('PRAGMA user_version=6; COMMIT;')
+    } catch(error) {db.exec('ROLLBACK');throw error}
+  }
+}
+function migrateV5(db: DatabaseSync) {
   db.exec('BEGIN IMMEDIATE')
   try {
     db.exec(`CREATE TABLE IF NOT EXISTS workspaces(id TEXT PRIMARY KEY,name TEXT NOT NULL,cwd TEXT NOT NULL,layout TEXT NOT NULL);

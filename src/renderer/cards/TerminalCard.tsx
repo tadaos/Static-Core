@@ -25,7 +25,7 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
   const [renaming, setRenaming] = useState(false)
   // The agent holding the card (an invocation typed in its shell, or a legacy agent card): badge, Fila and delivery
   // badge follow it; without one, a shell shows the chips. No agent is a shell's normal state, not an error.
-  const queue = useCardQueue(context.workspace, id, sessionId)
+  const queue = useCardQueue(context.workspace, id, sessionId, context.visible !== false)
   // An Enter typed in the card reads its agent soon (useCardQueue).
   onEnter.current = queue.nudge
   const agent = queue.snapshot?.agent ?? null

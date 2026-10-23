@@ -52,7 +52,8 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
     }
     const unsubscribe = api.onTerminal(event => { if (event.sessionId === sessionId) { if (!attached) buffer.push(event); else consume(event) } })
     let resizeTimer: ReturnType<typeof setTimeout>
-    const resize = () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (disposed || !attached) return; fit.fit(); void api.resize(sessionId, terminal.cols, terminal.rows).catch(error => onError(String(error))) }, 100) }
+    // A hidden workspace's canvas (display:none, A4) has no size: its PTY keeps its own until the card is seen again.
+    const resize = () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (disposed || !attached || !container.current?.offsetWidth || !container.current.offsetHeight) return; fit.fit(); void api.resize(sessionId, terminal.cols, terminal.rows).catch(error => onError(String(error))) }, 100) }
     const observer = new ResizeObserver(resize); observer.observe(container.current!)
     let input = { dispose() {} }
     try {

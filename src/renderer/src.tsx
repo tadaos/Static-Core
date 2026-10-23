@@ -4,13 +4,14 @@ import type { AutoResumeProgress, CanvasNode, Capability, EdgeStatus, Layout, Wo
 import { api } from './api'
 import { normalizeTitle, renamedData, type CardMenuItem } from './card-title'
 import { connectCards, linkTargets, reopenCard, removeCard, type Layouts } from './card-actions'
-import { Context } from './cards/context'
+import { Context, type CardContext } from './cards/context'
 import { Canvas } from './canvas/Canvas'
 import { EdgeContext } from './canvas/CapabilityEdge'
 import type { Area } from './canvas/DrawLayer'
 import { CardOptions, type OptionsTarget } from './menus/CardOptions'
 import { Toolbar } from './menus/Toolbar'
 import { WorkspaceNav } from './workspaces/WorkspaceNav'
+import { RemoveWorkspace, WorkspaceOptions } from './workspaces/WorkspaceOptions'
 import '@xyflow/react/dist/style.css'
 import '@xterm/xterm/css/xterm.css'
 import './style.css'
@@ -21,13 +22,15 @@ function App() {
   const [error, setError] = useState('')
   const saveQueue = useRef(Promise.resolve())
   useEffect(() => api.onFlush(() => saveQueue.current), [])
-  const current = workspaces.find(w => w.id === active)
+  const current = workspaces.find(w => w.id === active && !w.closed)
+  // Only the workspace on screen is polled (A4): its grants and problems are re-read from the main process, since its
+  // terminals may exit at any time. A hidden one keeps running and is read again when it comes back.
   const [edgeStatus, setEdgeStatus] = useState<Record<string, EdgeStatus>>({})
   const refreshEdges = useCallback(async () => { if (active) setEdgeStatus(await api.edgeStatus(active).catch(() => ({}))) }, [active])
-  // Terminals may exit at any time; grants and problems are re-read from the main process.
-  useEffect(() => { void refreshEdges(); const timer = setInterval(() => void refreshEdges(), 3000); return () => clearInterval(timer) }, [refreshEdges])
+  useEffect(() => { setEdgeStatus({}); void refreshEdges(); const timer = setInterval(() => void refreshEdges(), 3000); return () => clearInterval(timer) }, [refreshEdges])
   // Workspaces as of the latest change, also between renders: async actions read and write through it (card-actions).
   const workspacesRef = useRef(workspaces); workspacesRef.current = workspaces
+  const replaceWorkspaces = (change: (rows: Workspace[]) => Workspace[]) => { workspacesRef.current = change(workspacesRef.current); setWorkspaces(change) }
   // The boot's auto-resume (§6.5 §5): each card's last state, by workspace and node, from the events (subscribed first)
   // and each workspace's snapshot, merged by operation and seq. A card main reopened has a new session: the card takes
   // it from main's layout (main owns it), never from a save of its own.
@@ -41,97 +44,122 @@ function App() {
     if (!cardId || !local || local.data.sessionId === cardId) return
     const saved = (await api.workspaces()).find(w => w.id === workspaceId)?.layout.nodes.find(node => node.id === nodeId)
     if (saved?.data.sessionId !== cardId) return
-    const replace = (rows: Workspace[]) => rows.map(w => w.id !== workspaceId ? w : { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(node => node.id === nodeId ? { ...node, data: { ...node.data, program: saved.data.program, sessionId: cardId } } : node) } })
-    workspacesRef.current = replace(workspacesRef.current)
-    setWorkspaces(replace)
+    replaceWorkspaces(rows => rows.map(w => w.id !== workspaceId ? w : { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(node => node.id === nodeId ? { ...node, data: { ...node.data, program: saved.data.program, sessionId: cardId } } : node) } }))
   }
   // Dev only: whether this run may collect a delivery fixture (the card's Dev menu).
   const [capture, setCapture] = useState(false)
   useEffect(() => { void api.captureAvailable().then(setCapture, () => {}) }, [])
+  // Live terminals by workspace (A4): the sidebar marks the hidden projects still running something. Sent by main when a
+  // terminal starts or ends; no polling.
+  const [live, setLive] = useState<Record<string, number>>({})
+  useEffect(() => { const unsubscribe = api.onLiveTerminals(setLive); void api.liveTerminals().then(setLive, () => {}); return unsubscribe }, [])
   const follow = (progress: AutoResumeProgress) => { merge(progress); void adopt(progress).catch(() => {}) }
   useEffect(() => {
     const unsubscribe = api.onAutoResume(follow)
     void api.workspaces().then(async rows => {
-      workspacesRef.current = rows; setWorkspaces(rows); setActive(rows[0]?.id ?? '')
-      for (const workspace of rows) for (const progress of (await api.autoResumeState(workspace.id)).items) follow(progress)
+      workspacesRef.current = rows; setWorkspaces(rows); setActive(rows.find(w => !w.closed)?.id ?? '')
+      for (const workspace of rows) if (!workspace.closed) for (const progress of (await api.autoResumeState(workspace.id)).items) follow(progress)
     }).catch(error => setError(String(error)))
     return unsubscribe
   }, [])
   const updateIn = (workspaceId: string, layout: Layout) => {
-    workspacesRef.current = workspacesRef.current.map(w => w.id === workspaceId ? { ...w, layout } : w)
-    setWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout } : w))
+    replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout } : w))
     saveQueue.current = saveQueue.current.catch(() => {}).then(() => api.saveLayout(workspaceId, layout)).catch(error => setError(String(error)))
   }
-  const update = (layout: Layout) => updateIn(active, layout)
   const layouts: Layouts = { get: workspaceId => workspacesRef.current.find(w => w.id === workspaceId)?.layout, set: updateIn, settled: () => saveQueue.current }
-  const edgeActions = {
-    status: edgeStatus,
-    async authorize(edgeId: string, selection: Capability[]) {
-      const workspaceId = active
-      await saveQueue.current
-      try {
-        const granted = await api.authorizeEdge(workspaceId, edgeId, selection)
-        const layout = layouts.get(workspaceId)
-        if (layout) updateIn(workspaceId, { ...layout, edges: layout.edges.map(edge => edge.id === edgeId ? { ...edge, data: { capabilities: granted } } : edge) })
-      } catch (error) { setError(String(error)) }
-      await saveQueue.current; await refreshEdges()
-    },
-    async remove(edgeId: string) {
-      const workspaceId = active
-      await saveQueue.current
-      // Revocation fails only for edges that never could hold grants (or a duplicate of a granted pair).
-      await api.revokeEdge(workspaceId, edgeId).catch(() => {})
-      const layout = layouts.get(workspaceId)
-      if (layout) updateIn(workspaceId, { ...layout, edges: layout.edges.filter(edge => edge.id !== edgeId) })
-      await saveQueue.current; await refreshEdges()
-    }
-  }
-  const connect = (source: string | null, target: string | null) => {
-    if (!current || !source || !target) return
-    void connectCards(api, layouts, active, source, target).catch(error => setError(error instanceof Error ? error.message : String(error))).then(refreshEdges)
-  }
-  const rename = (nodeId: string, input: string) => {
-    const layout = layouts.get(active)
-    if (!layout) return
-    const result = normalizeTitle(input, layout.nodes.filter(node => node.id !== nodeId).map(node => String(node.data.title)))
-    if ('error' in result) return setError(result.error)
-    if (result.warning) setError(result.warning)
-    update({ ...layout, nodes: layout.nodes.map(node => node.id === nodeId ? { ...node, data: renamedData(node.type, node.data, result.title) as CanvasNode['data'] } : node) })
-  }
-  const reopen = async (nodeId: string, resume: boolean) => {
-    await reopenCard(api, layouts, active, nodeId, resume).then(message => { if (message) setError(message) }, error => setError(String(error)))
-    await saveQueue.current; await refreshEdges()
-  }
-  const links = (nodeId: string): CardMenuItem[] => {
-    const layout = layouts.get(active)
-    return layout ? linkTargets(layout, nodeId).map(target => ({ label: target.title, hint: target.hint, disabled: Boolean(target.hint), onSelect: () => connect(nodeId, target.id) })) : []
-  }
-  const remove = async (nodeId: string) => {
-    await removeCard(api, layouts, active, nodeId)
-    await saveQueue.current; await refreshEdges()
-  }
-  // A drawn area (A1a) places and sizes the card, and its options open next. A Terminal is created by main from its
-  // options instead (CardOptions, A1c): the canvas's component menu is the only way to create one.
-  const addNote = (area: Area) => {
-    const workspaceId = active, layout = layouts.get(workspaceId)
-    if (!layout) return
-    const node: CanvasNode = { id: crypto.randomUUID(), type: 'note', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title: 'Nota', content: '', revision: 0 } }
-    updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
-    setOptions({ workspaceId, nodeId: node.id })
-  }
   // Shown only over its own workspace: switching while a card is created leaves its modal there.
   const [options, setOptions] = useState<OptionsTarget | null>(null)
-  const createWorkspace = () => void api.createWorkspace().then(workspace => { if (workspace) { setWorkspaces(rows => [...rows, workspace]); setActive(workspace.id) } }).catch(error => setError(String(error)))
-  const noteSaved = (id: string, content: string, revision: number) => setWorkspaces(rows => rows.map(w => w.id === active ? { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, content, revision } } : n) } } : w))
-  return <div className="app"><WorkspaceNav workspaces={workspaces} active={active} onSelect={setActive} onCreate={createWorkspace}/>
-    <main><Toolbar cwd={current?.cwd}/>
+  // Every canvas stays mounted while its workspace is open (A4): switching shows another one, its terminals and their
+  // screens untouched. Each one's actions are bound to its own workspace.
+  const scoped = (workspaceId: string) => {
+    const refresh = () => workspaceId === active ? refreshEdges() : Promise.resolve()
+    const edges = {
+      status: workspaceId === active ? edgeStatus : {},
+      async authorize(edgeId: string, selection: Capability[]) {
+        await saveQueue.current
+        try {
+          const granted = await api.authorizeEdge(workspaceId, edgeId, selection)
+          const layout = layouts.get(workspaceId)
+          if (layout) updateIn(workspaceId, { ...layout, edges: layout.edges.map(edge => edge.id === edgeId ? { ...edge, data: { capabilities: granted } } : edge) })
+        } catch (error) { setError(String(error)) }
+        await saveQueue.current; await refresh()
+      },
+      async remove(edgeId: string) {
+        await saveQueue.current
+        // Revocation fails only for edges that never could hold grants (or a duplicate of a granted pair).
+        await api.revokeEdge(workspaceId, edgeId).catch(() => {})
+        const layout = layouts.get(workspaceId)
+        if (layout) updateIn(workspaceId, { ...layout, edges: layout.edges.filter(edge => edge.id !== edgeId) })
+        await saveQueue.current; await refresh()
+      }
+    }
+    const connect = (source: string | null, target: string | null) => {
+      if (!source || !target) return
+      void connectCards(api, layouts, workspaceId, source, target).catch(error => setError(error instanceof Error ? error.message : String(error))).then(refresh)
+    }
+    const rename = (nodeId: string, input: string) => {
+      const layout = layouts.get(workspaceId)
+      if (!layout) return
+      const result = normalizeTitle(input, layout.nodes.filter(node => node.id !== nodeId).map(node => String(node.data.title)))
+      if ('error' in result) return setError(result.error)
+      if (result.warning) setError(result.warning)
+      updateIn(workspaceId, { ...layout, nodes: layout.nodes.map(node => node.id === nodeId ? { ...node, data: renamedData(node.type, node.data, result.title) as CanvasNode['data'] } : node) })
+    }
+    const links = (nodeId: string): CardMenuItem[] => {
+      const layout = layouts.get(workspaceId)
+      return layout ? linkTargets(layout, nodeId).map(target => ({ label: target.title, hint: target.hint, disabled: Boolean(target.hint), onSelect: () => connect(nodeId, target.id) })) : []
+    }
+    // A drawn area (A1a) places and sizes the card, and its options open next. A Terminal is created by main from its
+    // options instead (CardOptions, A1c): the canvas's component menu is the only way to create one.
+    const addNote = (area: Area) => {
+      const layout = layouts.get(workspaceId)
+      if (!layout) return
+      const node: CanvasNode = { id: crypto.randomUUID(), type: 'note', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title: 'Nota', content: '', revision: 0 } }
+      updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
+      setOptions({ workspaceId, nodeId: node.id })
+    }
+    const context: CardContext = {
+      workspace: workspaceId, visible: workspaceId === active, error: setError, rename, links, capture,
+      async reopen(nodeId, resume) {
+        await reopenCard(api, layouts, workspaceId, nodeId, resume).then(message => { if (message) setError(message) }, error => setError(String(error)))
+        await saveQueue.current; await refresh()
+      },
+      async remove(nodeId) { await removeCard(api, layouts, workspaceId, nodeId); await saveQueue.current; await refresh() },
+      noteSaved: (id, content, revision) => replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, content, revision } } : n) } } : w)),
+      options: nodeId => setOptions({ workspaceId, nodeId }),
+      autoResume: nodeId => resumes[`${workspaceId}/${nodeId}`],
+      cancelAutoResume: nodeId => api.cancelAutoResume(workspaceId, nodeId).then(() => {}, error => setError(String(error)))
+    }
+    return { context, edges, connect, create: (tool: string, area: Area) => tool === 'note' ? addNote(area) : setOptions({ workspaceId, area }) }
+  }
+  // A4: the folder's project (a closed one opens again), its modal, Fechar (it leaves the sidebar, nothing is deleted),
+  // the closed ones opened again or removed.
+  const show = (workspace: Workspace) => { replaceWorkspaces(rows => rows.some(w => w.id === workspace.id) ? rows.map(w => w.id === workspace.id ? workspace : w) : [...rows, workspace]); setActive(workspace.id) }
+  const createWorkspace = () => void api.createWorkspace().then(workspace => { if (workspace) show(workspace) }).catch(error => setError(String(error)))
+  const [workspaceModal, setWorkspaceModal] = useState<{ kind: 'options' | 'remove'; id: string } | null>(null)
+  const modalWorkspace = workspaces.find(w => w.id === workspaceModal?.id)
+  const closed = (workspaceId: string) => {
+    replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, closed: true } : w))
+    if (active === workspaceId) setActive(workspacesRef.current.find(w => !w.closed)?.id ?? '')
+  }
+  const reopenWorkspace = (workspaceId: string) => void api.reopenWorkspace(workspaceId).then(show, error => setError(String(error)))
+  const removed = (workspaceId: string) => replaceWorkspaces(rows => rows.filter(w => w.id !== workspaceId))
+  const open = workspaces.filter(w => !w.closed)
+  return <div className="app"><WorkspaceNav workspaces={workspaces} active={active} live={live} onSelect={setActive} onCreate={createWorkspace} onReopen={reopenWorkspace} onRemove={id => setWorkspaceModal({ kind: 'remove', id })}/>
+    <main><Toolbar cwd={current?.cwd} onOptions={current ? () => setWorkspaceModal({ kind: 'options', id: current.id }) : undefined}/>
     {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Fechar</button></div>}
-    {current ? <Context.Provider value={{ workspace: active, error: setError, rename, reopen, remove, links, noteSaved, options: nodeId => setOptions({ workspaceId: active, nodeId }),
-      capture, autoResume: nodeId => resumes[`${active}/${nodeId}`], cancelAutoResume: nodeId => api.cancelAutoResume(active, nodeId).then(() => {}, error => setError(String(error))) }}>
-      <EdgeContext.Provider value={edgeActions}><Canvas key={active} layout={current.layout} onChange={update} connect={connect} create={(tool, area) => tool === 'note' ? addNote(area) : setOptions({ workspaceId: active, area })}/></EdgeContext.Provider>
-      {options?.workspaceId === active && <CardOptions target={options} workspaceCwd={current.cwd} layouts={layouts} warn={setError} onClose={() => setOptions(null)}/>}
-      <div className="canvas-hint">Conectar concede as permissões do par; ajuste ou revogue no rótulo da conexão</div>
-    </Context.Provider> : <div className="empty"><h2>Um canvas para cada projeto</h2><p>Abra uma pasta e adicione terminais ou notas.</p></div>}
+    {open.length ? open.map(workspace => {
+      const { context, edges, connect, create } = scoped(workspace.id)
+      return <div key={workspace.id} className="workspace-canvas" hidden={workspace.id !== active}>
+        <Context.Provider value={context}>
+          <EdgeContext.Provider value={edges}><Canvas layout={workspace.layout} onChange={layout => updateIn(workspace.id, layout)} connect={connect} create={create}/></EdgeContext.Provider>
+          {options?.workspaceId === workspace.id && workspace.id === active && <CardOptions target={options} workspaceCwd={workspace.cwd} layouts={layouts} warn={setError} onClose={() => setOptions(null)}/>}
+          <div className="canvas-hint">Conectar concede as permissões do par; ajuste ou revogue no rótulo da conexão</div>
+        </Context.Provider>
+      </div>
+    }) : <div className="empty"><h2>Um canvas para cada projeto</h2><p>Abra uma pasta e adicione terminais ou notas.</p></div>}
+    {workspaceModal?.kind === 'options' && modalWorkspace && <WorkspaceOptions workspace={modalWorkspace} live={live[modalWorkspace.id] ?? 0} onSaved={show} onClosed={() => closed(modalWorkspace.id)} onClose={() => setWorkspaceModal(null)}/>}
+    {workspaceModal?.kind === 'remove' && modalWorkspace && <RemoveWorkspace workspace={modalWorkspace} onRemoved={() => removed(modalWorkspace.id)} onClose={() => setWorkspaceModal(null)}/>}
   </main></div>
 }
 createRoot(document.getElementById('root')!).render(<App/> )

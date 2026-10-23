@@ -4,6 +4,38 @@ import { Store } from './store'
 const stores: Store[] = []
 const open = () => { const store = new Store(':memory:'); stores.push(store); return store }
 afterEach(() => { for (const store of stores.splice(0)) store.close() })
+describe('workspaces (A4)', () => {
+  it('renames, changes the cwd and closes a workspace, keeping its data', () => {
+    const store = open(), a = store.create('A', 'C:/A')
+    store.rename(a.id, 'Projeto'); store.setCwd(a.id, 'C:/outro'); store.setClosed(a.id, true)
+    expect(store.workspace(a.id)).toMatchObject({ name: 'Projeto', cwd: 'C:/outro', closed: true })
+    expect(store.list().map(w => w.closed)).toEqual([true])
+    store.setClosed(a.id, false)
+    expect(store.workspace(a.id).closed).toBe(false)
+    for (const change of [() => store.rename('x', 'n'), () => store.setCwd('x', 'C:/'), () => store.setClosed('x', true)]) expect(change).toThrow('Workspace inexistente')
+  })
+  it('removes only a closed workspace, with its notes, requests, grants and role preferences; others stay', () => {
+    const store = open(), a = store.create('A', 'C:/A'), b = store.create('B', 'C:/B')
+    const node = randomUUID(), session = randomUUID(), other = randomUUID(), note = randomUUID()
+    store.saveLayout(a.id, { nodes: [{ id: node, type: 'terminal', schemaVersion: 1, position: { x: 0, y: 0 }, data: { title: 't', sessionId: session } }], edges: [] })
+    store.saveNote(a.id, note, 'texto', 0); store.saveNote(b.id, note, 'de B', 0)
+    const request = (id: string, target: string, binding: string | null) => store.db.prepare("INSERT INTO agent_requests(id,origin,target,body,body_hash,created_at,target_binding) VALUES(?,?,?,'x','x',1,?)").run(id, randomUUID(), target, binding)
+    request('r-bound-a', randomUUID(), JSON.stringify({ workspaceId: a.id, nodeId: node }))
+    request('r-legacy-a', session, null)
+    request('r-b', other, JSON.stringify({ workspaceId: b.id, nodeId: randomUUID() }))
+    store.db.prepare("INSERT INTO delivery_resolutions VALUES('res','r-bound-a','{}','desktop','{}')").run()
+    store.db.prepare("INSERT INTO capabilities VALUES(?,?,'ask')").run(session, other)
+    store.db.prepare("INSERT INTO capabilities VALUES(?,?,'ask')").run(other, randomUUID())
+    store.db.prepare("INSERT INTO role_preferences VALUES(?,'claude','r')").run(a.id)
+    store.db.prepare("INSERT INTO role_preferences VALUES(?,'claude','r')").run(b.id)
+    expect(() => store.remove(a.id)).toThrow('Feche o projeto')
+    store.setClosed(a.id, true); store.remove(a.id)
+    expect(() => store.workspace(a.id)).toThrow('Workspace inexistente')
+    const count = (sql: string) => (store.db.prepare(sql).get() as { n: number }).n
+    expect([count('SELECT count(*) n FROM notes'), count('SELECT count(*) n FROM agent_requests'), count('SELECT count(*) n FROM delivery_resolutions'), count('SELECT count(*) n FROM capabilities'), count('SELECT count(*) n FROM role_preferences')]).toEqual([1, 1, 0, 1, 1])
+    expect(store.workspace(b.id).layout.nodes).toEqual([])
+  })
+})
 describe('workspace persistence', () => {
   it('keeps projects independent and preserves unknown module configuration', () => {
     const store = open(), a = store.create('A', 'C:/A'), b = store.create('B', 'C:/B')

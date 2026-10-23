@@ -1,11 +1,11 @@
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
 import { accessSync, constants, existsSync, mkdirSync } from 'node:fs'
-import { basename, delimiter, isAbsolute, join } from 'node:path'
+import { basename, delimiter, isAbsolute, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { performance } from 'node:perf_hooks'
-import { AutoResumeCancelInput, AutoResumeSnapshotInput, CapabilitySchema, DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, ResolveDelivery, type DeliveryQueueSnapshot, CardAreaSchema, LayoutSchema, LaunchSchema, TerminalOptionsSchema, type DeliveryBinding, type Layout, type QueueSnapshot, type ReopenResult, type StartupResult } from '../../packages/protocol'
+import { AutoResumeCancelInput, AutoResumeSnapshotInput, CapabilitySchema, DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, ResolveDelivery, WorkspaceNameSchema, type DeliveryQueueSnapshot, CardAreaSchema, LayoutSchema, LaunchSchema, TerminalOptionsSchema, type DeliveryBinding, type Layout, type QueueSnapshot, type ReopenResult, type StartupResult } from '../../packages/protocol'
 import { Store } from './store'
 import { Terminals, resolveCommand } from './terminals'
 import { Requests } from './requests'
@@ -72,7 +72,8 @@ else void app.whenReady().then(() => {
   // §6.1 §5: Terminal cards from before v5 get their preset and startup, once, before any launch.
   for (const workspace of store.list()) { const { layout, changed } = migrateLayout(workspace.layout, workspace.cwd); if (changed) store.saveLayout(workspace.id, layout) }
   // §6.5 §3: the Terminal cards the boot restores, in the saved order of workspaces and nodes, taken before any launch.
-  const bootCards = store.list().flatMap(workspace => workspace.layout.nodes.filter(node => node.type === 'terminal').map(node => ({ workspaceId: workspace.id, nodeId: node.id })))
+  // A closed workspace (A4) is not restored.
+  const bootCards = store.list().filter(workspace => !workspace.closed).flatMap(workspace => workspace.layout.nodes.filter(node => node.type === 'terminal').map(node => ({ workspaceId: workspace.id, nodeId: node.id })))
   const window = new BrowserWindow({ width: 1450, height: 950, backgroundColor: '#12151d', title: `staticCore · ${instance}`, webPreferences: { preload: join(__dirname, '../preload/index.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false } })
   let shuttingDown = false, closed = false
   const id = z.string().uuid()
@@ -86,6 +87,7 @@ else void app.whenReady().then(() => {
     claudeBinaries.delete(id)
     shellPrompts.delete(id)
     try { const session = registry.get(id); if (session.active) registry.revoke(id); if (session.provider === 'claude') releaseClaudeLaunch(runtimeDir, id) } catch {}
+    publishLive()
   })
   // Each shell's last prompt (OSC 633;A), registered before any launch: the baseline of a raw launch (§6.2 §7) and
   // the end of the raw agent running in it.
@@ -235,12 +237,51 @@ else void app.whenReady().then(() => {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Origem IPC recusada')
     return handler(...args)
   })
+  // Every workspace, the closed ones too (the renderer's "Fechados" list).
   handle('workspace:list', () => store.list())
+  // "Abrir projeto": a folder already a project (open, or closed: opened again) is that project, not a second one.
   handle('workspace:create', async () => {
     const result = await dialog.showOpenDialog(window, { title: 'Pasta do projeto', properties: ['openDirectory'] })
     if (result.canceled) return null
-    return store.create(basename(result.filePaths[0]), result.filePaths[0])
+    const folder = result.filePaths[0], same = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() === resolve(folder).toLowerCase() : resolve(path) === resolve(folder)
+    const known = store.list().find(workspace => same(workspace.cwd))
+    if (!known) return store.create(basename(folder), folder)
+    if (known.closed) store.setClosed(known.id, false)
+    return store.workspace(known.id)
   })
+  // A4: the workspace's name and cwd (its modal). The cwd is where its new terminals start (a card's own cwd wins);
+  // running ones stay where they are.
+  handle('workspace:update', (workspace, input) => {
+    const workspaceId = id.parse(workspace), { name, cwd } = z.object({ name: WorkspaceNameSchema, cwd: z.string().trim().min(1).max(1024) }).strict().parse(input)
+    if (!isAbsolute(cwd) || !isDirectory(cwd)) throw new Error('A pasta do projeto precisa ser um caminho absoluto existente')
+    store.rename(workspaceId, name); store.setCwd(workspaceId, cwd)
+    return store.workspace(workspaceId)
+  })
+  handle('workspace:pick-folder', async (workspace) => {
+    const result = await dialog.showOpenDialog(window, { title: 'Pasta do projeto', defaultPath: store.workspace(id.parse(workspace)).cwd, properties: ['openDirectory'] })
+    return result.canceled ? null : result.filePaths[0]
+  })
+  // Fechar: its boot items stop, its terminals end (with their agents), and it leaves the sidebar; nothing is deleted
+  // (uncertain requests stay until Remover).
+  handle('workspace:close', async workspace => {
+    const workspaceId = id.parse(workspace), { layout } = store.workspace(workspaceId)
+    for (const node of layout.nodes) await autoResume.cancel(workspaceId, node.id)
+    store.setClosed(workspaceId, true)
+    await Promise.allSettled(registry.list(workspaceId).filter(session => session.active && !session.shellId).map(session => terminals.stop(session.id)))
+    publishLive()
+  })
+  handle('workspace:reopen', workspace => { const workspaceId = id.parse(workspace); store.setClosed(workspaceId, false); return store.workspace(workspaceId) })
+  // Remover: only a closed workspace, confirmed by typing its name.
+  handle('workspace:remove', (workspace, typed) => {
+    const workspaceId = id.parse(workspace), { name, closed } = store.workspace(workspaceId)
+    if (!closed) throw new Error('Feche o projeto antes de removê-lo')
+    if (z.string().parse(typed).trim() !== name) throw new Error('Digite o nome do projeto para confirmar')
+    store.remove(workspaceId)
+  })
+  // Live terminals by workspace (the sidebar's indicator), sent when a terminal starts or ends.
+  handle('workspace:live', () => liveCounts())
+  function liveCounts() { return Object.fromEntries(store.list().map(workspace => [workspace.id, registry.list(workspace.id).filter(session => session.active && !session.shellId).length])) }
+  function publishLive() { if (!window.isDestroyed()) window.webContents.send('workspace:live', liveCounts()) }
   // Nodes main created (terminal:create) that the renderer has not saved yet: it learns them when the call returns,
   // so a save it sent before that (even one crossing the reply) does not remove them.
   const creating = new Map<string, Set<string>>()
@@ -306,6 +347,7 @@ else void app.whenReady().then(() => {
   }
   async function prepareAndLaunch(workspaceId: string, program: 'pwsh' | 'claude' | 'codex', roleName: string | null, resume?: string, cwd?: string) {
     const workspace = store.workspace(workspaceId)
+    if (workspace.closed) throw new Error('Projeto fechado: abra-o de novo para iniciar terminais')
     const role = roleName ? roleList(workspace.id).find(role => role.name === roleName) : undefined
     if (roleName && !role) throw new Error(`Role ${roleName} não encontrada`)
     if (role && program === 'pwsh') throw new Error('Role disponível apenas para agentes')
@@ -341,6 +383,7 @@ else void app.whenReady().then(() => {
       // A legacy direct card is its own agent, with no shell prompt before it runs.
       else baselines.direct(sessionId)
       terminals.launch(workspace.id, program, directory, { args: options, env: { ...launchEnv, ...registry.environment(sessionId) }, id: sessionId, generation: session.generation, pathPrepend: existsSync(cliDirectory) ? [cliDirectory] : [] })
+      publishLive()
       return { id: sessionId, generation: session.generation, version, ...(role ? { role: { name: role.name, source: role.source, path: role.path, hash: role.hash } } : {}) }
     } catch (error) {
       if (registered) registry.revoke(sessionId)

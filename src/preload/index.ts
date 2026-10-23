@@ -3,6 +3,13 @@ import type { AutoResumeProgress, DesktopApi, TerminalEvent } from '../../packag
 const api: DesktopApi = {
   workspaces: () => ipcRenderer.invoke('workspace:list'),
   createWorkspace: () => ipcRenderer.invoke('workspace:create'),
+  updateWorkspace: (workspace, input) => ipcRenderer.invoke('workspace:update', workspace, input),
+  pickWorkspaceFolder: workspace => ipcRenderer.invoke('workspace:pick-folder', workspace),
+  closeWorkspace: workspace => ipcRenderer.invoke('workspace:close', workspace),
+  reopenWorkspace: workspace => ipcRenderer.invoke('workspace:reopen', workspace),
+  removeWorkspace: (workspace, typedName) => ipcRenderer.invoke('workspace:remove', workspace, typedName),
+  liveTerminals: () => ipcRenderer.invoke('workspace:live'),
+  onLiveTerminals: callback => { const listener = (_event: unknown, live: Record<string, number>) => callback(live); ipcRenderer.on('workspace:live', listener); return () => ipcRenderer.removeListener('workspace:live', listener) },
   saveLayout: (id, layout) => ipcRenderer.invoke('layout:save', id, layout),
   saveNote: (workspace, id, content, revision) => ipcRenderer.invoke('note:save', workspace, id, content, revision),
   launch: input => ipcRenderer.invoke('terminal:launch', input),

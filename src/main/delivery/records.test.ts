@@ -145,7 +145,7 @@ it.each(['replied','cancelled'] as const)('targetExited preserves %s directly fr
 })
 it('records target_exited for queued recovery and backfills only unequivocal direct legacy cards',()=>{
   const f=fixture()
-  f.db.prepare('INSERT INTO workspaces VALUES(?,?,?,?)').run(f.workspaceId,'legacy',process.cwd(),JSON.stringify({nodes:[
+  f.db.prepare('INSERT INTO workspaces(id,name,cwd,layout) VALUES(?,?,?,?)').run(f.workspaceId,'legacy',process.cwd(),JSON.stringify({nodes:[
     {id:f.nodeId,type:'terminal',data:{program:'codex',sessionId:f.agent.id}},
     {id:randomUUID(),type:'terminal',data:{program:'pwsh',sessionId:f.shell.id}}
   ],edges:[]}))
@@ -170,7 +170,7 @@ it('recovers legacy writers that only set delivery_state on an already-v5 databa
 it('does not guess a legacy binding when the same target occurs in two cards',()=>{
   const f=fixture()
   f.db.prepare('UPDATE agent_requests SET target_binding=NULL WHERE id=?').run(f.row.id)
-  f.db.prepare('INSERT INTO workspaces VALUES(?,?,?,?)').run(f.workspaceId,'ambiguous',process.cwd(),JSON.stringify({nodes:[
+  f.db.prepare('INSERT INTO workspaces(id,name,cwd,layout) VALUES(?,?,?,?)').run(f.workspaceId,'ambiguous',process.cwd(),JSON.stringify({nodes:[
     {id:f.nodeId,type:'terminal',data:{program:'codex',sessionId:f.agent.id}},
     {id:randomUUID(),type:'terminal',data:{program:'codex',sessionId:f.agent.id}}
   ],edges:[]}))
@@ -181,7 +181,7 @@ it('shows and resolves a previous execution blocker in the current v4 Fila of a 
   f.prepare()
   f.registry.revoke(f.shell.id)
   const replacement=f.registry.create(f.workspaceId,'claude')
-  f.db.prepare('INSERT INTO workspaces VALUES(?,?,?,?)').run(f.workspaceId,'same node',process.cwd(),JSON.stringify({nodes:[
+  f.db.prepare('INSERT INTO workspaces(id,name,cwd,layout) VALUES(?,?,?,?)').run(f.workspaceId,'same node',process.cwd(),JSON.stringify({nodes:[
     {id:f.nodeId,type:'terminal',data:{program:'claude',sessionId:replacement.id}}
   ],edges:[]}))
   const queue=agentQueue({registry:f.registry,requests:f.requests,delivery:()=>({enabled:true,reason:null})})

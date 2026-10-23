@@ -6,8 +6,9 @@ import { AGENT_CHANGED, QueuePanel, agentChanged, shortId, type QueueRequest, ty
 // The card's agent, Fila and delivery state (L4.4 F3, 6.2 §5), by its stable node: one snapshot drives the chips or
 // the agent badge, the Fila and the delivery badge, also while the card has no agent (an uncertain request may still
 // block it). Every 3 s with an agent; otherwise every 15 s and soon after an Enter typed in it (nudge), which is how
-// an agent starts there. A reply that lands after a newer request was made is dropped.
-export function useCardQueue(workspaceId: string, nodeId: string, sessionId: string) {
+// an agent starts there. A reply that lands after a newer request was made is dropped. A card of a hidden workspace
+// is not polled (A4); it is read again as soon as its workspace is back on screen.
+export function useCardQueue(workspaceId: string, nodeId: string, sessionId: string, visible = true) {
   const [snapshot, setSnapshot] = useState<DeliveryQueueSnapshot | null>(null)
   const [error, setError] = useState('')
   const latest = useRef(0), nudged = useRef<ReturnType<typeof setTimeout>[]>([])
@@ -19,9 +20,10 @@ export function useCardQueue(workspaceId: string, nodeId: string, sessionId: str
   const withAgent = Boolean(snapshot?.agent)
   useEffect(() => { setSnapshot(null); setError('') }, [workspaceId, nodeId, sessionId])
   useEffect(() => {
+    if (!visible) return
     void refresh(); const timer = setInterval(() => void refresh(), withAgent ? 3000 : 15000)
     return () => { clearInterval(timer); latest.current++ }
-  }, [refresh, withAgent, sessionId])
+  }, [refresh, withAgent, sessionId, visible])
   // The agent takes a moment to reserve its invocation after the Enter; two reads cover it without a fast poll.
   const nudge = useCallback(() => {
     for (const timer of nudged.current) clearTimeout(timer)
