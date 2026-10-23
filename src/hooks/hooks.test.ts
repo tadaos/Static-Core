@@ -114,8 +114,9 @@ describe('dispatcher command per shell', () => {
   it('runs through PowerShell (Codex) with spaces and $ in the path, receiving the event', () => {
     const dir = mkdtempSync(join(tmpdir(), 'stcore hook $x ')), script = join(dir, 'index.cjs')
     writeFileSync(script, "process.stdout.write(JSON.stringify(process.argv.slice(2)))")
-    const command = dispatcherCommand(process.execPath, script, 'powershell') + ' Stop'
-    expect(command.startsWith("& '")).toBe(true)
+    const args = codexHookArgs(dispatcherCommand(process.execPath, script, 'powershell'))
+    const command = JSON.parse(/command=("(?:\\.|[^"\\])*")/.exec(args[5])![1])
+    expect(command.startsWith('powershell.exe ')).toBe(true)
     const out = execFileSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8' })
     expect(JSON.parse(out)).toEqual(['hook', 'Stop'])
   })

@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from 'vitest'
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
 import { FixtureCapture } from './capture'
 import { DeliveryCaptureFixture, DeliveryDiagnosticCaptureFixture, DeliveryCaptureSaveInput, DeliveryCaptureResult, DeliveryCaptureSaveResult } from '../../../packages/protocol/delivery-capture'
@@ -107,7 +107,7 @@ it('refuses stale bindings, expired previews, path-like versions and schema extr
   expect(DeliveryCaptureFixture.safeParse({ ...result.fixture, token: 'secret' }).success).toBe(false)
 })
 
-it.each(['claude', 'codex'] as const)('captures diagnostic %s even when NOT ready, omitting all unallowlisted text', async preset => {
+it.each(['claude', 'codex'] as const)('captures diagnostic %s even when NOT ready, retaining novel text with redaction', async preset => {
   const h = await harness(preset, raw => {
     raw.lines[raw.cursor.y] = preset === 'claude' ? '❯ private draft sk-secret' : '› private draft sk-secret'
     raw.styled![raw.cursor.y].runs[0].text = raw.lines[raw.cursor.y]
@@ -121,10 +121,30 @@ it.each(['claude', 'codex'] as const)('captures diagnostic %s even when NOT read
   expect(DeliveryDiagnosticCaptureFixture.safeParse(result.fixture).success).toBe(true)
   expect(DeliveryCaptureFixture.safeParse(result.fixture).success).toBe(false)
   expect(DeliveryCaptureResult.safeParse(result).success).toBe(true)
-  expect(JSON.stringify(result)).not.toMatch(/private|sk-secret|unknown footer/)
+  expect(JSON.stringify(result)).not.toContain('sk-secret')
+  expect(result.preview).toContain('private draft <redacted>')
+  expect(result.preview).toContain('unknown footer C:\\private\\folder')
+  expect(result.fixture.omittedRegions).toEqual([])
   expect(result.fixture.cursor.y).toBeGreaterThanOrEqual(0)
   expect(result.fixture.composer).toEqual({ start: 0, end: result.fixture.viewport.rows - 1 })
   expect(await readdir(h.root)).toEqual([])
+})
+
+it('redacts secrets, emails and profile paths across styled runs while retaining style and other text', async () => {
+  const h = await harness('codex', raw => {
+    const texts = ['footer sk-', 'project-SECRET ghp_', 'abcdef Bearer abc.def a', 'b'.repeat(64) + ' a@host.test C:\\Users\\Someone\\repo ' + homedir() + '/work 0x' + 'c'.repeat(32)]
+    const style = raw.styled![0].runs[0]
+    raw.styled![0].runs = texts.map((text, index) => ({ ...style, text, dim: index === 0 }))
+    raw.lines[0] = texts.join('')
+    return raw
+  })
+  const result = await h.collector.capture({ ...h.input, diagnostic: true })
+  expect(result.fixture.lines[0]).toBe('footer <redacted> <redacted> <redacted> <redacted> <redacted> <home>\\repo <home>/work <redacted>')
+  expect(result.fixture.styled[0].runs[0].dim).toBe(true)
+  expect(result.fixture.styled[0].runs.map(run => run.text).join('')).toBe(result.fixture.lines[0])
+  await h.collector.save(result.captureId, { confirmed: true, digest: result.digest })
+  const stored = await readFile(join(h.root, 'codex', 'diag-0.163.0-1.json'), 'utf8')
+  expect(stored).not.toMatch(/SECRET|abcdef|abc\.def|host\.test|Someone/)
 })
 
 it('allocates numbered diagnostic filenames without overwriting, including concurrent saves', async () => {

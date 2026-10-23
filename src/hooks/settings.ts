@@ -5,18 +5,25 @@ export const HOOK_EVENTS = ['SessionStart', 'UserPromptSubmit', 'Stop'] as const
 export type HookEvent = typeof HOOK_EVENTS[number]
 export const HOOK_TIMEOUT_SECONDS = 3
 
-// Dispatcher command line ("... hook"; the event is appended). Each agent runs it through a different shell on
-// Windows: Claude Code through Git Bash, Codex through PowerShell, where a quoted path at the start is a parse error
-// unless it follows the call operator (M1 acceptance: Codex 0.163 reported "Hook failed"). PowerShell gets
-// single-quoted literals, so $ and backticks in a path are never expanded.
+// Claude uses Git Bash. Codex's selected shell may be PowerShell OR COMSPEC.
+// Encode only public paths; both outer shells invoke an explicit PowerShell,
+// and its literal paths cannot expand $, backticks or shell metacharacters.
 export function dispatcherCommand(node: string, cli: string, shell: 'bash' | 'powershell') {
-  if ([node, cli].some(path => /["'\r\n\0]/.test(path))) throw new Error('Caminho do dispatcher inválido')
-  return shell === 'powershell' ? `& '${node}' '${cli}' hook` : `"${node}" "${cli}" hook`
+  if ([node, cli].some(path => /["'‘’‚‛\r\n\0]/.test(path))) throw new Error('Caminho do dispatcher inválido')
+  // Codex can use either the selected PowerShell or the COMSPEC fallback. A bare
+  // `& 'node' ...` works only in the former. The encoded script is public (paths
+  // only), and gives both outer shells a command with no embedded quoting.
+  return shell === 'powershell' ? windowsCommand(`& '${node}' '${cli}' hook`) : `"${node}" "${cli}" hook`
+}
+const windowsPrefix = 'powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand '
+function windowsCommand(script: string) { return windowsPrefix + Buffer.from(script, 'utf16le').toString('base64') }
+function append(command: string, suffix: string) {
+  return command.startsWith(windowsPrefix) ? windowsCommand(Buffer.from(command.slice(windowsPrefix.length), 'base64').toString('utf16le') + suffix) : command + suffix
 }
 // `command` is the absolute dispatcher command line ending in "hook"; the event name is appended per hook.
 function commandFor(command: string, event: HookEvent) {
-  if (!command || command.length > 2048 || /[\r\n\0]/.test(command)) throw new Error('Comando de hook inválido')
-  return `${command} ${event}`
+  if (!command || command.length > 16384 || /[\r\n\0]/.test(command)) throw new Error('Comando de hook inválido')
+  return append(command, ` ${event}`)
 }
 // stcore subcommands the agent may run without a permission prompt in a session launched by the app.
 // Approved by the user (2026-10-21, broad scope). `hook` is internal and stays out. Compound commands are split by

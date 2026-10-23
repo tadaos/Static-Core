@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, lstat } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
 import { performance } from 'node:perf_hooks'
+import { homedir } from 'node:os'
 import { DeliveryBinding } from '../../../packages/protocol/delivery'
 import { DeliveryCaptureInput, DeliveryAnyCaptureFixture } from '../../../packages/protocol/delivery-capture'
 import type { Inspection } from '../terminals'
@@ -30,10 +31,32 @@ function safeLine(text: string): boolean {
     /^✻ (?:Worked|Cooked|Baked|Churned|Cogitated) for \d{1,4}[smh] · done(?: \d{1,2}:\d{2} (?:AM|PM))?$/.test(trimmed) ||
     /^(?:[▐▛███▜▝▀▘▚▞ ]+)?Claude Code v\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(trimmed)
 }
+// Diagnostic export is explicitly reviewed by the user. Retain novel chrome and
+// text, redacting across run boundaries so styling cannot split a secret.
+function redactDiagnostic(row: NonNullable<Inspection['styled']>[number]) {
+  const text = row.runs.map(run => run.text).join('')
+  const home = homedir().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\\/g, '[\\\\/]')
+  const pattern = new RegExp(`${home}|[A-Z]:[\\\\/]Users[\\\\/][^\\\\/\\s"'<>]+|\\bBearer\\s+[^\\s"'<>]+|\\b(?:sk-|ghp_)[A-Za-z0-9_-]+|\\b(?:0x)?[0-9a-f]{32,}\\b|[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}`, 'gi')
+  const spans = Array.from(text.matchAll(pattern), match => ({ start: match.index!, end: match.index! + match[0].length, replacement: /^(?:[A-Z]:[\\/]|\/)/i.test(match[0]) ? '<home>' : '<redacted>' }))
+  let offset = 0
+  const runs = row.runs.flatMap(run => {
+    const start = offset; offset += run.text.length
+    let value = '', cursor = start
+    for (const span of spans) {
+      if (span.end <= start || span.start >= offset) continue
+      value += text.slice(cursor, Math.max(cursor, span.start))
+      if (span.start >= start) value += span.replacement
+      cursor = Math.min(offset, span.end)
+    }
+    value += text.slice(cursor, offset)
+    return value ? [{ ...run, text: value }] : []
+  })
+  return { row: row.row, runs }
+}
 function sameBinding(a: DeliveryBinding, b: DeliveryBinding): boolean {
   return a.workspaceId === b.workspaceId && a.nodeId === b.nodeId && a.cardId === b.cardId && a.agentId === b.agentId && a.generation === b.generation
 }
-// No raw terminal content is logged, returned on error, or written to disk.
+// Only the immutable sanitized preview can be saved, after digest confirmation.
 export class FixtureCapture {
   private pending = new Map<string, Pending>()
   private sleep: (ms: number) => Promise<void>
@@ -86,9 +109,6 @@ export class FixtureCapture {
     const end = owned.diagnostic ? second.rows - 1 : box?.bottom ?? second.cursor.y
     const kept = new Set<number>()
     for (let row = start; row <= Math.min(end + 1, second.rows - 1); row++) kept.add(row)
-    // Diagnostics retain only already allowlisted chrome, wherever it appears. Unknown history,
-    // drafts, paths and novel footer text are omitted, never exported as raw diagnostic content.
-    if (owned.diagnostic) for (const row of kept) if (!safeLine(second.lines[row])) kept.delete(row)
     // Keep only allowlisted readiness chrome; history and paths above the composer are blanked.
     if (preset === 'claude') {
       for (let row = start - 1; row >= 0; row--) {
@@ -100,11 +120,16 @@ export class FixtureCapture {
     }
     const lines = second.lines.map((text, row) => kept.has(row) ? text : '')
     for (const row of kept) {
-      if (!safeLine(lines[row])) throw new Error('capture_unrecognized_text')
+      if (!owned.diagnostic && !safeLine(lines[row])) throw new Error('capture_unrecognized_text')
       // The known completed-turn clock is identifying metadata, not readiness evidence.
-      if (/^\s*✻/.test(lines[row])) lines[row] = lines[row].replace(/ \d{1,2}:\d{2} (?:AM|PM)\s*$/, '')
+      if (!owned.diagnostic && /^\s*✻/.test(lines[row])) lines[row] = lines[row].replace(/ \d{1,2}:\d{2} (?:AM|PM)\s*$/, '')
     }
     const styled = second.styled!.map(row => {
+      if (owned.diagnostic) {
+        const redacted = redactDiagnostic(row)
+        lines[row.row] = redacted.runs.map(run => run.text).join('')
+        return redacted
+      }
       let remaining = lines[row.row].length
       const runs = kept.has(row.row) ? row.runs.flatMap(run => {
         const text = run.text.slice(0, remaining)
