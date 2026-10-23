@@ -23,7 +23,8 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
   const [ended, setEnded] = useState(false)
   useEffect(() => {
     setState('Conectando…'); setEnded(false)
-    const terminal = new Terminal({ fontSize: 13, scrollback: 2000, theme: { background: '#06080b', foreground: '#e6f9f7', cursor: '#e6d94c', selectionBackground: '#4fd1c555' } }) // xterm takes resolved colors: --sc-sunken, --sc-text, --sc-accent, --sc-accent2
+    // ConPTY repaints the screen itself after a resize; xterm must not reflow it again (duplicated, broken lines).
+    const terminal = new Terminal({ fontSize: 13, scrollback: 2000, windowsPty: { backend: 'conpty' }, theme: { background: '#06080b', foreground: '#e6f9f7', cursor: '#e6d94c', selectionBackground: '#4fd1c555' } }) // xterm takes resolved colors: --sc-sunken, --sc-text, --sc-accent, --sc-accent2
     xterm.current = terminal
     const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(container.current!)
     let disposed = false, attached = false, seq = 0, syncing = false
@@ -53,7 +54,15 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
     const unsubscribe = api.onTerminal(event => { if (event.sessionId === sessionId) { if (!attached) buffer.push(event); else consume(event) } })
     let resizeTimer: ReturnType<typeof setTimeout>
     // A hidden workspace's canvas (display:none, A4) has no size: its PTY keeps its own until the card is seen again.
-    const resize = () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (disposed || !attached || !container.current?.offsetWidth || !container.current.offsetHeight) return; fit.fit(); void api.resize(sessionId, terminal.cols, terminal.rows).catch(error => onError(String(error))) }, 100) }
+    // While a card is being resized (D9) the PTY keeps its size: each resize makes ConPTY repaint, so it gets one, on
+    // release. A terminal at its bottom stays there after the fit.
+    const resize = () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => {
+      if (disposed || !attached || !container.current?.offsetWidth || !container.current.offsetHeight) return
+      if (document.body.classList.contains('card-resizing')) return resize()
+      const buffer = terminal.buffer.active, bottom = buffer.viewportY >= buffer.baseY
+      fit.fit(); if (bottom) terminal.scrollToBottom()
+      void api.resize(sessionId, terminal.cols, terminal.rows).catch(error => onError(String(error)))
+    }, 100) }
     const observer = new ResizeObserver(resize); observer.observe(container.current!)
     let input = { dispose() {} }
     try {
