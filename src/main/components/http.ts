@@ -1,0 +1,182 @@
+import { lookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
+import { ComponentHttpInput, ComponentJiraInput, type ComponentBinding } from '../../../packages/protocol/components'
+import type { ComponentCredentials } from './credentials'
+
+type HttpInput = ReturnType<typeof ComponentHttpInput.parse>
+type JiraInput = ReturnType<typeof ComponentJiraInput.parse>
+export type ComponentFetch = (url: string, options: RequestInit & { credentials: 'omit' }) => Promise<Response>
+const safeHeaders = new Set(['accept', 'content-type', 'accept-language'])
+const responseHeaders = new Set(['content-type', 'etag', 'last-modified', 'retry-after'])
+function localhost(host: string) {
+  return ['localhost', '127.0.0.1'].includes(host.toLowerCase())
+}
+function publicAddress(raw: string) {
+  const host = raw.replace(/^\[|\]$/g, '').toLowerCase()
+  if (isIP(host) === 4) {
+    const [a, b] = host.split('.').map(Number)
+    return !(a === 0 || a === 10 || a === 127 || a === 169 && b === 254 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168 || a === 100 && b >= 64 && b <= 127 || a === 198 && [18, 19].includes(b) || a >= 224)
+  }
+  // Only global unicast, excluding IPv4-mapped/compatible, link-local and unique-local.
+  return isIP(host) === 6 && /^[23][a-f0-9]{0,3}:/.test(host)
+}
+export class ComponentHttp {
+  constructor(private deps: {
+    fetch: ComponentFetch
+    origins: (binding: ComponentBinding) => readonly string[]
+    permits: (binding: ComponentBinding, capability: string) => boolean
+    credentials?: ComponentCredentials
+    resolve?: (hostname: string) => Promise<string[]>
+  }) {}
+  private granted(binding: ComponentBinding, origin: string) {
+    return this.deps.origins(binding).includes(origin) && this.deps.permits(binding, `http:${origin}`)
+  }
+  private async authorize(binding: ComponentBinding, input: string, signal: AbortSignal) {
+    let url: URL
+    try { url = new URL(input) } catch { throw new Error('component_http_denied') }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || !this.granted(binding, url.origin)) throw new Error('component_permission_denied')
+    if (localhost(url.hostname) && url.protocol !== 'http:') throw new Error('component_http_denied')
+    if (!localhost(url.hostname)) {
+      if (url.hostname.endsWith('.local')) throw new Error('component_http_denied')
+      const hostname = url.hostname.replace(/^\[|\]$/g, '')
+      let addresses: string[]
+      try {
+        addresses = isIP(hostname) ? [hostname] : await (this.deps.resolve ?? (async name => (await lookup(name, { all: true })).map(item => item.address)))(hostname)
+      } catch { throw new Error('component_http_denied') }
+      if (!addresses.length || addresses.some(address => !publicAddress(address))) throw new Error('component_http_denied')
+    }
+    if (signal.aborted) throw new Error('component_timeout')
+    if (!this.granted(binding, url.origin)) throw new Error('component_permission_denied')
+    return url
+  }
+  private async perform(binding: ComponentBinding, input: HttpInput, parent: AbortSignal | undefined, authorization?: string) {
+    if (input.body && Buffer.byteLength(input.body) > 262144) throw new Error('component_limit_exceeded')
+    const timer = AbortSignal.timeout(15000)
+    const signal = parent ? AbortSignal.any([parent, timer]) : timer
+    let mayHaveActed = false
+    const operation = async () => {
+      let url = await this.authorize(binding, input.url, signal)
+      const initialOrigin = url.origin
+      const headers: Record<string, string> = {}
+      for (const [key, value] of Object.entries(input.headers)) {
+        if (safeHeaders.has(key.toLowerCase()) && !/[\x00-\x1f\x7f]/.test(value)) headers[key.toLowerCase()] = value
+      }
+      if (authorization) headers.authorization = authorization
+      let method = input.method
+      let body = method === 'GET' ? undefined : input.body
+      for (let redirects = 0; redirects <= 5; redirects++) {
+        url = await this.authorize(binding, url.href, signal)
+        // Credential recipes never follow a redirect to another origin, even if separately granted.
+        if (authorization && url.origin !== initialOrigin) throw new Error('component_http_denied')
+        mayHaveActed = true
+        const response = await this.deps.fetch(url.href, { method, headers, body, redirect: 'manual', credentials: 'omit', signal, cache: 'no-store', referrerPolicy: 'no-referrer' })
+        if (signal.aborted) {
+          await response.body?.cancel()
+          throw new Error('component_timeout')
+        }
+        if (!this.granted(binding, url.origin)) {
+          await response.body?.cancel()
+          throw new Error('component_permission_denied')
+        }
+        if ([301, 302, 303, 307, 308].includes(response.status)) {
+          const location = response.headers.get('location')
+          await response.body?.cancel()
+          if (!location || redirects === 5) throw new Error('component_http_denied')
+          url = new URL(location, url)
+          if (response.status === 303 || [301, 302].includes(response.status) && method === 'POST') {
+            method = 'GET'
+            body = undefined
+          }
+          continue
+        }
+        const chunks: Uint8Array[] = []
+        let size = 0
+        let truncated = false
+        const reader = response.body?.getReader()
+        try {
+          while (reader) {
+            const chunk = await reader.read()
+            if (signal.aborted) {
+              await reader.cancel()
+              throw new Error('component_timeout')
+            }
+            if (chunk.done) break
+            const available = 1048576 - size
+            if (chunk.value.byteLength > available) {
+              chunks.push(chunk.value.subarray(0, available))
+              truncated = true
+              await reader.cancel()
+              break
+            }
+            size += chunk.value.byteLength
+            chunks.push(chunk.value)
+          }
+        } finally { reader?.releaseLock() }
+        if (signal.aborted) throw new Error('component_timeout')
+        if (!this.granted(binding, url.origin)) throw new Error('component_permission_denied')
+        const permitted: Record<string, string> = {}
+        response.headers.forEach((value, key) => {
+          if (responseHeaders.has(key) && value.length <= 4096) permitted[key] = value
+        })
+        return { status: response.status, headers: permitted, body: Buffer.concat(chunks).toString('utf8'), ...(truncated ? { truncated: true } : {}) }
+      }
+      throw new Error('component_http_denied')
+    }
+    let abort: (() => void) | undefined
+    try {
+      return await Promise.race([
+        operation(),
+        new Promise<never>((_resolve, reject) => {
+          abort = () => reject(new Error('component_timeout'))
+          if (signal.aborted) abort()
+          else signal.addEventListener('abort', abort, { once: true })
+        })
+      ])
+    } catch (error) {
+      const code = (error as Error)?.message
+      const closed = ['component_permission_denied', 'component_http_denied', 'component_limit_exceeded', 'component_timeout'].includes(code) ? code : 'component_http_failed'
+      throw Object.assign(new Error(closed), { mayHaveActed })
+    } finally {
+      if (abort) signal.removeEventListener('abort', abort)
+    }
+  }
+  request(binding: ComponentBinding, input: HttpInput, signal?: AbortSignal) {
+    return this.perform(binding, ComponentHttpInput.parse(input), signal)
+  }
+  async jira(binding: ComponentBinding, raw: JiraInput, signal?: AbortSignal) {
+    const input = ComponentJiraInput.parse(raw)
+    const profile = this.deps.credentials?.selected(binding)
+    if (!profile || !this.deps.credentials) throw Object.assign(new Error('component_credential_unavailable'), { mayHaveActed: false })
+    const origin = profile.origin
+    if (!this.granted(binding, origin)) throw Object.assign(new Error('component_permission_denied'), { mayHaveActed: false })
+    const authorization = this.deps.credentials.authorization(origin, profile.ref)
+    const result = await this.perform(binding, { url: `${origin}/rest/api/3/search`, method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(input) }, signal, authorization)
+    if (result.truncated || result.status < 200 || result.status >= 300) throw Object.assign(new Error('component_jira_unavailable'), { mayHaveActed: true })
+    let value: any
+    try { value = JSON.parse(result.body) } catch { throw Object.assign(new Error('component_jira_unavailable'), { mayHaveActed: true }) }
+    if (!Array.isArray(value?.issues)) throw Object.assign(new Error('component_jira_unavailable'), { mayHaveActed: true })
+    const encoded = authorization.slice(authorization.indexOf(' ') + 1)
+    const decoded = authorization.startsWith('Basic ') ? Buffer.from(encoded, 'base64').toString('utf8') : encoded
+    const token = authorization.startsWith('Basic ') ? decoded.slice(decoded.indexOf(':') + 1) : decoded
+    const text = (item: unknown, max = 512) => {
+      if (typeof item !== 'string') return null
+      let safe = item
+      for (const secret of [authorization, encoded, token]) {
+        if (secret) safe = safe.split(secret).join('[redacted]')
+      }
+      return safe.replace(/[\x00-\x1f\x7f]/g, '').slice(0, max)
+    }
+    const issues = value.issues.slice(0, input.maxResults).map((issue: any) => {
+      const fields: Record<string, unknown> = {}
+      for (const field of input.fields) {
+        if (field === 'key') continue
+        const item = issue?.fields?.[field]
+        if (field === 'assignee') fields.assignee = item ? { displayName: text(item.displayName, 256) } : null
+        else if (['status', 'priority', 'issuetype'].includes(field)) fields[field] = item ? { name: text(item.name, 128) } : null
+        else fields[field] = text(item, field === 'summary' ? 2048 : 64)
+      }
+      return { key: text(issue?.key, 128), fields }
+    })
+    return { issues, startAt: input.startAt, maxResults: input.maxResults, total: Number.isSafeInteger(value.total) && value.total >= 0 ? Math.min(value.total, 1000000000) : null }
+  }
+}

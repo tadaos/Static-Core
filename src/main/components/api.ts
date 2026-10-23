@@ -1,6 +1,8 @@
 import type { ComponentBinding, ComponentReadCapability, ComponentRequest } from '../../../packages/protocol/components'
 import type { ComponentAgents } from './agents'
 import { ComponentGit } from './git'
+import type { ComponentStorage } from './storage'
+import type { ComponentHttp } from './http'
 
 export type ComponentDecision = Pick<ComponentBinding, 'componentId' | 'manifestHash' | 'workspaceId'> & { capability: ComponentReadCapability }
 export type ComponentWorkspace = { id: string, name: string, cwd: string, closed?: boolean }
@@ -12,6 +14,8 @@ export class ComponentReadApi {
     decision: (key: ComponentDecision) => boolean
     agents: ComponentAgents
     theme: () => Record<string, string>
+    storage?: ComponentStorage
+    http?: ComponentHttp
   }) {}
   permits(binding: ComponentBinding, capability: ComponentReadCapability) {
     return this.deps.decision({ componentId: binding.componentId, manifestHash: binding.manifestHash, workspaceId: binding.workspaceId, capability }) === true
@@ -35,6 +39,20 @@ export class ComponentReadApi {
         return { state: 'unknown' as const }
       case 'git.log':
         return this.git.log(workspace.cwd, binding.instance, request.params, signal)
+      case 'storage.get':
+      case 'storage.set':
+      case 'storage.remove': {
+        if (!this.deps.storage) throw new Error('component_permission_denied')
+        if (request.method === 'storage.get') return this.deps.storage.get(binding, request.params.key)
+        if (request.method === 'storage.remove') return this.deps.storage.remove(binding, request.params.key)
+        return this.deps.storage.set(binding, request.params.key, request.params.value)
+      }
+      case 'http.request':
+        if (!this.deps.http) throw new Error('component_permission_denied')
+        return this.deps.http.request(binding, request.params, signal)
+      case 'jira.search':
+        if (!this.deps.http) throw new Error('component_permission_denied')
+        return this.deps.http.jira(binding, request.params, signal)
       default:
         throw new Error('component_protocol_invalid')
     }

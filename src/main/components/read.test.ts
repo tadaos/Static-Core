@@ -53,6 +53,24 @@ function setup() {
 }
 afterEach(() => vi.useRealTimers())
 describe('component readonly bridge', () => {
+  it('aborts in-flight work on a persisted decision event while keeping the instance usable', async () => {
+    const s = setup()
+    s.grant('agents')
+    let signal: AbortSignal | undefined
+    const original = s.api.invoke.bind(s.api)
+    vi.spyOn(s.api, 'invoke').mockImplementation((binding, request, inputSignal) => {
+      if (request.method !== 'agents.list') return original(binding, request, inputSignal)
+      signal = inputSignal
+      return new Promise(() => {})
+    })
+    const pending = s.call('agents.list')
+    s.grants.clear()
+    s.router.decisionChanged({ componentId: s.target.componentId, manifestHash: s.target.manifestHash, workspaceId: s.target.workspaceId, capability: 'agents' })
+    expect((await pending)?.code).toBe('component_permission_denied')
+    expect(signal?.aborted).toBe(true)
+    expect((await s.call('workspace.info'))?.ok).toBe(true)
+    s.router.close()
+  })
   it('returns only basic workspace data; cwd requires declared and persisted git', async () => {
     const s = setup()
     expect(await s.call('workspace.info')).toEqual({ ok: true, value: { id: s.target.workspaceId, name: 'Workspace' } })
@@ -251,7 +269,7 @@ describe('component readonly bridge', () => {
     expect(output).toHaveBeenCalledOnce()
     s.router.close()
   })
-  it('SDK exposes only readonly APIs and maps request responses through its transferred port', async () => {
+  it('SDK exposes mediated APIs and maps request responses through its transferred port', async () => {
     type BrowserPort = { postMessage: ReturnType<typeof vi.fn>, start: ReturnType<typeof vi.fn>, onmessage?: (event: { data: unknown }) => void }
     let windowMessage!: (event: { source: unknown, data: unknown, ports: BrowserPort[] }) => void
     const parent = { postMessage: vi.fn() }
@@ -266,7 +284,7 @@ describe('component readonly bridge', () => {
     expect(request.method).toBe('workspace.info')
     port.onmessage!({ data: { version: 1, kind: 'response', requestId: request.requestId, result: { ok: true, value: { id: 'workspace', name: 'Example' } } } })
     expect(await pending).toEqual({ id: 'workspace', name: 'Example' })
-    expect(window.staticcore!.http).toBeUndefined()
+    expect(window.staticcore!.http).toBeDefined()
   })
 })
 

@@ -1,4 +1,4 @@
-import { ComponentReadError, ComponentRequest, type ComponentBinding, type ComponentReadCapability } from '../../../packages/protocol/components'
+import { ComponentReadError, ComponentRequest, type ComponentBinding, type ComponentReadCapability, type ComponentDecisionKey } from '../../../packages/protocol/components'
 import type { ComponentManifest } from '../../../packages/protocol/components'
 import type { ComponentReadApi } from './api'
 
@@ -40,6 +40,7 @@ export class ComponentRouter {
     if (request.method === 'agents.context') return 'context'
     if (request.method.startsWith('agents.')) return 'agents'
     if (request.method === 'git.log') return 'git'
+    if (request.method.startsWith('storage.')) return 'storage'
     if (request.method === 'on' && request.params.event === 'agents') return 'agents'
   }
   private allowed(connection: Connection, capability?: ComponentReadCapability) {
@@ -57,8 +58,10 @@ export class ComponentRouter {
     // Validate only plain structured-clone data. No renderer-supplied binding is accepted.
     let request: ComponentRequest
     try {
-      if (Buffer.byteLength(JSON.stringify(input)) > 65536) throw new Error()
+      if (Buffer.byteLength(JSON.stringify(input)) > 2097152) throw new Error()
       request = ComponentRequest.parse(input)
+      if (!request.method.startsWith('storage.') && request.method !== 'http.request' && Buffer.byteLength(JSON.stringify(input)) > 65536) throw new Error()
+      if (request.method.startsWith('storage.') && Buffer.byteLength(JSON.stringify(input)) > 270336) throw new Error()
     } catch {
       this.detach(instance)
       return false
@@ -82,6 +85,10 @@ export class ComponentRouter {
     connection.seen.set(request.requestId, this.now() + 60000)
     connection.inflight.add(request.requestId)
     const capability = this.capability(request)
+    const mutable = ['storage.set', 'storage.remove', 'http.request', 'jira.search'].includes(request.method)
+    const network = request.method === 'http.request' || request.method === 'jira.search'
+    let invoked = false
+    let completed = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const deadline = new AbortController()
     const signal = AbortSignal.any([connection.abort.signal, deadline.signal])
@@ -94,20 +101,23 @@ export class ComponentRouter {
         else connection.subscriptions.add(request.params.event)
         value = null
       } else {
+        invoked = true
         value = await Promise.race([
           this.api.invoke(connection.binding, request, signal),
           new Promise<never>((_resolve, reject) => {
-            onAbort = () => reject(new Error('component_document_changed'))
-            signal.addEventListener('abort', onAbort, { once: true })
+            onAbort = () => reject(new Error(signal.reason === 'component_permission_denied' ? 'component_permission_denied' : 'component_document_changed'))
+            if (signal.aborted) onAbort()
+            else signal.addEventListener('abort', onAbort, { once: true })
           }),
           new Promise<never>((_resolve, reject) => {
             timer = setTimeout(() => {
               reject(new Error('component_timeout'))
               deadline.abort('component_timeout')
-            }, 10000)
+            }, request.method === 'http.request' || request.method === 'jira.search' ? 16000 : 10000)
           })
         ])
       }
+      completed = true
       if (!this.active(connection)) return true
       if (!this.allowed(connection, capability)) throw new Error('component_permission_denied')
       // workspace.info can lose git permission during an await; rebuild instead of leaking cwd.
@@ -115,12 +125,13 @@ export class ComponentRouter {
         const workspace = this.api.workspace(connection.binding)
         value = { id: workspace.id, name: workspace.name.slice(0, 128) }
       }
-      respond({ ok: true, value }, request.method === 'git.log' ? 1024 * 1024 : 65536)
+      respond({ ok: true, value, ...(mutable ? { mayHaveActed: true } : {}) }, request.method === 'http.request' ? 7 * 1024 * 1024 : request.method === 'git.log' ? 1024 * 1024 : request.method === 'storage.get' ? 270336 : 65536)
       if (request.method === 'on') this.notify(connection.binding.workspaceId, request.params.event)
     } catch (error) {
       const code = ComponentReadError.safeParse((error as Error)?.message)
       try {
-        respond({ ok: false, code: code.success ? code.data : 'component_transport_failed' })
+        const effect = (error as { mayHaveActed?: unknown })?.mayHaveActed
+        respond({ ok: false, code: code.success ? code.data : 'component_transport_failed', ...(mutable ? { mayHaveActed: typeof effect === 'boolean' ? effect : completed || network && invoked } : {}) })
       } catch {
         this.detach(instance)
       }
@@ -137,6 +148,17 @@ export class ComponentRouter {
       clearTimeout(connection.timers.get(topic))
       connection.timers.set(topic, setTimeout(() => { void this.emit(connection, topic) }, 100))
     }
+  }
+  decisionChanged(key: ComponentDecisionKey) {
+    for (const connection of this.connections.values()) {
+      const binding = connection.binding
+      if (binding.workspaceId !== key.workspaceId || binding.componentId !== key.componentId || binding.manifestHash !== key.manifestHash) continue
+      const previous = connection.abort
+      connection.abort = new AbortController()
+      previous.abort('component_permission_denied')
+    }
+    this.notify(key.workspaceId, 'agents')
+    this.notify(key.workspaceId, 'workspace')
   }
   private async emit(connection: Connection, topic: Topic) {
     const capability = topic === 'agents' ? 'agents' : undefined

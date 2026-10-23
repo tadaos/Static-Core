@@ -60,10 +60,46 @@ export const ComponentWorkspaceInfo = z.object({
   id: z.string().uuid(), name: z.string().max(128), cwd: z.string().optional()
 }).strict()
 export const ComponentEventName = z.enum(['theme', 'agents', 'workspace'])
-export const ComponentReadCapability = z.enum(['agents', 'context', 'git'])
+export const ComponentReadCapability = z.enum(['agents', 'context', 'git', 'storage'])
 export type ComponentReadCapability = z.infer<typeof ComponentReadCapability>
 const empty = z.object({}).strict()
 const agentParams = z.object({ id: z.string().uuid() }).strict()
+export const ComponentStorageKey = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_.-]+$/)
+export const ComponentDecisionKey = z.object({
+  componentId: ComponentId,
+  manifestHash: z.string().regex(/^[a-f0-9]{64}$/),
+  workspaceId: z.string().uuid(),
+  capability: z.string().max(2100).refine(value => ['agents', 'context', 'git', 'storage'].includes(value) || value.startsWith('http:') && ComponentOrigin.safeParse(value.slice(5)).success)
+}).strict()
+export type ComponentDecisionKey = z.infer<typeof ComponentDecisionKey>
+export const ComponentHttpInput = z.object({
+  url: z.string().max(8192),
+  method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).default('GET'),
+  headers: z.record(z.string().max(128), z.string().max(4096)).default({}),
+  body: z.string().max(262144).optional()
+}).strict()
+export const ComponentJiraInput = z.object({
+  jql: z.string().max(2000).regex(/^[^\x00-\x1f\x7f]*$/),
+  fields: z.array(z.enum(['key', 'summary', 'status', 'assignee', 'priority', 'updated', 'issuetype'])).max(7),
+  startAt: z.number().int().min(0).max(1000000).default(0),
+  maxResults: z.number().int().min(1).max(50).default(20)
+}).strict()
+export const ComponentCredentialCreate = z.object({
+  label: z.string().min(1).max(128),
+  origin: ComponentOrigin,
+  kind: z.enum(['jira-cloud', 'jira-dc']),
+  email: z.string().email().max(320).optional(),
+  token: z.string().min(1).max(8192).regex(/^[^\x00-\x1f\x7f]+$/)
+}).strict().refine(value => value.kind !== 'jira-cloud' || Boolean(value.email))
+export const ComponentCredentialRef = z.string().uuid()
+export const ComponentCredentialMetadata = z.object({
+  ref: ComponentCredentialRef,
+  label: z.string().min(1).max(128),
+  origin: ComponentOrigin,
+  kind: z.enum(['jira-cloud', 'jira-dc'])
+}).strict()
+export const ComponentCredentialDelete = z.object({ ref: ComponentCredentialRef }).strict()
+export const ComponentCredentialList = z.array(ComponentCredentialMetadata)
 export const ComponentGitInput = z.object({
   cursor: z.string().uuid().optional(),
   limit: z.number().int().min(1).max(100).default(20)
@@ -76,6 +112,11 @@ export const ComponentRequest = z.discriminatedUnion('method', [
   request.extend({ method: z.literal('agents.status'), params: agentParams }).strict(),
   request.extend({ method: z.literal('agents.context'), params: agentParams }).strict(),
   request.extend({ method: z.literal('git.log'), params: ComponentGitInput }).strict(),
+  request.extend({ method: z.literal('storage.get'), params: z.object({ key: ComponentStorageKey }).strict() }).strict(),
+  request.extend({ method: z.literal('storage.set'), params: z.object({ key: ComponentStorageKey, value: z.json() }).strict() }).strict(),
+  request.extend({ method: z.literal('storage.remove'), params: z.object({ key: ComponentStorageKey }).strict() }).strict(),
+  request.extend({ method: z.literal('http.request'), params: ComponentHttpInput }).strict(),
+  request.extend({ method: z.literal('jira.search'), params: ComponentJiraInput }).strict(),
   request.extend({ method: z.literal('on'), params: z.object({ event: ComponentEventName }).strict() }).strict(),
   request.extend({ method: z.literal('off'), params: z.object({ event: ComponentEventName }).strict() }).strict()
 ])
@@ -83,7 +124,9 @@ export type ComponentRequest = z.infer<typeof ComponentRequest>
 export const ComponentReadError = z.enum([
   'component_permission_denied', 'component_document_changed', 'component_protocol_invalid',
   'component_limit_exceeded', 'component_busy', 'component_timeout', 'component_git_unavailable',
-  'component_git_not_repo', 'component_not_found', 'component_transport_failed'
+  'component_git_not_repo', 'component_not_found', 'component_transport_failed',
+  'component_storage_quota', 'component_storage_key', 'component_http_denied',
+  'component_http_failed', 'component_credential_unavailable', 'component_jira_unavailable'
 ])
 export type ComponentReadError = z.infer<typeof ComponentReadError>
 export const ComponentGitResult = z.object({
@@ -102,8 +145,8 @@ export const ComponentResponse = z.object({
   kind: z.literal('response'),
   requestId: z.string().uuid(),
   result: z.union([
-    z.object({ ok: z.literal(true), value: z.unknown() }).strict(),
-    z.object({ ok: z.literal(false), code: ComponentReadError }).strict()
+    z.object({ ok: z.literal(true), value: z.unknown(), mayHaveActed: z.boolean().optional() }).strict(),
+    z.object({ ok: z.literal(false), code: ComponentReadError, mayHaveActed: z.boolean().optional() }).strict()
   ])
 }).strict()
 export const ComponentEvent = z.object({

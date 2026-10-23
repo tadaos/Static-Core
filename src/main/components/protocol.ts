@@ -24,8 +24,8 @@ addEventListener('message', e => {
     const requestId = crypto.randomUUID();
     const timer = setTimeout(() => {
       pending.delete(requestId);
-      reject(new Error('component_timeout'));
-    }, 11000);
+      reject(Object.assign(new Error('component_timeout'), {mayHaveActed: ['storage.set','storage.remove','http.request','jira.search'].includes(method)}));
+    }, method === 'http.request' || method === 'jira.search' ? 17000 : 11000);
     pending.set(requestId, { resolve, reject, timer });
     port.postMessage({version:1, kind:'request', requestId, method, params});
   });
@@ -38,7 +38,7 @@ addEventListener('message', e => {
       pending.delete(message.requestId);
       clearTimeout(request.timer);
       if (message.result?.ok === true) request.resolve(message.result.value);
-      else request.reject(new Error(message.result?.code || 'component_transport_failed'));
+      else request.reject(Object.assign(new Error(message.result?.code || 'component_transport_failed'), {mayHaveActed: message.result?.mayHaveActed === true}));
     }
     if (message.kind === 'event') {
       for (const listener of listeners.get(message.event) || []) {
@@ -50,6 +50,9 @@ addEventListener('message', e => {
     workspace: Object.freeze({info: () => call('workspace.info')}),
     agents: Object.freeze({list: () => call('agents.list'), status: id => call('agents.status', {id}), context: id => call('agents.context', {id})}),
     git: Object.freeze({log: (opts = {}) => call('git.log', opts)}),
+    storage: Object.freeze({get: key => call('storage.get', {key}), set: (key, value) => call('storage.set', {key, value}), remove: key => call('storage.remove', {key})}),
+    http: Object.freeze({request: options => call('http.request', options)}),
+    jira: Object.freeze({search: options => call('jira.search', options)}),
     escape: () => port.postMessage({version:1, kind:'host.escape'}),
     on: (event, listener) => {
       if (!['theme','agents','workspace'].includes(event) || typeof listener !== 'function') throw new Error('component_protocol_invalid');

@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { migrateDelivery } from './delivery/states'
 export function migrate(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as {user_version:number}).user_version
-  if(version>6) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
+  if(version>7) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
   db.exec('PRAGMA foreign_keys=ON')
   if(version<5) migrateV5(db)
   // v6 (A4): a closed workspace keeps its data, off the sidebar and the boot.
@@ -13,6 +13,19 @@ export function migrate(db: DatabaseSync) {
       if(!columns.some(c=>c.name==='closed')) db.exec('ALTER TABLE workspaces ADD COLUMN closed INTEGER NOT NULL DEFAULT 0')
       db.exec('PRAGMA user_version=6; COMMIT;')
     } catch(error) {db.exec('ROLLBACK');throw error}
+  }
+  if (version < 7) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS component_decisions(component_id TEXT NOT NULL,manifest_hash TEXT NOT NULL,workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,capability TEXT NOT NULL,allowed INTEGER NOT NULL,PRIMARY KEY(component_id,manifest_hash,workspace_id,capability));
+        CREATE TABLE IF NOT EXISTS component_storage(component_id TEXT NOT NULL,workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,key TEXT NOT NULL,value TEXT NOT NULL,bytes INTEGER NOT NULL,PRIMARY KEY(component_id,workspace_id,key));
+        CREATE TABLE IF NOT EXISTS component_credentials(ref TEXT PRIMARY KEY,label TEXT NOT NULL,origin TEXT NOT NULL,kind TEXT NOT NULL,secret BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS component_credential_profiles(component_id TEXT NOT NULL,manifest_hash TEXT NOT NULL,workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,ref TEXT NOT NULL REFERENCES component_credentials(ref) ON DELETE CASCADE,PRIMARY KEY(component_id,manifest_hash,workspace_id));
+        PRAGMA user_version=7; COMMIT;`)
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
   }
 }
 function migrateV5(db: DatabaseSync) {
