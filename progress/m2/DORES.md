@@ -16,4 +16,6 @@ Uma linha por dor, com data, projeto e o que aconteceu. Só o que estiver aqui v
 | 2026-10-22 | staticCore (stable) | Não é possível redimensionar os componentes | D9 → 5.7 |
 | 2026-10-22 | staticCore (stable) | Quarto passo do roteiro de uso: Dois agentes conversando. Mandei "stcore ask Codex "diga oi"" para o claude, ele começou a pensar mas não conseguiu interagir com o Codex | D10 → 5.7 |
 | 2026-10-22 | staticCore (stable) | Auto-resume: Fechei a janela com 3 terminais (Claude, Codes e um shell), ao reabrir, claude abriu primeiro com --resume, voltou a conversa anterior, mas ficou com status de iniciando e travou o reinicio dos outros terminais. Quando codex conseguiu abrir, ficou preso na tela de review hooks | D11 → 5.7 |
-
+| 2026-10-23 | staticCore (stable) | Auto-resume: Claude retomou, mas o card ficou em "Aguardando o agente ficar pronto… tela do Claude não reconhecida" até os 60 s. | D12 → 5.8 |
+| 2026-10-23 | staticCore (stable) | Codex retomado e pronto na tela, mas o card ficou em "Entrega desligada: o agente ainda está iniciando"; o stcore ask do Claude ficou queued até expirar (id 666d35fa). | D13 → 5.8 |
+| 2026-10-23 | staticCore (stable) | Redimensionar funciona, mas os terminais ficaram com vários bugs visuais depois. | D14 → 5.8 |
