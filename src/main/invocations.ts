@@ -52,6 +52,9 @@ export class Invocations {
             if (prepared.providerId !== undefined) invocation.providerId = z.string().uuid().parse(prepared.providerId)
             invocation.role = prepared.role
             invocation.version = prepared.launch.version
+            const files = prepared.launch.preparedFiles.filter(file => /(?:^|[\\/])settings\.json$/.test(file))
+            const inline = prepared.launch.args.some(arg => /^hooks\.SessionStart=/.test(arg))
+            this.registry.hookConfiguration(invocation.id, { source: files.length ? 'file' : inline ? 'argv' : 'none', files })
             const result = InvocationReserveResultSchema.parse({ invocationId: invocation.id, generation: invocation.generation, token: invocation.token, launch: prepared.launch })
             current.release = prepared.release
             return result

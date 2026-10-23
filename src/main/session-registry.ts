@@ -5,8 +5,48 @@ import type { StartupLifecycle, RawReservation } from './startup-launch'
 import type { ShellPrompt, PrefillTicket } from './terminals'
 import { associate, validCwd, type Association } from './resume/identity'
 import type { DiscoveryResult, DiscoveryScope } from './resume/discovery'
+import { HookDiagnostics, type HookRejection, type HookDeliveryReason } from '../../packages/protocol/hook-diagnostics'
 export type ManagedSession = { id: string; generation: number; token: string; workspaceId: string; provider: 'claude'|'codex'|'pwsh'; providerId: string|null; providerConfirmed?: boolean; version: string|null; active: boolean; paused: boolean; role?: {name:string;hash:string;source:string;path:string}; deliveryReason?: string|null; providerChanged?:boolean; shellId?:string; invocationState?:'reserved'|'running'|'ended'; cwd?:string; rawPreset?: 'opencode'|'antigravity'; launchBaseline?: {promptRevision:number;promptSeq:number} }
 export class SessionRegistry {
+  private hookStates = new Map<string, HookDiagnostics>()
+  private hookState(id: string): HookDiagnostics {
+    this.get(id)
+    let state = this.hookStates.get(id)
+    if (!state) {
+      state = { configuration: { source: 'unknown', files: [] }, sessionStart: 'never', rejection: null, lastPipeAt: null, lastHookAt: null, lastAuthFailureAt: null, lastAuthFailureCode: null, authFailures: 0 }
+      this.hookStates.set(id, state)
+    }
+    return state
+  }
+  hookDiagnostics(id: string): HookDiagnostics { return HookDiagnostics.parse(this.hookState(id)) }
+  hookConfiguration(id: string, configuration: HookDiagnostics['configuration']): void { this.hookState(id).configuration = HookDiagnostics.shape.configuration.parse(configuration) }
+  pipeConnected(id: string): void { this.hookState(id).lastPipeAt = Date.now() }
+  hookAuthFailed(auth: unknown): void {
+    if (!auth || typeof auth !== 'object') return
+    const claim = auth as { sessionId?: unknown; generation?: unknown }
+    const session = typeof claim.sessionId === 'string' ? this.sessions.get(claim.sessionId) : undefined
+    // An untrusted claim may update only its diagnostic counter; never identity or eligibility.
+    if (!session?.active || claim.generation !== session.generation) return
+    const state = this.hookState(session.id)
+    state.authFailures++; state.lastAuthFailureAt = Date.now(); state.lastAuthFailureCode = 'auth'
+  }
+  hookReceived(id: string, sessionStart: boolean): void {
+    const state = this.hookState(id)
+    state.lastHookAt = Date.now()
+    if (sessionStart && state.sessionStart !== 'accepted') { state.sessionStart = 'received'; state.rejection = null }
+  }
+  hookResult(id: string, sessionStart: boolean, rejection: HookRejection | null): void {
+    const state = this.hookState(id)
+    // Preserve acceptance but retain the code of a rejected later attempt for diagnosis.
+    if (sessionStart && state.sessionStart !== 'accepted') state.sessionStart = rejection ? 'rejected' : 'accepted'
+    if (rejection || sessionStart) state.rejection = rejection
+  }
+  missingHookReason(id: string): HookDeliveryReason {
+    const state = this.hookState(id)
+    if (state.rejection) return 'hook_rejected'
+    if (state.authFailures && (state.lastHookAt === null || state.lastAuthFailureAt! > state.lastHookAt)) return 'hook_auth_failed'
+    return state.lastHookAt === null ? 'hook_never_connected' : 'hook_session_start_missing'
+  }
   private associations = new Map<string, Association>()
   private associationOwners = new Map<string, string>()
   private rawNodes = new Map<string, string>()

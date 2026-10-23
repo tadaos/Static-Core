@@ -27,7 +27,8 @@ it('distinguishes missing started/SessionStart from a footer rejection without b
     agent.invocationState = 'running'
     expect(() => dispatcher.hook(agent, { event: 'SessionStart', payload: { session_id: 'invalid' } })).toThrow()
     await dispatcher.pump(agent.id)
-    expect(dispatcher.deliveryStatus(agent.id).reason).toBe('awaiting_session_start')
+    expect(dispatcher.deliveryStatus(agent.id).reason).toBe('hook_rejected')
+    expect(dispatcher.deliveryStatus(agent.id).hooks?.rejection).toBe('invalid_payload')
     expect(dispatcher.queueState({ workspaceId, nodeId }).agent?.state).toBe('starting')
     const list = await dispatcher.rpc(origin, 'list', {}) as { id: string; agent?: { state: string } }[]
     expect(list.find(card => card.id === shell.id)?.agent?.state).toBe('starting')

@@ -66,7 +66,7 @@ for (const provider of ['claude','codex'] as const) {
       expect(writes).toHaveLength(2)
       expect(writes[1]).toBe('\r')
       expect(target.providerConfirmed).toBe(true)
-      expect(dispatcher.deliveryStatus(target.id)).toEqual({enabled:true,reason:null})
+      expect(dispatcher.deliveryStatus(target.id)).toMatchObject({enabled:true,reason:null})
     } finally {
       await dispatcher.close()
       db.close()

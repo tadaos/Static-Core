@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { HookDiagnostics } from './hook-diagnostics'
 
 export const RequestId = z.string().regex(/^[\w-]{8,80}$/)
 export const DeliveryState = z.enum(['queued', 'attempting', 'attempted', 'confirmed', 'unknown', 'failed'])
@@ -44,6 +45,7 @@ export const DeliveryQueueSnapshot = z.object({
     version: z.string().nullable() }).strict().nullable(),
   requests: z.array(DeliveryQueueRequest),
   delivery: z.object({ enabled: z.boolean(), reason: z.string().nullable(), blockedBy: z.array(RequestId),
+    hooks: HookDiagnostics.optional(),
     trust: z.object({ state: z.enum(['available', 'trusted']), version: z.string(), sha256: z.string() }).optional(),
     codexVersion: z.object({ state: z.enum(['known', 'untested', 'unavailable']), version: z.string().nullable() }).optional()
   }).strict()

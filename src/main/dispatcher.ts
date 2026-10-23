@@ -9,6 +9,7 @@ import { createCodexAdapter } from './delivery/codex'
 import type { DeliveryAdapter } from './delivery/adapter'
 import { readJson, sameBinding } from './delivery/records'
 import type { AutoResumeReadyResult, AutoResumeReadinessReason } from '../../packages/protocol/auto-resume'
+import type { HookDiagnostics, HookRejection } from '../../packages/protocol/hook-diagnostics'
 import { PortalCommandInput } from '../../packages/protocol/portal'
 import type { PortalBroker } from './portal/broker'
 import type { PortalLifecycle } from './portal/lifecycle'
@@ -66,16 +67,21 @@ export class Dispatcher {
     if (!this.host) return Promise.resolve({ ready: false, reason: 'detector_unavailable', detailCode: 'adapter_absent' })
     return this.host.observeResumeReady(binding, AbortSignal.any([signal, this.abort.signal]), onReadiness)
   }
-  deliveryStatus(agentId:string): {enabled:boolean;reason:string|null} {
+  deliveryStatus(agentId:string): {enabled:boolean;reason:string|null;hooks?:HookDiagnostics} {
+    const status = this.deliveryEligibility(agentId)
+    const agent = this.registry.get(agentId)
+    return agent.provider === 'pwsh' ? status : { ...status, hooks: this.registry.hookDiagnostics(agentId) }
+  }
+  private deliveryEligibility(agentId:string): {enabled:boolean;reason:string|null} {
     const agent = this.registry.get(agentId)
     if (!agent.active) return {enabled:false,reason:'target_exited'}
     if (!this.host || !this.tui) return {enabled:false,reason:'delivery_host_required'}
     if (agent.paused) return {enabled:false,reason:'paused'}
     if (agent.providerChanged) return {enabled:false,reason:'provider_session_changed'}
-    if (!this.registry.invocationEligible(agentId)) return {enabled:false,reason:agent.shellId && agent.invocationState !== 'running' ? 'awaiting_invocation_start' : 'awaiting_session_start'}
+    if (!this.registry.invocationEligible(agentId)) return {enabled:false,reason:agent.shellId && agent.invocationState !== 'running' ? 'awaiting_invocation_start' : this.registry.missingHookReason(agentId)}
     const preset = this.tui.preset(agent)
     if (preset?.delivery !== 'tui' || !preset.detector) return {enabled:false,reason:'delivery_disabled'}
-    if (preset.hooks && !agent.providerConfirmed) return {enabled:false,reason:'awaiting_session_start'}
+    if (preset.hooks && !agent.providerConfirmed) return {enabled:false,reason:this.registry.missingHookReason(agentId)}
     if (!this.tui.adapters?.[preset.detector] && !['claude','codex'].includes(preset.detector)) return {enabled:false,reason:'detector_unavailable'}
     if (!(agent.launchBaseline ?? this.tui.deliveryLaunchBaseline(agentId))) return {enabled:false,reason:'launch_baseline_unavailable'}
     const binding = this.binding(agentId)
@@ -197,7 +203,7 @@ export class Dispatcher {
     const s = this.registry.get(id)
     if (!s.active || s.paused || (s.provider === 'pwsh' && !s.rawPreset)) return
     if (!this.registry.invocationEligible(id)) {
-      s.deliveryReason = s.shellId && s.invocationState !== 'running' ? 'awaiting_invocation_start' : 'awaiting_session_start'
+      s.deliveryReason = s.shellId && s.invocationState !== 'running' ? 'awaiting_invocation_start' : this.registry.missingHookReason(id)
       return
     }
     const generation = s.generation
@@ -216,7 +222,7 @@ export class Dispatcher {
       if (this.host && this.tui) {
         const preset = this.tui.preset(s)
         if (preset?.hooks && !s.providerConfirmed) {
-          s.deliveryReason = 'awaiting_session_start'
+          s.deliveryReason = this.registry.missingHookReason(id)
           return
         }
         const adapter = preset?.delivery === 'tui' && preset.detector ?
@@ -285,6 +291,20 @@ export class Dispatcher {
     finally { this.busy.delete(id) }
   }
   hook(session: ManagedSession, input: unknown) {
+    const sessionStart = !!input && typeof input === 'object' && (input as { event?: unknown }).event === 'SessionStart'
+    this.registry.hookReceived(session.id, sessionStart)
+    try {
+      const result = this.acceptHook(session, input)
+      this.registry.hookResult(session.id, sessionStart, null)
+      return result
+    } catch (error) {
+      const message = error instanceof Error ? error.message : ''
+      const code: HookRejection = error instanceof z.ZodError ? 'invalid_payload' : message === 'Hook event mismatch' ? 'event_mismatch' : message === 'Subagent hook refused' ? 'subagent' : /Provider session/.test(message) ? 'provider_mismatch' : message === 'Session ended' ? 'session_ended' : 'internal'
+      this.registry.hookResult(session.id, sessionStart, code)
+      throw error
+    }
+  }
+  private acceptHook(session: ManagedSession, input: unknown) {
     if(!session.active)throw new Error('Session ended')
     if(session.providerChanged) throw new Error('Provider session changed; start a new terminal')
     const { event, payload } = HookSchema.parse(input)

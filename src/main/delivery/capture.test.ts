@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FixtureCapture } from './capture'
-import { DeliveryCaptureFixture, DeliveryCaptureSaveInput, DeliveryCaptureResult, DeliveryCaptureSaveResult } from '../../../packages/protocol/delivery-capture'
+import { DeliveryCaptureFixture, DeliveryDiagnosticCaptureFixture, DeliveryCaptureSaveInput, DeliveryCaptureResult, DeliveryCaptureSaveResult } from '../../../packages/protocol/delivery-capture'
 import { binding, inspection } from './test-screens'
 import { codexInspection } from './codex.test-screens'
 import type { Inspection } from '../terminals'
@@ -105,4 +105,40 @@ it('refuses stale bindings, expired previews, path-like versions and schema extr
   await expect(expired.collector.save(preview.captureId, { confirmed: true, digest: preview.digest })).rejects.toThrow('capture_confirmation_required')
   expect(DeliveryCaptureSaveInput.safeParse({ captureId: result.captureId, digest: result.digest, confirmed: false }).success).toBe(false)
   expect(DeliveryCaptureFixture.safeParse({ ...result.fixture, token: 'secret' }).success).toBe(false)
+})
+
+it.each(['claude', 'codex'] as const)('captures diagnostic %s even when NOT ready, omitting all unallowlisted text', async preset => {
+  const h = await harness(preset, raw => {
+    raw.lines[raw.cursor.y] = preset === 'claude' ? '❯ private draft sk-secret' : '› private draft sk-secret'
+    raw.styled![raw.cursor.y].runs[0].text = raw.lines[raw.cursor.y]
+    raw.lines[raw.rows - 1] = 'unknown footer C:\\private\\folder'
+    raw.styled![raw.rows - 1].runs[0].text = raw.lines[raw.rows - 1]
+    return raw
+  })
+  await expect(h.collector.capture(h.input)).rejects.toThrow(/^capture_/)
+  const result = await h.collector.capture({ ...h.input, diagnostic: true })
+  expect(result.fixture).toMatchObject({ diagnostic: true, validation: 'diagnostic-only' })
+  expect(DeliveryDiagnosticCaptureFixture.safeParse(result.fixture).success).toBe(true)
+  expect(DeliveryCaptureFixture.safeParse(result.fixture).success).toBe(false)
+  expect(DeliveryCaptureResult.safeParse(result).success).toBe(true)
+  expect(JSON.stringify(result)).not.toMatch(/private|sk-secret|unknown footer/)
+  expect(result.fixture.cursor.y).toBeGreaterThanOrEqual(0)
+  expect(result.fixture.composer).toEqual({ start: 0, end: result.fixture.viewport.rows - 1 })
+  expect(await readdir(h.root)).toEqual([])
+})
+
+it('allocates numbered diagnostic filenames without overwriting, including concurrent saves', async () => {
+  const h = await harness()
+  const first = await h.collector.capture({ ...h.input, diagnostic: true })
+  const second = await h.collector.capture({ ...h.input, diagnostic: true })
+  const saved = await Promise.all([first, second].map(result => h.collector.save(result.captureId, { confirmed: true, digest: result.digest })))
+  expect(saved.map(value => value.filename).sort()).toEqual(['diag-0.163.0-1.json', 'diag-0.163.0-2.json'])
+  for (const { filename } of saved) expect(JSON.parse(await readFile(join(h.root, 'codex', filename), 'utf8')).diagnostic).toBe(true)
+  const positive = await h.collector.capture(h.input)
+  expect((await h.collector.save(positive.captureId, { confirmed: true, digest: positive.digest })).filename).toBe('real-0.163.0.json')
+})
+
+it('keeps diagnostic input and binding guards even while output may change', async () => {
+  const h = await harness('codex', (raw, slept) => ({ ...raw, humanInputRevision: slept ? 1 : 0 }))
+  await expect(h.collector.capture({ ...h.input, diagnostic: true })).rejects.toThrow('capture_unstable')
 })

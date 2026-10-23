@@ -3,14 +3,14 @@ import { mkdir, open, lstat } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { DeliveryBinding } from '../../../packages/protocol/delivery'
-import { DeliveryCaptureInput, DeliveryCaptureFixture } from '../../../packages/protocol/delivery-capture'
+import { DeliveryCaptureInput, DeliveryAnyCaptureFixture } from '../../../packages/protocol/delivery-capture'
 import type { Inspection } from '../terminals'
 import { claudeLayoutReadiness } from '../claude-readiness'
 import { createClaudeAdapter } from './claude'
 import { createCodexAdapter } from './codex'
 import { deliveryScreen } from './host'
 
-export type CaptureInput = { workspaceId: string; nodeId: string; binding: DeliveryBinding; version: string }
+export type CaptureInput = { workspaceId: string; nodeId: string; binding: DeliveryBinding; version: string; diagnostic?: boolean }
 export type CaptureDependencies = {
   inspect(id: string, options: { styled: number[] }): Promise<Inspection>
   resolve(input: CaptureInput): { binding: DeliveryBinding; preset: 'claude' | 'codex' } | undefined
@@ -71,21 +71,24 @@ export class FixtureCapture {
     }
     return raw
   }
-  async capture(input: CaptureInput): Promise<{ captureId: string; digest: string; fixture: DeliveryCaptureFixture; preview: string }> {
+  async capture(input: CaptureInput): Promise<{ captureId: string; digest: string; fixture: DeliveryAnyCaptureFixture; preview: string }> {
     const owned: CaptureInput = DeliveryCaptureInput.parse(input)
     const { preset } = this.current(owned)
     const adapter = preset === 'claude' ? createClaudeAdapter() : createCodexAdapter()
     const first = await this.inspect(owned, preset)
-    if (!adapter.ready(deliveryScreen(first, 0, null)).ready) throw new Error('capture_not_empty_or_idle')
+    if (!owned.diagnostic && !adapter.ready(deliveryScreen(first, 0, null)).ready) throw new Error('capture_not_empty_or_idle')
     await this.sleep(150)
     const second = await this.inspect(owned, preset)
-    if (!adapter.ready(deliveryScreen(second, 0, null)).ready) throw new Error('capture_not_empty_or_idle')
-    if (second.humanInputRevision !== first.humanInputRevision || second.promptRevision !== first.promptRevision || second.promptSeq !== first.promptSeq || second.seq < first.seq || second.rows !== first.rows || second.cols !== first.cols || second.altScreen !== first.altScreen || second.bracketedPaste !== first.bracketedPaste || JSON.stringify(second.cursor) !== JSON.stringify(first.cursor) || JSON.stringify(second.styled) !== JSON.stringify(first.styled)) throw new Error('capture_unstable')
+    if (!owned.diagnostic && !adapter.ready(deliveryScreen(second, 0, null)).ready) throw new Error('capture_not_empty_or_idle')
+    if (second.humanInputRevision !== first.humanInputRevision || second.promptRevision !== first.promptRevision || second.promptSeq !== first.promptSeq || second.seq < first.seq || second.rows !== first.rows || second.cols !== first.cols || second.altScreen !== first.altScreen || second.bracketedPaste !== first.bracketedPaste || !owned.diagnostic && (JSON.stringify(second.cursor) !== JSON.stringify(first.cursor) || JSON.stringify(second.styled) !== JSON.stringify(first.styled))) throw new Error('capture_unstable')
     const box = preset === 'claude' ? claudeLayoutReadiness(second).box : null
-    const start = box?.top ?? second.cursor.y
-    const end = box?.bottom ?? second.cursor.y
+    const start = owned.diagnostic ? 0 : box?.top ?? second.cursor.y
+    const end = owned.diagnostic ? second.rows - 1 : box?.bottom ?? second.cursor.y
     const kept = new Set<number>()
     for (let row = start; row <= Math.min(end + 1, second.rows - 1); row++) kept.add(row)
+    // Diagnostics retain only already allowlisted chrome, wherever it appears. Unknown history,
+    // drafts, paths and novel footer text are omitted, never exported as raw diagnostic content.
+    if (owned.diagnostic) for (const row of kept) if (!safeLine(second.lines[row])) kept.delete(row)
     // Keep only allowlisted readiness chrome; history and paths above the composer are blanked.
     if (preset === 'claude') {
       for (let row = start - 1; row >= 0; row--) {
@@ -111,7 +114,7 @@ export class FixtureCapture {
       return { row: row.row, runs }
     })
     const sanitized = { ...second, lines, styled }
-    if (!adapter.ready(deliveryScreen(sanitized, 0, null)).ready) throw new Error('capture_missing_safe_chrome')
+    if (!owned.diagnostic && !adapter.ready(deliveryScreen(sanitized, 0, null)).ready) throw new Error('capture_missing_safe_chrome')
     const omittedRegions: { start: number; end: number }[] = []
     for (let row = 0; row < second.rows; row++) {
       if (kept.has(row)) continue
@@ -119,7 +122,7 @@ export class FixtureCapture {
       if (last && last.end === row - 1) last.end = row
       else omittedRegions.push({ start: row, end: row })
     }
-    const fixture = DeliveryCaptureFixture.parse({ schemaVersion: 1, origin: 'real-user-capture', validation: 'readiness-only', preset, version: owned.version, versionSource: 'user-reported', viewport: { cols: second.cols, rows: second.rows }, cursor: { x: second.cursor.x, y: second.cursor.y - start, relativeTo: 'composer' }, composer: { start, end }, modes: { bracketedPaste: second.bracketedPaste, altScreen: second.altScreen }, lines, styled, omittedRegions })
+    const fixture = DeliveryAnyCaptureFixture.parse({ schemaVersion: 1, origin: 'real-user-capture', validation: owned.diagnostic ? 'diagnostic-only' : 'readiness-only', ...(owned.diagnostic ? { diagnostic: true } : {}), preset, version: owned.version, versionSource: 'user-reported', viewport: { cols: second.cols, rows: second.rows }, cursor: { x: second.cursor.x, y: second.cursor.y - start, relativeTo: 'composer' }, composer: { start, end }, modes: { bracketedPaste: second.bracketedPaste, altScreen: second.altScreen }, lines, styled, omittedRegions })
     const json = JSON.stringify(fixture, null, 2) + '\n'
     const digest = createHash('sha256').update(json).digest('hex')
     const captureId = randomUUID()
@@ -128,7 +131,8 @@ export class FixtureCapture {
     }
     if (this.pending.size >= 16) throw new Error('capture_limit')
     this.pending.set(captureId, { input: owned, preset, json, digest, expires: this.now() + 300000 })
-    return { captureId, digest, fixture, preview: lines.map((line, row) => kept.has(row) ? `${row}: ${line}` : '').filter(Boolean).join('\n') }
+    const preview = lines.map((line, row) => kept.has(row) ? `${row}: ${line}` : '').filter(Boolean).join('\n')
+    return { captureId, digest, fixture, preview: owned.diagnostic ? `DIAGNOSTIC ONLY (not readiness evidence)\n${preview}` : preview }
   }
   async save(captureId: string, confirmation: { confirmed: true; digest: string }): Promise<{ filename: string }> {
     const pending = this.pending.get(captureId)
@@ -136,7 +140,7 @@ export class FixtureCapture {
     this.current(pending.input, pending.preset)
     // Consume once before asynchronous file operations; concurrent confirmations cannot save twice.
     this.pending.delete(captureId)
-    const filename = `real-${pending.input.version}.json`
+    let filename = `real-${pending.input.version}.json`
     try {
       const root = resolve(this.deps.fixturesRoot)
       await mkdir(root, { recursive: true })
@@ -144,7 +148,16 @@ export class FixtureCapture {
       const directory = join(root, pending.preset)
       await mkdir(directory, { recursive: true })
       if ((await lstat(directory)).isSymbolicLink()) throw new Error('capture_unsafe_directory')
-      const file = await open(join(directory, filename), 'wx')
+      let file
+      if (pending.input.diagnostic) {
+        // Exclusive create is the allocation: concurrent previews never overwrite one another.
+        for (let n = 1; n <= 10000; n++) {
+          filename = `diag-${pending.input.version}-${n}.json`
+          try { file = await open(join(directory, filename), 'wx'); break }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
+        }
+        if (!file) throw new Error('capture_limit')
+      } else file = await open(join(directory, filename), 'wx')
       try {
         await file.writeFile(pending.json, 'utf8')
       } finally {

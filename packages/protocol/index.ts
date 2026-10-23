@@ -5,10 +5,12 @@ import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } fr
 import type { PortalBinding, PortalGrantConfirmation } from './portal'
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
 import type { ComponentBinding, ComponentChanged, ComponentHandshake } from './components'
+import type { HookDiagnostics } from './hook-diagnostics'
 export * from './invocations'
 export * from './delivery'
 export * from './auto-resume'
 export * from './delivery-capture'
+export * from './hook-diagnostics'
 export * from './portal'
 export const PROTOCOL_VERSION = 1
 export const NodeSchema = z.object({
@@ -80,7 +82,7 @@ export type CodexVersionInfo = { state: 'known' | 'untested' | 'unavailable'; ve
 // An agent that ended is no longer the card's: the snapshot then has agent null.
 export type QueueAgent = { invocationId: string; generation: number; provider: 'claude' | 'codex'; state: 'starting' | 'active'; version: string | null }
 // agent null: no agent in the card (an idle shell, its normal state), with no requests and delivery off.
-export type QueueSnapshot = { agent: QueueAgent | null; paused: boolean; requests: QueueRequest[]; delivery: { enabled: boolean; reason: string | null; trust?: ClaudeTrustOffer; codexVersion?: CodexVersionInfo } }
+export type QueueSnapshot = { agent: QueueAgent | null; paused: boolean; requests: QueueRequest[]; delivery: { enabled: boolean; reason: string | null; trust?: ClaudeTrustOffer; codexVersion?: CodexVersionInfo; hooks?: HookDiagnostics } }
 export type Capability = z.infer<typeof CapabilitySchema>
 // binding: the concrete ends the grants are bound to (a note's node id, an agent's invocation id), null while none is.
 export type EdgeStatus = { granted: Capability[]; allowed: Capability[]; problem: string | null; binding: { originId: string; targetId: string } | null; portal?: { originId: string; originGeneration: number; binding: PortalBinding } }

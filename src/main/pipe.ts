@@ -35,7 +35,13 @@ export async function startPipe(options: { pipe: string; registry: SessionRegist
         try {
           const frame = JSON.parse(raw); id = frame.id
           if (frame.jsonrpc !== '2.0' || frame.v !== 1 || typeof id !== 'string' || id.length > 100 || typeof frame.method !== 'string' || frame.method.length > 80) throw new Error('Invalid RPC frame')
-          const session = options.registry.authenticate(frame.auth)
+          let session: ManagedSession
+          try { session = options.registry.authenticate(frame.auth) }
+          catch (error) {
+            if (frame.method === 'hook.event') options.registry.hookAuthFailed(frame.auth)
+            throw error
+          }
+          options.registry.pipeConnected(session.id)
           if (frame.method === 'portal.command') socket.setTimeout(20000, () => socket.destroy())
           let lifecycle = lifecycles.get(socket)
           if (!lifecycle && frame.method.startsWith('invocation.') && options.invocations) {
