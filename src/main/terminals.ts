@@ -33,6 +33,8 @@ export function resolveCommand(program: 'pwsh' | 'claude' | 'codex', source = pr
 // Provider switches a launcher may set besides STCORE_*: the Claude auto-updater would replace the binary under an open
 // session, after its version and hash were bound to the delivery rules (L4.1).
 const LAUNCH_SWITCHES = new Set(['DISABLE_AUTOUPDATER'])
+// The longest a prefill holds the PTY's resizes for its submit (the launcher waits 3 s for the echo).
+const RESIZE_HOLD = 5000
 // pathPrepend: absolute directories placed first on PATH (the stcore CLI); env: internal STCORE_* variables and LAUNCH_SWITCHES only.
 export type LaunchOptions = { args?: string[]; env?: Record<string, string>; id?: string; generation?: number; pathPrepend?: string[] }
 // Colors of a styled run: -1 is the default color, 0..255 a palette index, 0x1000000 + rgb a 24-bit color.
@@ -50,7 +52,7 @@ export type PrefillTicket = { generation: number; humanInputRevision: number; pr
 export type PrefillResult = { ok: true; ticket: PrefillTicket } | { ok: false; reason: 'busy' | 'timeout' | 'exited' | 'rejected' | 'human_typed' | 'cancelled' }
 export type SubmitResult = { submitted: true; seq: number } | { submitted: false; reason: 'human_typed' | 'changed' | 'prompt_changed' | 'generation_changed' | 'exited' | 'reserve_failed' } | { submitted: 'unknown'; reason: 'write_failed' }
 export type ShellPrompt = { sessionId: string; generation: number; seq: number; promptRevision: number }
-type Session = { id: string; workspaceId: string; generation: number; pty: pty.IPty; terminal: InstanceType<typeof headless.Terminal>; serialize: InstanceType<typeof serializer.SerializeAddon>; seq: number; parsed: number; parsing: number; pending: Promise<void>; exited: boolean; exit: Promise<void>; ending: Promise<void> | null; queuedBytes: number; paused: boolean; lastOutputAt: number | null; lastHumanInputAt: number | null; lastTypedAt: number | null; program: 'pwsh' | 'claude' | 'codex'; prefilling: boolean; atPrompt: boolean; humanInputRevision: number; promptRevision: number; promptSeq: number }
+type Session = { id: string; workspaceId: string; generation: number; pty: pty.IPty; terminal: InstanceType<typeof headless.Terminal>; serialize: InstanceType<typeof serializer.SerializeAddon>; seq: number; parsed: number; parsing: number; pending: Promise<void>; exited: boolean; exit: Promise<void>; ending: Promise<void> | null; queuedBytes: number; paused: boolean; lastOutputAt: number | null; lastHumanInputAt: number | null; lastTypedAt: number | null; program: 'pwsh' | 'claude' | 'codex'; prefilling: boolean; resizeHold: ReturnType<typeof setTimeout> | null; heldSize: { cols: number; rows: number } | null; atPrompt: boolean; humanInputRevision: number; promptRevision: number; promptSeq: number }
 export class Terminals {
   private sessions = new Map<string, Session>()
   private promptListeners = new Set<(event: ShellPrompt) => void>()
@@ -79,7 +81,7 @@ export class Terminals {
       })
     } catch (error) { terminal.dispose(); throw error }
     let exit!: () => void
-    const s: Session = { id, workspaceId, generation, pty: child, terminal, serialize, seq: 0, parsed: 0, parsing: 0, pending: Promise.resolve(), exited: false, exit: new Promise<void>(resolve => { exit = resolve }), ending: null, queuedBytes: 0, paused: false, lastOutputAt: null, lastHumanInputAt: null, lastTypedAt: null, program, prefilling: false, atPrompt: false, humanInputRevision: 0, promptRevision: 0, promptSeq: 0 }
+    const s: Session = { id, workspaceId, generation, pty: child, terminal, serialize, seq: 0, parsed: 0, parsing: 0, pending: Promise.resolve(), exited: false, exit: new Promise<void>(resolve => { exit = resolve }), ending: null, queuedBytes: 0, paused: false, lastOutputAt: null, lastHumanInputAt: null, lastTypedAt: null, program, prefilling: false, resizeHold: null, heldSize: null, atPrompt: false, humanInputRevision: 0, promptRevision: 0, promptSeq: 0 }
     this.sessions.set(s.id, s)
     // The Terminal card's shell marks each prompt it draws (shell-launch PROMPT_MARK); Enter leaves it (input/write).
     // Counted while parsing, so the mark belongs to the output chunk that drew it (s.parsing).
@@ -164,7 +166,10 @@ export class Terminals {
   // with the cursor right after it and no output for `quiet` ms. Gives up when the human types after the request, on
   // exit or after `timeout`; it never writes over a line the user is editing. The ticket records what it wrote over.
   // signal (auto-resume's cancel or deadline): checked right before the write, with no await between them.
-  async prefill(id: string, text: string, { timeout = 10000, quiet = 300, signal }: { timeout?: number; quiet?: number; signal?: AbortSignal } = {}): Promise<PrefillResult> {
+  // holdResize (a prefill that submit follows): from the write until submit's final answer (at most RESIZE_HOLD ms),
+  // a resize of the PTY waits. A wrapped prompt (a long cwd) redrawn at another width comes back garbled on screen
+  // (gaps, overwritten cells), so the line would never match again and the Enter would never be written.
+  async prefill(id: string, text: string, { timeout = 10000, quiet = 300, signal, holdResize = false }: { timeout?: number; quiet?: number; signal?: AbortSignal; holdResize?: boolean } = {}): Promise<PrefillResult> {
     const s = this.get(id)
     if (!/^[^\p{Cc}\p{Cf}]{1,512}$/u.test(text)) throw new Error('Texto pré-digitado recusado')
     if (s.program !== 'pwsh') return { ok: false, reason: 'rejected' }
@@ -180,6 +185,7 @@ export class Terminals {
         if (s.humanInputRevision !== typed) return { ok: false, reason: 'human_typed' }
         if (s.atPrompt && s.lastOutputAt !== null && performance.now() - s.lastOutputAt >= quiet && idlePrompt(s.terminal)) {
           s.pty.write(text)
+          if (holdResize) this.holdResize(s)
           return { ok: true, ticket: { generation: s.generation, humanInputRevision: s.humanInputRevision, promptRevision: s.promptRevision, seq: s.parsed } }
         }
       }
@@ -191,8 +197,14 @@ export class Terminals {
   // is read as parsed so far: a caller waits for the echo of the prefill first, or gets 'changed'. beforeEnter runs
   // after every check and right before the write, with no await between them; if it throws nothing is written. A
   // failed write may have reached the shell: 'unknown', never retried. seq: the last output received before the Enter.
+  // Any final answer (all but 'changed', which the caller asks again) lets a held resize through.
   submit(id: string, text: string, ticket: PrefillTicket, beforeEnter: () => void): SubmitResult {
     const s = this.sessions.get(id)
+    const result = this.trySubmit(s, text, ticket, beforeEnter)
+    if (s && !(result.submitted === false && result.reason === 'changed')) this.releaseResize(s)
+    return result
+  }
+  private trySubmit(s: Session | undefined, text: string, ticket: PrefillTicket, beforeEnter: () => void): SubmitResult {
     if (!s || s.exited) return { submitted: false, reason: 'exited' }
     if (s.generation !== ticket.generation) return { submitted: false, reason: 'generation_changed' }
     if (s.humanInputRevision !== ticket.humanInputRevision) return { submitted: false, reason: 'human_typed' }
@@ -205,11 +217,24 @@ export class Terminals {
   }
   async resize(id: string, cols: number, rows: number) {
     const s = this.get(id)
+    // During a prefill's hold only the last size is kept; it is applied when the hold ends.
+    if (s.resizeHold) { s.heldSize = { cols, rows }; return }
     s.pending = s.pending.then(() => {
       if (s.exited) return
       s.pty.resize(cols, rows); s.terminal.resize(cols, rows)
     })
     await s.pending
+  }
+  private holdResize(s: Session) {
+    if (s.resizeHold) clearTimeout(s.resizeHold)
+    s.resizeHold = setTimeout(() => this.releaseResize(s), RESIZE_HOLD)
+    s.resizeHold.unref?.()
+  }
+  private releaseResize(s: Session) {
+    if (!s.resizeHold) return
+    clearTimeout(s.resizeHold); s.resizeHold = null
+    const size = s.heldSize; s.heldSize = null
+    if (size && !s.exited) void this.resize(s.id, size.cols, size.rows).catch(() => {})
   }
   // Ends the whole process tree; a missing session still throws synchronously.
   stop(id: string): Promise<void> { const s = this.get(id); return s.ending ?? (s.exited ? Promise.resolve() : end(s)) }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DEFAULT_PRESETS } from './presets'
@@ -140,6 +140,27 @@ describe('launchStartup (§6.1 §4)', () => {
     expect(await launcher(during.terminals)(card('claude'), 'claude', { current: () => configured })).toEqual({ prefilled: true, submitted: false, reason: 'config_changed' })
     expect(during.calls.events).toEqual([])
   })
+  it('a resize right after the prefill of a wrapped prompt (a long cwd) waits for the Enter, then applies', async () => {
+    const deep = join(mkdtempSync(join(tmpdir(), 'stcore-wrap-')), 'a-folder-long-enough-for-the-prompt-to-wrap-at-ninety-columns', 'and-one-more-long-segment', 'projeto com espaço')
+    mkdirSync(deep, { recursive: true })
+    const terminals = new Terminals(() => {})
+    try {
+      const { id } = terminals.launch(randomUUID(), 'pwsh', deep, { args: ISOLATED_SHELL })
+      // The card's fit arrives just after the line was typed (the boot's race): without the hold, the wrapped prompt
+      // is redrawn garbled at the new width and the line never matches again.
+      const fitted: StartupDeps['terminals'] = {
+        prefill: async (...args) => { const result = await terminals.prefill(...args); await terminals.resize(id, 77, 20); return result },
+        submit: (...args) => terminals.submit(...args)
+      }
+      const launch = startupLauncher({ terminals: fitted, noAutorun: false, presets: () => DEFAULT_PRESETS })
+      expect(await launch({ workspaceId: 'w', nodeId: 'n', sessionId: id, preset: 'shell' }, 'echo WRAP_OK')).toMatchObject({ prefilled: true, submitted: true })
+      for (const start = Date.now(); Date.now() - start < 10000; await new Promise(resolve => setTimeout(resolve, 100))) {
+        const screen = await terminals.inspect(id)
+        if (screen.lines.includes('WRAP_OK') && screen.cols === 77) return
+      }
+      throw new Error('O Enter não rodou ou o tamanho retido não foi aplicado: ' + JSON.stringify(await terminals.inspect(id)))
+    } finally { await terminals.close() }
+  }, 30000)
   it('runs the command in a real shell with Enter: a fake claude CLI gets exactly the startup’s arguments', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'stcore-startup-'))
     writeFileSync(join(directory, 'claude.cmd'), '@echo FAKE_CLAUDE_RAN %*\r\n')

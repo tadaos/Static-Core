@@ -37,7 +37,8 @@ export function startupLauncher(deps: StartupDeps) {
     const early = stop()
     if (early) return { prefilled: false, submitted: false, reason: early }
     let prefilled
-    try { prefilled = await deps.terminals.prefill(card.sessionId, command, { ...deps.prefill, signal: options.signal }) } catch { return { prefilled: false, submitted: false, reason: 'rejected' } }
+    // holdResize only when an Enter may follow: a resize then would garble a wrapped prompt (terminals.prefill).
+    try { prefilled = await deps.terminals.prefill(card.sessionId, command, { ...deps.prefill, signal: options.signal, holdResize: !deps.noAutorun && options.enter !== false }) } catch { return { prefilled: false, submitted: false, reason: 'rejected' } }
     if (!prefilled.ok) return { prefilled: false, submitted: false, reason: prefilled.reason }
     if (deps.noAutorun) return { prefilled: true, submitted: false, reason: 'no_autorun' }
     if (options.enter === false) return { prefilled: true, submitted: false, reason: 'opt_out' }

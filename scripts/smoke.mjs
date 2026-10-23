@@ -374,8 +374,10 @@ try {
   await until('boot restaurou os dois cards sem Enter', async () => JSON.stringify(await restored()) === expectedBoot, 30000)
     .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await restored())}`) })
   for (const [name, typed] of [['Último nome', `claude--modelopus--resume${conversation}`], ['Legado', `codexresume${legacyConversation}`]]) {
-    // No end anchor: PSReadLine may show a prediction after the cursor.
-    const expected = new RegExp(`^PS[^>]*>${typed}`)
+    // No end anchor: PSReadLine may show a prediction after the cursor. No '>' either: the card's fit right after the
+    // line was typed redraws a wrapped prompt with gaps and overwritten cells (the product holds the resize only when an
+    // Enter follows, never under STCORE_NO_AUTORUN). The text still on the last prompt's line means it did not run.
+    const expected = new RegExp(`^PS.*${typed}`)
     await until(`boot pré-digitou em ${name}`, async () => expected.test(await promptLine(name)), 20000)
       .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ line: await promptLine(name), alert: await page.locator('[role=alert]').allInnerTexts(), saved: await page.evaluate(async title => { const node = (await window.stcore.workspaces())[0].layout.nodes.find(node => node.data.title === title); return { data: node.data, screen: await window.stcore.snapshot(node.data.sessionId).then(snapshot => snapshot.data.slice(-300), String) } }, name) })}`) })
     await page.waitForTimeout(800)
@@ -452,7 +454,8 @@ try {
   await page.evaluate(async id => { const workspace = (await window.stcore.workspaces())[0]; await window.stcore.saveLayout(workspace.id, { ...workspace.layout, nodes: workspace.layout.nodes.map(node => node.id === id ? { ...node, data: { ...node.data, preset: 'shell', startup: 'calc', autoResume: false, cwd: 'C:\\' } } : node) }) }, drawn.id)
   const kept = await options()
   if (kept.preset !== 'claude' || kept.startup !== verbatim || kept.autoResume !== true || 'cwd' in kept) throw new Error('saveLayout alterou as opções do terminal: ' + JSON.stringify(kept))
-  const typedStartup = /^PS[^>]*>claude--modelopus--advisoropus/
+  // As in the boot's check: a fit right after the prefill may garble the wrapped prompt's cells, not the typed text.
+  const typedStartup = /^PS.*claude--modelopus--advisoropus/
   await until('startup pré-digitado no Terminal desenhado', async () => typedStartup.test(await promptLine('Claude')))
     .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ line: await promptLine('Claude'), alert: await page.locator('[role=alert]').allInnerTexts() })}`) })
   await page.waitForTimeout(800)
