@@ -19,3 +19,5 @@ Uma linha por dor, com data, projeto e o que aconteceu. Só o que estiver aqui v
 | 2026-10-23 | staticCore (stable) | Auto-resume: Claude retomou, mas o card ficou em "Aguardando o agente ficar pronto… tela do Claude não reconhecida" até os 60 s. | D12 → 5.8 |
 | 2026-10-23 | staticCore (stable) | Codex retomado e pronto na tela, mas o card ficou em "Entrega desligada: o agente ainda está iniciando"; o stcore ask do Claude ficou queued até expirar (id 666d35fa). | D13 → 5.8 |
 | 2026-10-23 | staticCore (stable) | Redimensionar funciona, mas os terminais ficaram com vários bugs visuais depois. | D14 → 5.8 |
+| 2026-10-23 | staticCore (stable) | Modo Maestri: cards prontos na hora e auto-resume voltou tudo; mas o stcore ask colou o prompt no Codex e não apertou Enter. | D15 → 5.11 |
+| 2026-10-23 | staticCore (stable) | Quando os terminais interagem, cola um prompt gigantesco ensinando a usar o stcore; o usuário quer uma skill instalada, como o Maestri faz, e um envelope curto. | D16 → 5.11 |
