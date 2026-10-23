@@ -144,7 +144,7 @@ Cada contrato é um arquivo em `progress/v5/contratos/` com exemplos; a aprovaç
 
 - Digitação indevida (modal aceito por Enter, texto do usuário, paste/Enter, texto caindo no pwsh): condições de §4.3, fixtures por preset/versão, estado desconhecido espera, sem retry.
 - Custo do auto-resume: decisão do usuário; opt-out; série; `STCORE_NO_AUTORUN`.
-- OpenCode e Antigravity: binários a confirmar; entram como preset de dados com comando cru e paste sem Enter até validação.
+- OpenCode e Antigravity: binários confirmados em 2026-10-23 (`opencode`, `agy`); seguem como preset de dados com comando cru e paste sem Enter até a fixture real.
 - Segurança dos componentes: sandbox sem `allow-same-origin`, CSP sem rede, HTTP mediado, segredos no host; só leitura primeiro.
 - Portal: CDP restrito a cinco comandos; foco; sessões autenticadas do usuário.
 - Colisão de arquivos: A0 antes de A1/A2; posse em §7; `packages/protocol` só por contrato.
@@ -158,12 +158,12 @@ Cada contrato é um arquivo em `progress/v5/contratos/` com exemplos; a aprovaç
 - **Fila:** painel de pedidos por card (queued, attempting, attempted, confirmed, unknown, failed, paused).
 - **Gate:** typecheck + vitest + smoke no export exato + varredura + revisão cruzada, pelo Fable.
 
-## 10. Estado (2026-10-22, fim do dia)
+## 10. Estado (2026-10-23, 01:00)
 
 - **Lote 5.1 completo:** A0, A1(a–c), A2, A5(a–d) + wiring do host de entrega no main. Claude e Codex seguem em *paste-only* até a captura real de tela (menu Dev do card, depende do usuário).
 - **Lote 5.2 completo:** A3 (coordenador de boot serial, associação da conversa, auto-resume com teto de 60 s; aceite real com sessões pagas pendente do usuário) e A4 (workspaces: fechar/reabrir/remover, cwd, terminais vivos, um canvas montado por projeto).
-- **Lote 5.3 (Portal) completo em código:** spike decidido por `<webview>`; B3.1, B3.2, PortalCard e B3.3(b) (confirmação de identidade, faixa "Agente dirigindo", Interromper) na main; faltam as correções do B3.2 apontadas na revisão (type com foco, mensagens da CLI) e o gate visual real.
+- **Lote 5.3 (Portal) completo em código:** spike decidido por `<webview>`; B3.1, B3.2 (+ correções da revisão), PortalCard e B3.3(b) (confirmação de identidade, faixa "Agente dirigindo", Interromper) na main; falta o gate visual real (150%, foco com digitação simultânea).
 - **Lote 5.5 completo:** B1 modo grade.
-- **Lote 5.4 (componentes) em curso:** contrato §6.4 aprovado com ajustes; na main B2(a) host (pacotes, protocolo `stcore-component://` por instância com CSP, ponte MessageChannelMain, watcher), B2(b) APIs só leitura (workspace, agentes com contexto `unknown`, git log) e a UI parte 1 (ComponentCard em iframe isolado, menu Customizados, componente "Olá"); faltam B2(c) storage + decisões persistidas, B2(d) HTTP mediado + `jira.search` + credenciais, e a UI parte 2 (permissões, credenciais, 3 componentes de fábrica).
-- **Lote 5.6 (identidade visual):** proposta com três direções na nota "Identidade visual" do canvas; aguarda a escolha do usuário.
+- **Lote 5.4 (componentes) em curso:** contrato §6.4 aprovado com ajustes; na main B2(a) host (pacotes, protocolo `stcore-component://` por instância com CSP, ponte MessageChannelMain, watcher), B2(b) APIs só leitura (workspace, agentes com contexto `unknown`, git log) e a UI parte 1 (ComponentCard em iframe isolado, menu Customizados, componente "Olá"); B2(c) decisões persistidas + storage com quota e B2(d) HTTP mediado + `jira.search` + credenciais com safeStorage na main (34725f7, SQLite v7); falta a UI parte 2 (permissões por capacidade, gerenciador de credenciais, 3 componentes de fábrica, router ligado), em curso com o Claude #2.
+- **Lote 5.6 (identidade visual):** o usuário está montando o sistema de design num artifact do Claude web e vai exportá-lo; ele substitui as três direções da nota "Identidade visual". C1 (tokens `--sc-*`, ícone em SVG com variante 16 px, `.ico` e `win.icon`) começa quando o export chegar. Presets: OpenCode confirmado; Antigravity usa o binário `agy` (97e8e0f).
 - Detalhe por checkpoint em `progress/v5/PROGRESS.md`; contratos em `progress/v5/contratos/`.
