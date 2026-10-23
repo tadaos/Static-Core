@@ -2,9 +2,10 @@ import { createConnection } from 'node:net'
 import { randomUUID } from 'node:crypto'
 import { windowsExchange } from './windows-client'
 import { RpcApplicationError, RpcTransportError } from './errors'
+import { PORTAL_RESPONSE_LIMIT } from '../../packages/protocol/portal'
 export type Credentials = { pipe: string; sessionId: string; generation: number; token: string }
 export const MAX_FRAME = 262144
-function nodeExchange(pipe:string,frame:string,timeoutMs:number,signal?:AbortSignal):Promise<string> {
+function nodeExchange(pipe:string,frame:string,timeoutMs:number,signal?:AbortSignal,responseLimit=MAX_FRAME):Promise<string> {
   return new Promise((resolve,reject)=>{
     const socket=createConnection(pipe);let buffer='',bytes=0,done=false,written=false
     const finish=(error?:Error)=>{if(done)return;done=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);socket.destroy();if(error)reject(Object.assign(new RpcTransportError(error.message,written),{code:(error as NodeJS.ErrnoException).code,beforeWrite:!written,...(['TimeoutError','AbortError'].includes(error.name)?{name:error.name}:{})}));else resolve(buffer)}
@@ -13,7 +14,7 @@ function nodeExchange(pipe:string,frame:string,timeoutMs:number,signal?:AbortSig
     signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted){abort();return}
     socket.setEncoding('utf8');socket.on('error',error=>finish(Object.assign(error,{beforeWrite:!written})));socket.on('end',()=>finish(new Error('RPC closed before response')))
     socket.on('connect',()=>{written=true;socket.write(frame)})
-    socket.on('data',(data:string)=>{bytes+=Buffer.byteLength(data);if(bytes>MAX_FRAME){finish(new Error('RPC response too large'));return}buffer+=data;if(buffer.includes('\n'))finish()})
+    socket.on('data',(data:string)=>{bytes+=Buffer.byteLength(data);if(bytes>responseLimit){finish(new Error('RPC response too large'));return}buffer+=data;if(buffer.includes('\n'))finish()})
   })
 }
 export async function rpcCall<T>(credentials:Credentials,method:string,params:unknown,options:{timeoutMs?:number;signal?:AbortSignal;allowWindowsHelper?:boolean}={}):Promise<T> {
@@ -21,14 +22,15 @@ export async function rpcCall<T>(credentials:Credentials,method:string,params:un
   if(Buffer.byteLength(frame)>MAX_FRAME)throw new RpcTransportError('RPC frame too large',false)
   const timeoutMs=options.timeoutMs??3000
   const started=performance.now()
+  const responseLimit = method === 'portal.command' && (params as {operation?:{command?:string}})?.operation?.command === 'screenshot' ? PORTAL_RESPONSE_LIMIT : MAX_FRAME
   let raw:string
-  try {raw=await nodeExchange(credentials.pipe,frame,timeoutMs,options.signal)}catch(error){
+  try {raw=await nodeExchange(credentials.pipe,frame,timeoutMs,options.signal,responseLimit)}catch(error){
     const denied=error as NodeJS.ErrnoException & {beforeWrite?:boolean}
     // Only a denied connection BEFORE writing may fall back. Never duplicate a submitted RPC.
     if(options.allowWindowsHelper===false||process.platform!=='win32'||!denied.beforeWrite||!['EACCES','EPERM'].includes(denied.code??''))throw error
     const remaining=Math.floor(timeoutMs-(performance.now()-started))
     if(remaining<=0)throw new RpcTransportError('RPC deadline before sending',false)
-    try { raw=await windowsExchange(credentials.pipe,frame,remaining,options.signal) }
+    try { raw=await windowsExchange(credentials.pipe,frame,remaining,options.signal,responseLimit) }
     catch(error) { if(error instanceof RpcTransportError)throw error; throw new RpcTransportError(error instanceof Error?error.message:'RPC transport failed',true) }
   }
   return decodeResponse<T>(raw,id)

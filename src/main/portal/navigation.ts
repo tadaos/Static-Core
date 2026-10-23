@@ -5,7 +5,7 @@ import { PortalUrl } from '../../../packages/protocol/portal'
 export type PortalNetworkPolicy = { allowPrivate: boolean }
 export type ResolveAddresses = (hostname: string) => Promise<string[]>
 // Must bind Chromium's actual connection to these addresses (e.g. controlled proxy).
-// A lookup alone does not supply this guarantee; absent transport, names fail closed.
+// Optional future strengthening; v1 accepts public DNS with best-effort lookup (Fable decision).
 export type PinPortalHost = (workspaceId: string, url: string, addresses: readonly string[]) => Promise<void>
 function normalizedAddress(value: string): string {
   const address = value.replace(/^\[|\]$/g, '').toLowerCase()
@@ -54,13 +54,13 @@ export class PortalNavigation {
     const policy = this.policy(workspaceId)
     if ((hostname === 'local' || hostname.endsWith('.local')) && !policy.allowPrivate) throw new Error('portal_navigation_denied')
     if (hostname === 'localhost') return input
-    if (!isIP(hostname) && !this.pin) throw new Error('portal_navigation_denied')
     let addresses: string[]
     try { addresses = isIP(hostname) ? [hostname] : await this.resolve(hostname) } catch { throw new Error('portal_navigation_denied') }
     if (!addresses.length || addresses.some(address => !addressAllowed(address, policy))) throw new Error('portal_navigation_denied')
+    // An untrusted DNS name cannot alias loopback. Explicit localhost/literal loopback remain permitted.
+    if (!isIP(hostname) && addresses.some(address => ['127.0.0.1', '::1'].includes(normalizedAddress(address)))) throw new Error('portal_navigation_denied')
     if (!isIP(hostname)) {
-      if (!this.pin) throw new Error('portal_navigation_denied')
-      try { await this.pin(workspaceId, input, addresses) } catch { throw new Error('portal_navigation_denied') }
+      try { await this.pin?.(workspaceId, input, addresses) } catch { throw new Error('portal_navigation_denied') }
     }
     return input
   }

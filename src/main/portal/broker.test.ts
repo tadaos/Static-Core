@@ -1,0 +1,179 @@
+import { EventEmitter } from 'node:events'
+import { randomUUID } from 'node:crypto'
+import { runInNewContext } from 'node:vm'
+import { expect, it, vi } from 'vitest'
+import { PortalBroker } from './broker'
+import { PortalLifecycle } from './lifecycle'
+import type { PortalViews } from './views'
+import type { PortalOperation } from '../../../packages/protocol/portal'
+
+function fixture(timeout = 3000) {
+  const lifecycle = new PortalLifecycle()
+  const node = { workspaceId: randomUUID(), portalId: randomUUID() }
+  let binding = lifecycle.create(node)
+  let allowed = true
+  let live = true
+  let attached = false
+  const debug = Object.assign(new EventEmitter(), {
+    isAttached: vi.fn(() => attached),
+    attach: vi.fn(() => { attached = true }),
+    detach: vi.fn(() => { attached = false }),
+    sendCommand: vi.fn(async (method: string, params?: Record<string, any>): Promise<any> => {
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } }
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: 1 }
+      if (method === 'Runtime.evaluate') {
+        const expression = params!.expression as string
+        const input = JSON.parse(expression.slice(expression.lastIndexOf(')(') + 2, -1))
+        return { result: { value: input.mode === 'read' ? { text: 'visible', truncated: false } : input.mode === 'viewport' ? { width: 800, height: 600 } : input.mode === 'click' ? { x: 20, y: 30 } : { editable: true } } }
+      }
+      return {}
+    })
+  })
+  const guest = Object.assign(new EventEmitter(), { id: 1, debugger: debug, isDestroyed: () => false })
+  const views = {
+    lifecycle,
+    guest: (current: typeof binding) => { lifecycle.require(current); return guest },
+    targetChanged: (current: typeof binding) => { binding = lifecycle.changeGeneration(current); return binding },
+    navigate: vi.fn(async (_input: unknown, options?: any) => {
+      options?.beforeLoad?.()
+      binding = lifecycle.changeGeneration(binding, { cause: 'navigation', owner: options?.owner })
+      lifecycle.update(binding, { url: 'http://localhost:3000/', title: 'Local' })
+    })
+  }
+  const revokeNode = vi.fn(() => { allowed = false })
+  const broker = new PortalBroker({ views: views as unknown as PortalViews, permits: () => allowed, live: () => live, revokeNode, timeoutMs: { navigate: timeout, other: timeout } })
+  const actor = { workspaceId: node.workspaceId, agentId: randomUUID(), generation: 1, name: 'agent' }
+  const execute = (operation: PortalOperation) => broker.execute(actor, { binding, operation })
+  return { broker, execute, lifecycle, views, debug, actor, node, binding: () => binding, revoke: () => { allowed = false }, exit: () => { live = false }, revokeNode }
+}
+it('serializes one CDP transaction and refuses old generation or missing grant before attach', async () => {
+  const f = fixture()
+  const first = f.execute({ command: 'read', maxChars: 10 })
+  const second = f.execute({ command: 'click', point: { x: 1, y: 2 } })
+  expect((await first).ok).toBe(true)
+  expect((await second).ok).toBe(true)
+  expect(f.debug.attach).toHaveBeenCalledOnce()
+  expect(f.debug.sendCommand.mock.calls.map(call => call[0])).toEqual(['Page.getFrameTree', 'Page.createIsolatedWorld', 'Runtime.evaluate', 'Runtime.evaluate', 'Input.dispatchMouseEvent', 'Input.dispatchMouseEvent'])
+  const old = f.binding()
+  f.views.targetChanged(old)
+  expect(await f.broker.execute(f.actor, { binding: old, operation: { command: 'read', maxChars: 1 } })).toMatchObject({ code: 'portal_generation_changed', mayHaveActed: false })
+  f.revoke()
+  expect(await f.execute({ command: 'read', maxChars: 1 })).toMatchObject({ code: 'portal_forbidden', mayHaveActed: false })
+  f.broker.close()
+})
+it.each(['portal_selector_ambiguous', 'portal_out_of_bounds', 'portal_target_not_editable'] as const)('refuses %s before input effects', async code => {
+  const f = fixture()
+  const normal = f.debug.sendCommand.getMockImplementation()!
+  f.debug.sendCommand.mockImplementation((method, params) => method === 'Runtime.evaluate' ? Promise.resolve({ result: { value: { error: code } } }) : normal(method, params))
+  const operation: PortalOperation = code === 'portal_target_not_editable' ? { command: 'type', selector: 'input[type=password]', text: 'test' } : { command: 'click', point: { x: 9999, y: 9999 } }
+  expect(await f.execute(operation)).toMatchObject({ ok: false, code, mayHaveActed: false })
+  expect(f.debug.sendCommand).toHaveBeenCalledTimes(3)
+  f.broker.close()
+})
+it('revalidates revoke after await and sends no subsequent input command', async () => {
+  const f = fixture()
+  f.debug.sendCommand.mockImplementation(async () => {
+    f.revoke()
+    return { result: { value: { x: 1, y: 1 } } }
+  })
+  expect(await f.execute({ command: 'click', point: { x: 1, y: 1 } })).toMatchObject({ code: 'portal_forbidden', mayHaveActed: false })
+  expect(f.debug.sendCommand).toHaveBeenCalledOnce()
+  f.broker.close()
+})
+it('timeout after mouse press is uncertain, blocks reuse, and never retries', async () => {
+  vi.useFakeTimers()
+  const f = fixture(30)
+  const normal = f.debug.sendCommand.getMockImplementation()!
+  f.debug.sendCommand.mockImplementation((method, params) => method === 'Input.dispatchMouseEvent' ? new Promise(() => {}) : normal(method, params))
+  const pending = f.execute({ command: 'click', point: { x: 1, y: 1 } })
+  await vi.advanceTimersByTimeAsync(35)
+  expect(await pending).toMatchObject({ code: 'portal_timeout', mayHaveActed: true })
+  expect(f.debug.sendCommand.mock.calls.map(call => call[0])).toEqual(['Page.getFrameTree', 'Page.createIsolatedWorld', 'Runtime.evaluate', 'Input.dispatchMouseEvent'])
+  expect(await f.execute({ command: 'read', maxChars: 1 })).toMatchObject({ code: 'portal_debugger_detached', mayHaveActed: false })
+  f.broker.close()
+  vi.useRealTimers()
+})
+it('detach, interrupt and generation changes abort active and queued operations', async () => {
+  for (const scenario of ['detach', 'interrupt', 'generation'] as const) {
+    const f = fixture()
+    f.debug.sendCommand.mockImplementation(() => new Promise(() => {}))
+    const active = f.execute({ command: 'read', maxChars: 10 })
+    const queued = f.execute({ command: 'type', text: 'literal' })
+    await Promise.resolve()
+    if (scenario === 'detach') f.debug.emit('detach', {}, 'replaced_with_devtools')
+    if (scenario === 'interrupt') f.broker.interrupt(f.node.workspaceId, f.node.portalId)
+    if (scenario === 'generation') f.views.targetChanged(f.binding())
+    const code = scenario === 'detach' ? 'portal_debugger_detached' : scenario === 'interrupt' ? 'portal_cancelled' : 'portal_generation_changed'
+    expect(await active).toMatchObject({ code })
+    expect(await queued).toMatchObject({ code })
+    expect(f.debug.sendCommand).toHaveBeenCalledOnce()
+    if (scenario === 'interrupt') expect(f.revokeNode).toHaveBeenCalledWith(f.node)
+    f.broker.close()
+  }
+})
+it('limits pending queue, rejects control text and click ambiguity without any input', async () => {
+  const f = fixture()
+  f.debug.sendCommand.mockImplementation(() => new Promise(() => {}))
+  const work = [f.execute({ command: 'read', maxChars: 1 })]
+  for (let index = 0; index < 16; index++) work.push(f.execute({ command: 'read', maxChars: 1 }))
+  expect(await f.execute({ command: 'read', maxChars: 1 })).toMatchObject({ code: 'portal_busy' })
+  await expect(f.broker.execute(f.actor, { binding: f.binding(), operation: { command: 'type', text: 'bad\n' } })).rejects.toThrow('portal_limit_exceeded')
+  await expect(f.broker.execute(f.actor, { binding: f.binding(), operation: { command: 'click', selector: 'a', point: { x: 0, y: 0 } } })).rejects.toThrow('portal_limit_exceeded')
+  f.broker.close()
+  await Promise.all(work)
+})
+it('allows only its own correlated navigation to finish after binding rotation, without replay', async () => {
+  const f = fixture()
+  f.lifecycle.onInvalidate((binding, context) => {
+    f.revoke()
+    f.broker.permissionRevoked(binding, context.owner)
+  })
+  expect(await f.execute({ command: 'navigate', url: 'http://localhost:3000/' })).toMatchObject({ ok: true, binding: f.binding(), data: { title: 'Local' } })
+  expect(await f.execute({ command: 'read', maxChars: 1 })).toMatchObject({ code: 'portal_forbidden' })
+  f.broker.close()
+})
+it('runs the fixed read probe against visible/hidden/password DOM fixtures in an isolated world', async () => {
+  const f = fixture()
+  const normal = f.debug.sendCommand.getMockImplementation()!
+  const element = (kind: string) => ({
+    parentElement: null,
+    kind,
+    closest: (selector: string) => kind === 'password' && selector.includes('input') || kind === 'hidden' && selector.includes('[hidden]') ? {} : null,
+    getClientRects: () => [{}]
+  })
+  const body = element('body')
+  const texts = [
+    { parentElement: element('visible'), textContent: 'Visible text' },
+    { parentElement: element('hidden'), textContent: 'HIDDEN' },
+    { parentElement: element('password'), textContent: 'PASSWORD' },
+    { parentElement: element('transparent'), textContent: 'TRANSPARENT' }
+  ]
+  f.debug.sendCommand.mockImplementation(async (method, params) => {
+    if (method !== 'Runtime.evaluate') return normal(method, params)
+    let index = -1
+    const walker = { nextNode: () => ++index < texts.length, get currentNode() { return texts[index] } }
+    const value = runInNewContext(params!.expression as string, { document: { body, createTreeWalker: () => walker }, NodeFilter: { SHOW_TEXT: 4 }, getComputedStyle: (item: { kind: string }) => ({ display: 'block', visibility: 'visible', opacity: item.kind === 'transparent' ? '0' : '1' }) })
+    expect(params!.contextId).toBe(1)
+    return { result: { value } }
+  })
+  expect(await f.execute({ command: 'read', maxChars: 7 })).toMatchObject({ ok: true, data: { text: 'Visible', truncated: true } })
+  expect(await f.execute({ command: 'read', maxChars: 100 })).toMatchObject({ ok: true, data: { text: 'Visible text', truncated: false } })
+  f.broker.close()
+})
+it('validates PNG dimensions/size and never captures full page or writes a file', async () => {
+  const f = fixture()
+  const normal = f.debug.sendCommand.getMockImplementation()!
+  const header = Buffer.alloc(24)
+  Buffer.from('89504e470d0a1a0a', 'hex').copy(header)
+  header.write('IHDR', 12, 'ascii')
+  header.writeUInt32BE(800, 16)
+  header.writeUInt32BE(600, 20)
+  f.debug.sendCommand.mockImplementation((method, params) => method === 'Page.captureScreenshot' ? Promise.resolve({ data: header.toString('base64') }) : normal(method, params))
+  expect(await f.execute({ command: 'screenshot', format: 'png' })).toMatchObject({ ok: true, data: { width: 800, height: 600, format: 'png' } })
+  const screenshot = f.debug.sendCommand.mock.calls.find(call => call[0] === 'Page.captureScreenshot')!
+  expect(screenshot[1]).toMatchObject({ captureBeyondViewport: false, format: 'png', fromSurface: true })
+  expect(screenshot[1]).not.toHaveProperty('clip')
+  header.writeUInt32BE(8192, 16)
+  expect(await f.execute({ command: 'screenshot', format: 'png' })).toMatchObject({ code: 'portal_limit_exceeded', mayHaveActed: false })
+  f.broker.close()
+})

@@ -42,3 +42,19 @@ it('copies snapshots/events, contains subscriber failures, and rejects malformed
   expect(PortalBounds.safeParse({ binding, revision: 0, rect: { x: 0, y: 0, width: NaN, height: 1 }, clip: { x: 0, y: 0, width: 1, height: 1 }, visible: true, active: true }).success).toBe(false)
   expect(PortalProgress.safeParse({ ...lifecycle.snapshot(node), token: 'secret' }).success).toBe(false)
 })
+it('orders reentrant updates from grant invalidation without losing destruction', () => {
+  const lifecycle = new PortalLifecycle()
+  const node = { workspaceId: randomUUID(), portalId: randomUUID() }
+  const binding = lifecycle.create(node)
+  const events: PortalProgress[] = []
+  lifecycle.onProgress(event => events.push(event))
+  lifecycle.onInvalidate(() => {
+    const current = lifecycle.snapshot(node)
+    if (!current.destroyed) lifecycle.update(current.binding, { title: 'grant revoked' })
+  })
+  const next = lifecycle.changeGeneration(binding)
+  lifecycle.destroy(next)
+  expect(events.every((event, index) => !index || event.seq > events[index - 1].seq)).toBe(true)
+  expect(lifecycle.snapshot(node).destroyed).toBe(true)
+  expect(events.at(-1)!.destroyed).toBe(true)
+})

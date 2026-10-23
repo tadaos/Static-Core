@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import type { Session, WebContents, WebPreferences } from 'electron'
-import { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, type PortalBinding } from '../../../packages/protocol/portal'
-import { PortalLifecycle } from './lifecycle'
+import { PortalAttachResult, PortalBounds, PortalErrorCode, PortalHistoryInput, PortalNavigateInput, PortalNode, type PortalBinding } from '../../../packages/protocol/portal'
+import { PortalLifecycle, type PortalInvalidation } from './lifecycle'
 import { PortalNavigation, publicPortalUrl } from './navigation'
 
 type Entry = {
@@ -241,12 +241,12 @@ export class PortalViews {
     on('render-process-gone', () => this.destroy(entry.binding))
     on('destroyed', () => this.destroy(entry.binding))
   }
-  private origin(entry: Entry, input: string): void {
+  private origin(entry: Entry, input: string, context?: PortalInvalidation): void {
     if (!this.current(entry)) return
     let origin: string
     try { origin = new URL(input).origin } catch { return }
     if (entry.origin !== origin) {
-      entry.binding = this.lifecycle.changeGeneration(entry.binding)
+      entry.binding = this.lifecycle.changeGeneration(entry.binding, context)
       entry.origin = origin
     }
   }
@@ -257,24 +257,54 @@ export class PortalViews {
     if (!entry.guest || entry.guest.isDestroyed()) throw new Error('portal_not_ready')
     return entry
   }
-  async navigate(input: unknown): Promise<void> {
+  async navigate(input: unknown, options?: { owner?: object; signal?: AbortSignal; domReady?: boolean; beforeLoad?(): void }): Promise<void> {
     const parsed = PortalNavigateInput.parse(input)
     const entry = this.entry(parsed)
     const before = { ...entry.binding }
     const revision = ++entry.navigationRevision
     try {
       const url = await this.deps.navigation.authorize(parsed.workspaceId, parsed.url)
+      if (options?.signal?.aborted) throw new Error('portal_cancelled')
       if (revision !== entry.navigationRevision) throw new Error('portal_cancelled')
       this.lifecycle.require(before)
       if (!this.current(entry)) throw new Error('portal_generation_changed')
-      this.origin(entry, url)
+      options?.beforeLoad?.()
+      this.origin(entry, url, { cause: 'navigation', owner: options?.owner })
       this.lifecycle.update(entry.binding, { error: null })
-      await entry.guest!.loadURL(url)
+      if (options?.domReady) {
+        await new Promise<void>((resolve, reject) => {
+          const guest = entry.guest!
+          const cleanup = () => {
+            guest.removeListener('dom-ready', ready)
+            options.signal?.removeEventListener('abort', abort)
+          }
+          const ready = () => {
+            cleanup()
+            resolve()
+          }
+          const abort = () => {
+            cleanup()
+            guest.stop()
+            reject(new Error('portal_cancelled'))
+          }
+          guest.once('dom-ready', ready)
+          options.signal?.addEventListener('abort', abort, { once: true })
+          if (options.signal?.aborted) {
+            abort()
+            return
+          }
+          void guest.loadURL(url).catch(() => {
+            cleanup()
+            reject(new Error('portal_transport_failed'))
+          })
+        })
+      } else await entry.guest!.loadURL(url)
     } catch (error) {
       if (revision !== entry.navigationRevision) throw new Error('portal_cancelled')
-      if (error instanceof Error && error.message === 'portal_navigation_denied') this.error(entry, 'portal_navigation_denied')
-      else this.error(entry, 'portal_transport_failed')
-      throw new Error(error instanceof Error && error.message === 'portal_generation_changed' ? 'portal_generation_changed' : error instanceof Error && error.message === 'portal_navigation_denied' ? 'portal_navigation_denied' : 'portal_transport_failed')
+      const code = PortalErrorCode.safeParse(error instanceof Error ? error.message : '')
+      if (code.success && code.data === 'portal_navigation_denied') this.error(entry, 'portal_navigation_denied')
+      else if (!code.success || code.data === 'portal_transport_failed') this.error(entry, 'portal_transport_failed')
+      throw new Error(code.success ? code.data : 'portal_transport_failed')
     }
   }
   history(input: unknown): void {

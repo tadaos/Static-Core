@@ -3,14 +3,46 @@ import type { Credentials } from './client'
 import type { RpcCall } from '../hooks/dispatch'
 import { RpcTransportError } from './errors'
 import { QueueStateInput, ResolveDelivery } from '../../packages/protocol/delivery'
+import { PortalCommandInput } from '../../packages/protocol/portal'
 type RequestStatus = { id: string; outcome: string; result: string|null }
-export function commandExitCode(command: string|undefined, result: unknown): number {return command==='ask' && (result as {outcome?:unknown}|null)?.outcome!=='replied'?2:0}
+export function commandExitCode(command: string|undefined, result: unknown): number {
+  if (command === 'portal' && (result as { ok?: unknown } | null)?.ok === false) return 3
+  return command==='ask' && (result as {outcome?:unknown}|null)?.outcome!=='replied'?2:0
+}
 export async function runCommand(argv: string[], credentials: Credentials, call: RpcCall, io: { readStdin: () => Promise<string>; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<unknown> {
   const [command, ...args] = argv
   const invoke = <T>(method: string, params: unknown) => call<T>(credentials, method, params)
   const required = (value: string|undefined, name: string) => { if (!value) throw new Error(`Missing ${name}`); return value }
   const text = async (values: string[]) => values.length === 1 && values[0] === '-' ? io.readStdin() : values.join(' ')
   if (command === 'list') return invoke('list',{})
+  if (command === 'portal') {
+    const action = required(args.shift(), 'portal command')
+    if (action === 'list') {
+      if (args.length) throw new Error('Unexpected portal list arguments')
+      return invoke('portal.list', {})
+    }
+    const options = new Map<string, string>()
+    const allowed = new Set(['--portal', '--instance', '--generation', '--url', '--selector', '--x', '--y', '--text', '--max-chars', '--format'])
+    while (args.length) {
+      const flag = args.shift()!
+      if (!allowed.has(flag) || options.has(flag)) throw new Error('Invalid or duplicate portal option')
+      const value = required(args.shift(), flag)
+      if (value.startsWith('--') && flag !== '--text') throw new Error(`Missing ${flag}`)
+      options.set(flag, value)
+    }
+    const operation: Record<string, unknown> = { command: action }
+    const put = (flag: string, field: string, numeric = false) => {
+      if (options.has(flag)) operation[field] = numeric ? Number(options.get(flag)) : options.get(flag)
+    }
+    put('--url', 'url')
+    put('--selector', 'selector')
+    put('--text', 'text')
+    put('--max-chars', 'maxChars', true)
+    put('--format', 'format')
+    if (options.has('--x') || options.has('--y')) operation.point = { x: Number(required(options.get('--x'), '--x')), y: Number(required(options.get('--y'), '--y')) }
+    const input = PortalCommandInput.parse({ portalId: options.get('--portal'), instance: options.get('--instance'), generation: Number(options.get('--generation')), operation })
+    return call(credentials, 'portal.command', input, { timeoutMs: 18000 })
+  }
   if(command==='queue') {
     if(args.length!==2)throw new Error('Usage: stcore queue <workspaceId> <nodeId>')
     return invoke('queue:state',QueueStateInput.parse({workspaceId:args[0],nodeId:args[1]}))

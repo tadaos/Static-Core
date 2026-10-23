@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { AutoResumeCancelResult, AutoResumeDetailCode, AutoResumeProgress, AutoResumeReason, AutoResumeSnapshot } from './auto-resume'
 import type { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, DeliveryCaptureSaveResult } from './delivery-capture'
 import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } from './delivery'
+import type { PortalBinding, PortalGrantConfirmation } from './portal'
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
 export * from './invocations'
 export * from './delivery'
@@ -16,9 +17,9 @@ export const NodeSchema = z.object({
   width: z.number().finite().min(1).max(20000).optional(), height: z.number().finite().min(1).max(20000).optional(),
   data: z.object({ title: z.string().max(200), content: z.string().max(65536).optional(), revision: z.number().int().nonnegative().optional(), sessionId: z.string().uuid().optional() }).passthrough()
 })
-export const CapabilitySchema = z.enum(['ask', 'read-note', 'edit-note'])
+export const CapabilitySchema = z.enum(['ask', 'read-note', 'edit-note', 'portal'])
 // data.capabilities is the user's last explicit selection for display; it never grants anything by itself.
-export const LayoutSchema = z.object({ nodes: z.array(NodeSchema).max(100), edges: z.array(z.object({ id: z.string().max(200), source: z.string().uuid(), target: z.string().uuid(), data: z.object({ capabilities: z.array(CapabilitySchema).max(3) }).optional() })).max(500) })
+export const LayoutSchema = z.object({ nodes: z.array(NodeSchema).max(100), edges: z.array(z.object({ id: z.string().max(200), source: z.string().uuid(), target: z.string().uuid(), data: z.object({ capabilities: z.array(CapabilitySchema).max(4) }).optional() })).max(500) })
 export const LaunchSchema = z.object({ workspaceId: z.string().uuid(), program: z.enum(['pwsh', 'claude', 'codex']), role: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).nullable().optional() })
 // Terminal card options and presets (contract §6.1 §1-2). preset/startup/cwd/autoResume belong to main: only
 // card:configure changes them, a layout save never does.
@@ -73,7 +74,7 @@ export type QueueAgent = { invocationId: string; generation: number; provider: '
 export type QueueSnapshot = { agent: QueueAgent | null; paused: boolean; requests: QueueRequest[]; delivery: { enabled: boolean; reason: string | null; trust?: ClaudeTrustOffer; codexVersion?: CodexVersionInfo } }
 export type Capability = z.infer<typeof CapabilitySchema>
 // binding: the concrete ends the grants are bound to (a note's node id, an agent's invocation id), null while none is.
-export type EdgeStatus = { granted: Capability[]; allowed: Capability[]; problem: string | null; binding: { originId: string; targetId: string } | null }
+export type EdgeStatus = { granted: Capability[]; allowed: Capability[]; problem: string | null; binding: { originId: string; targetId: string } | null; portal?: { originId: string; originGeneration: number; binding: PortalBinding } }
 // The card's startup command typed with Enter (§6.1 §4); submitted false/unknown carries why, shown on the card.
 // no_autorun: STCORE_NO_AUTORUN=1, the command was typed without Enter. opt_out: typed without Enter on purpose (a card
 // with autoResume off, restored at boot, §6.5 §3).
@@ -132,7 +133,7 @@ export interface DesktopApi {
   resolveDelivery(input: ResolveDelivery): Promise<ResolveDeliveryResult>
   trustClaude(card: string, expectedAgentId: string, trusted: boolean): Promise<void>
   edgeStatus(workspace: string): Promise<Record<string, EdgeStatus>>
-  authorizeEdge(workspace: string, edgeId: string, capabilities: Capability[]): Promise<Capability[]>
+  authorizeEdge(workspace: string, edgeId: string, capabilities: Capability[], confirmation?: PortalGrantConfirmation): Promise<Capability[]>
   revokeEdge(workspace: string, edgeId: string): Promise<void>
   onTerminal(callback: (event: TerminalEvent) => void): () => void
   // The boot's auto-resume (§6.5 §5): the last state of each card of the workspace, its events (subscribe first, then

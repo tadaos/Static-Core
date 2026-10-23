@@ -209,3 +209,25 @@ it('cleans a wrong-session guest, cancels superseded navigation and preserves ot
   expect(guest.destroyed).toBe(false)
   h.views.close()
 })
+it('broker navigation finishes at DOM readiness and preserves a cancellation code', async () => {
+  const h = setup()
+  const { guest } = h.attach()
+  const owner = {}
+  let contextOwner: object | undefined
+  h.views.lifecycle.onInvalidate((_binding, context) => { contextOwner = context.owner })
+  let finished = false
+  const pending = h.views.navigate({ ...h.node, url: 'http://localhost:3000/' }, { owner, domReady: true }).then(() => { finished = true })
+  await new Promise(resolve => setImmediate(resolve))
+  expect(finished).toBe(false)
+  expect(contextOwner).toBe(owner)
+  guest.emit('dom-ready')
+  await pending
+  expect(finished).toBe(true)
+  const controller = new AbortController()
+  const cancelled = h.views.navigate({ ...h.node, url: 'http://localhost:3000/other' }, { domReady: true, signal: controller.signal })
+  await new Promise(resolve => setImmediate(resolve))
+  controller.abort()
+  await expect(cancelled).rejects.toThrow('portal_cancelled')
+  expect(guest.stop).toHaveBeenCalledOnce()
+  h.views.close()
+})

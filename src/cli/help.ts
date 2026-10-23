@@ -1,4 +1,5 @@
 const syntax: Record<string,string> = {
+  portal: 'stcore portal list\nstcore portal navigate|read|click|type|screenshot --portal <nodeId> --instance <uuid> --generation <n> [opções]\nnavigate: --url <http(s)://…>; read: [--selector <CSS>] [--max-chars <1..32768>]; click: --selector <CSS> OU --x <CSSpx> --y <CSSpx>; type: [--selector <CSS>] --text <literal sem controles>; screenshot: [--format png]. Exige conexão portal confirmada pelo usuário; list só revela bindings do seu workspace. Comando com efeito incerto nunca é repetido automaticamente. Usa a identidade web do usuário.',
   agent: 'stcore agent <claude|codex> [args...]\nUso interno do terminal: reserva uma invocação e supervisiona o agente até encerrar, sem shell intermediário.',
   list: 'stcore list\nLista cards, nomes, ids, estados e capabilities; notas aparecem apenas se acessíveis.',
   send: 'stcore send <alvo> <texto|-> [--request-id <uuid>]\nCria um pedido e retorna seu estado, sem esperar resposta.',

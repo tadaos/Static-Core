@@ -38,7 +38,7 @@ export class Requests {
   get(id: string): Request { const row = this.db.prepare('SELECT * FROM agent_requests WHERE id=?').get(id) as Request | undefined; if (!row) throw new Error('Pedido inexistente'); return row }
   list(actor?: string): Request[] { return this.db.prepare(actor ? 'SELECT * FROM agent_requests WHERE origin=? OR target=? ORDER BY created_at DESC LIMIT 200' : 'SELECT * FROM agent_requests ORDER BY created_at DESC LIMIT 200').all(...(actor ? [actor, actor] : [])) as Request[] }
   pendingTarget(target: string): Request[] { return this.db.prepare("SELECT * FROM agent_requests WHERE target=? AND outcome IN ('pending','unknown') ORDER BY created_at,rowid").all(target) as Request[] }
-  grant(origin: string, target: string, capability: 'ask' | 'read-note' | 'edit-note') {
+  grant(origin: string, target: string, capability: 'ask' | 'read-note' | 'edit-note' | 'portal') {
     if (origin === target) throw new Error('Conexão para a própria sessão recusada')
     this.db.prepare('INSERT OR IGNORE INTO capabilities VALUES(?,?,?)').run(origin, target, capability)
   }

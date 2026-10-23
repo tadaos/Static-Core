@@ -32,6 +32,7 @@ export const PortalProgress = z.object({
   canGoForward: z.boolean(),
   driver: z.object({ agentId: z.string().uuid(), name: z.string().max(128), domain: z.string().max(253) }).strict().nullable(),
   hasGrant: z.boolean(),
+  driving: z.boolean(),
   error: z.object({ code: PortalErrorCode, mayHaveActed: z.boolean() }).strict().nullable()
 }).strict()
 export type PortalProgress = z.infer<typeof PortalProgress>
@@ -49,3 +50,30 @@ export const PortalNavigateInput = PortalNode.extend({ url: PortalUrl }).strict(
 export const PortalHistoryInput = PortalNode.extend({ action: z.enum(['back', 'forward', 'reload', 'stop']) }).strict()
 export const PortalStateInput = PortalNode
 export const PortalInterruptInput = PortalNode
+export const PortalGrantConfirmation = z.object({ portalConfirmed: z.literal(true), originId: z.string().uuid(), originGeneration: z.number().int().positive(), binding: PortalBinding }).strict()
+export type PortalGrantConfirmation = z.infer<typeof PortalGrantConfirmation>
+
+const Selector = z.string().min(1).max(1024).regex(/^[^\p{Cc}\p{Cf}]*$/u)
+export const PortalOperation = z.discriminatedUnion('command', [
+  z.object({ command: z.literal('navigate'), url: PortalUrl }).strict(),
+  z.object({ command: z.literal('read'), selector: Selector.optional(), maxChars: z.number().int().min(1).max(32768).default(32768) }).strict(),
+  z.object({ command: z.literal('click'), selector: Selector.optional(), point: z.object({ x: z.number().finite().nonnegative(), y: z.number().finite().nonnegative() }).strict().optional() }).strict().refine(value => (value.selector === undefined) !== (value.point === undefined)),
+  z.object({ command: z.literal('type'), selector: Selector.optional(), text: z.string().min(1).max(8192).regex(/^[^\p{Cc}\p{Cf}]*$/u) }).strict(),
+  z.object({ command: z.literal('screenshot'), format: z.literal('png').default('png') }).strict()
+])
+export type PortalOperation = z.infer<typeof PortalOperation>
+export const PortalCommand = z.object({ binding: PortalBinding, operation: PortalOperation }).strict()
+export type PortalCommand = z.infer<typeof PortalCommand>
+export const PortalCommandInput = z.object({ portalId: z.string().uuid(), instance: z.string().uuid(), generation: z.number().int().positive(), operation: PortalOperation }).strict()
+const PortalData = z.union([
+  z.object({ text: z.string().max(32768), truncated: z.boolean() }).strict(),
+  z.object({ url: z.string().max(4096), title: z.string().max(512) }).strict(),
+  z.object({ acted: z.literal(true) }).strict(),
+  z.object({ format: z.literal('png'), data: z.string().max(4 * 1024 * 1024).regex(/^[A-Za-z0-9+/]*={0,2}$/), width: z.number().int().min(1).max(4096), height: z.number().int().min(1).max(4096) }).strict()
+])
+export const PortalCommandResult = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), binding: PortalBinding, data: PortalData }).strict(),
+  z.object({ ok: z.literal(false), binding: PortalBinding, code: PortalErrorCode, mayHaveActed: z.boolean() }).strict()
+])
+export type PortalCommandResult = z.infer<typeof PortalCommandResult>
+export const PORTAL_RESPONSE_LIMIT = 4 * 1024 * 1024 + 16384

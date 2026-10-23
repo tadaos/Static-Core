@@ -2,6 +2,7 @@ import { createServer, type Socket } from 'node:net'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { MAX_FRAME } from '../cli/client'
+import { PORTAL_RESPONSE_LIMIT } from '../../packages/protocol/portal'
 import type { ManagedSession, SessionRegistry } from './session-registry'
 import type { Invocations, InvocationConnection } from './invocations'
 export function instancePipe(instance: string) {
@@ -35,6 +36,7 @@ export async function startPipe(options: { pipe: string; registry: SessionRegist
           const frame = JSON.parse(raw); id = frame.id
           if (frame.jsonrpc !== '2.0' || frame.v !== 1 || typeof id !== 'string' || id.length > 100 || typeof frame.method !== 'string' || frame.method.length > 80) throw new Error('Invalid RPC frame')
           const session = options.registry.authenticate(frame.auth)
+          if (frame.method === 'portal.command') socket.setTimeout(20000, () => socket.destroy())
           let lifecycle = lifecycles.get(socket)
           if (!lifecycle && frame.method.startsWith('invocation.') && options.invocations) {
             lifecycle = options.invocations.connection(); lifecycles.set(socket,lifecycle)
@@ -46,7 +48,8 @@ export async function startPipe(options: { pipe: string; registry: SessionRegist
           clearTimeout(prepareDeadline); prepareDeadline = undefined
           if(socket.destroyed)break
           const response = JSON.stringify({ jsonrpc: '2.0', id, result: result ?? null }) + '\n'
-          if (Buffer.byteLength(response) > MAX_FRAME) throw new Error('Response too large')
+          const responseLimit = frame.method === 'portal.command' && frame.params?.operation?.command === 'screenshot' ? PORTAL_RESPONSE_LIMIT : MAX_FRAME
+          if (Buffer.byteLength(response) > responseLimit) throw new Error('Response too large')
           if(lifecycle) { socket.setTimeout(0); socket.write(response) }
           else { handled = true; socket.end(response) }
         } catch (error) {

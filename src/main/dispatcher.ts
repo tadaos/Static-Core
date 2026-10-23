@@ -9,6 +9,9 @@ import { createCodexAdapter } from './delivery/codex'
 import type { DeliveryAdapter } from './delivery/adapter'
 import { readJson, sameBinding } from './delivery/records'
 import type { AutoResumeReadyResult } from '../../packages/protocol/auto-resume'
+import { PortalCommandInput } from '../../packages/protocol/portal'
+import type { PortalBroker } from './portal/broker'
+import type { PortalLifecycle } from './portal/lifecycle'
 export type TuiDelivery = {
   terminal: HostDependencies
   deliveryLaunchBaseline(agentId:string): LaunchBaseline | undefined
@@ -16,7 +19,7 @@ export type TuiDelivery = {
   preset(agent:ManagedSession): {delivery:'tui'|'none';detector:string|null;hooks:boolean} | undefined
   adapters?: Partial<Record<string,DeliveryAdapter>>
 }
-export type WorkspaceName = { nodeId: string; title: string; type: 'terminal'|'note'; sessionId?: string }
+export type WorkspaceName = { nodeId: string; title: string; type: 'terminal'|'note'|'portal'; sessionId?: string }
 export type DeliveryResult = { state: 'not_ready'|'attempted'|'unknown'|'failed'; reason?: string }
 export type Deliver = (input: { sessionId: string; generation: number; envelope: string; signal: AbortSignal; onAttempt: () => void }) => Promise<DeliveryResult>
 const HookSchema = z.object({ event: z.enum(['SessionStart','UserPromptSubmit','Stop']), payload: z.record(z.string(), z.unknown()) })
@@ -27,6 +30,11 @@ export class Dispatcher {
   private tasks = new Set<Promise<void>>()
   private host?: DeliveryHost
   private tui?: TuiDelivery
+  private portal?: { broker: PortalBroker; lifecycle: PortalLifecycle }
+  usePortal(service: { broker: PortalBroker; lifecycle: PortalLifecycle }): void {
+    if (this.portal) throw new Error('portal_already_started')
+    this.portal = service
+  }
   constructor(readonly registry: SessionRegistry, readonly requests: Requests, private delivery: Partial<Record<'claude'|'codex', Deliver>> = {}, private services?: (session: ManagedSession, method: string, params: unknown) => unknown|Promise<unknown>, private names?: (workspaceId: string) => WorkspaceName[], tui?:TuiDelivery) {
     if (tui) this.useTuiDelivery(tui)
     registry.onRevoke(id => this.host?.forget(id))
@@ -174,7 +182,7 @@ export class Dispatcher {
     ]
   }
   start() { if (!this.timer) { this.timer = setInterval(() => { for (const s of this.registry.list()) if (s.active) void this.pump(s.id) }, 500); this.timer.unref() } }
-  async close() { this.abort.abort('shutdown'); clearInterval(this.timer); this.timer = undefined; await Promise.allSettled([...this.tasks]) }
+  async close() { this.abort.abort('shutdown'); this.portal?.broker.close(); clearInterval(this.timer); this.timer = undefined; await Promise.allSettled([...this.tasks]) }
   pause(id: string, paused: boolean) { this.registry.get(id).paused = paused; if (!paused) void this.pump(id) }
   pauseCard(cardId:string, expectedAgentId:string, paused:boolean) { this.pause(this.registry.requireAgent(cardId,expectedAgentId).id,paused) }
   pump(id: string): Promise<void> {
@@ -305,6 +313,24 @@ export class Dispatcher {
     }
     if (method === 'hook.event') return this.hook(session, input)
     if (method === 'list') return this.listing(session)
+    if (method === 'portal.list') {
+      return (this.names?.(session.workspaceId) ?? []).filter(node => node.type === 'portal').flatMap(node => {
+        try {
+          const snapshot = this.portal?.lifecycle.snapshot({ workspaceId: session.workspaceId, portalId: node.nodeId })
+          return snapshot && !snapshot.destroyed ? [{ binding: snapshot.binding, title: snapshot.title, url: snapshot.url }] : []
+        } catch { return [] }
+      })
+    }
+    if (method === 'portal.command') {
+      if (!this.portal) throw new Error('portal_not_ready')
+      const parsed = PortalCommandInput.parse(input)
+      const node = this.names?.(session.workspaceId).find(node => node.nodeId === parsed.portalId && node.type === 'portal')
+      if (!node) throw new Error('portal_not_found')
+      return this.portal.broker.execute({ workspaceId: session.workspaceId, agentId: session.id, generation: session.generation, name: this.cardName(session, session.id) }, {
+        binding: { workspaceId: session.workspaceId, portalId: parsed.portalId, instance: parsed.instance, generation: parsed.generation },
+        operation: parsed.operation
+      })
+    }
     if(method==='queue:state') {
       const p=QueueStateInput.parse(input)
       if(p.workspaceId!==session.workspaceId)throw new Error('request_forbidden')

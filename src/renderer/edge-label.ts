@@ -1,6 +1,6 @@
 import type { Capability, EdgeStatus } from '../../packages/protocol'
 
-export const CAPABILITY_LABELS: Record<Capability, string> = { ask: 'Enviar pedidos (ask)', 'read-note': 'Ler a nota', 'edit-note': 'Editar a nota' }
+export const CAPABILITY_LABELS: Record<Capability, string> = { ask: 'Enviar pedidos (ask)', 'read-note': 'Ler a nota', 'edit-note': 'Editar a nota', portal: 'Dirigir o Portal' }
 const short = (id: string) => id.slice(0, 8)
 // capabilities.ts's problem for a live destination that is a shell without an agent.
 const IDLE_TARGET = 'Shell comum não recebe pedidos'

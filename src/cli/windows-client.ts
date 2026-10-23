@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { RpcTransportError } from './errors'
 const BEFORE_SEND_FAILURE = 'Não foi possível conectar ao staticCore antes de enviar: aplicativo fechado, acesso negado ao pipe ou helper lento; nada foi enviado.'
-export function windowsExchange(pipe: string, frame: string, timeoutMs: number, signal?: AbortSignal): Promise<string> {
+export function windowsExchange(pipe: string, frame: string, timeoutMs: number, signal?: AbortSignal, responseLimit=262144): Promise<string> {
   return new Promise((resolve,reject) => {
     const child=spawn('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(__dirname,'pipe-client.ps1'),'-PipePath',pipe,'-TimeoutMs',String(timeoutMs)],{windowsHide:true,stdio:['pipe','pipe','pipe']})
     let output='',size=0,done=false,written=false
@@ -15,7 +15,7 @@ export function windowsExchange(pipe: string, frame: string, timeoutMs: number, 
     child.stderr.resume()
     child.stdout.setEncoding('utf8')
     child.stdout.on('data',(data:string)=>{
-      size+=Buffer.byteLength(data);if(size>262144+32){finish(new RpcTransportError('RPC response too large',written));return}output+=data
+      size+=Buffer.byteLength(data);if(size>responseLimit+32){finish(new RpcTransportError('RPC response too large',written));return}output+=data
       if(!written && output.includes('\n')) {
         const newline=output.indexOf('\n')
         if(output.slice(0,newline).trimEnd()!=='stcore-connected'){finish(new RpcTransportError('Invalid helper handshake',false));return}

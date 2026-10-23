@@ -24,5 +24,7 @@ it('private policy is workspace scoped, DNS errors fail closed, and exposed URLs
   await expect(broken.authorize('ws', 'https://example.org')).rejects.toThrow(/^portal_navigation_denied$/)
   expect(publicPortalUrl('https://user:pass@example.org/path?token=secret#secret')).toBe('https://example.org/path')
   const unpinned = new PortalNavigation(() => ({ allowPrivate: false }), async () => ['93.184.216.34'])
-  await expect(unpinned.authorize('ws', 'https://example.org')).rejects.toThrow('portal_navigation_denied')
+  await expect(unpinned.authorize('ws', 'https://example.org')).resolves.toBe('https://example.org')
+  const loopbackAlias = new PortalNavigation(() => ({ allowPrivate: true }), async () => ['93.184.216.34', '127.0.0.1'])
+  await expect(loopbackAlias.authorize('ws', 'https://example.org')).rejects.toThrow('portal_navigation_denied')
 })
