@@ -130,8 +130,9 @@ export function createLaunches(core: Core) {
       if (binary) claudeBinaries.set(sessionId, binary)
       const directory = program === 'pwsh' && cwd ? cwd : workspace.cwd
       if (program === 'pwsh') shellCwds.set(sessionId, directory)
-      // A legacy direct card is its own agent, with no shell prompt before it runs.
-      else baselines.direct(sessionId)
+      // A legacy direct card is its own agent, with no shell prompt before it runs; its cwd, set before the spawn, arms
+      // the conversation discovery (5.10).
+      else { baselines.direct(sessionId); registry.setExecutionCwd(session.id, session.generation, directory) }
       terminals.launch(workspace.id, program, directory, { args: options, env: { ...launchEnv, ...registry.environment(sessionId) }, id: sessionId, generation: session.generation, pathPrepend: existsSync(env.cliDirectory) ? [env.cliDirectory] : [] })
       links.publishLive()
       return { id: sessionId, generation: session.generation, version, ...(role ? { role: { name: role.name, source: role.source, path: role.path, hash: role.hash } } : {}) }

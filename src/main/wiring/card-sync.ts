@@ -14,7 +14,8 @@ export function wireCardSync(core: Core, launches: Launches, { capabilities }: E
   // Card data owned by main (card-data.ts): the session ids main set, the registry's association for each card's
   // conversation (§6.5 §1) and the Terminals' last agent commands, else what is saved for the node.
   const withProviderIds = (workspaceId: string, layout: Layout, sessions: 'saved' | 'layout' = 'saved') => withMainData(layout, store.workspace(workspaceId).layout, {
-    providerId: sessionId => { try { const session = registry.get(sessionId); return session.providerConfirmed && session.providerId ? session.providerId : undefined } catch { return undefined } },
+    // A legacy direct card's conversation: confirmed by its hook or found by discovery (5.10, lastAgent).
+    providerId: sessionId => { try { return registry.get(sessionId).provider === 'pwsh' ? undefined : registry.lastAgent(sessionId)?.providerId ?? undefined } catch { return undefined } },
     // A session of an earlier run (or not a card) is unknown to the registry: what is saved stays.
     agent: sessionId => { try { return registry.associationForCard(sessionId) } catch { return { state: 'unchanged' } } },
     launched: sessionId => launchedProviders.get(sessionId),
