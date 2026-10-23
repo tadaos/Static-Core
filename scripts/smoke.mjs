@@ -17,6 +17,8 @@ const fixture = createServer((request, response) => {
 })
 await new Promise(done => fixture.listen(0, '127.0.0.1', done))
 const fixturePort = fixture.address().port
+// .cache may not exist yet (only a vitest run creates it otherwise).
+mkdirSync(resolve('.cache'), { recursive: true })
 const directory = mkdtempSync(resolve('.cache/smoke-'))
 // B2: the factory "Olá" component installed as a user would, by copying its folder into the app's components folder.
 cpSync(resolve('components', 'hello'), resolve(directory, 'components', 'hello'), { recursive: true })
@@ -723,6 +725,13 @@ try {
   await page.waitForTimeout(500)
   if (await helloFrame.evaluate(() => window.smokeMark) !== true) throw new Error('O componente recarregou o próprio documento')
   if (await loads('/b.svg')) throw new Error('A instância seguiu servida depois de o componente tentar recarregar')
+  // The card learns it (component:revoked): Desconectado, and Recarregar opens a new instance, connected again.
+  const cut = shown('.card.component[data-phase=disconnected]')
+  await cut.waitFor()
+  await cut.getByRole('button', { name: 'Recarregar', exact: true }).click()
+  await connected.waitFor({ timeout: 20000 })
+  if (await shown('iframe.component-view').getAttribute('data-component-instance') === helloInstance) throw new Error('Recarregar não abriu uma instância nova do componente')
+  await helloPage.locator('#state', { hasText: 'Conectado' }).waitFor()
   await page.getByRole('button', { name: 'Projeto…', exact: true }).click()
   const projectDialog = page.getByRole('dialog', { name: 'Opções do projeto' })
   await projectDialog.getByRole('textbox', { name: 'Nome do projeto' }).fill('Projeto Beta')

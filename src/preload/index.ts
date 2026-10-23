@@ -48,6 +48,7 @@ const api: DesktopApi = {
   componentEcho: (workspace, node, message) => ipcRenderer.invoke('component:echo', workspace, node, message),
   componentDestroy: (workspace, node) => ipcRenderer.invoke('component:destroy', workspace, node),
   onComponentChanged: callback => { const listener = (_event: unknown, change: Parameters<typeof callback>[0]) => callback(change); ipcRenderer.on('component:changed', listener); return () => ipcRenderer.removeListener('component:changed', listener) },
+  onComponentRevoked: callback => { const listener = (_event: unknown, revoked: Parameters<typeof callback>[0]) => callback(revoked); ipcRenderer.on('component:revoked', listener); return () => ipcRenderer.removeListener('component:revoked', listener) },
   onComponentEscape: callback => { const listener = (_event: unknown, node: Parameters<typeof callback>[0]) => callback(node); ipcRenderer.on('component:escape', listener); return () => ipcRenderer.removeListener('component:escape', listener) },
   onPortalProgress: callback => { const listener = (_event: unknown, progress: PortalProgress) => callback(progress); ipcRenderer.on('portal:progress', listener); return () => ipcRenderer.removeListener('portal:progress', listener) },
   onPortalDeactivate: callback => { const listener = (_event: unknown, node: PortalNode) => callback(node); ipcRenderer.on('portal:deactivate', listener); return () => ipcRenderer.removeListener('portal:deactivate', listener) },

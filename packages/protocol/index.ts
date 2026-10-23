@@ -179,6 +179,8 @@ export interface DesktopApi {
   componentDestroy(workspace: string, node: string): Promise<void>
   onComponentChanged(callback: (event: z.infer<typeof ComponentChanged>) => void): () => void
   onComponentEscape(callback: (node: { workspaceId: string; nodeId: string }) => void): () => void
+  // An instance ended outside the card's own flow (the component navigated itself, a protocol error): Desconectado.
+  onComponentRevoked(callback: (event: { node: { workspaceId: string; nodeId: string }; instance: string }) => void): () => void
   onPortalProgress(callback: (progress: PortalProgress) => void): () => void
   onPortalDeactivate(callback: (node: PortalNode) => void): () => void
   // Dev only (6.2): whether this run may collect a real delivery fixture (an unpackaged run with a writable checkout),

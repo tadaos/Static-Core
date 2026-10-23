@@ -16,8 +16,8 @@ const ERRORS: Record<string, string> = {
   component_transport_failed: 'A conexão com o componente falhou.'
 }
 const message = (error: unknown) => ERRORS[clean(error).match(/\bcomponent_[a-z_]+/)?.[0] ?? ''] ?? 'O componente não pôde ser aberto.'
-type Phase = 'reserving' | 'loading' | 'connected' | 'error' | 'manifest'
-const PHASES: Record<Phase, string> = { reserving: 'Abrindo…', loading: 'Conectando…', connected: 'Conectado', error: 'Falhou', manifest: 'Manifesto mudou' }
+type Phase = 'reserving' | 'loading' | 'connected' | 'error' | 'manifest' | 'disconnected'
+const PHASES: Record<Phase, string> = { reserving: 'Abrindo…', loading: 'Conectando…', connected: 'Conectado', error: 'Falhou', manifest: 'Manifesto mudou', disconnected: 'Desconectado' }
 
 // A custom component (§6.4, B2 part 1): its package's page in a sandboxed iframe (scripts only, an opaque origin), from
 // the instance main reserved for this card. The page says ready; the card asks main for the hello and passes it in;
@@ -64,6 +64,12 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
     window.addEventListener('message', relay)
     return () => window.removeEventListener('message', relay)
   }, [reservation])
+  // Main ended this instance on its own (the page tried to navigate, a protocol error): the page stays on screen but
+  // is cut off; Recarregar opens a new one.
+  useEffect(() => api.onComponentRevoked(revoked => {
+    if (revoked.node.workspaceId !== workspaceId || revoked.node.nodeId !== id || revoked.instance !== reservation?.instance) return
+    setPhase('disconnected'); setProblem('O componente foi desconectado: ele tentou trocar de página ou saiu do protocolo da ponte.')
+  }), [workspaceId, id, reservation])
   useEffect(() => api.onComponentChanged(change => {
     if (change.node.workspaceId !== workspaceId || change.node.nodeId !== id) return
     if (change.reason === 'files') setAttempt(value => value + 1)

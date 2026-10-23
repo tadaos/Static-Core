@@ -32,6 +32,11 @@ export function wireComponents(core: Core) {
     return { workspaceId, nodeId: card.id, componentId: ComponentId.parse(card.data.componentId) }
   }
   const send = (channel: string, value: unknown) => { if (!window.isDestroyed()) window.webContents.send(channel, value) }
+  // Instances ended by the card's own flow (a new reservation, its unmount, a change in the package, which the card
+  // learns from component:changed). Any other end (the component navigating itself, a protocol error) is told to the
+  // card: it shows Desconectado.
+  const expected = new Set<string>()
+  const end = (instance: string) => { expected.add(instance); bridge.destroy(instance); expected.delete(instance) }
   const bridge = new ComponentBridge({
     channel: () => new MessageChannelMain() as unknown as { port1: ComponentPort; port2: ComponentPort },
     transfer: (embedder, message, port) => {
@@ -39,7 +44,8 @@ export function wireComponents(core: Core) {
       if (!contents || contents.isDestroyed()) throw new Error('component_transport_failed')
       contents.postMessage('component:port', message, [port as unknown as MessagePortMain])
     },
-    escape: binding => send('component:escape', { workspaceId: binding.workspaceId, nodeId: binding.nodeId })
+    escape: binding => send('component:escape', { workspaceId: binding.workspaceId, nodeId: binding.nodeId }),
+    destroyed: binding => { if (!expected.has(binding.instance)) send('component:revoked', { node: { workspaceId: binding.workspaceId, nodeId: binding.nodeId }, instance: binding.instance }) }
   })
   bridge.bindWindow(window.webContents)
   protocol.handle(componentScheme.scheme, componentProtocol(bridge, theme))
@@ -58,12 +64,15 @@ export function wireComponents(core: Core) {
   handle('component:reserve', async (workspace, nodeId) => {
     const target = node(workspace, nodeId)
     const pkg = await loadPackage(directory, target.componentId).catch(() => { throw new Error('component_manifest_invalid') })
-    const reservation = bridge.reserve(target.workspaceId, target.nodeId, pkg, window.webContents.id)
     const at = key(target.workspaceId, target.nodeId), card = cards.get(at)
+    // reserve ends the card's previous instance itself: an end the card asked for.
+    if (card) expected.add(card.instance)
+    let reservation
+    try { reservation = bridge.reserve(target.workspaceId, target.nodeId, pkg, window.webContents.id) } finally { if (card) expected.delete(card.instance) }
     if (card) card.instance = reservation.binding.instance
     else {
       const entry = { instance: reservation.binding.instance, stop: () => {} }
-      entry.stop = watchComponent(pkg.root, { workspaceId: target.workspaceId, nodeId: target.nodeId }, changed => send('component:changed', changed), () => bridge.destroy(entry.instance))
+      entry.stop = watchComponent(pkg.root, { workspaceId: target.workspaceId, nodeId: target.nodeId }, changed => send('component:changed', changed), () => end(entry.instance))
       cards.set(at, entry)
     }
     return { binding: reservation.binding, src: reservation.src, name: pkg.manifest.name }
@@ -77,7 +86,7 @@ export function wireComponents(core: Core) {
   handle('component:destroy', (workspace, nodeId) => {
     const at = key(id.parse(workspace), id.parse(nodeId)), card = cards.get(at)
     if (!card) return
-    cards.delete(at); card.stop(); bridge.destroy(card.instance)
+    cards.delete(at); card.stop(); end(card.instance)
   })
-  return { close() { for (const card of cards.values()) card.stop(); cards.clear(); bridge.close() } }
+  return { close() { for (const card of cards.values()) { card.stop(); expected.add(card.instance) } cards.clear(); bridge.close() } }
 }
