@@ -177,3 +177,68 @@ it('validates PNG dimensions/size and never captures full page or writes a file'
   expect(await f.execute({ command: 'screenshot', format: 'png' })).toMatchObject({ code: 'portal_limit_exceeded', mayHaveActed: false })
   f.broker.close()
 })
+it.each(['accept', 'reject', 'late-reject'])('types in an unfocused guest and verifies the field (%s)', async scenario => {
+  const rejects = scenario !== 'accept'
+  const f = fixture()
+  const normal = f.debug.sendCommand.getMockImplementation()!
+  class Input {
+    private stored = 'before after'
+    type = 'text'
+    selectionStart = 7
+    selectionEnd = 7
+    parentElement = null
+    isConnected = true
+    get value() { return this.stored }
+    set value(value: string) { this.stored = value }
+    closest() { return null }
+    matches() { return false }
+    getClientRects() { return [{}] }
+    setSelectionRange(start: number, end: number) {
+      this.selectionStart = start
+      this.selectionEnd = end
+    }
+    dispatchEvent() {
+      if (scenario === 'reject') this.value = ''
+      return true
+    }
+  }
+  const input = new Input()
+  const guestFocus = vi.fn()
+  f.debug.sendCommand.mockImplementation(async (method, params) => {
+    if (method !== 'Runtime.evaluate') return normal(method, params)
+    const value = runInNewContext(params!.expression as string, {
+      document: { body: {}, activeElement: input, querySelectorAll: () => [input] },
+      HTMLInputElement: Input,
+      HTMLTextAreaElement: class {},
+      HTMLElement: class {},
+      InputEvent: class {},
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+      focus: guestFocus
+    })
+    if (scenario === 'late-reject' && (params!.expression as string).includes('"mode":"insert"')) input.value = ''
+    return { result: { value } }
+  })
+  const result = await f.execute({ command: 'type', selector: '#input', text: 'literal' })
+  expect(result).toMatchObject(rejects ? { ok: false, code: 'portal_transport_failed', mayHaveActed: true } : { ok: true, data: { acted: true } })
+  expect(input.value).toBe(rejects ? '' : 'before literalafter')
+  expect(guestFocus).not.toHaveBeenCalled()
+  expect(f.debug.sendCommand.mock.calls.some(([method]) => method === 'Input.insertText')).toBe(false)
+  f.broker.close()
+})
+it('interrupt wins over synchronous revoke listeners and clears the driver immediately', async () => {
+  const f = fixture()
+  f.revokeNode.mockImplementation(() => {
+    f.revoke()
+    f.broker.permissionRevoked(f.node)
+  })
+  f.debug.sendCommand.mockImplementation(() => new Promise(() => {}))
+  const active = f.execute({ command: 'read', maxChars: 1 })
+  const queued = f.execute({ command: 'read', maxChars: 1 })
+  expect(f.lifecycle.snapshot(f.node)).toMatchObject({ driving: true, driver: { agentId: f.actor.agentId } })
+  f.broker.interrupt(f.node.workspaceId, f.node.portalId)
+  expect(f.lifecycle.snapshot(f.node)).toMatchObject({ driving: false, driver: null })
+  expect(await active).toMatchObject({ code: 'portal_cancelled' })
+  expect(await queued).toMatchObject({ code: 'portal_cancelled' })
+  expect(f.lifecycle.snapshot(f.node)).toMatchObject({ driving: false, driver: null })
+  f.broker.close()
+})

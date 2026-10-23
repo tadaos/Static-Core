@@ -2,7 +2,7 @@ import { rpcCall } from './client'
 import { hookCredentials } from '../hooks/dispatch'
 import type { Credentials } from './client'
 import { runHook } from '../hooks/run'
-import { runCommand, commandExitCode } from './commands'
+import { runCommand, commandExitCode, commandFailureMessage } from './commands'
 import { errorExitCode } from './errors'
 import { commandHelp } from './help'
 import { runAgent } from './agent'
@@ -26,6 +26,6 @@ async function main() {
   const result = await runCommand(argv,credentials,rpcCall,{readStdin})
   process.stdout.write(JSON.stringify(result)+'\n')
   process.exitCode=commandExitCode(argv[0],result)
-  if(process.exitCode!==0)process.stderr.write('stcore ask: no confirmed reply; consult request status before retrying\n')
+  if(process.exitCode!==0)process.stderr.write(commandFailureMessage(argv[0], result))
 }
 void main().catch(error => { process.stderr.write(`stcore: ${error instanceof Error ? error.message : 'failed'}\n`); process.exitCode=errorExitCode(error) })

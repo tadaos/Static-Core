@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { Store } from '../store'
 import { Requests } from '../requests'
 import { SessionRegistry } from '../session-registry'
@@ -28,6 +28,11 @@ it('requires fresh human confirmation, binds agent and Portal generations, and r
   const oldConfirmation = confirm()
   expect(caps.authorize(workspace.id, 'edge', ['portal'], oldConfirmation)).toEqual(['portal'])
   expect(caps.permitsPortal(actor, binding)).toBe(true)
+  const workspaceRead = vi.spyOn(store, 'workspace')
+  expect(caps.permitsPortal(actor, binding)).toBe(true)
+  expect(caps.permitsPortal(actor, binding)).toBe(true)
+  expect(workspaceRead).not.toHaveBeenCalled()
+  workspaceRead.mockRestore()
   expect(lifecycle.snapshot(node).hasGrant).toBe(true)
   expect(regrantCard(layout, shell.id, (edge, selection) => caps.authorize(workspace.id, edge, selection))).toEqual({})
   const previous = binding
@@ -46,8 +51,14 @@ it('requires fresh human confirmation, binds agent and Portal generations, and r
   expect(requests.permits(child.id, node.portalId, 'portal')).toBe(false)
   expect(lifecycle.snapshot(node).hasGrant).toBe(false)
   const dispatcher = new Dispatcher(registry, requests, {}, undefined, () => [{ nodeId: node.portalId, title: 'portal', type: 'portal' }])
-  dispatcher.usePortal({ lifecycle, broker: { close() {} } as unknown as PortalBroker })
-  expect(await dispatcher.rpc(shell, 'portal.list', {})).toMatchObject([{ binding }])
+  dispatcher.usePortal({ lifecycle, broker: { close() {}, permits: caps.permitsPortal } as unknown as PortalBroker })
+  lifecycle.update(binding, { title: 'Private title', url: 'https://example.com/?token=secret&view=1' })
+  expect(await dispatcher.rpc(shell, 'portal.list', {})).toEqual([{ binding, url: 'https://example.com/?token=%5Bredacted%5D&view=1' }])
+  caps.authorize(workspace.id, 'edge', ['portal'], confirm())
+  expect(await dispatcher.rpc(child, 'portal.list', {})).toMatchObject([{ binding, title: 'Private title' }])
+  store.saveLayout(workspace.id, { ...layout, edges: [] })
+  expect(caps.permitsPortal({ ...actor, agentId: child.id, generation: child.generation }, binding)).toBe(false)
+  expect(await dispatcher.rpc(child, 'portal.list', {})).toEqual([{ binding, url: 'https://example.com/?token=%5Bredacted%5D&view=1' }])
   await expect(dispatcher.rpc(shell, 'portal.command', { portalId: randomUUID(), instance: binding.instance, generation: binding.generation, operation: { command: 'read' } })).rejects.toThrow('portal_not_found')
   await dispatcher.close()
   store.close()

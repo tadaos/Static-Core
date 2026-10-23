@@ -5,6 +5,14 @@ import { RpcTransportError } from './errors'
 import { QueueStateInput, ResolveDelivery } from '../../packages/protocol/delivery'
 import { PortalCommandInput } from '../../packages/protocol/portal'
 type RequestStatus = { id: string; outcome: string; result: string|null }
+export function commandFailureMessage(command: string | undefined, result: unknown): string {
+  if (command === 'ask') return 'stcore ask: no confirmed reply; consult request status before retrying\n'
+  if (command === 'portal') {
+    const failure = result as { code?: string; mayHaveActed?: boolean }
+    return `stcore portal: ${failure.code ?? 'operation failed'}${failure.mayHaveActed ? '; may have acted; inspect the Portal before retrying' : '; no action confirmed'}\n`
+  }
+  return `stcore ${command ?? 'command'}: command failed\n`
+}
 export function commandExitCode(command: string|undefined, result: unknown): number {
   if (command === 'portal' && (result as { ok?: unknown } | null)?.ok === false) return 3
   return command==='ask' && (result as {outcome?:unknown}|null)?.outcome!=='replied'?2:0

@@ -7,6 +7,7 @@ import type { Requests } from './requests'
 import type { SessionRegistry } from './session-registry'
 import { PortalGrantConfirmation, type PortalBinding, type PortalNode } from '../../packages/protocol/portal'
 import type { PortalInvalidation } from './portal/lifecycle'
+import { LayoutSchema, type Layout } from '../../packages/protocol'
 
 export const CAPABILITIES = ['ask', 'read-note', 'edit-note', 'portal'] as const
 export type Capability = typeof CAPABILITIES[number]
@@ -22,6 +23,21 @@ const samePortal = (a: PortalBinding | undefined, b: PortalBinding | undefined) 
 export function edgeCapabilities(store: Store, registry: SessionRegistry, requests: Requests, portals?: PortalCapabilitiesHost) {
   const bindings = new Map<string, Ends>()
   const portalRevokeListeners = new Set<(node: PortalNode, owner?: object) => void>()
+  const portalLayouts = new Map<string, { serialized: string; layout: Layout }>()
+  // Read the persisted revision on every guard; only parsing/index resolution is cached.
+  // A layout save/removal must take effect during an in-flight command too.
+  const portalLayout = (workspaceId: string): Layout => {
+    const row = store.db.prepare('SELECT layout,closed FROM workspaces WHERE id=?').get(workspaceId) as { layout: string; closed: number } | undefined
+    if (!row || row.closed) {
+      portalLayouts.delete(workspaceId)
+      throw new Error('portal_forbidden')
+    }
+    const cached = portalLayouts.get(workspaceId)
+    if (cached?.serialized === row.layout) return cached.layout
+    const layout = LayoutSchema.parse(JSON.parse(row.layout))
+    portalLayouts.set(workspaceId, { serialized: row.layout, layout })
+    return layout
+  }
   const notify = (binding: Ends, owner?: object) => {
     if (!binding.portal) return
     const node = { workspaceId: binding.portal.workspaceId, portalId: binding.portal.portalId }
@@ -55,8 +71,7 @@ export function edgeCapabilities(store: Store, registry: SessionRegistry, reques
     return registry.activeInvocation(session.id) ?? session
   }
   // requireLive=false still finds the ids to revoke after a session ended.
-  function ends(workspaceId: string, edgeId: string, requireLive: boolean): Ends {
-    const { layout } = store.workspace(workspaceId)
+  function ends(workspaceId: string, edgeId: string, requireLive: boolean, layout = store.workspace(workspaceId).layout): Ends {
     const edge = layout.edges.find(edge => edge.id === edgeId)
     if (!edge) throw new Error('Conexão inexistente')
     if (layout.edges.some(other => other.id !== edgeId && other.source === edge.source && other.target === edge.target)) throw new Error('Há outra conexão entre os mesmos cards; remova a duplicata')
@@ -115,10 +130,16 @@ export function edgeCapabilities(store: Store, registry: SessionRegistry, reques
       const session = registry.list(actor.workspaceId).find(session => session.id === actor.agentId)
       if (!session?.active || session.generation !== actor.generation || actor.workspaceId !== portal.workspaceId) return false
       if (!samePortal(portals?.binding({ workspaceId: portal.workspaceId, portalId: portal.portalId }), portal)) return false
+      let layout: Layout
+      try {
+        layout = portalLayout(actor.workspaceId)
+      } catch {
+        return false
+      }
       return [...bindings].some(([edgeKey, binding]) => {
         if (binding.origin !== actor.agentId || binding.originGeneration !== actor.generation || !samePortal(binding.portal, portal) || !requests.permits(actor.agentId, portal.portalId, 'portal')) return false
         try {
-          const current = ends(actor.workspaceId, edgeKey.slice(actor.workspaceId.length + 1), true)
+          const current = ends(actor.workspaceId, edgeKey.slice(actor.workspaceId.length + 1), true, layout)
           return current.origin === actor.agentId && samePortal(current.portal, portal)
         } catch { return false }
       })

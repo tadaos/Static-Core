@@ -12,6 +12,7 @@ import type { AutoResumeReadyResult } from '../../packages/protocol/auto-resume'
 import { PortalCommandInput } from '../../packages/protocol/portal'
 import type { PortalBroker } from './portal/broker'
 import type { PortalLifecycle } from './portal/lifecycle'
+import { publicPortalUrl } from './portal/navigation'
 export type TuiDelivery = {
   terminal: HostDependencies
   deliveryLaunchBaseline(agentId:string): LaunchBaseline | undefined
@@ -317,7 +318,10 @@ export class Dispatcher {
       return (this.names?.(session.workspaceId) ?? []).filter(node => node.type === 'portal').flatMap(node => {
         try {
           const snapshot = this.portal?.lifecycle.snapshot({ workspaceId: session.workspaceId, portalId: node.nodeId })
-          return snapshot && !snapshot.destroyed ? [{ binding: snapshot.binding, title: snapshot.title, url: snapshot.url }] : []
+          if (!snapshot || snapshot.destroyed) return []
+          const actor = { workspaceId: session.workspaceId, agentId: session.id, generation: session.generation, name: '' }
+          const permitted = this.portal?.broker.permits?.(actor, snapshot.binding) === true
+          return [{ binding: snapshot.binding, url: publicPortalUrl(snapshot.url), ...(permitted ? { title: snapshot.title } : {}) }]
         } catch { return [] }
       })
     }

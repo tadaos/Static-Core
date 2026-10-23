@@ -29,7 +29,7 @@ const debuggerOwners = new WeakSet<object>()
 const failure = (job: Job, code: PortalErrorCode): PortalCommandResult => ({ ok: false, binding: { ...job.binding }, code, mayHaveActed: job.acted })
 
 // Fixed source only. Selector/text are JSON arguments, never executable agent-supplied JavaScript.
-const probe = function (input: { mode: string; selector?: string; maxChars?: number; point?: { x: number; y: number } }) {
+const probe = function (input: { mode: string; selector?: string; maxChars?: number; point?: { x: number; y: number }; text?: string; expected?: string }) {
   const error = (code: string) => ({ error: code })
   const visible = (element: Element) => {
     if (element.closest('[hidden],[inert],[aria-hidden="true"]') || element.getClientRects().length === 0) return false
@@ -46,10 +46,10 @@ const probe = function (input: { mode: string; selector?: string; maxChars?: num
     if (matches.length > 1) return error('portal_selector_ambiguous')
     if (!matches.length) return error('portal_not_ready')
     element = matches[0]
-  } else if (input.mode === 'type') element = document.activeElement
+  } else if (['type', 'insert', 'verify'].includes(input.mode)) element = document.activeElement
   if (input.mode === 'viewport') return { width: innerWidth, height: innerHeight }
   if (!element || !visible(element)) return error('portal_not_ready')
-  if (element.closest('iframe,frame,input[type=password],input[type=hidden]')) return error(input.mode === 'type' ? 'portal_target_not_editable' : 'portal_forbidden')
+  if (element.closest('iframe,frame,input[type=password],input[type=hidden]')) return error(['type', 'insert', 'verify'].includes(input.mode) ? 'portal_target_not_editable' : 'portal_forbidden')
   if (input.mode === 'read') {
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
     let text = ''
@@ -68,10 +68,43 @@ const probe = function (input: { mode: string; selector?: string; maxChars?: num
     }
     return { text, truncated }
   }
-  if (input.mode === 'type' || input.mode === 'focus') {
+  if (['type', 'insert', 'verify'].includes(input.mode)) {
     const editable = element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement && ['text', 'search', 'email', 'url', 'tel', 'number'].includes(element.type) || element instanceof HTMLElement && element.isContentEditable
     if (!editable || element.matches(':disabled,[readonly]') || element.closest('[contenteditable=false]')) return error('portal_target_not_editable')
-    if (input.mode === 'focus') (element as HTMLElement).focus({ preventScroll: true })
+    if (input.mode === 'verify') {
+      const actual = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ? element.value : element.textContent ?? ''
+      return { verified: actual === input.expected && element.isConnected }
+    }
+    if (input.mode === 'insert') {
+      const text = input.text!
+      let expected: string
+      if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+        const start = element.selectionStart ?? element.value.length
+        const end = element.selectionEnd ?? start
+        expected = element.value.slice(0, start) + text + element.value.slice(end)
+        const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+        Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(element, expected)
+        if (element.selectionStart !== null) element.setSelectionRange(start + text.length, start + text.length)
+      } else {
+        const selection = document.getSelection()
+        const range = selection?.rangeCount && element.contains(selection.getRangeAt(0).commonAncestorContainer) ? selection.getRangeAt(0) : document.createRange()
+        if (!selection?.rangeCount || !element.contains(range.commonAncestorContainer)) {
+          range.selectNodeContents(element)
+          range.collapse(false)
+        }
+        range.deleteContents()
+        const node = document.createTextNode(text)
+        range.insertNode(node)
+        range.setStartAfter(node)
+        range.collapse(true)
+        selection?.removeAllRanges()
+        selection?.addRange(range)
+        expected = element.textContent ?? ''
+      }
+      element.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: text }))
+      const actual = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ? element.value : element.textContent ?? ''
+      return { verified: actual === expected && element.isConnected, expected }
+    }
     return { editable: true }
   }
   const rect = element.getBoundingClientRect()
@@ -257,7 +290,7 @@ export class PortalBroker {
     this.guard(job)
     return response
   }
-  private async inspect(job: Job, mode: string): Promise<any> {
+  private async inspect(job: Job, mode: string, expected?: string): Promise<any> {
     const connection = this.connection(job)
     if (connection.world?.generation !== job.binding.generation) {
       const tree = await this.cdp(job, 'Page.getFrameTree')
@@ -267,8 +300,8 @@ export class PortalBroker {
       connection.world = { generation: job.binding.generation, id: world.executionContextId }
     }
     const operation = job.operation
-    const args = { mode, ...('selector' in operation ? { selector: operation.selector } : {}), ...('point' in operation ? { point: operation.point } : {}), ...('maxChars' in operation ? { maxChars: operation.maxChars } : {}) }
-    const response = await this.cdp(job, 'Runtime.evaluate', { expression: `(${probe.toString()})(${JSON.stringify(args)})`, contextId: connection.world.id, returnByValue: true, awaitPromise: false }, mode === 'focus')
+    const args = { mode, ...('selector' in operation ? { selector: operation.selector } : {}), ...('point' in operation ? { point: operation.point } : {}), ...('maxChars' in operation ? { maxChars: operation.maxChars } : {}), ...(mode === 'insert' && operation.command === 'type' ? { text: operation.text } : {}), ...(mode === 'verify' ? { expected } : {}) }
+    const response = await this.cdp(job, 'Runtime.evaluate', { expression: `(${probe.toString()})(${JSON.stringify(args)})`, contextId: connection.world.id, returnByValue: true, awaitPromise: false }, mode === 'insert')
     if (response.exceptionDetails || !response.result || !response.result.value) throw new Error('portal_transport_failed')
     const value = response.result.value
     if (value.error) throw new Error(PortalErrorCode.safeParse(value.error).success ? value.error : 'portal_transport_failed')
@@ -299,8 +332,11 @@ export class PortalBroker {
     }
     if (operation.command === 'type') {
       await this.inspect(job, 'type')
-      await this.inspect(job, 'focus')
-      await this.cdp(job, 'Input.insertText', { text: operation.text }, true)
+      // Native DOM editing works with an unfocused guest and never steals the user's PTY focus.
+      const inserted = await this.inspect(job, 'insert')
+      if (inserted.verified !== true || typeof inserted.expected !== 'string') throw new Error('portal_transport_failed')
+      const verified = await this.inspect(job, 'verify', inserted.expected)
+      if (verified.verified !== true) throw new Error('portal_transport_failed')
       return { acted: true }
     }
     const viewport = await this.inspect(job, 'viewport')
@@ -333,6 +369,14 @@ export class PortalBroker {
     }
     this.cancel(node, 'portal_forbidden')
   }
+  permits(actor: PortalActor, binding: PortalBinding): boolean {
+    try {
+      this.deps.views.lifecycle.require(binding)
+      return this.deps.live(actor) && this.deps.permits(actor, binding)
+    } catch {
+      return false
+    }
+  }
   recover(node: PortalNode): PortalBinding {
     const state = this.deps.views.lifecycle.snapshot(node)
     const guest = this.deps.views.guest(state.binding)
@@ -344,7 +388,12 @@ export class PortalBroker {
   }
   interrupt(workspaceId: string, portalId: string): void {
     const node = { workspaceId, portalId }
-    try { this.deps.revokeNode(node) } finally { this.cancel(node, 'portal_cancelled') }
+    this.cancel(node, 'portal_cancelled')
+    clearTimeout(this.driverTimers.get(key(node)))
+    this.driverTimers.delete(key(node))
+    const state = this.deps.views.lifecycle.snapshot(node)
+    this.deps.views.lifecycle.update(state.binding, { driver: null, driving: false })
+    this.deps.revokeNode(node)
   }
   close(): void {
     this.closing = true
