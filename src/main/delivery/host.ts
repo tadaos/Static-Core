@@ -304,7 +304,7 @@ export class DeliveryHost {
         latest = await this.inspect(input)
         reason = this.guard(input, latest, second)
         if (reason) return uncertain(reason)
-        if (pasteEvidence.proof === 'full-text') {
+        if (pasteEvidence.ok) {
           const evidence: ConfirmationInput = { kind: 'screen', beforeEnter, afterEnter: latest }
           if (adapter.confirm(evidence, context).ok) {
             input.confirmed(evidence)

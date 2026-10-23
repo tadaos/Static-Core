@@ -5,9 +5,9 @@ import { context, hook } from './test-screens'
 import { codexInspection } from './codex.test-screens'
 import hooksReview from '../fixtures/delivery/codex/hooks-review.synthetic.json'
 
-it('defaults to paste-only and recognizes only an empty, styled, idle composer', () => {
+it('enables screen submission and recognizes only an empty, styled, idle composer', () => {
   const adapter = createCodexAdapter()
-  expect(adapter.validation).toBe('paste-only')
+  expect(adapter.validation).toBe('submit-validated')
   expect(adapter.ready(deliveryScreen(codexInspection(), 0, null)).ready).toBe(true)
   for (const draft of ['human draft', '/model', '@file']) {
     expect(adapter.ready(deliveryScreen(codexInspection(draft), 0, null)).ready).toBe(false)

@@ -5,9 +5,37 @@ import type { StartupLifecycle, RawReservation } from './startup-launch'
 import type { ShellPrompt, PrefillTicket } from './terminals'
 import { associate, validCwd, type Association } from './resume/identity'
 import type { DiscoveryResult, DiscoveryScope } from './resume/discovery'
+import { discoverSessionFile } from './resume/session-files'
 import { HookDiagnostics, type HookRejection, type HookDeliveryReason } from '../../packages/protocol/hook-diagnostics'
 export type ManagedSession = { id: string; generation: number; token: string; workspaceId: string; provider: 'claude'|'codex'|'pwsh'; providerId: string|null; providerConfirmed?: boolean; version: string|null; active: boolean; paused: boolean; role?: {name:string;hash:string;source:string;path:string}; deliveryReason?: string|null; providerChanged?:boolean; shellId?:string; invocationState?:'reserved'|'running'|'ended'; cwd?:string; rawPreset?: 'opencode'|'antigravity'; launchBaseline?: {promptRevision:number;promptSeq:number} }
 export class SessionRegistry {
+  private discovered = new Set<string>()
+  private launchedAt = new Map<string, number>()
+  private discovery = new Map<string, AbortController>()
+  invocationPrepared(id: string) { this.launchedAt.set(id, Date.now()) }
+  private watchConversation(agent: ManagedSession) {
+    if (this.discovery.has(agent.id) || !agent.cwd || !['claude', 'codex'].includes(agent.provider) || agent.providerConfirmed || !this.invocationEligible(agent.id)) return
+    const controller = new AbortController(), generation = agent.generation
+    this.discovery.set(agent.id, controller)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
+    const poll = async () => {
+      try {
+        const found = await discoverSessionFile(agent.provider as 'claude' | 'codex', agent.cwd!, this.launchedAt.get(agent.id) ?? Date.now(), { signal: controller.signal })
+        if (controller.signal.aborted || !agent.active || agent.generation !== generation || !this.invocationEligible(agent.id) || agent.providerConfirmed) return
+        if (found && ![...this.sessions.values()].some(other => other.id !== agent.id && other.active && other.providerId === found.providerId)) {
+          agent.providerId = found.providerId
+          this.discovered.add(agent.id)
+          this.rememberAssociation(agent)
+          return
+        }
+      } catch { if (controller.signal.aborted) return }
+      if (!controller.signal.aborted && agent.active && agent.generation === generation && !agent.providerConfirmed) {
+        timer = setTimeout(() => { void poll() }, 1000); timer.unref()
+      }
+    }
+    void poll()
+  }
   private hookStates = new Map<string, HookDiagnostics>()
   private hookState(id: string): HookDiagnostics {
     this.get(id)
@@ -82,7 +110,7 @@ export class SessionRegistry {
   }
   private rememberAssociation(agent: ManagedSession): void {
     const cardId = agent.shellId ?? agent.id
-    const result = associate({ provider: agent.rawPreset ?? agent.provider, providerId: agent.providerId, cwd: agent.cwd, authenticatedRoot: agent.providerConfirmed === true && !agent.providerChanged, current: true })
+    const result = associate({ provider: agent.rawPreset ?? agent.provider, providerId: agent.providerId, cwd: agent.cwd, authenticatedRoot: (agent.providerConfirmed === true || this.discovered.has(agent.id)) && !agent.providerChanged, current: true })
     if (result.state !== 'unchanged') {
       this.associationOwners.set(cardId, agent.id)
       this.publishAssociation(cardId, result)
@@ -97,6 +125,7 @@ export class SessionRegistry {
     const agent = this.get(agentId)
     if (!agent.active || agent.generation !== generation || (agent.cwd && agent.cwd !== cwd) || !validCwd(cwd)) throw new Error('execution_changed')
     agent.cwd = cwd
+    this.watchConversation(agent)
   }
   confirmDiscovered(scope: DiscoveryScope, result: DiscoveryResult): boolean {
     if (!scope.agentId) return false
@@ -119,21 +148,23 @@ export class SessionRegistry {
   invocationStarted(id:string) {
     const agent = this.get(id)
     if (!agent.active || !agent.shellId || this.activeInvocation(agent.shellId) !== agent) throw new Error('agent_changed')
+    agent.invocationState = 'running'
     this.launchingAssociation(agent.shellId, agent.rawPreset ?? agent.provider)
     this.lastInvocations.set(agent.shellId, id)
     if (agent.providerConfirmed) this.rememberAssociation(agent)
+    this.watchConversation(agent)
   }
   lastAgent(cardId:string) {
     const card=this.card(cardId), lastId=card.provider==='pwsh'?this.lastInvocations.get(cardId):cardId
     const agent=lastId?this.get(lastId):undefined
-    return agent && agent.provider!=='pwsh'?{invocationId:agent.id,provider:agent.provider,providerId:agent.providerConfirmed?agent.providerId:null}:undefined
+    return agent && agent.provider!=='pwsh'?{invocationId:agent.id,provider:agent.provider,providerId:agent.providerConfirmed || this.discovered.has(agent.id)?agent.providerId:null}:undefined
   }
   private invocations = new Map<string, string>()
   private revoked = new Set<(id:string)=>void>()
   onRevoke(listener:(id:string)=>void) { this.revoked.add(listener); return () => { this.revoked.delete(listener) } }
   activeInvocation(shellId:string) { const id=this.invocations.get(shellId); const s=id?this.sessions.get(id):undefined; return s?.active?s:undefined }
   shellFor(id:string) { const s=this.get(id); return s.shellId?this.get(s.shellId):undefined }
-  invocationEligible(id:string) { const s=this.get(id); return !s.shellId || (s.invocationState==='running' && (s.rawPreset!==undefined || s.providerConfirmed===true) && this.activeInvocation(s.shellId)===s && this.get(s.shellId).active) }
+  invocationEligible(id:string) { const s=this.get(id); return s.active && (!s.shellId || (s.invocationState==='running' && this.activeInvocation(s.shellId)===s && this.get(s.shellId).active)) }
   // Raw launches carry no hook credentials; only validated discovery can remember a conversation.
   startupLifecycle(targetExited: (id:string) => unknown, baseline:(shellId:string,ticket:PrefillTicket)=>{promptRevision:number;promptSeq:number}): StartupLifecycle {
     const reservations = new Map<string, {reservation:RawReservation;agent:ManagedSession;shellGeneration:number}>()
@@ -217,7 +248,7 @@ export class SessionRegistry {
     const id = options.id ?? randomUUID()
     if (this.sessions.has(id)) throw new Error('Session id already used')
     const session: ManagedSession = { id, generation: 1, token: randomBytes(32).toString('hex'), workspaceId, provider, providerId: options.providerId ?? null, version: options.version ?? null, active: true, paused: false }
-    this.sessions.set(id, session); return session
+    this.sessions.set(id, session); this.launchedAt.set(id, Date.now()); return session
   }
   get(id: string) { const session = this.sessions.get(id); if (!session) throw new Error('Unknown session'); return session }
   list(workspaceId?: string) { return [...this.sessions.values()].filter(s => !workspaceId || s.workspaceId === workspaceId).map(({ token: _, ...s }) => ({ ...s })) }
@@ -231,12 +262,14 @@ export class SessionRegistry {
   }
   bind(id: string, providerId: string) {
     const s = this.get(id)
-    if (s.providerChanged || !z.string().uuid().safeParse(providerId).success || !s.active || (s.shellId && this.activeInvocation(s.shellId) !== s) || (s.providerId && s.providerId !== providerId) || [...this.sessions.values()].some(other => other.id !== id && other.active && other.providerId === providerId)) {s.providerChanged=true;s.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')}
+    if (s.providerChanged || !z.string().uuid().safeParse(providerId).success || !s.active || (s.shellId && this.activeInvocation(s.shellId) !== s) || (s.providerId && s.providerId !== providerId && !this.discovered.has(id)) || [...this.sessions.values()].some(other => other.id !== id && other.active && other.providerId === providerId)) {s.providerChanged=true;s.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')}
     s.providerId = providerId
     s.providerConfirmed = true
+    this.discovered.delete(id)
+    this.discovery.get(id)?.abort()
     if (!s.shellId || s.invocationState === 'running') this.rememberAssociation(s)
     return s
   }
-  revoke(id: string) { const s = this.get(id); if(!s.active)return; s.active = false; s.token = randomBytes(32).toString('hex'); s.generation++; if(s.shellId){s.invocationState='ended'; if(this.invocations.get(s.shellId)===id)this.invocations.delete(s.shellId)}; for(const listener of this.revoked)listener(id); const child=this.activeInvocation(id); if(child)this.revoke(child.id) }
+  revoke(id: string) { const s = this.get(id); if(!s.active)return; this.discovery.get(id)?.abort(); this.discovery.delete(id); s.active = false; s.token = randomBytes(32).toString('hex'); s.generation++; if(s.shellId){s.invocationState='ended'; if(this.invocations.get(s.shellId)===id)this.invocations.delete(s.shellId)}; for(const listener of this.revoked)listener(id); const child=this.activeInvocation(id); if(child)this.revoke(child.id) }
   close() { for (const s of this.sessions.values()) if (s.active) this.revoke(s.id) }
 }

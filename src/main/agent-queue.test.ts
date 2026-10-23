@@ -51,7 +51,7 @@ describe('queue(cardId) by the card\'s current agent (L4.4 F3)', () => {
     expect(starting.agent).toEqual({ invocationId: agent.id, generation: agent.generation, provider: 'claude', state: 'starting', version: null })
     expect(starting.requests.map(request => request.id)).toEqual(['mine'])
     // The provider gates said yes; not eligible before started + SessionStart.
-    expect(starting.delivery).toEqual({ enabled: false, reason: 'Aguardando o hook SessionStart do agente.' })
+    expect(starting.delivery).toEqual({ enabled: false, reason: 'awaiting_invocation_start' })
     start()
     expect(queue.snapshot(shell.id)).toMatchObject({ agent: { state: 'active' }, delivery: { enabled: true } })
     agent.paused = true
@@ -78,7 +78,7 @@ describe('queue(cardId) by the card\'s current agent (L4.4 F3)', () => {
   it('a legacy agent card is its own agent', () => {
     const { registry, queue } = setup()
     const legacy = registry.create(WORKSPACE, 'claude', { version: '2.1.305' })
-    expect(queue.snapshot(legacy.id).agent).toEqual({ invocationId: legacy.id, generation: 1, provider: 'claude', state: 'starting', version: '2.1.305' })
+    expect(queue.snapshot(legacy.id).agent).toEqual({ invocationId: legacy.id, generation: 1, provider: 'claude', state: 'active', version: '2.1.305' })
     registry.bind(legacy.id, CONVERSATION)
     expect(queue.snapshot(legacy.id).agent?.state).toBe('active')
     expect(queue.agent(legacy.id, legacy.id)).toBe(legacy)

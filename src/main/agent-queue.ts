@@ -8,17 +8,16 @@ import type { Inspection, Terminals } from './terminals'
 import type { DeliveryBinding, DeliveryQueueSnapshot } from '../../packages/protocol/delivery'
 
 // Both projections require the child to have started. Raw presets have no SessionStart hook.
-const queueAgentActive = (agent: ManagedSession) => (!agent.shellId || agent.invocationState === 'running') &&
-  (agent.rawPreset !== undefined || agent.providerConfirmed === true)
+const queueAgentActive = (agent: ManagedSession) => agent.active && (!agent.shellId || agent.invocationState === 'running')
 
 // v5 stable-card endpoint; the v4 snapshot below remains for the current renderer until A5(b) wiring.
 export function deliveryQueueState(requests: Requests, workspaceId:string,nodeId:string,
   current?:{agent:ManagedSession;binding:DeliveryBinding}): DeliveryQueueSnapshot {
-  const blockedBy=requests.delivery.blockedBy(workspaceId,nodeId),agent=current?.agent
+  const blockedBy:string[]=[],agent=current?.agent
   return {workspaceId,nodeId,agent:current?{binding:current.binding,preset:current.agent.rawPreset ?? current.agent.provider,
     state:queueAgentActive(current.agent) ? 'active':'starting',version:current.agent.version}:null,
     paused:agent?.paused??false,requests:requests.delivery.list(workspaceId,nodeId).map(row=>requests.delivery.snapshot(row)),
-    delivery:{enabled:!!agent && !agent.paused && blockedBy.length===0 && !agent.rawPreset,reason:blockedBy.length?'delivery_unknown':!agent?NO_AGENT:agent.paused?'paused':agent.rawPreset?'detector_unavailable':null,blockedBy}}
+    delivery:{enabled:!!agent && queueAgentActive(agent) && !agent.paused && !agent.rawPreset,reason:!agent?NO_AGENT:!queueAgentActive(agent)?'awaiting_invocation_start':agent.paused?'paused':agent.rawPreset?'detector_unavailable':null,blockedBy}}
 }
 
 export const NO_AGENT = 'Nenhum agente ativo neste terminal.'
@@ -46,9 +45,8 @@ export function agentQueue({ registry, requests, delivery }: AgentQueueDeps) {
       // Identity confirmed: started (an invocation) and its SessionStart; delivery has gates of its own.
       const confirmed = queueAgentActive(agent)
       let status = delivery(agent)
-      if (status.enabled && !registry.invocationEligible(agent.id)) status = { ...status, enabled: false, reason: 'Aguardando o hook SessionStart do agente.' }
+      if (status.enabled && !registry.invocationEligible(agent.id)) status = { ...status, enabled: false, reason: 'awaiting_invocation_start' }
       if (status.enabled && agent.paused) status = { ...status, enabled: false, reason: 'Entregas pausadas.' }
-      if (historical.length) status = { ...status, enabled: false, reason: 'delivery_unknown' }
       const rows = new Map(requests.list(agent.id).filter(row => row.target === agent.id).map(row => [row.id,row]))
       for (const row of historical) rows.set(row.id,row)
       return {

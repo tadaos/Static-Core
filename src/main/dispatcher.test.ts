@@ -71,7 +71,7 @@ it('serializes target delivery, pause and queued cancel; never replays uncertain
     await dispatcher.pump(b.id); expect(attempts).toBe(1)
     await expect(dispatcher.rpc(a,'cancel',{requestId:first.id})).rejects.toThrow('already attempted')
     const third=requests.send(a.id,b.id,'three')
-    await dispatcher.pump(b.id);expect(attempts).toBe(1)
+    await dispatcher.pump(b.id);expect(attempts).toBe(2)
     requests.resolveUnknown(first.id);await dispatcher.pump(b.id)
     expect(attempts).toBe(2);expect(requests.get(first.id).outcome).toBe('unknown');expect(requests.get(third.id).outcome).toBe('unknown')
   } finally { dispatcher.close(); db.close() }

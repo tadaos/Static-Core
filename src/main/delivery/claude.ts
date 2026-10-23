@@ -28,12 +28,11 @@ function inputLines(screen: DeliveryScreen, top: number, bottom: number): string
   return lines.map((line, index) => index === 0 ? line.slice(2) : line.startsWith('  ') ? line.slice(2) : line)
 }
 
-// submitValidated is a reviewed fixture capability, never an inference from a version string.
-// Text captures without styles are insufficient to validate the new styled detector.
+// Maestri mode submits by screen evidence, independent of version fixtures.
 export function createClaudeAdapter(options: { submitValidated?: boolean } = {}): DeliveryAdapter {
   return {
     preset: 'claude',
-    validation: options.submitValidated ? 'submit-validated' : 'paste-only',
+    validation: options.submitValidated === false ? 'paste-only' : 'submit-validated',
     ready(screen) {
       const found = composer(screen, false)
       if (found.reason || !found.box) return { ready: false, reason: found.reason }
@@ -70,7 +69,7 @@ export function createClaudeAdapter(options: { submitValidated?: boolean } = {})
       const match = input.length === 1 ? /^\[Pasted text #(\d+) \+(\d+) lines?\]$/.exec(input[0]) : null
       const old = context.baseline.lines.join('\n')
       // The M0 Claude capture defines K as extra LF, not total lines. Never accept an old marker.
-      if (context.hooks && extraLines > 0 && match && Number(match[2]) === extraLines && !old.includes(input[0])) {
+      if (extraLines > 0 && match && Number(match[2]) === extraLines && !old.includes(input[0])) {
         return { ok: true, proof: 'collapsed-marker', reason: null, seq: screen.seq }
       }
       return no('paste_mismatch')
@@ -79,8 +78,14 @@ export function createClaudeAdapter(options: { submitValidated?: boolean } = {})
       context.writeEnter()
     },
     confirm(evidence: ConfirmationInput, context: AttemptContext): Evidence {
-      // No captured styled post-Enter transcript boundary yet. Empty input or a spinner is not evidence.
-      if (evidence.kind === 'screen') return { ok: false, reason: 'screen_confirmation_unvalidated', seq: evidence.afterEnter.seq }
+      // Product policy: a newer, cleared composer is sufficient screen evidence.
+      if (evidence.kind === 'screen') {
+        const after = evidence.afterEnter, box = claudeLayoutReadiness(after).box
+        const empty = !!box && inputLines(after, box.top, box.bottom)?.join('\n').trim() === ''
+        const modal = claudeLayoutReadiness(after).reasons.some(reason => ['permission', 'numbered-choice', 'picker', 'trust-dialog', 'modal'].includes(reason))
+        const ok = after.seq > evidence.beforeEnter.seq && !after.exited && empty && !modal && !after.styled.some(row => row.cells.some(run => run.inverse))
+        return { ok, reason: ok ? null : 'composer_not_cleared', seq: after.seq }
+      }
       const ok = context.hooks && evidence.event === 'UserPromptSubmit' && evidence.agentId === context.binding.agentId &&
         evidence.generation === context.binding.generation && !!evidence.providerId && !!evidence.turnId &&
         normalizePrompt('claude', evidence.prompt) === context.envelope

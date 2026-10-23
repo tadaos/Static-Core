@@ -9,7 +9,7 @@ it.each(['claude','codex'] as const)('requires resumed %s SessionStart to confir
   try {
     const providerId=randomUUID(),s=registry.create('w',provider,{providerId})
     expect(s.providerConfirmed).not.toBe(true)
-    expect(()=>dispatcher.hook(s,{event:'UserPromptSubmit',payload:{session_id:providerId,prompt:'hi',turn_id:'t'}})).toThrow('SessionStart confirmation')
+    expect(()=>dispatcher.hook(s,{event:'UserPromptSubmit',payload:{session_id:providerId,prompt:'hi',turn_id:'t'}})).not.toThrow()
     dispatcher.hook(s,{event:'SessionStart',payload:{session_id:providerId,source:'resume'}})
     expect(s.providerId).toBe(providerId)
     expect(s.providerConfirmed).toBe(true)

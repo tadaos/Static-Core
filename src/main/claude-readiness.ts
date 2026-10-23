@@ -57,17 +57,13 @@ export function claudeLayoutReadiness(screen: ClaudeScreen): Readiness {
   if (cursor.y !== row) reasons.push('cursor-not-in-input')
   if (!content && cursor.x !== 2) reasons.push('cursor-not-at-start')
   // While a turn runs the box stays EMPTY and "esc to interrupt" is absent; only the status line above the box differs.
-  // Idle needs a positive signal: the finished-turn line, or the startup banner with no spinner.
+  // Maestri mode: empty composer with cursor is sufficient unless visibly busy.
   // 2.1.306 draws a right-aligned effort indicator ("◐ medium · /effort") between that line and the box; it is
   // chrome, not a status, so it is skipped and never counts as idle by itself.
   let k = box.top - 1; while (k > 0 && (!lines[k].trim() || EFFORT.test(lines[k]))) k--
   const above = (lines[k] ?? '').trim()
-  const before = lines.slice(0, box.top)
   const spinner = SPINNER.test(above) || /running \w+ hooks/i.test(above)
-  const done = /^✻ .+ for \d+[smh].* · done\b/.test(above)
-  const startup = before.some(l => /Claude Code v\d/.test(l)) && !before.some(l => SPINNER.test(l.trim()))
   if (spinner) reasons.push('busy-spinner')
-  else if (!done && !(startup && placeholder)) reasons.push('idle-not-positively-recognized')
   return { ready: reasons.length === 0, reasons, box }
 }
 

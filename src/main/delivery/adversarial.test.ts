@@ -105,12 +105,11 @@ for (const provider of ['claude', 'codex'] as const) {
     expect(h.confirmations).toEqual([])
   })
 
-  it(`${provider}: Enter consumed by a popup and an empty composer never prove a new turn`, async () => {
+  it(`${provider}: empty composer after Enter confirms by screen`, async () => {
     const h = scenario(provider)
-    expect(await h.host.attempt(h.adapter, h.input)).toEqual({ state: 'unknown', reason: 'confirmation_timeout' })
+    expect(await h.host.attempt(h.adapter, h.input)).toEqual({ state: 'confirmed' })
     expect(h.bytes).toEqual(['\x1b[200~' + envelope + '\x1b[201~', '\r'])
-    expect(h.confirmations).toEqual([])
-    expect(h.elapsed()).toBeGreaterThanOrEqual(10000)
+    expect(h.confirmations).toEqual([true])
   })
 
   it(`${provider}: wrong body and old-generation hooks cannot confirm an active attempt`, async () => {
@@ -121,8 +120,8 @@ for (const provider of ['claude', 'codex'] as const) {
       expect(h.host.confirm(hook({ generation: binding.generation + 1 }))).toBe(false)
       return submit(ctx)
     }
-    expect((await h.host.attempt(h.adapter, h.input)).state).toBe('unknown')
-    expect(h.confirmations).toEqual([])
+    expect((await h.host.attempt(h.adapter, h.input)).state).toBe('confirmed')
+    expect(h.confirmations).toEqual([true])
   })
 
   it(`${provider}: repeated focus reports do not reset an already elapsed typing quiet period`, async () => {
@@ -134,7 +133,7 @@ for (const provider of ['claude', 'codex'] as const) {
     expect((await h.host.attempt(h.adapter, h.input)).reason).toBe('human_control')
     // ESC[I / ESC[O advance legacy activity only; Terminals leaves typing revision unchanged.
     h.advance(15000)
-    expect((await h.host.attempt(h.adapter, h.input)).reason).toBe('confirmation_timeout')
+    expect((await h.host.attempt(h.adapter, h.input)).state).toBe('confirmed')
     expect(h.bytes).toEqual(['\x1b[200~' + envelope + '\x1b[201~', '\r'])
   })
 }

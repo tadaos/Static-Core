@@ -57,6 +57,7 @@ export class Invocations {
             this.registry.hookConfiguration(invocation.id, { source: files.length ? 'file' : inline ? 'argv' : 'none', files })
             const result = InvocationReserveResultSchema.parse({ invocationId: invocation.id, generation: invocation.generation, token: invocation.token, launch: prepared.launch })
             current.release = prepared.release
+            this.registry.invocationPrepared(invocation.id)
             return result
           } catch (error) {
             this.finish(current)

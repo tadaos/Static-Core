@@ -2,13 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { createClaudeAdapter } from './claude'
 import { deliveryScreen } from './host'
 import { context, envelope, hook, inspection, pasted } from './test-screens'
-import metadata from '../fixtures/delivery/claude/metadata.json'
 
 const adapter = createClaudeAdapter()
 const screen = (raw = inspection()) => deliveryScreen(raw, 0, null)
 describe('Claude v5 positive styled recognition', () => {
-  it('does not promote synthetic evidence to real submit validation', () => {
-    expect(adapter.validation).toBe(metadata.validation)
+  it('enables production submission based on screen evidence', () => {
+    expect(adapter.validation).toBe('submit-validated')
     expect(adapter.ready(screen())).toEqual({ ready: true, reason: null })
   })
   it('requires styles and rejects inverse selections, human drafts and permission pickers', () => {
@@ -49,10 +48,10 @@ describe('Claude v5 positive styled recognition', () => {
       expect(adapter.verify(screen(pasted(text)), context()).ok).toBe(false)
     }
   })
-  it('accepts only a new compatible collapsed marker when hooks exist', () => {
+  it('accepts only a new compatible collapsed marker with or without hooks', () => {
     const collapsed = screen(pasted('[Pasted text #2 +1 lines]'))
     expect(adapter.verify(collapsed, context()).proof).toBe('collapsed-marker')
-    expect(adapter.verify(collapsed, { ...context(), hooks: false }).ok).toBe(false)
+    expect(adapter.verify(collapsed, { ...context(), hooks: false }).ok).toBe(true)
     expect(adapter.verify(screen(pasted('[Pasted text #2 +2 lines]')), context()).ok).toBe(false)
     const ctx = context()
     ctx.baseline.lines[0] = '[Pasted text #2 +1 lines]'

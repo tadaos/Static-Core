@@ -81,12 +81,10 @@ export class Dispatcher {
     if (!this.registry.invocationEligible(agentId)) return {enabled:false,reason:agent.shellId && agent.invocationState !== 'running' ? 'awaiting_invocation_start' : this.registry.missingHookReason(agentId)}
     const preset = this.tui.preset(agent)
     if (preset?.delivery !== 'tui' || !preset.detector) return {enabled:false,reason:'delivery_disabled'}
-    if (preset.hooks && !agent.providerConfirmed) return {enabled:false,reason:this.registry.missingHookReason(agentId)}
     if (!this.tui.adapters?.[preset.detector] && !['claude','codex'].includes(preset.detector)) return {enabled:false,reason:'detector_unavailable'}
     if (!(agent.launchBaseline ?? this.tui.deliveryLaunchBaseline(agentId))) return {enabled:false,reason:'launch_baseline_unavailable'}
     const binding = this.binding(agentId)
     if (!binding) return {enabled:false,reason:'binding_unavailable'}
-    if (this.requests.delivery.blockedBy(binding.workspaceId,binding.nodeId).length) return {enabled:false,reason:'delivery_unknown'}
     return {enabled:true,reason:null}
   }
   private resolve(session: ManagedSession, value: string, type: WorkspaceName['type']): string {
@@ -142,7 +140,6 @@ export class Dispatcher {
     const snapshot = deliveryQueueState(this.requests, workspaceId, nodeId, agent && (agent.provider !== 'pwsh' || agent.rawPreset) && binding ? { agent, binding } : undefined)
     if (snapshot.agent && agent) {
       snapshot.delivery = {...snapshot.delivery,...this.deliveryStatus(agent.id)}
-      if (snapshot.delivery.blockedBy.length) snapshot.delivery = {...snapshot.delivery,enabled:false,reason:'delivery_unknown'}
     }
     return snapshot
   }
@@ -208,12 +205,10 @@ export class Dispatcher {
     }
     const generation = s.generation
     const binding=this.binding(id)
-    if(binding && this.requests.delivery.blockedBy(binding.workspaceId,binding.nodeId).length)return
     const deliver = s.provider === 'pwsh' ? undefined : this.delivery[s.provider]
     if (!this.host && !deliver) return
-    // An uncertain attempt blocks subsequent writes until explicit operator resolution.
+    // Unknown attempts remain warnings. They are never retried automatically.
     const all = this.requests.pendingTarget(id)
-    if (all.some(r => r.delivery_phase !== 'queued' && (r.outcome === 'pending' || (r.outcome === 'unknown' && !r.operator_resolved_at)))) return
     const row = all.filter(r => r.delivery_phase === 'queued' && r.outcome === 'pending').sort((a,b) => a.created_at-b.created_at)[0]
     if (!row) return
     this.busy.add(id)
@@ -221,10 +216,6 @@ export class Dispatcher {
     try {
       if (this.host && this.tui) {
         const preset = this.tui.preset(s)
-        if (preset?.hooks && !s.providerConfirmed) {
-          s.deliveryReason = this.registry.missingHookReason(id)
-          return
-        }
         const adapter = preset?.delivery === 'tui' && preset.detector ?
           (this.tui.adapters?.[preset.detector] ?? (preset.detector === 'claude' ? createClaudeAdapter() : preset.detector === 'codex' ? createCodexAdapter() : undefined)) : undefined
         const launch = s.launchBaseline ?? this.tui.deliveryLaunchBaseline(id)
@@ -243,7 +234,6 @@ export class Dispatcher {
           if (!this.requests.permits(row.origin, id, 'ask')) return 'permission_revoked'
           const live = this.binding(id)
           if (!live || live.cardId !== binding.cardId || live.nodeId !== binding.nodeId || live.workspaceId !== binding.workspaceId || live.generation !== binding.generation) return 'binding_changed'
-          if (this.requests.delivery.blockedBy(binding.workspaceId, binding.nodeId).some(requestId => requestId !== row.id)) return 'delivery_unknown'
           const current = this.requests.get(row.id)
           if (current.resolution || current.operator_resolved_at || !['pending','unknown'].includes(current.outcome)) return 'request_closed'
           return null
@@ -277,7 +267,7 @@ export class Dispatcher {
       const result = await deliver!({ sessionId: id, generation: s.generation, envelope: renderEnvelope(row), signal: this.abort.signal, onAttempt: () => {
         const current = this.requests.get(row.id)
         if (!s.active || s.generation!==generation || !this.registry.invocationEligible(id) || s.paused || s.providerChanged || this.abort.signal.aborted || current.outcome !== 'pending' || current.delivery_phase !== 'queued') throw new Error('Delivery no longer eligible')
-        if(binding && (this.requests.delivery.blockedBy(binding.workspaceId,binding.nodeId).length || !this.requests.permits(row.origin,id,'ask')))throw new Error('Delivery no longer eligible')
+        if(binding && !this.requests.permits(row.origin,id,'ask'))throw new Error('Delivery no longer eligible')
         this.requests.attempted(row.id); attempted = true
       } })
       if(!s.active || s.generation!==generation || !this.registry.invocationEligible(id))return
@@ -315,8 +305,8 @@ export class Dispatcher {
     if (event === 'SessionStart') {
       this.registry.bind(session.id, providerId)
     } else {
-      if (session.providerId !== providerId) {session.providerChanged=true;session.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')}
-      if (!session.providerConfirmed) throw new Error('SessionStart confirmation required')
+      if (!session.providerConfirmed) this.registry.bind(session.id, providerId)
+      else if (session.providerId !== providerId) {session.providerChanged=true;session.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')}
       const turn = session.provider === 'claude' ? payload.prompt_id : payload.turn_id
       if (event === 'UserPromptSubmit') {
         const prompt = z.string().max(196608).parse(payload.prompt)

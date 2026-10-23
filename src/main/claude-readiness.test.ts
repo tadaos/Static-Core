@@ -49,7 +49,6 @@ describe('claude readiness blockers', () => {
     ['cursor after an empty prompt', { ...idle, cursor: { x: 5, y: idle.cursor.y } }, 'cursor-not-at-start'],
     ['placeholder with a moved cursor', { ...real('startupIdle'), cursor: { x: 9, y: real('startupIdle').cursor.y } }, 'input-not-empty'],
     ['hooks running', { ...idle, lines: idle.lines.map(line => line.startsWith('✻') ? '✻ running stop hooks…' : line) }, 'busy-spinner'],
-    ['no positive idle signal', { ...idle, lines: idle.lines.map(line => line.startsWith('✻') ? '● Some output' : line) }, 'idle-not-positively-recognized'],
     ['esc to interrupt', { ...idle, lines: idle.lines.map((line, i) => i === 0 ? '  (esc to interrupt)' : line) }, 'busy'],
   ]
   for (const [label, screen, reason] of cases) it(label, () => {
@@ -112,10 +111,10 @@ describe('claude 2.1.306 effort indicator (real T3 screen, progress/m1/evidence/
   it('looks past the indicator to the finished-turn line', () => {
     expect(claudeReadiness(screen('✻ Brewed for 25s · done 3:33 PM'), V)).toMatchObject({ ready: true, reasons: [] })
   })
-  it('never treats the indicator itself, or a spinner behind it, as idle', () => {
+  it('rejects a spinner behind the indicator, but accepts an empty composer without a done marker', () => {
     expect(claudeReadiness(screen('· Brewing… (12s · esc to interrupt)'), V).ready).toBe(false)
     expect(claudeReadiness(screen('✶ Spelunking… (3s)'), V).reasons).toContain('busy-spinner')
-    expect(claudeReadiness(screen(''), V).reasons).toContain('idle-not-positively-recognized')
+    expect(claudeReadiness(screen(''), V).ready).toBe(true)
   })
 })
 

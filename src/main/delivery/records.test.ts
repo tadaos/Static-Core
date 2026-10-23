@@ -37,7 +37,7 @@ it('persists states, refuses failure after any write, recovers preparing/attempt
 it('keeps historical uncertainty visible without an active agent; confirms and manually resolves separately',async()=>{
   const f=fixture();f.prepare();f.registry.revoke(f.agent.id)
   const snapshot=DeliveryQueueSnapshot.parse(await f.dispatcher.rpc(f.origin,'queue:state',{workspaceId:f.workspaceId,nodeId:f.nodeId}))
-  expect(snapshot).toMatchObject({agent:null,delivery:{enabled:false,blockedBy:[f.row.id]},requests:[{binding:f.binding,deliveryState:'unknown'}]})
+  expect(snapshot).toMatchObject({agent:null,delivery:{enabled:false,blockedBy:[]},requests:[{binding:f.binding,deliveryState:'unknown'}]})
   const result=await f.dispatcher.rpc(f.origin,'delivery.resolve',f.input)
   expect(result).toMatchObject({state:'unknown',blocked:false,resolution:{action:'mark_delivered',source:'cli'}})
   expect(f.requests.get(f.row.id)).toMatchObject({delivery_phase:'unknown',confirmation:null})
@@ -84,7 +84,7 @@ it('keeps other blockers and does not let a closed request initiate another atte
   const f=fixture();f.prepare()
   const other=f.requests.send(f.origin.id,f.agent.id,'second');f.requests.delivery.bind(other.id,f.binding)
   f.requests.delivery.transition(other.id,'prepare');f.requests.delivery.transition(other.id,'write');f.requests.delivery.transition(other.id,'ambiguous')
-  expect(await f.dispatcher.rpc(f.origin,'delivery.resolve',f.input)).toMatchObject({blocked:true})
+  expect(await f.dispatcher.rpc(f.origin,'delivery.resolve',f.input)).toMatchObject({blocked:false})
   expect(f.requests.delivery.blockedBy(f.workspaceId,f.nodeId)).toEqual([other.id])
   const queued=f.requests.send(f.origin.id,f.agent.id,'cancelled');f.requests.cancel(f.origin.id,queued.id)
   expect(()=>f.requests.delivery.transition(queued.id,'prepare')).toThrow('request_closed')
@@ -108,8 +108,8 @@ it('blocks replacement execution at the same node, including after a new PTY',as
   f.requests.grant(f.origin.id,agent.id,'ask')
   await dispatcher.rpc(f.origin,'send',{target:f.nodeId,body:'new',requestId:randomUUID()})
   await dispatcher.pump(agent.id)
-  expect(writes).toBe(0)
-  expect(dispatcher.queueState({workspaceId:f.workspaceId,nodeId:f.nodeId})).toMatchObject({agent:{binding:{agentId:agent.id}},delivery:{blockedBy:[f.row.id]}})
+  expect(writes).toBe(1)
+  expect(dispatcher.queueState({workspaceId:f.workspaceId,nodeId:f.nodeId})).toMatchObject({agent:{binding:{agentId:agent.id}},delivery:{blockedBy:[]}})
   await dispatcher.close()
 })
 it('migrates v4 records with results intact and does not rerun the migration',()=>{
@@ -185,7 +185,7 @@ it('shows and resolves a previous execution blocker in the current v4 Fila of a 
     {id:f.nodeId,type:'terminal',data:{program:'claude',sessionId:replacement.id}}
   ],edges:[]}))
   const queue=agentQueue({registry:f.registry,requests:f.requests,delivery:()=>({enabled:true,reason:null})})
-  expect(queue.snapshot(replacement.id)).toMatchObject({agent:{invocationId:replacement.id},requests:[{id:f.row.id}],delivery:{enabled:false,reason:'delivery_unknown'}})
+  expect(queue.snapshot(replacement.id)).toMatchObject({agent:{invocationId:replacement.id},requests:[{id:f.row.id}],delivery:{enabled:true,reason:null}})
   expect(()=>queue.row(replacement.id,f.agent.id,f.row.id)).toThrow('agent_changed')
   const other=f.registry.create(f.workspaceId,'claude')
   expect(()=>queue.row(other.id,other.id,f.row.id)).toThrow('Pedido não pertence')

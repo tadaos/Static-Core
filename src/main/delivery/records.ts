@@ -56,6 +56,8 @@ export class DeliveryRecords {
     }
   }
   blockedBy(workspaceId:string,nodeId:string): string[] {
+    // Legacy name: enumerate unresolved WARNINGS for history/operator actions.
+    // Maestri mode callers must not use this list as a delivery lock.
     return this.db.prepare("SELECT id FROM agent_requests WHERE json_extract(target_binding,'$.workspaceId')=? AND json_extract(target_binding,'$.nodeId')=? AND delivery_phase='unknown' AND operator_resolved_at IS NULL AND outcome NOT IN ('replied','cancelled') ORDER BY created_at,rowid").all(workspaceId,nodeId).map(row=>String(row.id))
   }
   transition(id:string,event:DeliveryEvent,reason:string|null=null) {
@@ -65,7 +67,7 @@ export class DeliveryRecords {
     if(row.resolution)throw new Error('already_resolved')
     const legacy=next.state==='confirmed'?'submitted':['queued','attempting','failed'].includes(next.state)?'queued':'injected_unconfirmed'
     const outcome=next.state==='unknown'?'unknown':next.state==='failed'?'failed':row.outcome
-    this.db.prepare('UPDATE agent_requests SET delivery_phase=?,delivery_state=?,reason=?,outcome=?,attempt_id=COALESCE(attempt_id,?),attempted_at=COALESCE(attempted_at,?) WHERE id=?').run(next.state,legacy,next.reason,outcome,event==='prepare'?randomUUID():null,event==='write'?Date.now():null,id)
+    this.db.prepare('UPDATE agent_requests SET delivery_phase=?,delivery_state=?,reason=?,outcome=?,attempt_id=COALESCE(attempt_id,?),attempted_at=COALESCE(attempted_at,?),confirmation=CASE WHEN ? THEN ? ELSE confirmation END WHERE id=?').run(next.state,legacy,next.reason,outcome,event==='prepare'?randomUUID():null,event==='write'?Date.now():null,event==='confirm'?1:0,JSON.stringify({ source: 'screen', at: Date.now() }),id)
     return this.requests.get(id)
   }
   snapshot(row:Request): DeliveryQueueSnapshot['requests'][number] {
@@ -107,7 +109,7 @@ export class DeliveryRecords {
       }
       const resolution={id:input.resolutionId,action:input.action,at:Date.now(),source:authority.source,replacementRequestId:replacement}
       this.db.prepare('UPDATE agent_requests SET resolution=?,operator_resolved_at=?,outcome=? WHERE id=?').run(JSON.stringify(resolution),resolution.at,input.action==='cancel'?'cancelled':row.outcome,row.id)
-      const result=ResolveDeliveryResult.parse({requestId:row.id,state:'unknown',resolution,replacementRequestId:replacement,blocked:this.blockedBy(input.binding.workspaceId,input.binding.nodeId).length>0})
+      const result=ResolveDeliveryResult.parse({requestId:row.id,state:'unknown',resolution,replacementRequestId:replacement,blocked:false})
       this.db.prepare('INSERT INTO delivery_resolutions VALUES(?,?,?,?,?)').run(input.resolutionId,row.id,payload,actor,JSON.stringify(result))
       this.db.exec('COMMIT');return result
     }catch(error){this.db.exec('ROLLBACK');throw error}
