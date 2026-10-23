@@ -18,7 +18,7 @@ async function setup() {
   await writeFile(path.join(directory, 'demo', 'index.html'), '<script type="module" src="/__sdk/v1.js"></script>')
   const pkg = await loadPackage(directory, 'demo')
   const close = vi.fn()
-  const port: ComponentPort = { on: vi.fn(), start: vi.fn(), close }
+  const port: ComponentPort = { on: vi.fn(), start: vi.fn(), close, postMessage: vi.fn() }
   const transfer = vi.fn()
   const bridge = new ComponentBridge({ channel: () => ({ port1: port, port2: port }), transfer, escape: vi.fn() })
   const reservation = bridge.reserve(randomUUID(), randomUUID(), pkg, 10)

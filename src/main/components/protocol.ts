@@ -2,7 +2,72 @@ import type { ComponentBridge } from './bridge'
 import { readContained } from './packages'
 
 export const componentScheme = { scheme: 'stcore-component', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
-export const componentSdk = `const parentWindow=parent;let hello;addEventListener('message',e=>{if(e.source!==parentWindow)return;const m=e.data;if(m?.version!==1)return;if(m.kind==='hello'&&!hello){hello=m;parentWindow.postMessage(m,'*')}if(m.kind==='component:port'&&hello&&m.instance===hello.instance&&e.ports.length===1){const port=e.ports[0];Object.defineProperty(window,'staticcore',{value:Object.freeze({escape(){port.postMessage({version:1,kind:'host.escape'})}})});port.start()}});parentWindow.postMessage({version:1,kind:'ready'},'*');`
+export const componentSdk = `
+const parentWindow = parent;
+let hello;
+let connected = false;
+addEventListener('message', e => {
+  if (e.source !== parentWindow) return;
+  const m = e.data;
+  if (m?.version !== 1) return;
+  if (m.kind === 'hello' && !hello) {
+    hello = m;
+    parentWindow.postMessage(m, '*');
+  }
+  if (m.kind !== 'component:port' || !hello || m.instance !== hello.instance || e.ports.length !== 1 || connected) return;
+  connected = true;
+  const port = e.ports[0];
+  const pending = new Map();
+  const listeners = new Map();
+  const call = (method, params = {}) => new Promise((resolve, reject) => {
+    if (pending.size >= 16) return reject(new Error('component_busy'));
+    const requestId = crypto.randomUUID();
+    const timer = setTimeout(() => {
+      pending.delete(requestId);
+      reject(new Error('component_timeout'));
+    }, 11000);
+    pending.set(requestId, { resolve, reject, timer });
+    port.postMessage({version:1, kind:'request', requestId, method, params});
+  });
+  port.onmessage = event => {
+    const message = event.data;
+    if (message?.version !== 1) return;
+    if (message.kind === 'response') {
+      const request = pending.get(message.requestId);
+      if (!request) return;
+      pending.delete(message.requestId);
+      clearTimeout(request.timer);
+      if (message.result?.ok === true) request.resolve(message.result.value);
+      else request.reject(new Error(message.result?.code || 'component_transport_failed'));
+    }
+    if (message.kind === 'event') {
+      for (const listener of listeners.get(message.event) || []) {
+        try { listener(message.value); } catch {}
+      }
+    }
+  };
+  Object.defineProperty(window, 'staticcore', { value: Object.freeze({
+    workspace: Object.freeze({info: () => call('workspace.info')}),
+    agents: Object.freeze({list: () => call('agents.list'), status: id => call('agents.status', {id}), context: id => call('agents.context', {id})}),
+    git: Object.freeze({log: (opts = {}) => call('git.log', opts)}),
+    escape: () => port.postMessage({version:1, kind:'host.escape'}),
+    on: (event, listener) => {
+      if (!['theme','agents','workspace'].includes(event) || typeof listener !== 'function') throw new Error('component_protocol_invalid');
+      const set = listeners.get(event) || new Set();
+      const first = set.size === 0;
+      set.add(listener);
+      listeners.set(event, set);
+      if (first) void call('on', {event}).catch(() => {});
+      return () => {
+        set.delete(listener);
+        if (!set.size) void call('off', {event}).catch(() => {});
+      };
+    }
+  }) });
+  port.start();
+});
+parentWindow.postMessage({version:1, kind:'ready'}, '*');
+`
 export function componentCsp(instance: string) {
   const origin = `stcore-component://${instance}`
   return `default-src 'none'; script-src ${origin}; style-src ${origin} 'unsafe-inline'; img-src ${origin} data:; font-src ${origin}; connect-src 'none'; form-action 'none'; frame-src 'none'; base-uri 'none'; object-src 'none'`

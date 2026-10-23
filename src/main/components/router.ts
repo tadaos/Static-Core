@@ -1,0 +1,159 @@
+import { ComponentReadError, ComponentRequest, type ComponentBinding, type ComponentReadCapability } from '../../../packages/protocol/components'
+import type { ComponentManifest } from '../../../packages/protocol/components'
+import type { ComponentReadApi } from './api'
+
+type Topic = 'theme' | 'agents' | 'workspace'
+type Connection = {
+  binding: ComponentBinding
+  manifest: ComponentManifest
+  send: (message: unknown) => void
+  alive: () => boolean
+  inflight: Set<string>
+  seen: Map<string, number>
+  subscriptions: Set<Topic>
+  timers: Map<Topic, ReturnType<typeof setTimeout>>
+  count: number
+  window: number
+  seq: number
+  abort: AbortController
+}
+export class ComponentRouter {
+  private connections = new Map<string, Connection>()
+  constructor(private api: ComponentReadApi, private now = Date.now) {}
+  attach(binding: ComponentBinding, manifest: ComponentManifest, send: (message: unknown) => void, alive: () => boolean) {
+    this.detach(binding.instance)
+    const connection: Connection = { binding, manifest, send, alive, inflight: new Set(), seen: new Map(), subscriptions: new Set(), timers: new Map(), count: 0, window: this.now(), seq: 0, abort: new AbortController() }
+    this.connections.set(binding.instance, connection)
+  }
+  detach(instance: string) {
+    const connection = this.connections.get(instance)
+    if (!connection) return
+    this.connections.delete(instance)
+    connection.abort.abort('component_document_changed')
+    for (const timer of connection.timers.values()) clearTimeout(timer)
+    this.api.git.forget(instance)
+  }
+  private active(connection: Connection) {
+    return this.connections.get(connection.binding.instance) === connection && connection.alive()
+  }
+  private capability(request: ComponentRequest): ComponentReadCapability | undefined {
+    if (request.method === 'agents.context') return 'context'
+    if (request.method.startsWith('agents.')) return 'agents'
+    if (request.method === 'git.log') return 'git'
+    if (request.method === 'on' && request.params.event === 'agents') return 'agents'
+  }
+  private allowed(connection: Connection, capability?: ComponentReadCapability) {
+    if (!capability) return true
+    return connection.manifest.requests[capability] === true && this.api.permits(connection.binding, capability)
+  }
+  private send(connection: Connection, message: unknown, max = 65536) {
+    if (!this.active(connection)) return
+    if (Buffer.byteLength(JSON.stringify(message)) > max) throw new Error('component_limit_exceeded')
+    connection.send(message)
+  }
+  async receive(instance: string, input: unknown) {
+    const connection = this.connections.get(instance)
+    if (!connection || !this.active(connection)) return
+    // Validate only plain structured-clone data. No renderer-supplied binding is accepted.
+    let request: ComponentRequest
+    try {
+      if (Buffer.byteLength(JSON.stringify(input)) > 65536) throw new Error()
+      request = ComponentRequest.parse(input)
+    } catch {
+      this.detach(instance)
+      return false
+    }
+    const respond = (result: unknown, max?: number) => this.send(connection, { version: 1, kind: 'response', requestId: request.requestId, result }, max)
+    for (const [id, expires] of connection.seen) {
+      if (expires < this.now() && !connection.inflight.has(id)) connection.seen.delete(id)
+    }
+    if (this.now() - connection.window >= 1000) {
+      connection.window = this.now()
+      connection.count = 0
+    }
+    if (connection.seen.has(request.requestId)) {
+      this.detach(instance)
+      return false
+    }
+    if (++connection.count > 30 || connection.inflight.size >= 16 || connection.seen.size >= 4096) {
+      respond({ ok: false, code: 'component_busy' })
+      return true
+    }
+    connection.seen.set(request.requestId, this.now() + 60000)
+    connection.inflight.add(request.requestId)
+    const capability = this.capability(request)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = new AbortController()
+    const signal = AbortSignal.any([connection.abort.signal, deadline.signal])
+    let onAbort: (() => void) | undefined
+    try {
+      if (!this.allowed(connection, capability)) throw new Error('component_permission_denied')
+      let value: unknown
+      if (request.method === 'on' || request.method === 'off') {
+        if (request.method === 'off') connection.subscriptions.delete(request.params.event)
+        else connection.subscriptions.add(request.params.event)
+        value = null
+      } else {
+        value = await Promise.race([
+          this.api.invoke(connection.binding, request, signal),
+          new Promise<never>((_resolve, reject) => {
+            onAbort = () => reject(new Error('component_document_changed'))
+            signal.addEventListener('abort', onAbort, { once: true })
+          }),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => {
+              reject(new Error('component_timeout'))
+              deadline.abort('component_timeout')
+            }, 10000)
+          })
+        ])
+      }
+      if (!this.active(connection)) return true
+      if (!this.allowed(connection, capability)) throw new Error('component_permission_denied')
+      // workspace.info can lose git permission during an await; rebuild instead of leaking cwd.
+      if (request.method === 'workspace.info' && !this.allowed(connection, 'git')) {
+        const workspace = this.api.workspace(connection.binding)
+        value = { id: workspace.id, name: workspace.name.slice(0, 128) }
+      }
+      respond({ ok: true, value }, request.method === 'git.log' ? 1024 * 1024 : 65536)
+      if (request.method === 'on') this.notify(connection.binding.workspaceId, request.params.event)
+    } catch (error) {
+      const code = ComponentReadError.safeParse((error as Error)?.message)
+      try {
+        respond({ ok: false, code: code.success ? code.data : 'component_transport_failed' })
+      } catch {
+        this.detach(instance)
+      }
+    } finally {
+      clearTimeout(timer)
+      if (onAbort) signal.removeEventListener('abort', onAbort)
+      connection.inflight.delete(request.requestId)
+    }
+    return true
+  }
+  notify(workspaceId: string, topic: Topic) {
+    for (const connection of this.connections.values()) {
+      if (connection.binding.workspaceId !== workspaceId || !connection.subscriptions.has(topic)) continue
+      clearTimeout(connection.timers.get(topic))
+      connection.timers.set(topic, setTimeout(() => { void this.emit(connection, topic) }, 100))
+    }
+  }
+  private async emit(connection: Connection, topic: Topic) {
+    const capability = topic === 'agents' ? 'agents' : undefined
+    try {
+      if (!this.active(connection) || !connection.subscriptions.has(topic) || !this.allowed(connection, capability)) return
+      let value = await this.api.snapshot(connection.binding, topic)
+      if (!this.active(connection) || !connection.subscriptions.has(topic) || !this.allowed(connection, capability)) return
+      if (topic === 'workspace' && !this.allowed(connection, 'git')) {
+        const workspace = this.api.workspace(connection.binding)
+        value = { id: workspace.id, name: workspace.name.slice(0, 128) }
+      }
+      this.send(connection, { version: 1, kind: 'event', event: topic, seq: ++connection.seq, value })
+    } catch {
+      // A revoked/closed workspace must never publish stale data or an unhandled rejection.
+    }
+  }
+  close() {
+    for (const instance of this.connections.keys()) this.detach(instance)
+  }
+}

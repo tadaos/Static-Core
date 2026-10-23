@@ -2,9 +2,11 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { ComponentBinding, ComponentHandshake, ComponentEscape } from '../../../packages/protocol/components'
 import type { ComponentPackage } from './packages'
 import type { WebContents } from 'electron'
+import type { ComponentRouter } from './router'
 
 export interface ComponentPort {
-  on(event: 'message', listener: (event: { data: unknown }) => void): unknown
+  on(event: 'message', listener: (event: { data: unknown, ports?: ComponentPort[] }) => void): unknown
+  postMessage(message: unknown): void
   start(): void
   close(): void
 }
@@ -31,6 +33,7 @@ export class ComponentBridge {
     transfer: (embedder: number, message: { kind: 'component:port', binding: ComponentBinding, frame: ComponentFrame }, port: ComponentPort) => void
     escape: (binding: ComponentBinding) => void
     destroyed?: (binding: ComponentBinding) => void
+    router?: ComponentRouter
   }) {}
   reserve(workspaceId: string, nodeId: string, pkg: ComponentPackage, embedder: number) {
     for (const value of this.instances.values()) {
@@ -108,10 +111,20 @@ export class ComponentBridge {
     value.connected = true
     value.nonce = ''
     value.port = port1
+    this.deps.router?.attach(value.binding, value.pkg.manifest, message => port1.postMessage(message), () => this.get(value.binding.instance) === value && value.connected)
     port1.on('message', event => {
       if (this.get(message.instance) !== value) return
+      if (event.ports?.length) {
+        for (const port of event.ports) port.close()
+        this.destroy(message.instance)
+        return
+      }
       if (ComponentEscape.safeParse(event.data).success) this.deps.escape(value.binding)
-      else this.destroy(message.instance)
+      else if (this.deps.router) {
+        void this.deps.router.receive(message.instance, event.data).then(accepted => {
+          if (accepted === false) this.destroy(message.instance)
+        }).catch(() => this.destroy(message.instance))
+      } else this.destroy(message.instance)
     })
     port1.start()
     try {
@@ -126,6 +139,7 @@ export class ComponentBridge {
     const value = this.get(instance)
     if (!value) return
     this.instances.delete(instance)
+    this.deps.router?.detach(instance)
     value.port?.close()
     this.deps.destroyed?.(value.binding)
   }

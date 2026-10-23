@@ -45,3 +45,67 @@ export const ComponentChanged = z.object({
   reason: z.enum(['files', 'manifest'])
 }).strict()
 export const ComponentEscape = z.object({ version: z.literal(1), kind: z.literal('host.escape') }).strict()
+
+export const ComponentAgentState = z.enum(['idle', 'busy', 'unknown', 'stopped'])
+export const ComponentAgent = z.object({
+  id: z.string().uuid(),
+  name: z.string().max(128),
+  preset: z.enum(['shell', 'claude', 'codex', 'opencode', 'antigravity']),
+  state: ComponentAgentState,
+  agent: z.object({ id: z.string().uuid(), generation: z.number().int().positive() }).strict().nullable()
+}).strict()
+export type ComponentAgent = z.infer<typeof ComponentAgent>
+export const ComponentContext = z.object({ state: z.literal('unknown') }).strict()
+export const ComponentWorkspaceInfo = z.object({
+  id: z.string().uuid(), name: z.string().max(128), cwd: z.string().optional()
+}).strict()
+export const ComponentEventName = z.enum(['theme', 'agents', 'workspace'])
+export const ComponentReadCapability = z.enum(['agents', 'context', 'git'])
+export type ComponentReadCapability = z.infer<typeof ComponentReadCapability>
+const empty = z.object({}).strict()
+const agentParams = z.object({ id: z.string().uuid() }).strict()
+export const ComponentGitInput = z.object({
+  cursor: z.string().uuid().optional(),
+  limit: z.number().int().min(1).max(100).default(20)
+}).strict()
+export type ComponentGitInput = z.input<typeof ComponentGitInput>
+const request = z.object({ version: z.literal(1), kind: z.literal('request'), requestId: z.string().uuid() })
+export const ComponentRequest = z.discriminatedUnion('method', [
+  request.extend({ method: z.literal('workspace.info'), params: empty }).strict(),
+  request.extend({ method: z.literal('agents.list'), params: empty }).strict(),
+  request.extend({ method: z.literal('agents.status'), params: agentParams }).strict(),
+  request.extend({ method: z.literal('agents.context'), params: agentParams }).strict(),
+  request.extend({ method: z.literal('git.log'), params: ComponentGitInput }).strict(),
+  request.extend({ method: z.literal('on'), params: z.object({ event: ComponentEventName }).strict() }).strict(),
+  request.extend({ method: z.literal('off'), params: z.object({ event: ComponentEventName }).strict() }).strict()
+])
+export type ComponentRequest = z.infer<typeof ComponentRequest>
+export const ComponentReadError = z.enum([
+  'component_permission_denied', 'component_document_changed', 'component_protocol_invalid',
+  'component_limit_exceeded', 'component_busy', 'component_timeout', 'component_git_unavailable',
+  'component_git_not_repo', 'component_not_found', 'component_transport_failed'
+])
+export type ComponentReadError = z.infer<typeof ComponentReadError>
+export const ComponentGitResult = z.object({
+  commits: z.array(z.object({
+    hash: z.string().regex(/^[a-f0-9]{40,64}$/),
+    short: z.string().regex(/^[a-f0-9]{4,64}$/),
+    author: z.string().max(256),
+    at: z.string().max(64),
+    subject: z.string().max(2048)
+  }).strict()).max(100),
+  next: z.string().uuid().nullable(),
+  head: z.object({ ref: z.string().max(512).nullable(), detached: z.boolean() }).strict()
+}).strict()
+export const ComponentResponse = z.object({
+  version: z.literal(1),
+  kind: z.literal('response'),
+  requestId: z.string().uuid(),
+  result: z.union([
+    z.object({ ok: z.literal(true), value: z.unknown() }).strict(),
+    z.object({ ok: z.literal(false), code: ComponentReadError }).strict()
+  ])
+}).strict()
+export const ComponentEvent = z.object({
+  version: z.literal(1), kind: z.literal('event'), seq: z.number().int().positive(), event: ComponentEventName, value: z.unknown()
+}).strict()
