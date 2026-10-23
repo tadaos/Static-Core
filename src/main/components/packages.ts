@@ -4,10 +4,13 @@ import path from 'node:path'
 import { ComponentId, ComponentManifest } from '../../../packages/protocol/components'
 
 export type ComponentPackage = { root: string, manifest: ComponentManifest, manifestHash: string }
-export async function listPackages(directories: string[]) {
+// factoryDirectory is the read-only extraResources/components root (checkout/components in dev).
+// Even an invalid factory package reserves its id: user files cannot shadow or disable it.
+export async function listPackages(directories: string[], factoryDirectory?: string) {
   const packages = new Map<string, ComponentPackage>()
   const rejected = new Set<string>()
-  for (const directory of directories) {
+  const factoryIds = new Set<string>()
+  for (const directory of [...(factoryDirectory ? [factoryDirectory] : []), ...directories.filter(value => value !== factoryDirectory)]) {
     let entries
     try {
       entries = await readdir(directory, { withFileTypes: true })
@@ -15,7 +18,13 @@ export async function listPackages(directories: string[]) {
       continue
     }
     for (const entry of entries) {
-      if (!entry.isDirectory() || !ComponentId.safeParse(entry.name).success) continue
+      if (!ComponentId.safeParse(entry.name).success) continue
+      if (directory !== factoryDirectory && factoryIds.has(entry.name)) continue
+      if (directory === factoryDirectory) factoryIds.add(entry.name)
+      if (!entry.isDirectory()) {
+        if (directory === factoryDirectory) rejected.add(entry.name)
+        continue
+      }
       if (packages.has(entry.name) || rejected.has(entry.name)) {
         packages.delete(entry.name)
         rejected.add(entry.name)
@@ -29,6 +38,19 @@ export async function listPackages(directories: string[]) {
     }
   }
   return { packages: [...packages.values()], rejected: [...rejected] }
+}
+export async function loadInstalledPackage(directory: string, id: string, factoryDirectory?: string) {
+  ComponentId.parse(id)
+  if (factoryDirectory) {
+    try {
+      await lstat(path.join(factoryDirectory, id))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      return loadPackage(directory, id)
+    }
+    return loadPackage(factoryDirectory, id)
+  }
+  return loadPackage(directory, id)
 }
 const types: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',

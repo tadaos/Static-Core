@@ -6,6 +6,18 @@ export const componentSdk = `
 const parentWindow = parent;
 let hello;
 let connected = false;
+const requestId = () => {
+  if (typeof crypto === 'undefined') throw new Error('component_protocol_invalid');
+  if (typeof crypto.randomUUID === 'function') {
+    try { return crypto.randomUUID(); } catch {}
+  }
+  if (typeof crypto.getRandomValues !== 'function') throw new Error('component_protocol_invalid');
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  return hex.slice(0,8) + '-' + hex.slice(8,12) + '-' + hex.slice(12,16) + '-' + hex.slice(16,20) + '-' + hex.slice(20);
+};
 addEventListener('message', e => {
   if (e.source !== parentWindow) return;
   const m = e.data;
@@ -21,13 +33,13 @@ addEventListener('message', e => {
   const listeners = new Map();
   const call = (method, params = {}) => new Promise((resolve, reject) => {
     if (pending.size >= 16) return reject(new Error('component_busy'));
-    const requestId = crypto.randomUUID();
+    const id = requestId();
     const timer = setTimeout(() => {
-      pending.delete(requestId);
+      pending.delete(id);
       reject(Object.assign(new Error('component_timeout'), {mayHaveActed: ['storage.set','storage.remove','http.request','jira.search'].includes(method)}));
     }, method === 'http.request' || method === 'jira.search' ? 17000 : 11000);
-    pending.set(requestId, { resolve, reject, timer });
-    port.postMessage({version:1, kind:'request', requestId, method, params});
+    pending.set(id, { resolve, reject, timer });
+    port.postMessage({version:1, kind:'request', requestId:id, method, params});
   });
   port.onmessage = event => {
     const message = event.data;
@@ -68,6 +80,13 @@ addEventListener('message', e => {
     }
   }) });
   port.start();
+  const applyTheme = value => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+    for (const [key, text] of Object.entries(value)) {
+      if (/^--stcore-[a-z-]+$/.test(key) && typeof text === 'string' && /^[a-zA-Z0-9#.,% ()-]{1,128}$/.test(text) && !/url|expression/i.test(text)) document.documentElement.style.setProperty(key, text);
+    }
+  };
+  window.staticcore.on('theme', applyTheme);
 });
 parentWindow.postMessage({version:1, kind:'ready'}, '*');
 `

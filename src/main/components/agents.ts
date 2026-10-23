@@ -3,6 +3,27 @@ import type { ManagedSession, SessionRegistry } from '../session-registry'
 
 export type ComponentRegistry = Pick<SessionRegistry, 'list' | 'agentForCard'>
 export class ComponentAgents {
+  private activity = new Map<string, { generation: number, providerId: string, turn: string | null, state: 'idle' | 'busy' }>()
+  // Feed only after dispatcher accepted the authenticated root hook; never from the component port.
+  hook(session: ManagedSession, event: 'UserPromptSubmit' | 'Stop', payload: Record<string, unknown>): boolean {
+    if (event !== 'UserPromptSubmit' && event !== 'Stop') return false
+    if (payload.agent_id || payload.agent_type || payload.parent_session_id) return false
+    let agent: ManagedSession | undefined
+    try { agent = this.deps.registry.agentForCard(session.shellId ?? session.id) } catch { return false }
+    if (!agent || !agent.active || agent.id !== session.id || agent.generation !== session.generation || !agent.providerConfirmed || agent.providerChanged || agent.providerId !== payload.session_id || !agent.providerId) return false
+    const supplied = agent.provider === 'claude' ? payload.prompt_id : payload.turn_id
+    if (supplied !== undefined && (typeof supplied !== 'string' || !supplied || supplied.length > 256)) return false
+    const turn = typeof supplied === 'string' ? supplied : null
+    const previous = this.activity.get(agent.id)
+    const same = previous?.generation === agent.generation && previous.providerId === agent.providerId
+    if (event === 'Stop' && same && turn && previous.turn && previous.turn !== turn) return false
+    if (event === 'UserPromptSubmit' && same && turn && previous.turn === turn) return false
+    this.activity.set(agent.id, { generation: agent.generation, providerId: agent.providerId, turn, state: event === 'Stop' ? 'idle' : 'busy' })
+    return true
+  }
+  forget(agentId: string) {
+    this.activity.delete(agentId)
+  }
   constructor(private deps: {
     registry: ComponentRegistry
     cards: (workspaceId: string) => { sessionId: string, name: string, preset?: string }[]
@@ -26,7 +47,10 @@ export class ComponentAgents {
     const current = this.deps.registry.agentForCard(card.id)
     const agent = current?.workspaceId === workspaceId && current.active && (current.provider !== 'pwsh' || current.rawPreset) ? current : undefined
     let state: 'idle' | 'busy' | 'unknown' | 'stopped' = card.active ? 'unknown' : 'stopped'
-    if (agent) state = this.deps.activity?.(agent.id) ?? 'unknown'
+    if (agent) {
+      const recorded = this.activity.get(agent.id)
+      state = recorded?.generation === agent.generation && recorded.providerId === agent.providerId && !agent.providerChanged ? recorded.state : this.deps.activity?.(agent.id) ?? 'unknown'
+    }
     const preset = agent?.rawPreset ?? (agent ? agent.provider : node?.preset ?? (card.provider === 'pwsh' ? 'shell' : card.provider))
     return ComponentAgent.parse({
       id: card.id,

@@ -280,7 +280,9 @@ describe('component readonly bridge', () => {
     const port: BrowserPort = { postMessage: vi.fn(), start: vi.fn() }
     windowMessage({ source: parent, data: { version: 1, kind: 'component:port', instance: 'instance' }, ports: [port] })
     const pending = window.staticcore!.workspace.info()
-    const request = port.postMessage.mock.calls[0][0]
+    const subscription = port.postMessage.mock.calls.find(([message]) => message.method === 'on')![0]
+    port.onmessage!({ data: { version: 1, kind: 'response', requestId: subscription.requestId, result: { ok: true, value: null } } })
+    const request = port.postMessage.mock.calls.find(([message]) => message.method === 'workspace.info')![0]
     expect(request.method).toBe('workspace.info')
     port.onmessage!({ data: { version: 1, kind: 'response', requestId: request.requestId, result: { ok: true, value: { id: 'workspace', name: 'Example' } } } })
     expect(await pending).toEqual({ id: 'workspace', name: 'Example' })
