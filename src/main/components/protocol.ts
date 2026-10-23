@@ -1,0 +1,56 @@
+import type { ComponentBridge } from './bridge'
+import { readContained } from './packages'
+
+export const componentScheme = { scheme: 'stcore-component', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
+export const componentSdk = `const parentWindow=parent;let hello;addEventListener('message',e=>{if(e.source!==parentWindow)return;const m=e.data;if(m?.version!==1)return;if(m.kind==='hello'&&!hello){hello=m;parentWindow.postMessage(m,'*')}if(m.kind==='component:port'&&hello&&m.instance===hello.instance&&e.ports.length===1){const port=e.ports[0];Object.defineProperty(window,'staticcore',{value:Object.freeze({escape(){port.postMessage({version:1,kind:'host.escape'})}})});port.start()}});parentWindow.postMessage({version:1,kind:'ready'},'*');`
+export function componentCsp(instance: string) {
+  const origin = `stcore-component://${instance}`
+  return `default-src 'none'; script-src ${origin}; style-src ${origin} 'unsafe-inline'; img-src ${origin} data:; font-src ${origin}; connect-src 'none'; form-action 'none'; frame-src 'none'; base-uri 'none'; object-src 'none'`
+}
+export function componentProtocol(bridge: ComponentBridge, theme: () => Record<string, string>) {
+  return async (request: Request): Promise<Response> => {
+    try {
+      const raw = request.url
+      if (/[\\%]/.test(raw) || raw.includes('/../') || raw.includes('/./')) throw new Error('component_forbidden')
+      const url = new URL(raw)
+      const value = bridge.get(url.hostname)
+      if (!value || !value.frame || url.protocol !== 'stcore-component:' || url.username || url.password || url.port || url.hash) throw new Error('component_forbidden')
+      if (!['GET', 'HEAD'].includes(request.method)) throw new Error('component_forbidden')
+      const initial = url.pathname === '/index.html'
+      if (initial && (value.loaded || url.search !== `?token=${value.token}`)) throw new Error('component_document_changed')
+      // Consume synchronously, before the first filesystem await (parallel fetch/replay).
+      if (initial && request.method === 'GET') {
+        value.loaded = true
+        value.token = ''
+      }
+      if (!initial && url.search) throw new Error('component_forbidden')
+      let data: Uint8Array
+      let mime: string
+      if (url.pathname === '/__sdk/v1.js') {
+        data = Buffer.from(componentSdk)
+        mime = 'text/javascript; charset=utf-8'
+      } else if (url.pathname === '/__sdk/theme.css') {
+        const entries = Object.entries(theme())
+        if (entries.some(([key, text]) => !/^--stcore-[a-z-]+$/.test(key) || !/^[a-zA-Z0-9#.,% ()-]{1,128}$/.test(text) || /url|expression/i.test(text))) throw new Error('component_protocol_invalid')
+        data = Buffer.from(`:root{${entries.map(([key, text]) => `${key}:${text}`).join(';')}}`)
+        mime = 'text/css; charset=utf-8'
+      } else {
+        const file = await readContained(value.pkg.root, url.pathname.slice(1))
+        data = file.data
+        mime = file.mime
+      }
+      if (bridge.get(value.binding.instance) !== value) throw new Error('component_document_changed')
+      value.bytes += data.byteLength
+      if (value.bytes > 16 * 1024 * 1024) throw new Error('component_limit_exceeded')
+      return new Response(request.method === 'HEAD' ? null : new Uint8Array(data), { headers: {
+        'Content-Type': mime,
+        'Content-Security-Policy': componentCsp(value.binding.instance),
+        'Access-Control-Allow-Origin': 'null',
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store'
+      } })
+    } catch {
+      return new Response('component_forbidden', { status: 403, headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' } })
+    }
+  }
+}
