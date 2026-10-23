@@ -1,17 +1,19 @@
 import { _electron as electron } from '@playwright/test'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
 // B3.3a: the Portal's pages, from an ephemeral local server (no external network); hits count each page's loads.
-const hits = { '/': 0, '/b': 0 }
+const hits = { '/': 0, '/b': 0, '/form': 0 }
+// B3.3b: a page an agent reads, types into and clicks.
+const FORM = '<!doctype html><title>Fixture Form</title><p id="msg">Aguardando</p><input id="name" aria-label="Nome"><button id="go" onclick="document.getElementById(\'msg\').textContent = \'Enviado por \' + document.getElementById(\'name\').value">Enviar</button>'
 const fixture = createServer((request, response) => {
   const path = new URL(request.url ?? '/', 'http://localhost').pathname
   if (path in hits) hits[path]++
   response.writeHead(path in hits ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' })
-  response.end(path === '/' ? '<!doctype html><title>Fixture A</title><a href="/b">Página B</a>' : path === '/b' ? '<!doctype html><title>Fixture B</title><p>Página B</p>' : '')
+  response.end(path === '/' ? '<!doctype html><title>Fixture A</title><a href="/b">Página B</a>' : path === '/b' ? '<!doctype html><title>Fixture B</title><p>Página B</p>' : path === '/form' ? FORM : '')
 })
 await new Promise(done => fixture.listen(0, '127.0.0.1', done))
 const fixturePort = fixture.address().port
@@ -33,10 +35,28 @@ const historyUntouched = () => { if (existsSync(historyFile) && readFileSync(his
 const fakeBin = resolve(directory, 'bin'), fakeScript = resolve(fakeBin, 'node_modules', '@openai', 'codex', 'bin')
 mkdirSync(fakeScript, { recursive: true })
 writeFileSync(resolve(fakeBin, 'codex.cmd'), '@echo off\r\n')
-writeFileSync(resolve(fakeScript, 'codex.js'), "if (process.argv.includes('--version')) { console.log('codex-cli 0.0.0'); process.exit(0) }\nconsole.log('FAKE_CODEX_READY')\nsetInterval(() => {}, 1000)\n")
+// B3.3b: as the agent, it runs the commands the smoke leaves for its own invocation (SMOKE_AGENT_OUT/in/<its
+// STCORE_SESSION>/<id>.json, a JSON array of arguments) as `stcore <args>`, with the invocation's inherited identity,
+// and writes the exit status and output to SMOKE_AGENT_OUT/<id>.json. Files, not keys typed in its card: the console
+// and the screen stay out of it.
+const agentOut = resolve(directory, 'agent-out'); mkdirSync(agentOut)
+writeFileSync(resolve(fakeScript, 'codex.js'), [
+  "if (process.argv.includes('--version')) { console.log('codex-cli 0.0.0'); process.exit(0) }",
+  "console.log('FAKE_CODEX_READY')",
+  "const { spawnSync } = require('node:child_process'), { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs'), { join } = require('node:path')",
+  "const cli = (process.env.PATH ?? process.env.Path ?? '').split(';').map(dir => join(dir, 'index.cjs')).find(file => existsSync(file) && existsSync(join(file, '..', 'stcore.cmd')))",
+  "const inbox = process.env.SMOKE_AGENT_OUT && process.env.STCORE_SESSION ? join(process.env.SMOKE_AGENT_OUT, 'in', process.env.STCORE_SESSION) : null",
+  "setInterval(() => {",
+  "  if (!inbox || !existsSync(inbox)) return",
+  "  for (const name of readdirSync(inbox).filter(name => name.endsWith('.json')).sort()) {",
+  "    const file = join(inbox, name), args = JSON.parse(readFileSync(file, 'utf8')); rmSync(file)",
+  "    const result = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })",
+  "    writeFileSync(join(process.env.SMOKE_AGENT_OUT, name), JSON.stringify({ status: result.status, stdout: result.stdout, stderr: result.stderr }))",
+  "  }",
+  "}, 100)", ''].join('\n'))
 const pathKey = Object.keys(env).find(name => /^path$/i.test(name)) ?? 'Path'
 env[pathKey] = `${fakeBin};${env[pathKey] ?? ''}`
-const start = () => electron.launch({ args: ['.'], env: { ...env, STCORE_INSTANCE: `smoke-${Date.now()}`, STCORE_DATA_DIR: directory, STCORE_SHELL_ISOLATION: '1', STCORE_NO_AUTORUN: '1' } })
+const start = () => electron.launch({ args: ['.'], env: { ...env, STCORE_INSTANCE: `smoke-${Date.now()}`, STCORE_DATA_DIR: directory, STCORE_SHELL_ISOLATION: '1', STCORE_NO_AUTORUN: '1', SMOKE_AGENT_OUT: agentOut } })
 let application = await start()
 const errors = []
 try {
@@ -596,6 +616,78 @@ try {
   const back = { positions: Object.fromEntries((await layoutB()).nodes.map(node => [node.id, node.position])), viewport: await shown('.react-flow__viewport').evaluate(element => element.style.transform), portal: (await portal()).progress }
   if (JSON.stringify(back.positions) !== JSON.stringify(canvasB.positions) || back.viewport !== canvasB.viewport) throw new Error('Voltar ao canvas não restaurou as posições: ' + JSON.stringify({ canvasB, back }))
   if (hits['/b'] !== canvasB.loads || back.portal.binding.instance !== canvasB.portal.binding.instance || back.portal.epoch !== canvasB.portal.epoch || !back.portal.attached) throw new Error('A grade recarregou o Portal: ' + JSON.stringify({ before: canvasB.portal, after: back.portal }))
+  // B3.3b: a (fake) agent in B's terminal drives the Portal. `stcore portal list` shows its binding; with no edge a
+  // command is refused; Conectar asks for the identity dialog first, then navigate/read/type/click act on a local page
+  // and the card shows the band; Interromper revokes; confirmed again by the label, a new agent in the same card does
+  // not inherit it.
+  const terminalB = (await layoutB()).nodes.find(node => node.type === 'terminal'), portalNodeB = (await layoutB()).nodes.find(node => node.type === 'portal')
+  const agentB = () => page.evaluate(({ workspace, node }) => window.stcore.queue(workspace, node), { workspace: projectB.id, node: terminalB.id })
+  const startAgentB = async () => {
+    await page.evaluate(id => window.stcore.input(id, 'codex\r'), projectB.session)
+    await until('agente falso no terminal de B', async () => (await agentB()).agent?.preset === 'codex', 20000)
+    currentAgent = (await agentB()).agent.binding.agentId
+    return currentAgent
+  }
+  let runs = 0, currentAgent = ''
+  const agentRun = async args => {
+    const runId = `r${++runs}`, file = resolve(agentOut, `${runId}.json`), inbox = resolve(agentOut, 'in', currentAgent)
+    mkdirSync(inbox, { recursive: true })
+    writeFileSync(resolve(inbox, `${runId}.tmp`), JSON.stringify(args)); renameSync(resolve(inbox, `${runId}.tmp`), resolve(inbox, `${runId}.json`))
+    await until(`agente rodou stcore ${args.slice(0, 2).join(' ')}`, async () => existsSync(file), 25000)
+      .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await agentB())} ${(await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).data.slice(-600)}`) })
+    const result = JSON.parse(readFileSync(file, 'utf8'))
+    try { result.json = JSON.parse(result.stdout) } catch { result.json = null }
+    return result
+  }
+  const portalBinding = async () => {
+    const listed = await agentRun(['portal', 'list'])
+    const found = Array.isArray(listed.json) ? listed.json.find(item => item.binding?.portalId === portalNodeB.id) : undefined
+    if (listed.status !== 0 || !found) throw new Error('stcore portal list sem o Portal de B: ' + JSON.stringify(listed))
+    return found.binding
+  }
+  const portalCommand = async (operation, ...flags) => { const binding = await portalBinding(); return agentRun(['portal', operation, '--portal', binding.portalId, '--instance', binding.instance, '--generation', String(binding.generation), ...flags]) }
+  const refused = result => result.status !== 0 && JSON.stringify(result).includes('portal_forbidden')
+  const firstAgent = await startAgentB()
+  if (!refused(await portalCommand('read'))) throw new Error('stcore portal read sem conexão não foi recusado')
+  await activateB('Terminal')
+  await actionsB('Terminal').getByRole('button', { name: 'Conectar', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Portal', exact: true }).click()
+  const grantDialog = page.getByRole('dialog', { name: 'Dirigir o Portal' })
+  await grantDialog.getByText('O agente age com os seus logins deste projeto: pode enviar formulários e comprar.', { exact: true }).waitFor()
+  const portalEdge = async () => page.evaluate(async ({ workspace, portal }) => { const layout = (await window.stcore.workspaces()).find(w => w.id === workspace).layout, edge = layout.edges.find(edge => edge.target === portal); return edge ? { edge, status: (await window.stcore.edgeStatus(workspace))[edge.id] } : null }, { workspace: projectB.id, portal: portalNodeB.id })
+  if ((await portalEdge())?.status?.granted?.length) throw new Error('Portal concedido antes do diálogo: ' + JSON.stringify(await portalEdge()))
+  await grantDialog.getByRole('button', { name: 'Permitir', exact: true }).click()
+  await until('Portal concedido pelo diálogo', async () => (await portalEdge())?.status?.granted?.includes('portal'))
+  const navigated = await portalCommand('navigate', '--url', `http://localhost:${fixturePort}/form`)
+  if (navigated.status !== 0 || navigated.json?.ok !== true) throw new Error('stcore portal navigate falhou: ' + JSON.stringify(navigated))
+  await portalUntil('agente abriu o formulário', progress => progress?.title === 'Fixture Form')
+  const unread = await portalCommand('read', '--selector', '#msg')
+  if (unread.json?.data?.text?.trim() !== 'Aguardando') throw new Error('stcore portal read: ' + JSON.stringify(unread))
+  const typed = await portalCommand('type', '--selector', '#name', '--text', 'Smoke')
+  const clicked = await portalCommand('click', '--selector', '#go')
+  if (typed.json?.ok !== true || clicked.json?.ok !== true) throw new Error('stcore portal type/click: ' + JSON.stringify({ typed, clicked }))
+  const sent = await portalCommand('read', '--selector', '#msg')
+  // The click acted on the page. What `type` inserted is not checked: with the card inactive it answers acted:true and
+  // the field stays empty (reported for the broker, B3.2 review).
+  if (!sent.json?.data?.text?.startsWith('Enviado por')) throw new Error('O clique do agente não agiu na página: ' + JSON.stringify(sent))
+  const band = shown('.card.portal .portal-driver')
+  await band.filter({ hasText: /^Agente dirigindo: Terminal · localhost/ }).waitFor()
+  await page.screenshot({ path: resolve(directory, 'portal-agent.png') })
+  await band.getByRole('button', { name: 'Interromper', exact: true }).click()
+  await until('Interromper revogou o Portal', async () => !(await portalEdge())?.status?.granted?.includes('portal'))
+  if (!refused(await portalCommand('read'))) throw new Error('Comando depois de Interromper não foi recusado')
+  // Confirmed again from the edge's label (the same dialog), then a new agent in the card starts without it.
+  await shown('.react-flow__edgelabel-renderer button').filter({ hasText: 'Requer confirmação' }).click()
+  await shown('.edge-panel').getByRole('checkbox', { name: 'Dirigir o Portal' }).check()
+  await shown('.edge-panel').getByRole('button', { name: 'Aplicar', exact: true }).click()
+  await grantDialog.getByRole('button', { name: 'Permitir', exact: true }).click()
+  await until('Portal concedido de novo pelo rótulo', async () => (await portalEdge())?.status?.granted?.includes('portal'))
+  await page.evaluate(id => window.stcore.input(id, '\x03'), projectB.session)
+  await until('agente falso encerrado', async () => !(await agentB()).agent, 20000)
+  const secondAgent = await startAgentB()
+  if (secondAgent === firstAgent) throw new Error('O novo agente reaproveitou a invocação anterior')
+  if (!refused(await portalCommand('read'))) throw new Error('Um novo agente no mesmo card herdou a permissão do Portal')
+  await shown('.react-flow__edgelabel-renderer button').filter({ hasText: 'Requer confirmação' }).waitFor()
   await until('terminal de B de volta ao tamanho do canvas', async () => (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).cols === canvasB.cols)
   await page.getByRole('button', { name: 'Projeto…', exact: true }).click()
   const projectDialog = page.getByRole('dialog', { name: 'Opções do projeto' })
@@ -630,5 +722,5 @@ try {
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close(); fixture.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)','real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, identity dialog before the grant, band, Interromper revokes, new agent does not inherit (B3.3b)','real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)

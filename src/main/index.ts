@@ -23,6 +23,8 @@ import { startupLauncher, type LaunchStartup, type StartupLifecycle } from './st
 import { AutoResume } from './auto-resume'
 import { FixtureCapture } from './delivery/capture'
 import { PortalViews } from './portal/views'
+import { PortalBroker } from './portal/broker'
+import { PortalGrantConfirmation, PortalInterruptInput } from '../../packages/protocol/portal'
 import { PortalNavigation } from './portal/navigation'
 import { launchBaselines } from './launch-baselines'
 import type { LaunchBaseline } from './delivery/host'
@@ -164,7 +166,7 @@ else void app.whenReady().then(() => {
   })))
   // Card names for `stcore` targets, read from the saved layout of the caller's workspace only (Plano §16, L1.2).
   const workspaceNames = (workspaceId: string): WorkspaceName[] => store.workspace(workspaceId).layout.nodes.flatMap(node =>
-    node.type === 'terminal' || node.type === 'note' ? [{ nodeId: node.id, title: node.data.title, type: node.type, ...(node.data.sessionId ? { sessionId: node.data.sessionId } : {}) }] : [])
+    node.type === 'terminal' || node.type === 'note' || node.type === 'portal' ? [{ nodeId: node.id, title: node.data.title, type: node.type, ...(node.type === 'terminal' && node.data.sessionId ? { sessionId: node.data.sessionId } : {}) }] : [])
   // Adapters and `stcore check` address the agent (invocation id); its screen is its shell's PTY (agentTerminal).
   const agentScreens = agentTerminal(registry, terminals)
   const dispatcher = new Dispatcher(registry, requests, {}, sessionServices(store, requests, roleList, id => agentScreens.inspect(id)), workspaceNames)
@@ -180,7 +182,54 @@ else void app.whenReady().then(() => {
       return { delivery, detector, hooks }
     }
   })
-  const capabilities = edgeCapabilities(store, registry, requests)
+  // Portal cards (§6.3, B3.3a): PortalViews owns each card's <webview> guest (attach token, partition per workspace,
+  // navigation policy). Only a Portal node of an open workspace's saved layout gets one; data.url is main's, written
+  // as each navigation commits. Local network: localhost yes, private addresses only by a workspace policy (none yet).
+  // Built before the capabilities: a portal grant binds the Portal's current instance and generation.
+  const portalNode = (workspace: unknown, node: unknown) => PortalNode.parse({ workspaceId: workspace, portalId: node })
+  const portals = new PortalViews({
+    embedder: window.webContents,
+    ownsNode: node => { try { const workspace = store.workspace(node.workspaceId); return !workspace.closed && workspace.layout.nodes.some(each => each.id === node.portalId && each.type === 'portal') } catch { return false } },
+    sessionForPartition: partition => session.fromPartition(partition),
+    navigation: new PortalNavigation(() => ({ allowPrivate: false })),
+    deactivate: node => { if (!window.isDestroyed()) window.webContents.send('portal:deactivate', { workspaceId: node.workspaceId, portalId: node.portalId }) },
+    persistUrl: (node, url) => {
+      const layout = store.workspace(node.workspaceId).layout, saved = layout.nodes.find(each => each.id === node.portalId && each.type === 'portal')
+      if (!saved) throw new Error('portal_not_found')
+      if (saved.data.url === url) return
+      saved.data.url = url
+      store.saveLayout(node.workspaceId, layout)
+    }
+  })
+  portals.lifecycle.onProgress(progress => { if (!window.isDestroyed()) window.webContents.send('portal:progress', progress) })
+  // The Portal's current binding: the canonical snapshot, while its instance is not destroyed.
+  const currentPortal = (node: PortalNode) => { try { const state = portals.lifecycle.snapshot(node); return state.destroyed ? undefined : state } catch { return undefined } }
+  const capabilities = edgeCapabilities(store, registry, requests, {
+    binding: node => currentPortal(node)?.binding,
+    onInvalidate: listener => portals.lifecycle.onInvalidate(listener),
+    grantChanged: (node, hasGrant) => { const state = currentPortal(node); if (state) portals.lifecycle.update(state.binding, { hasGrant }) }
+  })
+  // The CDP broker (§6.3, B3.2): an agent's command runs while it is the live, current agent of its card (same
+  // workspace and generation; an invocation still its shell's active one), its workspace open, and its edge grants it.
+  const portalBroker = new PortalBroker({
+    views: portals,
+    permits: (actor, binding) => capabilities.permitsPortal(actor, binding),
+    live: actor => {
+      try {
+        const agent = registry.get(actor.agentId), workspace = store.workspace(actor.workspaceId)
+        const current = !agent.shellId || registry.activeInvocation(agent.shellId)?.id === agent.id
+        return agent.active && current && agent.workspaceId === actor.workspaceId && agent.generation === actor.generation && !workspace.closed && !closing.has(actor.workspaceId)
+      } catch { return false }
+    },
+    revokeNode: node => capabilities.revokePortalNode(node)
+  })
+  // A revoked grant cancels the Portal's queue, keeping the owner (the broker's own navigation is not its revocation).
+  capabilities.onPortalRevoke((node, owner) => portalBroker.permissionRevoked(node, owner))
+  dispatcher.usePortal({ broker: portalBroker, lifecycle: portals.lifecycle })
+  // Interromper (the card's band) and Fechar/Remover of its workspace: the Portal's grants go and its queue stops.
+  const interruptPortals = (workspaceId: string) => {
+    for (const node of store.workspace(workspaceId).layout.nodes) if (node.type === 'portal') { try { portalBroker.interrupt(workspaceId, node.id) } catch { /* Nothing granted. */ } }
+  }
   // Card data owned by main (card-data.ts): the session ids main set, the registry's association for each card's
   // conversation (§6.5 §1) and the Terminals' last agent commands, else what is saved for the node.
   const withProviderIds = (workspaceId: string, layout: Layout, sessions: 'saved' | 'layout' = 'saved') => withMainData(layout, store.workspace(workspaceId).layout, {
@@ -273,6 +322,7 @@ else void app.whenReady().then(() => {
     if (closing.has(workspaceId)) throw new Error('Este projeto já está sendo fechado')
     closing.add(workspaceId)
     try {
+      interruptPortals(workspaceId)
       for (const node of layout.nodes) await autoResume.cancel(workspaceId, node.id)
       await Promise.allSettled([...launching].filter(([, owner]) => owner === workspaceId).map(([started]) => started))
       const running = () => registry.list(workspaceId).filter(session => session.active && !session.shellId)
@@ -289,6 +339,7 @@ else void app.whenReady().then(() => {
     const workspaceId = id.parse(workspace), { name, closed } = store.workspace(workspaceId)
     if (!closed) throw new Error('Feche o projeto antes de removê-lo')
     if (z.string().parse(typed).trim() !== name) throw new Error('Digite o nome do projeto para confirmar')
+    interruptPortals(workspaceId)
     store.remove(workspaceId)
   })
   // Live terminals by workspace (the sidebar's indicator), sent when a terminal starts or ends.
@@ -481,25 +532,6 @@ else void app.whenReady().then(() => {
       return { binding: { workspaceId: input.workspaceId, nodeId: input.nodeId, cardId, agentId: agent.id, generation: agent.generation }, preset: agent.provider }
     }
   })
-  // Portal cards (§6.3, B3.3a): PortalViews owns each card's <webview> guest (attach token, partition per workspace,
-  // navigation policy). Only a Portal node of an open workspace's saved layout gets one; data.url is main's, written
-  // as each navigation commits. Local network: localhost yes, private addresses only by a workspace policy (none yet).
-  const portalNode = (workspace: unknown, node: unknown) => PortalNode.parse({ workspaceId: workspace, portalId: node })
-  const portals = new PortalViews({
-    embedder: window.webContents,
-    ownsNode: node => { try { const workspace = store.workspace(node.workspaceId); return !workspace.closed && workspace.layout.nodes.some(each => each.id === node.portalId && each.type === 'portal') } catch { return false } },
-    sessionForPartition: partition => session.fromPartition(partition),
-    navigation: new PortalNavigation(() => ({ allowPrivate: false })),
-    deactivate: node => { if (!window.isDestroyed()) window.webContents.send('portal:deactivate', { workspaceId: node.workspaceId, portalId: node.portalId }) },
-    persistUrl: (node, url) => {
-      const layout = store.workspace(node.workspaceId).layout, saved = layout.nodes.find(each => each.id === node.portalId && each.type === 'portal')
-      if (!saved) throw new Error('portal_not_found')
-      if (saved.data.url === url) return
-      saved.data.url = url
-      store.saveLayout(node.workspaceId, layout)
-    }
-  })
-  portals.lifecycle.onProgress(progress => { if (!window.isDestroyed()) window.webContents.send('portal:progress', progress) })
   handle('portal:create', (workspace, node) => {
     const target = portalNode(workspace, node), saved = store.workspace(target.workspaceId).layout.nodes.find(each => each.id === target.portalId)
     return portals.create(target, typeof saved?.data.url === 'string' && saved.data.url ? saved.data.url : undefined)
@@ -509,6 +541,10 @@ else void app.whenReady().then(() => {
   handle('portal:history', input => portals.history(input))
   handle('portal:state', (workspace, node) => { try { return portals.lifecycle.snapshot(portalNode(workspace, node)) } catch { return null } })
   handle('portal:destroy', (workspace, node) => { try { portals.destroy(portals.lifecycle.snapshot(portalNode(workspace, node)).binding) } catch { /* Already gone. */ } })
+  // The human's controls over an agent driving the page (B3.3b): Interromper needs no binding (it revokes the node's
+  // grants and cancels its queue); Retomar automação, after the user closed DevTools, gives the page a new generation.
+  handle('portal:interrupt', input => { const node = PortalInterruptInput.parse(input); portalBroker.interrupt(node.workspaceId, node.portalId) })
+  handle('portal:recover', input => { portalBroker.recover(PortalNode.parse(input)) })
   handle('delivery:capture:available', () => captureAvailable())
   handle('delivery:capture', async input => {
     if (!captureAvailable()) throw new Error('capture_unavailable')
@@ -565,7 +601,10 @@ else void app.whenReady().then(() => {
   // Atomic in SQL: only queued+pending rows are withdrawn; the dispatcher revalidates the same state in onAttempt.
   handle('queue:cancel', (card, expected, requestId) => { requests.operatorCancel(queueRow(card, expected, requestId).id) })
   handle('edge:status', workspace => capabilities.status(id.parse(workspace)))
-  handle('edge:authorize', (workspace, edgeId, selection) => capabilities.authorize(id.parse(workspace), z.string().max(200).parse(edgeId), z.array(CapabilitySchema).max(3).parse(selection)))
+  // confirmation: the proof the renderer froze from the edge status before its identity dialog (portal only); an old
+  // one is refused by authorize (agent_changed / portal_generation_changed), never taken as the current identity.
+  handle('edge:authorize', (workspace, edgeId, selection, confirmation) => capabilities.authorize(id.parse(workspace), z.string().max(200).parse(edgeId), z.array(CapabilitySchema).max(4).parse(selection),
+    confirmation === undefined ? undefined : PortalGrantConfirmation.parse(confirmation)))
   handle('edge:revoke', (workspace, edgeId) => capabilities.revoke(id.parse(workspace), z.string().max(200).parse(edgeId)))
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', event => event.preventDefault())

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { AutoResumeProgress, CanvasNode, Capability, EdgeStatus, Layout, Workspace } from '../../packages/protocol'
+import type { AutoResumeProgress, CanvasNode, Capability, EdgeStatus, Layout, PortalGrantConfirmation, Workspace } from '../../packages/protocol'
 import { api } from './api'
 import { normalizeTitle, renamedData, type CardMenuItem } from './card-title'
 import { connectCards, linkTargets, reopenCard, removeCard, type Layouts } from './card-actions'
@@ -11,6 +11,7 @@ import { CAPABILITY_LABELS, edgeLabel } from './edge-label'
 import type { Area } from './canvas/DrawLayer'
 import { CardOptions, type OptionsTarget } from './menus/CardOptions'
 import { Toolbar } from './menus/Toolbar'
+import { PortalGrant } from './menus/PortalGrant'
 import { WorkspaceNav } from './workspaces/WorkspaceNav'
 import { RemoveWorkspace, WorkspaceOptions } from './workspaces/WorkspaceOptions'
 import '@xyflow/react/dist/style.css'
@@ -70,19 +71,41 @@ function App() {
   const layouts: Layouts = { get: workspaceId => workspacesRef.current.find(w => w.id === workspaceId)?.layout, set: updateIn, settled: () => saveQueue.current }
   // Shown only over its own workspace: switching while a card is created leaves its modal there.
   const [options, setOptions] = useState<OptionsTarget | null>(null)
+  // Dirigir o Portal (§6.3, B3.3b): the proof (the origin's agent and generation, the Portal's instance and generation,
+  // from main's edge status) is frozen BEFORE the dialog and sent with Permitir; main refuses it if either changed since.
+  // Never granted without the dialog: not on connecting, not on a new agent in the card, not on Reabrir.
+  const [portalGrant, setPortalGrant] = useState<{ workspaceId: string; origin: string; portal: string; answer(allowed: boolean): void } | null>(null)
+  const confirmPortal = async (workspaceId: string, edgeId: string): Promise<Capability[] | null> => {
+    const status = (await api.edgeStatus(workspaceId))[edgeId]
+    if (!status?.portal) throw new Error(status?.problem ?? 'portal_not_ready')
+    const proof: PortalGrantConfirmation = { portalConfirmed: true, originId: status.portal.originId, originGeneration: status.portal.originGeneration, binding: { ...status.portal.binding } }
+    const layout = layouts.get(workspaceId), edge = layout?.edges.find(each => each.id === edgeId)
+    const title = (nodeId?: string) => String(layout?.nodes.find(node => node.id === nodeId)?.data.title ?? '')
+    const allowed = await new Promise<boolean>(answer => setPortalGrant({ workspaceId, origin: title(edge?.source), portal: title(edge?.target), answer }))
+    setPortalGrant(null)
+    return allowed ? api.authorizeEdge(workspaceId, edgeId, ['portal'], proof) : null
+  }
+  const portalRefusal = (error: unknown) => {
+    const message = String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+    if (/\bagent_changed$/.test(message)) return 'O agente do terminal mudou desde a confirmação: confirme de novo no rótulo da conexão.'
+    if (/\bportal_generation_changed$/.test(message)) return 'O Portal mudou (outra página ou reaberto) desde a confirmação: confirme de novo no rótulo da conexão.'
+    if (/\bportal_not_ready$/.test(message)) return 'O Portal ainda não está aberto: abra o card e confirme no rótulo da conexão.'
+    return message
+  }
   // Every canvas stays mounted while its workspace is open (A4): switching shows another one, its terminals and their
   // screens untouched. Each one's actions are bound to its own workspace.
   const scoped = (workspaceId: string) => {
     const refresh = () => workspaceId === active ? refreshEdges() : Promise.resolve()
     const edges = {
       status: workspaceId === active ? edgeStatus : {},
+      // Dirigir o Portal goes through the identity dialog (confirmPortal); Cancelar there changes nothing.
       async authorize(edgeId: string, selection: Capability[]) {
         await saveQueue.current
         try {
-          const granted = await api.authorizeEdge(workspaceId, edgeId, selection)
+          const granted = selection.includes('portal') ? await confirmPortal(workspaceId, edgeId) : await api.authorizeEdge(workspaceId, edgeId, selection)
           const layout = layouts.get(workspaceId)
-          if (layout) updateIn(workspaceId, { ...layout, edges: layout.edges.map(edge => edge.id === edgeId ? { ...edge, data: { capabilities: granted } } : edge) })
-        } catch (error) { setError(String(error)) }
+          if (granted && layout) updateIn(workspaceId, { ...layout, edges: layout.edges.map(edge => edge.id === edgeId ? { ...edge, data: { capabilities: granted } } : edge) })
+        } catch (error) { setError(portalRefusal(error)) }
         await saveQueue.current; await refresh()
       },
       async remove(edgeId: string) {
@@ -96,7 +119,9 @@ function App() {
     }
     const connect = (source: string | null, target: string | null) => {
       if (!source || !target) return
-      void connectCards(api, layouts, workspaceId, source, target).catch(error => setError(error instanceof Error ? error.message : String(error))).then(refresh)
+      // An edge to a Portal is granted only from its dialog, right after it is created (menu and drag alike).
+      void connectCards(api, layouts, workspaceId, source, target)
+        .then(async portal => { for (const edgeId of portal) await edges.authorize(edgeId, ['portal']) }, error => setError(error instanceof Error ? error.message : String(error))).then(refresh)
     }
     const rename = (nodeId: string, input: string) => {
       const layout = layouts.get(workspaceId)
@@ -177,6 +202,7 @@ function App() {
       return <div key={workspace.id} className="workspace-canvas" hidden={workspace.id !== active}>
         <Context.Provider value={context}>
           <EdgeContext.Provider value={edges}><Canvas layout={workspace.layout} onChange={layout => updateIn(workspace.id, layout)} connect={connect} create={create}/></EdgeContext.Provider>
+          {portalGrant?.workspaceId === workspace.id && workspace.id === active && <PortalGrant origin={portalGrant.origin} portal={portalGrant.portal} onAnswer={portalGrant.answer}/>}
           {options?.workspaceId === workspace.id && workspace.id === active && <CardOptions target={options} workspaceCwd={workspace.cwd} layouts={layouts} warn={setError} onClose={() => setOptions(null)}/>}
           <div className="canvas-hint">Conectar concede as permissões do par; ajuste ou revogue no rótulo da conexão</div>
         </Context.Provider>

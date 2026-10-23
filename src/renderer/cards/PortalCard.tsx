@@ -4,7 +4,7 @@ import type { DesktopApi, PortalErrorCode, PortalProgress } from '../../../packa
 import { api } from '../api'
 import { CardTitle } from '../card-title'
 import { CardToolbar } from '../menus/CardToolbar'
-import { Context, Ports, Shield, useDropTarget, type CardBodyProps } from './context'
+import { Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
 
 type Attach = Awaited<ReturnType<DesktopApi['portalCreate']>>
 const clean = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
@@ -23,7 +23,13 @@ const ERRORS: Partial<Record<PortalErrorCode, string>> = {
   portal_permission_denied: 'O Portal negou um pedido da página (janela, download ou permissão).',
   portal_transport_failed: 'A página não carregou.',
   portal_not_ready: 'O Portal ainda está abrindo.',
-  portal_shutdown: 'O app está encerrando.'
+  portal_shutdown: 'O app está encerrando.',
+  portal_forbidden: 'Comando de agente recusado: sem permissão para este Portal.',
+  portal_cancelled: 'Automação interrompida.',
+  portal_generation_changed: 'A página mudou durante o comando do agente; ele foi cancelado.',
+  portal_timeout: 'O comando do agente excedeu o tempo e foi cancelado.',
+  portal_busy: 'Comandos demais na fila do Portal.',
+  portal_debugger_detached: 'As ferramentas de desenvolvedor tomaram a página: feche-as e clique em Retomar automação.'
 }
 // What the URL bar takes: a full http(s) address, or a host (localhost and loopback over http, others over https).
 export function portalAddress(typed: string): string {
@@ -39,7 +45,8 @@ export function portalAddress(typed: string): string {
 // active or visible; it never takes the focus by itself. A hidden workspace keeps its page running (A4).
 export function PortalBody({ id, data, dropTarget, ports, active = true, moved = '' }: CardBodyProps & { moved?: string }) {
   const context = useContext(Context)
-  const visible = context.visible !== false
+  // On screen: its workspace shown and, in the grid, the card in a slot (off the grid it stays mounted, hidden).
+  const visible = useVisible(id)
   const workspaceId = context.workspace
   const [attach, setAttach] = useState<Attach | null>(null)
   const [progress, setProgress] = useState<PortalProgress | null>(null)
@@ -56,32 +63,44 @@ export function PortalBody({ id, data, dropTarget, ports, active = true, moved =
     void api.portalState(workspaceId, id).then(state => { if (state) accept(state) }, () => {})
     return off
   }, [workspaceId, id])
+  // The next card attaches only once this one's instance is attached or destroyed. One that has not attached in 35 s is
+  // destroyed by main (its slot freed, then the queue moves on) and the card offers Tentar de novo (attempt).
+  const [attempt, setAttempt] = useState(0), [stalled, setStalled] = useState(false)
   useEffect(() => {
     let alive = true
+    setStalled(false)
     void oneAtATime(async () => {
       if (!alive) return
       // Main hands a reservation only for a Portal node it has saved.
       await context.settled?.()
-      const result = await api.portalCreate(workspaceId, id)
       if (!alive) return
+      const result = await api.portalCreate(workspaceId, id)
+      // Unmounted meanwhile: the cleanup's destroy may have come first, so the late reservation goes here.
+      if (!alive) { await api.portalDestroy(workspaceId, id).catch(() => {}); return }
       setAttach(result)
-      for (const end = Date.now() + 35000; alive && Date.now() < end; await new Promise(resolve => setTimeout(resolve, 100))) {
-        const state = known.current
-        if (state && state.binding.instance === result.binding.instance && (state.attached || state.destroyed)) return
+      const settled = () => { const state = known.current; return !!state && state.binding.instance === result.binding.instance && (state.attached || state.destroyed) }
+      let destroying = false
+      for (const end = Date.now() + 35000; !settled(); await new Promise(resolve => setTimeout(resolve, 100))) {
+        if (!alive || Date.now() >= end) {
+          if (!destroying) { destroying = true; await api.portalDestroy(workspaceId, id).catch(() => {}); if (alive) { setAttach(null); setStalled(true) } }
+          if (!alive) return
+        }
       }
     }).catch(error => { if (alive) context.error(clean(error)) })
     return () => { alive = false; void api.portalDestroy(workspaceId, id).catch(() => {}) }
-  }, [workspaceId, id])
+  }, [workspaceId, id, attempt])
   // Where the page is and whether it takes input: sent when the viewport, the card or its state change, at most once
   // per frame, the latest winning (revision). The DOM itself places and clips the <webview>.
   const frame = useRef<HTMLDivElement>(null), view = useRef<HTMLWebViewElement>(null)
   const revision = useRef(0), pending = useRef<number | null>(null)
   const transform = useStore(state => state.transform)
+  // Read when the frame runs, not when it was asked for: the latest place and state win, whoever scheduled it.
+  const shown = useRef({ visible, active }); shown.current = { visible, active }
   const send = () => {
     if (pending.current !== null) return
     pending.current = requestAnimationFrame(() => {
       pending.current = null
-      const state = known.current, element = frame.current
+      const state = known.current, element = frame.current, { visible, active } = shown.current
       if (!state || !state.attached || state.destroyed || !element) return
       const box = element.getBoundingClientRect(), area = element.closest('.workspace-canvas')?.getBoundingClientRect() ?? box
       const rect = { x: box.x, y: box.y, width: Math.min(20000, box.width), height: Math.min(20000, box.height) }
@@ -109,7 +128,12 @@ export function PortalBody({ id, data, dropTarget, ports, active = true, moved =
   }
   const history = (action: 'back' | 'forward' | 'reload' | 'stop') => void api.portalHistory({ workspaceId, portalId: id, action }).catch(fail)
   const loading = progress?.loading === true
-  const problem = progress?.error ? ERRORS[progress.error.code] ?? progress.error.code : null
+  const problem = progress?.error ? `${ERRORS[progress.error.code] ?? progress.error.code}${progress.error.mayHaveActed ? ' O agente pode ter agido antes.' : ''}` : null
+  // An agent driving the page (B3.3b): main shows it while it acts and for a while after its last command. Interromper
+  // revokes the Portal's grants and cancels its queue; Retomar automação is the human's, after DevTools closed.
+  const node = { workspaceId, portalId: id }
+  const interrupt = () => void api.portalInterrupt(node).catch(fail)
+  const recover = () => void api.portalRecover(node).catch(fail)
   return <article className={`card portal${dropTarget ? ' drop-target' : ''}`}>
     <CardToolbar id={id} title={String(data.title)} active={active} end={{ label: 'Remover', confirm: true, run: () => void context.remove(id) }} onRename={() => setRenaming(true)}/>
     <header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
@@ -120,9 +144,10 @@ export function PortalBody({ id, data, dropTarget, ports, active = true, moved =
       <button type="button" aria-label={loading ? 'Parar' : 'Recarregar'} disabled={!progress?.attached} onClick={() => history(loading ? 'stop' : 'reload')}>{loading ? '✕' : '⟳'}</button>
       <input aria-label="Endereço do Portal" placeholder="Endereço (http://localhost:3000, exemplo.com)" spellCheck={false} value={address ?? progress?.url ?? ''} onChange={event => setAddress(event.target.value)} onBlur={() => setAddress(null)}/>
     </form>
-    {/* Reserved for B3.2: the agent driving this page, and Interromper (the data arrive with the broker). */}
-    {progress?.driver && <p className="portal-driver" role="status">Agente dirigindo: {progress.driver.name} · {progress.driver.domain}<button className="nodrag" disabled title="Disponível com o broker (B3.2)">Interromper</button></p>}
-    {problem && <p className="card-hint" role="status">{problem}</p>}
+    {progress?.driver && <p className={`portal-driver${progress.driving ? ' driving' : ''}`} role="status">Agente dirigindo: {progress.driver.name}{progress.driver.domain && ` · ${progress.driver.domain}`}
+      <button className="nodrag" title="Revoga a permissão deste Portal e cancela os comandos do agente" onClick={interrupt}>Interromper</button></p>}
+    {stalled && <p className="card-hint" role="status">O Portal não abriu.<button className="nodrag" onClick={() => setAttempt(value => value + 1)}>Tentar de novo</button></p>}
+    {problem && <p className="card-hint" role="status">{problem}{progress?.error?.code === 'portal_debugger_detached' && <button className="nodrag" onClick={recover}>Retomar automação</button>}</p>}
     {ports}<div className="card-body nodrag nowheel" ref={frame}>{attach && <webview ref={view} className="portal-view" src={attach.src} partition={attach.partition}/>}<Shield active={active}/></div>
   </article>
 }

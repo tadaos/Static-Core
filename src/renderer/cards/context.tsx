@@ -1,4 +1,4 @@
-import { createContext, type ReactNode } from 'react'
+import { createContext, useContext, type ReactNode } from 'react'
 import { Handle, Position, useConnection } from '@xyflow/react'
 import type { AutoResumeProgress } from '../../../packages/protocol'
 import type { CardMenuItem } from '../card-title'
@@ -12,6 +12,10 @@ export type CardContext = { capture?: boolean; visible?: boolean; settled?: () =
 export const Context = createContext<CardContext>({ workspace: '', noteSaved() {}, rename() {}, async reopen() {}, async remove() {}, error() {}, links: () => [], options() {}, autoResume: () => undefined, async cancelAutoResume() {} })
 // An inactive card's body is covered (A2a): the first click activates the card instead of reaching the terminal or the
 // note, and the wheel over it moves the canvas.
+// The cards the grid keeps off it (B1): mounted but not on screen, so they are neither visible nor active.
+export const OffGrid = createContext<ReadonlySet<string>>(new Set())
+// A card is on screen when its workspace is and, in the grid, it has a slot.
+export function useVisible(id: string) { return useContext(Context).visible !== false && !useContext(OffGrid).has(id) }
 export function Shield({ active }: { active: boolean }) { return active ? null : <div className="card-shield" aria-hidden="true"/> }
 
 // The React Flow side of a card, used only by the node wrappers: a card body renders the same outside the canvas.

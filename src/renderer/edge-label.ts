@@ -14,5 +14,7 @@ export function edgeLabel(status: EdgeStatus | undefined, remembered: Capability
   if (!remembered.length) return { text: 'Sem permissões', ...(status?.problem ? { title: status.problem } : {}), granted: false }
   // A live Terminal with no agent (main's edge status for it), holding a remembered ask.
   if (status?.problem === IDLE_TARGET && remembered.includes('ask')) return { text: 'Aguardando agente no destino', title: 'Concedida quando um agente rodar no terminal de destino', granted: false }
+  // A Portal is never granted again by itself (B3.3b): each agent and each Portal page asks for the user's confirmation.
+  if (remembered.includes('portal')) return { text: 'Requer confirmação', title: status?.problem ?? 'Dirigir o Portal pede a sua confirmação para cada agente e cada Portal aberto: clique para confirmar', granted: false }
   return { text: 'Requer nova autorização', ...(status?.problem ? { title: status.problem } : {}), granted: false }
 }

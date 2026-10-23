@@ -17,4 +17,8 @@ describe('edge label by the current binding (L4.4 F3)', () => {
     expect(edgeLabel(status({ allowed: [], problem: 'Sessão de destino encerrada' }), ['ask'])).toEqual({ text: 'Requer nova autorização', title: 'Sessão de destino encerrada', granted: false })
     expect(edgeLabel(undefined, [])).toEqual({ text: 'Sem permissões', granted: false })
   })
+  it('a Portal edge not granted now asks for confirmation; granted, it names the capability', () => {
+    expect(edgeLabel(status({ allowed: ['portal'] }), ['portal'])).toMatchObject({ text: 'Requer confirmação', granted: false })
+    expect(edgeLabel(status({ allowed: ['portal'], granted: ['portal'], binding: { originId: ORIGIN, targetId: TARGET } }), ['portal'])).toMatchObject({ text: 'Dirigir o Portal', granted: true })
+  })
 })

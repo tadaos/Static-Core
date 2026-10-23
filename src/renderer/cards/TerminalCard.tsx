@@ -8,7 +8,7 @@ import { AgentChips, prefillAgent, type Agent } from '../agent-chips'
 import { autoResumeStatus } from '../auto-resume'
 import { CardToolbar } from '../menus/CardToolbar'
 import { CaptureDialog } from '../menus/CaptureDialog'
-import { Context, Ports, Shield, useDropTarget, type CardBodyProps } from './context'
+import { Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
 import { QueueContainer, useCardQueue } from './use-card-queue'
 import { useTerminalView } from './use-terminal-view'
 
@@ -17,9 +17,10 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
   const context = useContext(Context)
   const [working, setWorking] = useState(false)
   const sessionId = String(data.sessionId)
-  // A hidden workspace's canvas keeps its selection (A4): its card takes no keys there (an IME or paste still pending
-  // when the user switched never reaches the PTY); focus reports still pass.
-  const { container, xterm, state, ended, onEnter } = useTerminalView(sessionId, context.error, active && context.visible !== false)
+  // A hidden workspace's canvas keeps its selection (A4), and a card off the grid stays mounted (B1): it takes no keys
+  // there (an IME or paste still pending when the user switched never reaches the PTY); focus reports still pass.
+  const visible = useVisible(id)
+  const { container, xterm, state, ended, onEnter } = useTerminalView(sessionId, context.error, active && visible)
   const role = data.role as RoleInfo | undefined
   // Cards from before titles were editable carry the program only in the title.
   const program = String(data.program ?? data.title)
@@ -27,7 +28,7 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
   const [renaming, setRenaming] = useState(false)
   // The agent holding the card (an invocation typed in its shell, or a legacy agent card): badge, Fila and delivery
   // badge follow it; without one, a shell shows the chips. No agent is a shell's normal state, not an error.
-  const queue = useCardQueue(context.workspace, id, sessionId, context.visible !== false)
+  const queue = useCardQueue(context.workspace, id, sessionId, visible)
   // An Enter typed in the card reads its agent soon (useCardQueue).
   onEnter.current = queue.nudge
   const agent = queue.snapshot?.agent ?? null

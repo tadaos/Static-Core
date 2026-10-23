@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ReactFlow, ReactFlowProvider, Background, Controls, ConnectionMode, Panel, applyNodeChanges, MarkerType, useReactFlow, useStore, type NodeProps, type Viewport } from '@xyflow/react'
 import type { CanvasNode, GridSplit, Layout, LayoutView } from '../../../packages/protocol'
-import { Ports } from '../cards/context'
+import { OffGrid, Ports } from '../cards/context'
 import { ComponentMenu } from '../menus/ComponentMenu'
 import { DrawLayer, type Area, type ToolKind } from './DrawLayer'
 import { NoteNode } from '../cards/NoteCard'
@@ -43,6 +43,11 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
   const choose = (kind: ToolKind | null) => { setActive(null); setTool(kind) }
   const grid = layout.view?.mode === 'grid', split = splitOf(layout), count = SPLITS[split].cells.length
   const placement = gridPlacement(layout.nodes, count)
+  // A card that leaves the grid (a smaller split, a swap) stops being the active one, and its body knows it is off
+  // screen (useVisible): a Portal is no longer announced visible, a terminal takes no keys.
+  const offKey = grid ? placement.off.join() : ''
+  const off = useMemo(() => new Set(offKey ? offKey.split(',') : []), [offKey])
+  useEffect(() => { if (active !== null && off.has(active)) setActive(null) }, [active, off])
   // Slots are saved as the grid gives them (a card new to it takes the next free one).
   useEffect(() => { if (!grid) return; const next = withSlots(layout, count); if (next) onChange(next) }, [grid, layout, count])
   const width = useStore(state => state.width), height = useStore(state => state.height)
@@ -62,7 +67,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     const slot = active !== null && placement.slots[active] !== undefined ? placement.slots[active] : count - 1
     onChange(placeInGrid(layout, nodeId, slot, count)); setActive(nodeId)
   }
-  return <ReactFlow nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: grid, markerEnd: { type: MarkerType.ArrowClosed } }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
+  return <OffGrid.Provider value={off}><ReactFlow nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: grid, markerEnd: { type: MarkerType.ArrowClosed } }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
     panOnDrag={!tool && !grid} zoomOnScroll={!grid} zoomOnPinch={!grid} zoomOnDoubleClick={!grid} nodesDraggable={!grid} nodesConnectable={!grid}
     multiSelectionKeyCode={null} selectionKeyCode={null} onPaneClick={() => setActive(null)} className={grid ? 'grid-mode' : undefined}
     onNodesChange={changes => {
@@ -89,7 +94,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
         return <li key={nodeId}><button title={active && placement.slots[active] !== undefined ? 'Troca com o card ativo' : 'Vai para a última vaga'} onClick={() => bring(nodeId)}>{title}</button></li> })}</ul>
     </Panel>}
     {tool && <DrawLayer tool={tool} onCancel={cancel} onDraw={area => { setTool(null); create(tool, area) }}/>}
-  </ReactFlow>
+  </ReactFlow></OffGrid.Provider>
 }
 
 // The canvas's viewport is kept while the grid shows (at zoom 1, unmoved) and comes back with the canvas.

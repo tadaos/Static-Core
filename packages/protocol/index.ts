@@ -160,6 +160,10 @@ export interface DesktopApi {
   portalHistory(input: z.infer<typeof PortalHistoryInput>): Promise<void>
   portalState(workspace: string, node: string): Promise<PortalProgress | null>
   portalDestroy(workspace: string, node: string): Promise<void>
+  // B3.3b, the human over an agent driving the page: Interromper (the node's portal grants revoked, its queue
+  // cancelled; no binding needed) and Retomar automação after DevTools closed (portal_debugger_detached).
+  portalInterrupt(node: PortalNode): Promise<void>
+  portalRecover(node: PortalNode): Promise<void>
   onPortalProgress(callback: (progress: PortalProgress) => void): () => void
   onPortalDeactivate(callback: (node: PortalNode) => void): () => void
   // Dev only (6.2): whether this run may collect a real delivery fixture (an unpackaged run with a writable checkout),
