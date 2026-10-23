@@ -4,10 +4,18 @@ const FOCUSABLE = 'input:not([disabled]),select:not([disabled]),textarea:not([di
 // A modal form: Tab stays inside it, Esc closes it, and the focus goes back to where it was when it closes.
 export function Modal({ label, onClose, onSubmit, children }: { label: string; onClose(): void; onSubmit(): void; children: ReactNode }) {
   const form = useRef<HTMLFormElement>(null)
+  const close = useRef(onClose); close.current = onClose
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
     if (!form.current?.contains(document.activeElement)) form.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus()
-    return () => previous?.focus()
+    // Esc closes it also when the focus left it (a button disabled while busy drops the focus to the body); taken
+    // before anything else sees it, so it does not also deactivate the card behind.
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || form.current?.contains(document.activeElement)) return
+      event.stopPropagation(); close.current()
+    }
+    window.addEventListener('keydown', escape, true)
+    return () => { window.removeEventListener('keydown', escape, true); previous?.focus() }
   }, [])
   const keyDown = (event: KeyboardEvent) => {
     if (event.key === 'Escape') { event.stopPropagation(); onClose(); return }

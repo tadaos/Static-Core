@@ -468,7 +468,8 @@ try {
   await captureDialog.getByRole('textbox', { name: 'Versão do CLI' }).fill('0.0.0')
   await captureDialog.getByRole('button', { name: 'Capturar', exact: true }).click()
   await captureDialog.getByRole('alert').filter({ hasText: /^capture_/ }).waitFor()
-  await captureDialog.getByRole('button', { name: 'Fechar', exact: true }).click()
+  // Esc closes the dialog even with the focus dropped by the button disabled during the capture.
+  await page.keyboard.press('Escape')
   await captureDialog.waitFor({ state: 'detached' })
   const forged = await page.evaluate(async ({ workspace, target }) => {
     const { agent } = await window.stcore.queue(workspace, target.id)
