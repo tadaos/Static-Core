@@ -23,8 +23,32 @@ function composer(screen: DeliveryScreen, confirming = false) {
   const candidates = screen.lines.flatMap((line, row) => /^› /.test(line) ? [row] : [])
   const row = candidates.at(-1) ?? -1
   if (row < 0 || screen.cursor.y < row) return { row, reason: 'no_composer' }
-  // The synthetic fixture specifies a footer below the composer. Unknown layouts stay queued.
   return { row, reason: null }
+}
+
+function pasteProof(lines: string[], envelope: string): PasteEvidence['proof'] {
+  // Terminal wrapping adds visual line breaks; retain spaces inside each row.
+  // Empty padding below the cursor is chrome, not an extra logical newline.
+  while (lines.length && !lines.at(-1)!.trim()) lines.pop()
+  if (lines.join('\n') === envelope) return 'full-text'
+  const visible = lines.join(''), expected = envelope.replace(/\n/g, '')
+  if (visible === expected) return 'full-text'
+  // inspect() trims trailing terminal cells. Only at visual row boundaries may
+  // spaces/newlines therefore be absent; spaces inside a row remain exact.
+  const pattern = (value: string) => value.split('\n').map(row => row.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[ \\n]*')
+  if (new RegExp('^' + pattern(lines.join('\n')) + '$').test(envelope)) return 'full-text'
+  // A bare paste counter cannot identify our request. A collapsed rendering must
+  // show substantial, exact beginning AND ending evidence, with an explicit gap.
+  const gaps = /\[…\]|\[\.\.\.\]|\[\d+ (?:lines?|characters?) (?:omitted|hidden)\]|…|\.{3}/g
+  const rendered = lines.join('\n')
+  for (const match of rendered.matchAll(gaps)) {
+    const prefix = rendered.slice(0, match.index), suffix = rendered.slice(match.index! + match[0].length)
+    if (prefix.replace(/\n/g, '').length < 64 || suffix.replace(/\n/g, '').length < 64) continue
+    const start = new RegExp('^' + pattern(prefix)).exec(envelope)
+    const end = new RegExp(pattern(suffix) + '$').exec(envelope)
+    if (start && end && start[0].length + end[0].length < envelope.length) return 'collapsed-marker'
+  }
+  return null
 }
 
 // Maestri mode submits by screen evidence, independent of version fixtures.
@@ -51,12 +75,16 @@ export function createCodexAdapter(options: { submitValidated?: boolean } = {}):
       const found = composer(screen)
       if (found.reason) return no(found.reason)
       if (screen.seq <= context.baseline.seq) return no('paste_not_redrawn')
-      const footer = screen.lines.findIndex((line, row) => row > found.row && /\? for shortcuts|Context\s+\d+%\s+used|GPT-.*[·|]/i.test(line))
-      if (footer < 0) return no('no_input_boundary')
-      const input = screen.lines.slice(found.row, footer).map((line, row) => row === 0 ? line.slice(2) : line.startsWith('  ') ? line.slice(2) : line)
-      if (screen.cursor.y < found.row || screen.cursor.y >= footer) return no('cursor_not_in_input')
-      if (input.join('\n') !== context.envelope) return no('paste_mismatch')
-      return { ok: true, proof: 'full-text', reason: null, seq: screen.seq }
+      if (screen.humanInputRevision !== context.humanInputRevision) return no('human_input_changed')
+      // Never infer ownership from a pre-existing draft, even if it resembles us.
+      if (!this.ready(context.baseline).ready) return no('baseline_not_ready')
+      // The cursor bounds the visible input even when the footer is absent. A
+      // footer-like string inside the envelope must not truncate our evidence.
+      if (screen.cursor.y < found.row || screen.cursor.y >= screen.rows) return no('cursor_not_in_input')
+      const input = screen.lines.slice(found.row, screen.cursor.y + 1).map((line, row) => row === 0 ? line.slice(2) : line.startsWith('  ') ? line.slice(2) : line)
+      const proof = pasteProof(input, context.envelope)
+      if (!proof) return no('paste_mismatch')
+      return { ok: true, proof, reason: null, seq: screen.seq }
     },
     async submit(context) {
       context.writeEnter()

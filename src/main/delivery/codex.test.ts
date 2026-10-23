@@ -1,9 +1,71 @@
 import { expect, it } from 'vitest'
 import { createCodexAdapter } from './codex'
-import { deliveryScreen } from './host'
+import { DeliveryHost, deliveryScreen, type HostAttempt } from './host'
 import { context, hook } from './test-screens'
-import { codexInspection } from './codex.test-screens'
+import { codex164Inspection, codexInspection } from './codex.test-screens'
+import { renderEnvelope, type Request } from '../requests'
 import hooksReview from '../fixtures/delivery/codex/hooks-review.synthetic.json'
+
+const realEnvelope = renderEnvelope({ id: '666d35fa-0000-4000-8000-000000000001', origin: 'claude-card', target: 'codex-card', body: 'diga oi; preserve  dois espaços e confira a ação', body_hash: 'a'.repeat(64) } as Request)
+const collapsed = realEnvelope.replace(/\n/g, '').slice(0, 96) + '[…]' + realEnvelope.replace(/\n/g, '').slice(-96)
+
+it.each([realEnvelope, collapsed])('recognizes synthetic Codex 0.164.0 wrapped/collapsed paste without mistaking it for a human draft (%#)', text => {
+  const adapter = createCodexAdapter(), ctx = context()
+  ctx.envelope = realEnvelope
+  ctx.baseline = deliveryScreen(codex164Inspection(), 0, null)
+  const screen = deliveryScreen(codex164Inspection(text), 150, null)
+  const start = screen.lines.findIndex(line => line.startsWith('› '))
+  expect(screen.lines.slice(start, screen.cursor.y + 1).map(line => line.slice(2)).join('')).toBe(text.replace(/\n/g, ''))
+  expect(adapter.ready(screen).ready).toBe(false)
+  expect(adapter.verify(screen, ctx)).toMatchObject({ ok: true, reason: null, proof: text === realEnvelope ? 'full-text' : 'collapsed-marker' })
+  const noFooter = structuredClone(screen)
+  noFooter.lines[noFooter.rows - 1] = ''
+  expect(adapter.verify(noFooter, ctx).ok).toBe(true)
+  expect(adapter.verify({ ...screen, humanInputRevision: 1 }, ctx)).toMatchObject({ ok: false, reason: 'human_input_changed' })
+  ctx.baseline = screen
+  expect(adapter.verify({ ...screen, seq: screen.seq + 1 }, ctx)).toMatchObject({ ok: false, reason: 'baseline_not_ready' })
+})
+
+it('rejects truncated endpoints, altered spaces and guessed collapsed markers on 0.164.0', () => {
+  const adapter = createCodexAdapter(), ctx = context()
+  ctx.envelope = realEnvelope; ctx.baseline = deliveryScreen(codex164Inspection(), 0, null)
+  for (const text of [realEnvelope.slice(0, -1), realEnvelope.replace('  dois', ' dois'), collapsed + 'extra', 'wrong' + collapsed, '[Pasted Content 1000 chars]', realEnvelope.slice(0, 20) + '…' + realEnvelope.slice(-20)]) {
+    expect(adapter.verify(deliveryScreen(codex164Inspection(text), 150, null), ctx).ok).toBe(false)
+  }
+})
+
+it('tolerates spaces trimmed by terminal inspection only at visual wrap boundaries', () => {
+  const adapter = createCodexAdapter(), ctx = context()
+  ctx.envelope = 'STCORE_REQUEST_V1 ' + 'a'.repeat(52) + ' ' + 'b'.repeat(100) + '\nReply exactly to this request.'
+  ctx.baseline = deliveryScreen(codex164Inspection(), 0, null)
+  const raw = codex164Inspection(ctx.envelope)
+  raw.lines = raw.lines.map(line => line.trimEnd())
+  expect(adapter.verify(deliveryScreen(raw, 150, null), ctx).proof).toBe('full-text')
+})
+
+it.each(['wrapped', 'collapsed', 'no-footer', 'human-draft', 'human-edit'] as const)('Codex 0.164.0 host sends Enter only for its visible paste: %s', async mode => {
+  let clock = 100000, stage: 'empty' | 'pasted' | 'entered' = 'empty'
+  const writes: string[] = []
+  const host = new DeliveryHost({
+    now: () => clock, sleep: async ms => { clock += ms }, pasteTimeoutMs: 300, confirmationTimeoutMs: 300,
+    inspect: async () => {
+      const raw = codex164Inspection(stage === 'pasted' ? mode === 'collapsed' ? collapsed : realEnvelope : mode === 'human-draft' ? 'texto humano antes do pedido' : undefined, { seq: stage === 'empty' ? 1 : stage === 'pasted' ? 2 : 3 })
+      if (mode === 'human-edit' && stage === 'pasted') raw.humanInputRevision = 1
+      if (mode === 'no-footer') raw.lines[raw.rows - 1] = ''
+      return raw
+    },
+    write: (_id, text) => { writes.push(text); stage = text === '\r' ? 'entered' : 'pasted' }
+  })
+  const input: HostAttempt = {
+    binding: context().binding, requestId: 'd15', envelope: realEnvelope, signal: new AbortController().signal,
+    launch: { promptRevision: 1, promptSeq: 1 }, hooks: false, eligible: () => null,
+    prepare() {}, written() {}, confirmed() {}, unknown() {}
+  }
+  const result = await host.attempt(createCodexAdapter(), input)
+  if (mode === 'human-draft') { expect(result.state).toBe('not_ready'); expect(writes).toHaveLength(0) }
+  else if (mode === 'human-edit') { expect(result.state).toBe('unknown'); expect(writes).toHaveLength(1) }
+  else { expect(result.state).toBe('confirmed'); expect(writes).toEqual(['\x1b[200~' + realEnvelope + '\x1b[201~', '\r']) }
+})
 
 it('enables screen submission and recognizes only an empty, styled, idle composer', () => {
   const adapter = createCodexAdapter()
