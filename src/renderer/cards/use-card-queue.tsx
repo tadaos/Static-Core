@@ -42,7 +42,7 @@ export function useCardQueue(workspaceId: string, nodeId: string, sessionId: str
 export function QueueContainer({ cardId, snapshot, error, refresh }: { cardId: string; snapshot: DeliveryQueueSnapshot; error: string; refresh(): Promise<void> }) {
   const agent = snapshot.agent, agentId = agent?.binding.agentId
   const ids = useRef(new Map<string, { resolutionId: string; newRequestId: string }>())
-  const state: QueueState = { agent, paused: snapshot.paused, requests: snapshot.requests, loading: false, ...(error ? { error } : {}), notice: snapshot.delivery.reason, trust: snapshot.delivery.trust, codexVersion: snapshot.delivery.codexVersion }
+  const state: QueueState = { agent, paused: snapshot.paused, requests: snapshot.requests, loading: false, ...(error ? { error } : {}), notice: snapshot.delivery.reason, trust: snapshot.delivery.trust, codexVersion: snapshot.delivery.codexVersion, hooks: snapshot.delivery.hooks }
   const act = async (action: () => Promise<unknown>) => {
     try { await action() } catch (error) { await refresh(); throw agentChanged(error) ? new Error(AGENT_CHANGED) : error }
     await refresh()

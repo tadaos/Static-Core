@@ -5,14 +5,14 @@
 // was written. Only an unknown request has actions (mark delivered, resend, cancel), each behind its warning; none of
 // them runs silently, and the panel shows with no agent too while such a request blocks the card.
 import React, { useState } from 'react'
-import type { ClaudeTrustOffer, CodexVersionInfo, DeliveryQueueSnapshot, ResolutionRecord } from '../../packages/protocol'
+import type { ClaudeTrustOffer, CodexVersionInfo, DeliveryQueueSnapshot, HookDiagnostics, ResolutionRecord } from '../../packages/protocol'
 import './queue.css'
 
 export type QueueRequest = DeliveryQueueSnapshot['requests'][number]
 export type QueueAgent = NonNullable<DeliveryQueueSnapshot['agent']>
 export type Resolution = ResolutionRecord['action']
 // notice: why automatic delivery is off for this card, when it is.
-export type QueueState = { agent: QueueAgent | null; paused: boolean; requests: QueueRequest[]; loading: boolean; error?: string; notice?: string | null; trust?: ClaudeTrustOffer; codexVersion?: CodexVersionInfo }
+export type QueueState = { agent: QueueAgent | null; paused: boolean; requests: QueueRequest[]; loading: boolean; error?: string; notice?: string | null; trust?: ClaudeTrustOffer; codexVersion?: CodexVersionInfo; hooks?: HookDiagnostics }
 export type QueuePanelProps = { name: string; state: QueueState; onPause?(paused: boolean): Promise<void>; onCancel(requestId: string): Promise<void>; onRefresh(): Promise<void>; onResolve?(request: QueueRequest, action: Resolution): Promise<void>; onTrust?(trusted: boolean): Promise<void> }
 export type Tone = 'neutral' | 'progress' | 'ok' | 'warn' | 'error' | 'muted'
 export type RequestView = { status: string; tone: Tone; reason: string | null; notes: string[]; canCancel: boolean; canResolve: boolean; answer: string | null; late: string | null; diagnostic: string | null }
@@ -135,6 +135,26 @@ function TrustVersion({ offer, busy, onTrust }: { offer: ClaudeTrustOffer; busy:
     : <button className="nodrag queue-resolve" disabled={busy} onClick={() => setConfirming(true)}>Confiar nesta versão…</button>
 }
 
+const HOOK_SOURCES: Record<HookDiagnostics['configuration']['source'], string> = { unknown: 'desconhecida', none: 'nenhuma', file: 'arquivo', argv: 'linha de comando' }
+const SESSION_START: Record<HookDiagnostics['sessionStart'], string> = { never: 'nunca chegou', received: 'recebido, ainda não aceito', accepted: 'aceito', rejected: 'recusado' }
+const HOOK_REJECTIONS: Record<NonNullable<HookDiagnostics['rejection']>, string> = { auth: 'autenticação', event_mismatch: 'evento inesperado', invalid_payload: 'conteúdo inválido', subagent: 'vindo de um subagente', provider_mismatch: 'sessão de outro agente', session_ended: 'sessão já encerrada', internal: 'erro interno' }
+const when = (at: number | null) => at === null ? 'nunca' : new Date(at).toLocaleTimeString('pt-BR')
+// 5.8: what main knows of the agent's hooks, as lines. A failed authentication is a count and a time only: its claim
+// was not authenticated, so it never names who called.
+export function hookLines(hooks: HookDiagnostics): string[] {
+  const files = hooks.configuration.files.length ? `: ${hooks.configuration.files.join(', ')}` : ''
+  return [
+    `Configuração dos hooks: ${HOOK_SOURCES[hooks.configuration.source]}${files}`,
+    `SessionStart: ${SESSION_START[hooks.sessionStart]}${hooks.rejection ? ` (${HOOK_REJECTIONS[hooks.rejection]})` : ''}`,
+    `Último contato pelo pipe: ${when(hooks.lastPipeAt)}`,
+    `Último hook: ${when(hooks.lastHookAt)}`,
+    ...(hooks.authFailures ? [`Falhas de autenticação: ${hooks.authFailures} (a última às ${when(hooks.lastAuthFailureAt)}; origem não comprovada)`] : [])
+  ]
+}
+function HookDetails({ hooks }: { hooks: HookDiagnostics }) {
+  return <details className="queue-hooks"><summary>Hooks do agente</summary><ul>{hookLines(hooks).map(line => <li key={line}>{line}</li>)}</ul></details>
+}
+
 // L4.1: why automatic delivery is off, on the card itself; the Fila keeps the details. Gone once delivery is on. A
 // version outside the tested ones offers the same confirmed opt-in as the Fila.
 export function DeliveryBadge({ delivery, onTrust }: { delivery: Pick<DeliveryQueueSnapshot['delivery'], 'enabled' | 'reason' | 'trust'> | null; onTrust(trusted: boolean): Promise<void> }) {
@@ -164,6 +184,7 @@ export function QueuePanel({ name, state, onPause, onCancel, onRefresh, onResolv
     {state.paused && <p role="status" className="queue-paused">Entregas pausadas. Pausar não cancela pedidos nem interrompe o alvo.</p>}
     {state.notice && <p role="status" className="queue-notice">{state.notice}</p>}
     {state.codexVersion && <p className={`queue-version${state.codexVersion.state === 'known' ? '' : ' tone-warn'}`}>{codexVersionLabel(state.codexVersion)}</p>}
+    {state.hooks && <HookDetails hooks={state.hooks}/>}
     {state.trust && onTrust && <TrustVersion offer={state.trust} busy={busy !== null} onTrust={trusted => void run('trust', () => onTrust(trusted))}/>}
     {state.error && <p role="alert" className="queue-error">{state.error}</p>}
     {actionError && <p role="alert" className="queue-error">{actionError}</p>}

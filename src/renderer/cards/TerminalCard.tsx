@@ -58,8 +58,8 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
   const resumed = context.autoResume(id)
   const resumeStatus = resumed && (resumed.cardId === null || (resumed.cardId === sessionId && !ended)) ? autoResumeStatus(resumed) : null
   // Dev only: a real delivery fixture from the agent's screen as it is now (the binding the user sees).
-  const [capturing, setCapturing] = useState(false)
-  const dev = context.capture && agent && !ended ? [{ label: 'Capturar fixture de entrega', onSelect: () => setCapturing(true) }] : []
+  const [capturing, setCapturing] = useState<false | 'ready' | 'diagnostic'>(false)
+  const dev = context.capture && agent && !ended ? [{ label: 'Capturar fixture de entrega', onSelect: () => setCapturing('ready') }, { label: 'Captura diagnóstica (mesmo não pronto)', onSelect: () => setCapturing('diagnostic') }] : []
   const trust = async (trusted: boolean) => { await api.trustClaude(sessionId, agent!.binding.agentId, trusted).catch(error => context.error(agentChanged(error) ? AGENT_CHANGED : String(error))); await queue.refresh() }
   const actions = ended
     ? <><button className="nodrag" disabled={working} title="Abre o terminal de novo e roda o seu comando de inicialização" onClick={() => void act(() => context.reopen(id, false))}>Reabrir</button>
@@ -73,7 +73,7 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
     : { label: 'Fechar' as const, run: () => void api.stop(sessionId).catch(error => context.error(String(error))) }
   return <article className={`card terminal${dropTarget ? ' drop-target' : ''}`}>
     <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)} dev={dev}/>
-    {capturing && agent && <CaptureDialog binding={agent.binding} onClose={() => setCapturing(false)}/>}
+    {capturing && agent && <CaptureDialog binding={agent.binding} diagnostic={capturing === 'diagnostic'} onClose={() => setCapturing(false)}/>}
     <header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
       {role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}
       <small>{state}</small>{actions}{fila}</header>

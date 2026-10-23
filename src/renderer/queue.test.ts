@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { agentChanged, agentLabel, codexVersionLabel, DeliveryBadge, describeRequest, QueuePanel, type QueueAgent, type QueueRequest, type QueueState } from './queue'
+import { agentChanged, agentLabel, codexVersionLabel, DeliveryBadge, describeRequest, hookLines, QueuePanel, type QueueAgent, type QueueRequest, type QueueState } from './queue'
 
 const SESSION = '7d1c5a52-3f0e-4a8e-9a0c-2b3c4d5e6f70', NODE = '00000000-0000-4000-8000-000000000001', W = '00000000-0000-4000-8000-00000000000a'
 const binding = (agentId = SESSION, generation = 1) => ({ workspaceId: W, nodeId: NODE, cardId: '00000000-0000-4000-8000-0000000000c1', agentId, generation })
@@ -136,5 +136,21 @@ describe('the card\'s agent (L4.4 F3)', () => {
     expect(agentLabel({ ...agent, preset: 'codex', state: 'starting', version: null })).toBe('codex · iniciando')
     expect(agentChanged(new Error("Error invoking remote method 'queue:pause': Error: agent_changed"))).toBe(true)
     expect(agentChanged(new Error('Pedido não pertence a esta fila'))).toBe(false)
+  })
+})
+
+describe('hook diagnostics in the Fila (5.8)', () => {
+  const hooks = { configuration: { source: 'file' as const, files: ['C:\\u\\.codex\\hooks.json'] }, sessionStart: 'rejected' as const, rejection: 'auth' as const, lastPipeAt: null, lastHookAt: null, lastAuthFailureAt: null, lastAuthFailureCode: 'auth' as const, authFailures: 2 }
+  it('words every field; an auth failure is a count, never an identity', () => {
+    expect(hookLines(hooks)).toEqual([
+      'Configuração dos hooks: arquivo: C:\\u\\.codex\\hooks.json', 'SessionStart: recusado (autenticação)', 'Último contato pelo pipe: nunca', 'Último hook: nunca',
+      'Falhas de autenticação: 2 (a última às nunca; origem não comprovada)'
+    ])
+    expect(hookLines({ ...hooks, sessionStart: 'never', rejection: null, authFailures: 0, configuration: { source: 'unknown', files: [] } }).slice(0, 2)).toEqual(['Configuração dos hooks: desconhecida', 'SessionStart: nunca chegou'])
+  })
+  it('the panel shows them under its own summary', () => {
+    const html = renderToStaticMarkup(createElement(QueuePanel, { name: 'Codex', state: { agent: null, paused: false, requests: [], loading: false, hooks }, onCancel: async () => {}, onRefresh: async () => {} }))
+    expect(html).toContain('Hooks do agente')
+    expect(html).toContain('SessionStart: recusado (autenticação)')
   })
 })

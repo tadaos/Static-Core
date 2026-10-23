@@ -525,7 +525,7 @@ try {
   }, ends)
   if (askEdge.join() !== 'ask') throw new Error('Ask não concedido ao Codex falso: ' + JSON.stringify(askEdge))
   await page.evaluate(async id => { await window.stcore.input(id, "$s = stcore send Legado 'SMOKE_SEND' | ConvertFrom-Json; 'SENT_' + $s.outcome\r") }, ends.origin.data.sessionId)
-  await until('pedido na fila do host', async () => { const queue = await delivery(); return queue.requests.length === 1 && queue.requests[0].deliveryState === 'queued' && queue.delivery.reason === 'O agente ainda está iniciando.' }, 20000)
+  await until('pedido na fila do host', async () => { const queue = await delivery(); return queue.requests.length === 1 && queue.requests[0].deliveryState === 'queued' && queue.requests[0].outcome === 'pending' && queue.delivery.enabled === false && queue.agent?.state === 'starting' && queue.delivery.hooks?.sessionStart === 'never' && queue.delivery.hooks.lastHookAt === null }, 20000)
     .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ queue: await delivery(), screen: await page.evaluate(id => window.stcore.snapshot(id), ends.origin.data.sessionId).then(snapshot => snapshot.data.slice(-400)) })}`) })
   // 6.2 §5: the card's Fila shows the request waiting for a ready box, cancellable while queued, with no other action.
   await titled('Legado').getByRole('button', { name: 'Fila', exact: true }).press('Enter')
