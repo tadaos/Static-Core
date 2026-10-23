@@ -4,7 +4,7 @@ import type { Workspace } from '../../../packages/protocol'
 // open again or are removed from here.
 export function WorkspaceNav({ workspaces, active, live, onSelect, onCreate, onReopen, onRemove }: { workspaces: Workspace[]; active: string; live: Record<string, number>; onSelect(id: string): void; onCreate(): void; onReopen(id: string): void; onRemove(id: string): void }) {
   const open = workspaces.filter(w => !w.closed), closed = workspaces.filter(w => w.closed)
-  return <aside><h1>staticCore <small>dev · M1</small></h1><p>Seus projetos, no mesmo lugar.</p>
+  return <aside><h1 className="logo">staticCore<i aria-hidden="true">_</i> <small>dev · M1</small></h1><p>Seus projetos, no mesmo lugar.</p>
     <button onClick={onCreate}>+ Abrir projeto</button>
     <nav>{open.map(w => {
       const running = active !== w.id ? live[w.id] ?? 0 : 0

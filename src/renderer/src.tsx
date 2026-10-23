@@ -16,6 +16,7 @@ import { WorkspaceNav } from './workspaces/WorkspaceNav'
 import { RemoveWorkspace, WorkspaceOptions } from './workspaces/WorkspaceOptions'
 import '@xyflow/react/dist/style.css'
 import '@xterm/xterm/css/xterm.css'
+import './tokens.css'
 import './style.css'
 
 function App() {

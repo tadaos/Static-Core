@@ -14,7 +14,7 @@ export function CapabilityEdge({ id, sourceX, sourceY, targetX, targetY, sourceP
   const remembered = (data as { capabilities?: Capability[] } | undefined)?.capabilities ?? []
   const label = edgeLabel(status, remembered), granted = label.granted ? status!.granted : []
   const act = async (action: () => Promise<void>) => { setWorking(true); try { await action(); setOpen(false) } finally { setWorking(false) } }
-  return <><BaseEdge id={id} path={path} markerEnd={markerEnd} style={{ stroke: granted.length ? '#88a6ff' : '#5a6680', strokeDasharray: granted.length ? undefined : '6 5' }}/>
+  return <><BaseEdge id={id} path={path} markerEnd={markerEnd} style={{ stroke: granted.length ? 'var(--sc-accent2)' : 'var(--sc-line-strong)', strokeDasharray: granted.length ? undefined : '6 5' }}/>
     <EdgeLabelRenderer><div className="edge-label nodrag nopan" style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}>
       <button aria-expanded={open} title={label.title} onClick={() => { setSelection(granted); setOpen(value => !value) }}>{label.text}</button>
       {open && <div role="group" aria-label="Permissões da conexão" className="edge-panel">

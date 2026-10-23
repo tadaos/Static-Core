@@ -40,7 +40,7 @@ export function createCore(env: Environment) {
   // §6.5 §3: the Terminal cards the boot restores, in the saved order of workspaces and nodes, taken before any launch.
   // A closed workspace (A4) is not restored.
   const bootCards = store.list().filter(workspace => !workspace.closed).flatMap(workspace => workspace.layout.nodes.filter(node => node.type === 'terminal').map(node => ({ workspaceId: workspace.id, nodeId: node.id })))
-  const window = new BrowserWindow({ width: 1450, height: 950, backgroundColor: '#12151d', title: `staticCore · ${env.instance}`, webPreferences: { preload: join(__dirname, '../preload/index.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: true } })
+  const window = new BrowserWindow({ width: 1450, height: 950, backgroundColor: '#090c10', icon: app.isPackaged ? join(process.resourcesPath, 'icon.ico') : join(app.getAppPath(), 'assets/icon.ico'), title: `staticCore · ${env.instance}`, webPreferences: { preload: join(__dirname, '../preload/index.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: true } })
   const state = { shuttingDown: false, closed: false }
   const links: Links = { publishLive() {}, persistCardData() {}, regrant() {}, componentEvent() {}, componentCards() {}, componentHook() {} }
   const id = z.string().uuid()

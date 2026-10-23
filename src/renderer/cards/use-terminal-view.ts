@@ -23,7 +23,7 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
   const [ended, setEnded] = useState(false)
   useEffect(() => {
     setState('Conectando…'); setEnded(false)
-    const terminal = new Terminal({ fontSize: 13, scrollback: 2000, theme: { background: '#10131a' } })
+    const terminal = new Terminal({ fontSize: 13, scrollback: 2000, theme: { background: '#06080b', foreground: '#e6f9f7', cursor: '#e6d94c', selectionBackground: '#4fd1c555' } }) // xterm takes resolved colors: --sc-sunken, --sc-text, --sc-accent, --sc-accent2
     xterm.current = terminal
     const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(container.current!)
     let disposed = false, attached = false, seq = 0, syncing = false

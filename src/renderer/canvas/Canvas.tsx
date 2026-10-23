@@ -88,7 +88,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
       if (nodeId && nodeId !== connection.fromNode.id) connect(connection.fromNode.id, nodeId)
     }}>
     <GridViewport grid={grid}/>
-    {!grid && <><Background gap={24} color="#2c3447"/><Controls/></>}
+    {!grid && <><Background gap={24} color="var(--sc-dot)"/><Controls/></>}
     <Panel position="top-left" className="component-panel"><ComponentMenu tool={tool} disabled={false} choose={choose}/><ViewSwitch grid={grid} split={split} onView={view}/></Panel>
     {grid && placement.off.length > 0 && <Panel position="top-right" className="off-grid-list">
       <p id="off-grid-title">Fora da grade</p>

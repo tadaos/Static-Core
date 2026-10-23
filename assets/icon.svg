@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><!-- staticCore: core node (accent) wired to three agents (accent2), tokens of design spec §2 -->
+<rect width="256" height="256" rx="24" fill="#090c10"/><rect x="8" y="8" width="240" height="240" rx="18" fill="none" stroke="#3a3b2b" stroke-width="4"/>
+<path d="M128 128L60 64M128 128L196 64M128 128V204" stroke="#4fd1c5" stroke-width="10" stroke-linecap="square"/>
+<rect x="36" y="40" width="48" height="48" rx="6" fill="#090c10" stroke="#4fd1c5" stroke-width="10"/><rect x="172" y="40" width="48" height="48" rx="6" fill="#090c10" stroke="#4fd1c5" stroke-width="10"/><rect x="104" y="180" width="48" height="48" rx="6" fill="#090c10" stroke="#4fd1c5" stroke-width="10"/>
+<rect x="96" y="96" width="64" height="64" rx="6" fill="#e6d94c"/><rect x="118" y="118" width="20" height="20" fill="#090c10"/></svg>

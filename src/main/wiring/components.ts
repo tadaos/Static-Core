@@ -15,11 +15,13 @@ import type { Core } from './core'
 // Before the app is ready: stcore-component is a standard, secure scheme with fetch and CORS (never bypassCSP).
 export function registerComponentScheme() { protocol.registerSchemesAsPrivileged([componentScheme]) }
 
-// The theme a component gets in /__sdk/theme.css (§6.4 §6): today's colors until the visual identity (C1).
+// The theme a component gets in /__sdk/theme.css (§6.4 §6): the renderer's --sc-* tokens (C1), resolved to colors
+// because the iframe has no access to the host's custom properties.
 const theme = () => ({
-  '--stcore-bg': '#12151d', '--stcore-surface': '#1b2130', '--stcore-border': '#424e68', '--stcore-fg': '#e0e5f0',
-  '--stcore-muted': '#9ba8bd', '--stcore-accent': '#88a6ff', '--stcore-warn': '#e6d9a8', '--stcore-danger': '#ffa3ad',
-  '--stcore-font': 'Segoe UI, system-ui, sans-serif', '--stcore-mono': 'Cascadia Mono, Consolas, monospace'
+  '--stcore-bg': '#090c10', '--stcore-surface': '#1d1f23', '--stcore-border': '#35351c', '--stcore-fg': '#e6f9f7',
+  '--stcore-muted': '#778283', '--stcore-accent': '#e6d94c', '--stcore-accent2': '#4fd1c5', '--stcore-warn': '#e6d94c',
+  '--stcore-danger': '#ff4d6d', '--stcore-radius': '3px',
+  '--stcore-font': 'IBM Plex Sans, Segoe UI, system-ui, sans-serif', '--stcore-mono': 'JetBrains Mono, Cascadia Mono, Consolas, monospace'
 })
 
 // Custom components (§6.4, B2): the packages installed under <userData>/components and the factory ones (read only,
