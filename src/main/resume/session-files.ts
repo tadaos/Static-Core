@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { join, resolve, win32 } from 'node:path'
 import { validConversationId } from './identity'
 
-type Candidate = { providerId: string; cwd: string; mtime: number }
+type Candidate = { providerId: string; cwd: string; mtime: number; birthtime: number }
 const sameCwd = (a: string, b: string) => /^[A-Za-z]:[\\/]/.test(a) ? win32.resolve(a).toLowerCase() === win32.resolve(b).toLowerCase() : resolve(a) === resolve(b)
 
 // Read only a bounded prefix for metadata. Neither transcript bodies nor paths
@@ -24,7 +24,7 @@ export async function discoverSessionFile(provider: 'claude' | 'codex', cwd: str
       if (entry.isDirectory() && provider === 'codex') { await walk(file, depth + 1); continue }
       if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue
       const metadata = await stat(file).catch(() => null)
-      if (!metadata || metadata.mtimeMs < launchedAt || metadata.birthtimeMs < launchedAt) continue
+      if (!metadata || !Number.isFinite(metadata.birthtimeMs) || metadata.birthtimeMs < launchedAt || metadata.birthtimeMs > launchedAt + 30000) continue
       const handle = await open(file, 'r').catch(() => null)
       if (!handle) continue
       let text: string
@@ -37,13 +37,13 @@ export async function discoverSessionFile(provider: 'claude' | 'codex', cwd: str
         const record = provider === 'codex' ? value.type === 'session_meta' ? value.payload as Record<string, unknown> : undefined : value
         if (!record || typeof record.cwd !== 'string' || !sameCwd(cwd, record.cwd)) continue
         const id = provider === 'claude' ? record.sessionId : record.id
-        if (typeof id === 'string' && validConversationId(provider, id)) { candidates.push({ providerId: id, cwd, mtime: metadata.mtimeMs }); break }
+        if (typeof id === 'string' && validConversationId(provider, id)) { candidates.push({ providerId: id, cwd, mtime: metadata.mtimeMs, birthtime: metadata.birthtimeMs }); break }
       }
     }
   }
   await walk(base, 0)
   options.signal?.throwIfAborted()
-  candidates.sort((a, b) => b.mtime - a.mtime)
-  // Equal timestamps are ambiguous; never let directory enumeration decide.
-  return candidates.length && (candidates.length === 1 || candidates[0].mtime !== candidates[1].mtime) ? candidates[0] : null
+  candidates.sort((a, b) => a.birthtime - b.birthtime)
+  // Recency cannot prove ownership when another card/process uses the same cwd.
+  return candidates.length === 1 ? candidates[0] : null
 }

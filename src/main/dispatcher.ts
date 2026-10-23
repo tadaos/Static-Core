@@ -209,6 +209,9 @@ export class Dispatcher {
     if (!this.host && !deliver) return
     // Unknown attempts remain warnings. They are never retried automatically.
     const all = this.requests.pendingTarget(id)
+    // A cleared composer proves submission, not completion of the agent's turn.
+    // Only unknown is a non-blocking warning; pending writes still serialize turns.
+    if (all.some(r => r.outcome === 'pending' && (r.attempted_at != null || ['attempting', 'attempted', 'confirmed'].includes(r.delivery_phase ?? '') || r.delivery_state === 'submitted'))) return
     const row = all.filter(r => r.delivery_phase === 'queued' && r.outcome === 'pending').sort((a,b) => a.created_at-b.created_at)[0]
     if (!row) return
     this.busy.add(id)

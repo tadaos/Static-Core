@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { claudePasteLanded, claudeReadiness, type ClaudeScreen } from './claude-readiness'
+import { claudeLayoutReadiness, claudePasteLanded, claudeReadiness, type ClaudeScreen } from './claude-readiness'
 import { renderEnvelope, type Request } from './requests'
 import fixtures from './fixtures/claude-2.1.305.json'
 import fixtures306 from './fixtures/claude-2.1.306.json'
@@ -25,7 +25,7 @@ const request = (body: string, id = '0b6a2f8e-1c1d-4f7e-9a51-6c2f0d9f0e11'): Req
 
 describe('claude 2.1.305 readiness (real M0 screens)', () => {
   it('recognizes idle at startup and after a finished turn', () => {
-    expect(claudeReadiness(real('startupIdle'), V)).toMatchObject({ ready: true, reasons: [] })
+    expect(claudeLayoutReadiness(real('startupIdle'), real('startupIdle'))).toMatchObject({ ready: true, reasons: [] })
     expect(claudeReadiness(real('doneIdle'), V)).toMatchObject({ ready: true, reasons: [] })
   })
   it('never treats the empty box of a running turn as ready', () => {
@@ -40,6 +40,16 @@ describe('claude 2.1.305 readiness (real M0 screens)', () => {
 })
 
 describe('claude readiness blockers', () => {
+  it('recognizes the ledger 11:00 screen with done before recap, but rejects a spinner anywhere', () => {
+    const lines = ['✻ Cooked for 5s · done 10:46', '※ recap: …', RULE, '❯ ', RULE, '[Opus 5.5] | project | Used Context: 5%', '⏵⏵ auto mode on']
+    const screen: ClaudeScreen = { lines, cursor: { x: 2, y: 3 }, exited: false }
+    expect(claudeLayoutReadiness(screen).ready).toBe(true)
+    lines.unshift('✶ Thinking…'); screen.cursor.y++
+    expect(claudeLayoutReadiness(screen).reasons).toContain('busy-spinner')
+    lines[0] = 'unrecognized status'; lines[1] = 'unrecognized status'
+    expect(claudeLayoutReadiness(screen).ready).toBe(false)
+    expect(claudeLayoutReadiness(screen, structuredClone(screen)).ready).toBe(true)
+  })
   const idle = real('doneIdle')
   const cases: [string, ClaudeScreen, string][] = [
     ['partial human input', withInput(idle, ['❯ revisar o diff'], { x: 17 }), 'input-not-empty'],
@@ -114,14 +124,15 @@ describe('claude 2.1.306 effort indicator (real T3 screen, progress/m1/evidence/
   it('rejects a spinner behind the indicator, but accepts an empty composer without a done marker', () => {
     expect(claudeReadiness(screen('· Brewing… (12s · esc to interrupt)'), V).ready).toBe(false)
     expect(claudeReadiness(screen('✶ Spelunking… (3s)'), V).reasons).toContain('busy-spinner')
-    expect(claudeReadiness(screen(''), V).ready).toBe(true)
+    expect(claudeReadiness(screen(''), V).ready).toBe(false)
+    expect(claudeLayoutReadiness(screen(''), screen('')).ready).toBe(true)
   })
 })
 
 describe('claude 2.1.306 screens under the current rules (src/main/fixtures/claude-2.1.306.json)', () => {
   const screens = fixtures306 as unknown as Record<string, ClaudeScreen>
   it('recognizes idle at startup and after a finished turn behind the effort indicator', () => {
-    expect(claudeReadiness(screens.startupIdle, V)).toMatchObject({ ready: true })
+    expect(claudeLayoutReadiness(screens.startupIdle, screens.startupIdle)).toMatchObject({ ready: true })
     expect(claudeReadiness(screens.doneIdle, V)).toMatchObject({ ready: true })
   })
   it('blocks the running turn, dialogs, pickers and a pending paste', () => {

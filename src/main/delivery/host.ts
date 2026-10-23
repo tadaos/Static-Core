@@ -209,8 +209,9 @@ export class DeliveryHost {
     }
     try {
       const first = await this.inspect(input)
-      let reason = this.guard(input, first) ?? adapter.ready(first).reason
-      if (reason || !adapter.ready(first).ready) return { state: 'not_ready', reason: reason ?? 'not_ready' }
+      let reason = this.guard(input, first)
+      const initial = adapter.ready(first)
+      if (reason || (!initial.ready && initial.reason !== 'idle-not-positively-recognized')) return { state: 'not_ready', reason: reason ?? initial.reason ?? 'not_ready' }
       await this.sleep(Math.max(150, this.pollMs))
       const second = await this.inspect(input)
       reason = this.guard(input, second, first)

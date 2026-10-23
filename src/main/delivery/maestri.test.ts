@@ -27,7 +27,7 @@ it.each(['claude', 'codex'] as const)('%s tolerates current chrome above and bel
   expect(adapter.ready(deliveryScreen(raw, 0, null)).ready).toBe(true)
 })
 
-it.each(['claude', 'codex'] as const)('%s sends without hooks, keeps unknown as warning, then confirms next request by screen without replay', async provider => {
+it.each([['claude', true], ['codex', true], ['claude', false]] as const)('%s (done marker: %s) sends without hooks, keeps unknown as warning, then serializes confirmed requests', async (provider, doneMarker) => {
   const db = new DatabaseSync(':memory:'), registry = new SessionRegistry('pipe'), requests = new Requests(db)
   const workspaceId = randomUUID(), nodeId = randomUUID(), origin = registry.create(workspaceId, 'pwsh'), shell = registry.create(workspaceId, 'pwsh')
   const target = registry.reserveInvocation(shell.id, provider, process.cwd())
@@ -37,7 +37,14 @@ it.each(['claude', 'codex'] as const)('%s sends without hooks, keeps unknown as 
   const dispatcher = new Dispatcher(registry, requests, {}, undefined, () => [{ nodeId, title: 'target', type: 'terminal', sessionId: shell.id }], {
     preset: () => ({ delivery: 'tui', detector: provider, hooks: false }), deliveryLaunchBaseline: () => ({ promptRevision: 1, promptSeq: 1 }),
     terminal: { now: () => clock, sleep: async ms => { clock += ms }, pasteTimeoutMs: 300, confirmationTimeoutMs: 300,
-      inspect: async () => provider === 'claude' ? content === undefined ? inspection(undefined, { seq }) : pasted(content, { seq }) : codexInspection(content, { seq }),
+      inspect: async () => {
+        const raw = provider === 'claude' ? content === undefined ? inspection(undefined, { seq }) : pasted(content, { seq }) : codexInspection(content, { seq })
+        if (!doneMarker) {
+          raw.lines = raw.lines.map(line => /^✻/.test(line.trim()) ? 'unrecognized status' : line)
+          raw.styled = raw.lines.map((text, row) => ({ row, runs: [{ text, fg: -1, bg: -1, dim: false, italic: false, inverse: false }] }))
+        }
+        return raw
+      },
       write: (_id, text) => { writes.push(text); seq++; if (text === '\r') { if (clears) content = undefined } else content = text.slice(6, -6) }
     }
   })
@@ -52,9 +59,15 @@ it.each(['claude', 'codex'] as const)('%s sends without hooks, keeps unknown as 
     await dispatcher.pump(target.id)
     expect(requests.get(second.id).delivery_phase).toBe('confirmed')
     expect(JSON.parse(requests.get(second.id).confirmation!)).toMatchObject({ source: 'screen' })
+    const third = requests.send(origin.id, target.id, 'third')
     await dispatcher.pump(target.id)
+    expect(requests.get(third.id).delivery_phase).toBe('queued')
     expect(writes).toHaveLength(4)
     expect(writes.filter(text => text === '\r')).toHaveLength(2)
+    requests.reply(target.id, second.id, 'done')
+    await dispatcher.pump(target.id)
+    expect(requests.get(third.id).delivery_phase).toBe('confirmed')
+    expect(writes).toHaveLength(6)
     expect(target.providerConfirmed).not.toBe(true)
   } finally { registry.close(); await dispatcher.close(); db.close() }
 })

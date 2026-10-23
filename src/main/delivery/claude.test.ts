@@ -6,6 +6,18 @@ import { context, envelope, hook, inspection, pasted } from './test-screens'
 const adapter = createClaudeAdapter()
 const screen = (raw = inspection()) => deliveryScreen(raw, 0, null)
 describe('Claude v5 positive styled recognition', () => {
+  it('requires two independent stable samples without done; scans the entire viewport for spinners', () => {
+    const adapter = createClaudeAdapter(), raw = inspection()
+    raw.lines = raw.lines.map(line => /^✻/.test(line.trim()) ? 'unrecognized status' : line)
+    raw.styled = raw.lines.map((text, row) => ({ row, runs: [{ text, fg: -1, bg: -1, dim: false, italic: false, inverse: false }] }))
+    const first = deliveryScreen(raw, 1000, null)
+    expect(adapter.ready(first).reason).toBe('idle-not-positively-recognized')
+    expect(adapter.ready(first).ready).toBe(false)
+    expect(adapter.ready({ ...first, parsedAt: 1149 }).ready).toBe(false)
+    expect(adapter.ready({ ...first, parsedAt: 1150 }).ready).toBe(true)
+    first.lines[0] = '✶ Thinking…'
+    expect(adapter.ready({ ...first, parsedAt: 1300 }).reason).toContain('busy-spinner')
+  })
   it('enables production submission based on screen evidence', () => {
     expect(adapter.validation).toBe('submit-validated')
     expect(adapter.ready(screen())).toEqual({ ready: true, reason: null })

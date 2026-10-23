@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { discoverSessionFile } from './session-files'
 import { SessionRegistry } from '../session-registry'
 
-it.each(['claude', 'codex'] as const)('%s picks newest matching metadata, excludes stale/foreign files and refuses tied candidates', async provider => {
+it.each(['claude', 'codex'] as const)('%s refuses multiple matching files even with different mtimes and limits birthtime to the launch window', async provider => {
   const root = await mkdtemp(join(tmpdir(), 'stcore-discovery-')), cwd = process.cwd(), since = Date.now() - 1000
   const ids = [randomUUID(), randomUUID(), randomUUID()]
   const value = (id: string, folder: string) => provider === 'claude' ? { sessionId: id, cwd: folder } : { type: 'session_meta', payload: { id, cwd: folder } }
@@ -16,10 +16,15 @@ it.each(['claude', 'codex'] as const)('%s picks newest matching metadata, exclud
       await writeFile(file, JSON.stringify(value(ids[i], i === 2 ? join(cwd, 'other') : cwd)) + '\n')
       const time = new Date(since + 100 + i * 100); await utimes(file, time, time)
     }
-    expect(await discoverSessionFile(provider, cwd, since, { root })).toMatchObject({ providerId: ids[1], cwd })
+    expect(await discoverSessionFile(provider, cwd, since, { root })).toBeNull()
     await utimes(join(root, '0.jsonl'), new Date(since + 200), new Date(since + 200))
     expect(await discoverSessionFile(provider, cwd, since, { root })).toBeNull()
     expect(await discoverSessionFile(provider, cwd, Date.now() + 1000, { root })).toBeNull()
+    await rm(join(root, '1.jsonl'))
+    expect(await discoverSessionFile(provider, cwd, since, { root })).toMatchObject({ providerId: ids[0], cwd })
+    // mtime is not creation evidence: these newly created files are too late
+    // for an invocation launched more than the 30-second window ago.
+    expect(await discoverSessionFile(provider, cwd, since - 31000, { root })).toBeNull()
     const controller = new AbortController(); controller.abort()
     await expect(discoverSessionFile(provider, cwd, since, { root, signal: controller.signal })).rejects.toThrow()
   } finally { await rm(root, { recursive: true, force: true }) }

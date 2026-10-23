@@ -4,6 +4,23 @@ import { randomUUID } from 'node:crypto'
 import { Requests, renderEnvelope } from './requests'
 import { Dispatcher } from './dispatcher'
 import { SessionRegistry } from './session-registry'
+it.each(['attempting', 'attempted', 'confirmed'] as const)('blocks a subsequent request while a %s write has pending outcome', async phase => {
+  const db = new DatabaseSync(':memory:'), requests = new Requests(db), registry = new SessionRegistry('pipe')
+  const origin = registry.create('w', 'claude'), target = registry.create('w', 'codex')
+  let writes = 0
+  const dispatcher = new Dispatcher(registry, requests, { codex: async input => { input.onAttempt(); writes++; return { state: 'attempted' } } })
+  requests.grant(origin.id, target.id, 'ask')
+  const first = requests.send(origin.id, target.id, 'first'), second = requests.send(origin.id, target.id, 'second')
+  db.prepare('UPDATE agent_requests SET delivery_phase=?,attempted_at=1 WHERE id=?').run(phase, first.id)
+  try {
+    await dispatcher.pump(target.id)
+    expect(writes).toBe(0)
+    expect(requests.get(second.id).delivery_phase).toBe('queued')
+    requests.reply(target.id, first.id, 'done')
+    await dispatcher.pump(target.id)
+    expect(writes).toBe(1)
+  } finally { registry.close(); await dispatcher.close(); db.close() }
+})
 it('delivers after SessionStart without a bootstrap or human turn and confirms only the exact envelope', async () => {
   const db = new DatabaseSync(':memory:')
   const requests = new Requests(db)

@@ -3,8 +3,8 @@ import { normalizePrompt } from '../requests'
 import type { AttemptContext, ConfirmationInput, DeliveryAdapter, DeliveryScreen, Evidence, PasteEvidence } from './adapter'
 
 const tolerated = new Set(['input-not-empty', 'idle-not-positively-recognized', 'cursor-not-in-input', 'cursor-not-at-start'])
-function composer(screen: DeliveryScreen, pasted: boolean) {
-  const verdict = claudeLayoutReadiness(screen)
+function composer(screen: DeliveryScreen, pasted: boolean, previous?: DeliveryScreen) {
+  const verdict = claudeLayoutReadiness(screen, previous)
   if (!verdict.box) return { reason: 'no_input_box', box: null }
   const reasons = pasted ? verdict.reasons.filter(reason => !tolerated.has(reason) && !reason.startsWith('multiline-input')) : verdict.reasons
   if (reasons.length) return { reason: reasons.join(','), box: verdict.box }
@@ -30,11 +30,16 @@ function inputLines(screen: DeliveryScreen, top: number, bottom: number): string
 
 // Maestri mode submits by screen evidence, independent of version fixtures.
 export function createClaudeAdapter(options: { submitValidated?: boolean } = {}): DeliveryAdapter {
+  let previous: DeliveryScreen | undefined
   return {
     preset: 'claude',
     validation: options.submitValidated === false ? 'paste-only' : 'submit-validated',
     ready(screen) {
-      const found = composer(screen, false)
+      // Repeated calls for the same inspection are not independent samples.
+      const same = previous && screen.humanInputRevision === previous.humanInputRevision && screen.promptRevision === previous.promptRevision && screen.promptSeq === previous.promptSeq && screen.cols === previous.cols && screen.rows === previous.rows && screen.altScreen === previous.altScreen && JSON.stringify(screen.styled) === JSON.stringify(previous.styled) && JSON.stringify(screen.lines) === JSON.stringify(previous.lines) && screen.cursor.x === previous.cursor.x && screen.cursor.y === previous.cursor.y
+      const prior = same && screen.parsedAt - previous!.parsedAt >= 150 ? previous : undefined
+      const found = composer(screen, false, prior)
+      if (!same) previous = structuredClone(screen)
       if (found.reason || !found.box) return { ready: false, reason: found.reason }
       const row = found.box.top + 1
       const content = (screen.lines[row] ?? '').slice(2)

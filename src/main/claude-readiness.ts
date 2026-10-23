@@ -23,7 +23,7 @@ const BLOCKERS: [RegExp, string][] = [
   [/Press .* to (continue|exit)/i, 'modal'],
 ]
 const SPINNER = /^[·✢✳✶✻✽*]\s+\S.*…/
-const EFFORT = /^\s{8,}\S{1,2}\s+\w+ · \/effort\s*$/
+const DONE = /^✻\s+.*·\s*done\b/i
 
 function findBox(lines: string[]): InputBox | null {
   // Last pair of rules near the bottom; the prompt sits between them.
@@ -39,7 +39,7 @@ export function claudeReadiness(screen: ClaudeScreen, _version: string | null): 
 }
 
 // v5 uses positive layout recognition; version/trust are diagnostic metadata only.
-export function claudeLayoutReadiness(screen: ClaudeScreen): Readiness {
+export function claudeLayoutReadiness(screen: ClaudeScreen, previous?: ClaudeScreen): Readiness {
   if (screen.exited) return { ready: false, reasons: ['exited'], box: null }
   const { lines, cursor } = screen, reasons: string[] = []
   const text = lines.join('\n')
@@ -56,14 +56,12 @@ export function claudeLayoutReadiness(screen: ClaudeScreen): Readiness {
   if (content && !placeholder) reasons.push(content.startsWith('/') ? 'slash-command' : 'input-not-empty')
   if (cursor.y !== row) reasons.push('cursor-not-in-input')
   if (!content && cursor.x !== 2) reasons.push('cursor-not-at-start')
-  // While a turn runs the box stays EMPTY and "esc to interrupt" is absent; only the status line above the box differs.
-  // Maestri mode: empty composer with cursor is sufficient unless visibly busy.
-  // 2.1.306 draws a right-aligned effort indicator ("◐ medium · /effort") between that line and the box; it is
-  // chrome, not a status, so it is skipped and never counts as idle by itself.
-  let k = box.top - 1; while (k > 0 && (!lines[k].trim() || EFFORT.test(lines[k]))) k--
-  const above = (lines[k] ?? '').trim()
-  const spinner = SPINNER.test(above) || /running \w+ hooks/i.test(above)
+  // Status chrome can sit between the spinner/done line and the composer.
+  const spinner = lines.some(line => !DONE.test(line.trim()) && (SPINNER.test(line.trim()) || /running \w+ hooks/i.test(line)))
   if (spinner) reasons.push('busy-spinner')
+  const done = lines.slice(0, box.top).some(line => DONE.test(line.trim()))
+  const stable = previous && !previous.exited && previous.cursor.x === cursor.x && previous.cursor.y === cursor.y && JSON.stringify(previous.lines) === JSON.stringify(lines)
+  if (!spinner && !done && !stable) reasons.push('idle-not-positively-recognized')
   return { ready: reasons.length === 0, reasons, box }
 }
 
