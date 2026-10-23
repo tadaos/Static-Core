@@ -6,6 +6,7 @@ export * from './invocations'
 export * from './delivery'
 export * from './auto-resume'
 export * from './delivery-capture'
+export * from './portal'
 export const PROTOCOL_VERSION = 1
 export const NodeSchema = z.object({
   id: z.string().uuid(), type: z.string().min(1).max(64), schemaVersion: z.literal(1),

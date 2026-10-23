@@ -1,0 +1,211 @@
+import { EventEmitter } from 'node:events'
+import { randomUUID } from 'node:crypto'
+import type { Session, WebContents, WebPreferences } from 'electron'
+import { expect, it, vi } from 'vitest'
+import { PortalViews } from './views'
+import { PortalNavigation } from './navigation'
+import type { PortalBinding } from '../../../packages/protocol/portal'
+
+class Guest extends EventEmitter {
+  id = 42
+  destroyed = false
+  session: Session
+  loadURL = vi.fn(async (_url: string) => {})
+  setBackgroundThrottling = vi.fn()
+  setWindowOpenHandler = vi.fn()
+  closeDevTools = vi.fn()
+  navigationHistory = { canGoBack: vi.fn(() => true), canGoForward: vi.fn(() => false), goBack: vi.fn(), goForward: vi.fn() }
+  stop = vi.fn()
+  reload = vi.fn()
+  constructor(session: Session) {
+    super()
+    this.session = session
+  }
+  isDestroyed() { return this.destroyed }
+  close() {
+    this.destroyed = true
+    this.emit('destroyed')
+  }
+}
+function setup() {
+  const embedder = Object.assign(new EventEmitter(), { id: 1, focus: vi.fn() })
+  const session = Object.assign(new EventEmitter(), { setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(), webRequest: { onBeforeRequest: vi.fn() } })
+  const sessionForPartition = vi.fn(() => session as unknown as Session)
+  const deactivate = vi.fn()
+  const persistUrl = vi.fn()
+  let time = 0
+  const views = new PortalViews({ embedder: embedder as unknown as WebContents, ownsNode: () => true, sessionForPartition, navigation: new PortalNavigation(() => ({ allowPrivate: false }), async () => ['93.184.216.34'], async () => {}), deactivate, persistUrl, now: () => time })
+  const node = { workspaceId: randomUUID(), portalId: randomUUID() }
+  const attach = (ticket = views.create(node), preferences: WebPreferences = {}) => {
+    const event = { preventDefault: vi.fn() }
+    const params = { src: ticket.src, partition: 'persist:attacker', allowpopups: 'true', preload: 'file:///bad' }
+    embedder.emit('will-attach-webview', event, preferences, params)
+    const guest = new Guest(session as unknown as Session)
+    if (!event.preventDefault.mock.calls.length) embedder.emit('did-attach-webview', {}, guest)
+    return { ticket, event, preferences, params, guest }
+  }
+  const binding = () => views.lifecycle.snapshot(node).binding
+  return { views, node, attach, embedder, session, sessionForPartition, deactivate, persistUrl, binding, advance: () => { time += 30001 } }
+}
+it('hardens attach from main-owned token, consumes replay and never focuses on load', () => {
+  const h = setup()
+  const attached = h.attach(undefined, { preload: 'file:///bad', nodeIntegration: true, sandbox: false, additionalArguments: ['--unsafe'] })
+  expect(attached.event.preventDefault).not.toHaveBeenCalled()
+  expect(attached.preferences).toMatchObject({ partition: `persist:ws-${h.node.workspaceId}`, nodeIntegration: false, nodeIntegrationInWorker: false, nodeIntegrationInSubFrames: false, sandbox: true, contextIsolation: true, webSecurity: true, devTools: false })
+  expect(attached.preferences.preload).toBeUndefined()
+  expect(attached.preferences.additionalArguments).toBeUndefined()
+  expect(attached.params.allowpopups).toBeUndefined()
+  expect(attached.params.src).toBe('about:blank')
+  expect(h.sessionForPartition).toHaveBeenCalledWith(`persist:ws-${h.node.workspaceId}`)
+  expect(attached.guest.setBackgroundThrottling).toHaveBeenCalledWith(false)
+  expect(h.embedder.focus).not.toHaveBeenCalled()
+  expect(h.views.lifecycle.snapshot(h.node).attached).toBe(true)
+  expect(h.attach(attached.ticket).event.preventDefault).toHaveBeenCalledOnce()
+  expect(attached.guest.destroyed).toBe(false)
+  h.views.close()
+})
+it('initial URL waits for blank attachment and background focus is returned to the renderer', async () => {
+  const h = setup()
+  const ticket = h.views.create(h.node, 'http://localhost:3000/')
+  const { guest } = h.attach(ticket)
+  expect(guest.loadURL).not.toHaveBeenCalled()
+  guest.emit('dom-ready')
+  await new Promise(resolve => setImmediate(resolve))
+  expect(guest.loadURL).toHaveBeenCalledWith('http://localhost:3000/')
+  expect(h.embedder.focus).not.toHaveBeenCalled()
+  guest.emit('focus')
+  expect(h.embedder.focus).toHaveBeenCalledOnce()
+  guest.emit('did-navigate', {}, 'http://localhost:3000/')
+  guest.emit('did-start-navigation', {}, 'about:blank', false, true)
+  expect(h.binding().generation).toBeGreaterThan(ticket.binding.generation + 1)
+  h.views.close()
+})
+it('refuses stale binding after asynchronous authorization and enforces subresource policy', async () => {
+  const h = setup()
+  const { guest } = h.attach()
+  const pending = h.views.navigate({ ...h.node, url: 'https://example.org/' })
+  h.views.targetChanged(h.binding())
+  await expect(pending).rejects.toThrow('portal_generation_changed')
+  expect(guest.loadURL).not.toHaveBeenCalled()
+  const request = h.session.webRequest.onBeforeRequest.mock.calls[0][0]
+  const allowed = vi.fn()
+  request({ webContentsId: guest.id, url: 'http://localhost:3000/script.js' }, allowed)
+  await new Promise(resolve => setImmediate(resolve))
+  expect(allowed).toHaveBeenCalledWith({ cancel: false })
+  const unknown = vi.fn()
+  request({ webContentsId: 999, url: 'http://localhost:3000/script.js' }, unknown)
+  expect(unknown).toHaveBeenCalledWith({ cancel: true })
+  h.views.history({ ...h.node, action: 'back' })
+  h.views.history({ ...h.node, action: 'stop' })
+  expect(guest.navigationHistory.goBack).toHaveBeenCalledOnce()
+  expect(guest.stop).toHaveBeenCalledOnce()
+  h.views.close()
+})
+it('rejects missing/expired tokens, concurrent unpaired attach and unexpected guests', () => {
+  const h = setup()
+  const ticket = h.views.create(h.node)
+  h.advance()
+  expect(h.attach(ticket).event.preventDefault).toHaveBeenCalledOnce()
+  const pending = h.views.create(h.node)
+  const event = { preventDefault: vi.fn() }
+  h.embedder.emit('will-attach-webview', event, {}, { src: pending.src })
+  const other = h.views.create({ ...h.node, portalId: randomUUID() })
+  expect(h.attach(other).event.preventDefault).toHaveBeenCalledOnce()
+  const guest = new Guest(h.session as unknown as Session)
+  h.embedder.emit('did-attach-webview', {}, guest)
+  const unexpected = new Guest(h.session as unknown as Session)
+  h.embedder.emit('did-attach-webview', {}, unexpected)
+  expect(unexpected.destroyed).toBe(true)
+  expect(guest.destroyed).toBe(false)
+  h.views.close()
+})
+it('invalidates before cross-origin load, persists sanitized URL, and guards generation and redirects', async () => {
+  const h = setup()
+  const { guest } = h.attach()
+  const first = h.binding()
+  const invalidated: PortalBinding[] = []
+  h.views.lifecycle.onInvalidate(binding => invalidated.push(binding))
+  await h.views.navigate({ ...h.node, url: 'https://example.org/page?token=secret#secret' })
+  expect(invalidated).toEqual([first])
+  expect(() => h.views.guest(first)).toThrow('portal_generation_changed')
+  guest.emit('did-navigate', {}, 'https://example.org/page?token=secret#secret', 200)
+  expect(h.persistUrl).toHaveBeenLastCalledWith(h.binding(), 'https://example.org/page')
+  const current = h.binding()
+  await h.views.navigate({ ...h.node, url: 'https://example.org/other' })
+  expect(h.binding()).toEqual(current)
+  await expect(h.views.navigate({ ...h.node, url: 'http://10.0.0.1/' })).rejects.toThrow('portal_navigation_denied')
+  expect(h.binding()).toEqual(current)
+  const event = { preventDefault: vi.fn() }
+  guest.emit('will-redirect', event, 'https://other.example/', false, false)
+  expect(event.preventDefault).not.toHaveBeenCalled()
+  guest.emit('will-redirect', event, 'http://192.168.0.1/', false, true)
+  expect(event.preventDefault).toHaveBeenCalledOnce()
+  await new Promise(resolve => setImmediate(resolve))
+  expect(guest.loadURL).toHaveBeenCalledTimes(2)
+  h.views.close()
+})
+it('denies popups, downloads, permissions and unsafe requests, detaches listeners on close', async () => {
+  const h = setup()
+  const { guest } = h.attach()
+  expect(guest.setWindowOpenHandler.mock.calls[0][0]()).toEqual({ action: 'deny' })
+  const download = { preventDefault: vi.fn() }
+  h.session.emit('will-download', download)
+  expect(download.preventDefault).toHaveBeenCalledOnce()
+  expect(h.session.setPermissionCheckHandler.mock.calls[0][0]()).toBe(false)
+  const permission = vi.fn()
+  h.session.setPermissionRequestHandler.mock.calls[0][0](guest, 'camera', permission)
+  expect(permission).toHaveBeenCalledWith(false)
+  const request = h.session.webRequest.onBeforeRequest.mock.calls[0][0]
+  const callback = vi.fn()
+  request({ webContentsId: guest.id, url: 'http://169.254.169.254/' }, callback)
+  await new Promise(resolve => setImmediate(resolve))
+  expect(callback).toHaveBeenCalledWith({ cancel: true })
+  guest.emit('devtools-opened')
+  expect(guest.closeDevTools).toHaveBeenCalledOnce()
+  h.views.close()
+  h.views.close()
+  expect(guest.destroyed).toBe(true)
+  expect(h.embedder.listenerCount('will-attach-webview')).toBe(0)
+  const deniedAfterClose = vi.fn()
+  h.session.webRequest.onBeforeRequest.mock.calls.at(-1)![0]({}, deniedAfterClose)
+  expect(deniedAfterClose).toHaveBeenCalledWith({ cancel: true })
+})
+it('last bounds revision wins, deactivation returns focus, and Escape belongs to activation', () => {
+  const h = setup()
+  const { guest } = h.attach()
+  const bounds = { binding: h.binding(), revision: 1, rect: { x: 1, y: 2, width: 300, height: 200 }, clip: { x: 0, y: 0, width: 500, height: 500 }, visible: true, active: true }
+  expect(h.views.updateBounds(bounds)).toBe(true)
+  expect(h.views.updateBounds({ ...bounds, revision: 0, active: false })).toBe(false)
+  expect(h.embedder.focus).not.toHaveBeenCalled()
+  const event = { preventDefault: vi.fn() }
+  guest.emit('before-input-event', event, { key: 'Escape', type: 'keyDown' })
+  expect(event.preventDefault).toHaveBeenCalledOnce()
+  expect(h.embedder.focus).toHaveBeenCalledOnce()
+  expect(h.deactivate).toHaveBeenCalledWith(h.binding())
+  const old = h.binding()
+  h.views.targetChanged(old)
+  expect(() => h.views.updateBounds(bounds)).toThrow('portal_generation_changed')
+  guest.emit('render-process-gone')
+  expect(h.views.lifecycle.snapshot(h.node).destroyed).toBe(true)
+  h.views.close()
+})
+it('cleans a wrong-session guest, cancels superseded navigation and preserves other workspace ownership', async () => {
+  const h = setup()
+  const ticket = h.views.create(h.node)
+  h.embedder.emit('will-attach-webview', { preventDefault() {} }, {}, { src: ticket.src })
+  const wrong = new Guest({} as Session)
+  h.embedder.emit('did-attach-webview', {}, wrong)
+  expect(wrong.destroyed).toBe(true)
+  expect(h.views.lifecycle.snapshot(h.node).destroyed).toBe(true)
+  const { guest } = h.attach()
+  const old = h.views.navigate({ ...h.node, url: 'https://example.org/old' })
+  const next = h.views.navigate({ ...h.node, url: 'http://localhost:3000/new' })
+  await expect(old).rejects.toThrow('portal_cancelled')
+  await next
+  expect(guest.loadURL).toHaveBeenCalledExactlyOnceWith('http://localhost:3000/new')
+  const anotherWorkspace = h.views.create({ workspaceId: randomUUID(), portalId: randomUUID() })
+  // Misconfigured dependency returning the same Session for different partitions fails closed.
+  expect(h.attach(anotherWorkspace).event.preventDefault).toHaveBeenCalledOnce()
+  expect(guest.destroyed).toBe(false)
+  h.views.close()
+})
