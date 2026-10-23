@@ -712,6 +712,17 @@ try {
   await helloPage.locator('#state', { hasText: 'Conectado' }).waitFor()
   await page.screenshot({ path: resolve(directory, 'component.png') })
   if (cspProblems.length) throw new Error('Violação de CSP ao carregar o componente: ' + JSON.stringify(cspProblems))
+  // B2 review (the Electron gate of the frame binding): the component reloading its own document is blocked (its
+  // document stays) and revokes the instance: the protocol stops serving it (an image never loaded before fails).
+  const helloInstance = await shown('iframe.component-view').getAttribute('data-component-instance')
+  const helloFrame = page.frames().find(frame => frame.url().startsWith(`stcore-component://${helloInstance}/`))
+  if (!helloFrame) throw new Error('Frame do componente não encontrado')
+  const loads = file => helloFrame.evaluate(path => new Promise(done => { const image = new Image(); image.onload = () => done(true); image.onerror = () => done(false); image.src = path }), file)
+  if (!await loads('/a.svg')) throw new Error('O componente não carregou um recurso do próprio pacote')
+  await helloFrame.evaluate(() => { window.smokeMark = true; location.reload() }).catch(() => {})
+  await page.waitForTimeout(500)
+  if (await helloFrame.evaluate(() => window.smokeMark) !== true) throw new Error('O componente recarregou o próprio documento')
+  if (await loads('/b.svg')) throw new Error('A instância seguiu servida depois de o componente tentar recarregar')
   await page.getByRole('button', { name: 'Projeto…', exact: true }).click()
   const projectDialog = page.getByRole('dialog', { name: 'Opções do projeto' })
   await projectDialog.getByRole('textbox', { name: 'Nome do projeto' }).fill('Projeto Beta')
