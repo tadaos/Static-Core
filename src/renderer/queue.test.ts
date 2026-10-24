@@ -138,3 +138,22 @@ describe('hook diagnostics in the Fila (5.8)', () => {
     expect(html).toContain('SessionStart: recusado (autenticação)')
   })
 })
+
+describe('reply read from the screen (5.27)', () => {
+  const screen = Array.from({ length: 50 }, (_, line) => `linha ${line + 1}`).join('\n')
+  it('labels it apart from a stcore reply, folds the screen to its last 40 lines and keeps a late explicit reply apart', () => {
+    const view = describeRequest(request({ deliveryState: 'confirmed', outcome: 'replied', reason: 'screen_reply', result: screen, lateResult: 'feito' }))
+    expect(view.status).toBe('Respondido pela tela')
+    expect(describeRequest(request({ deliveryState: 'confirmed', outcome: 'replied', result: 'ok' })).status).toBe('Respondido')
+    const html = render({ requests: [request({ deliveryState: 'confirmed', outcome: 'replied', reason: 'screen_reply', result: screen, lateResult: 'feito' })] })
+    expect(html).toContain('Respondido pela tela')
+    expect(html).toContain('Tela capturada do alvo')
+    expect(html).toContain('linha 50')
+    expect(html).not.toContain('linha 10\n')
+    expect(html).toContain('Mostrar tudo (50 linhas)')
+    expect(html).toContain('Resposta explícita tardia')
+  })
+  it('shows an unknown reason as its raw text', () => {
+    expect(describeRequest(request({ outcome: 'replied', reason: 'novo_motivo', result: 'x' })).reason).toBe('novo_motivo')
+  })
+})

@@ -15,7 +15,7 @@ export type Resolution = ResolutionRecord['action']
 export type QueueState = { agent: QueueAgent | null; paused: boolean; requests: QueueRequest[]; loading: boolean; error?: string; notice?: string | null; hooks?: HookDiagnostics }
 export type QueuePanelProps = { name: string; state: QueueState; onPause?(paused: boolean): Promise<void>; onCancel(requestId: string): Promise<void>; onRefresh(): Promise<void>; onResolve?(request: QueueRequest, action: Resolution): Promise<void> }
 export type Tone = 'neutral' | 'progress' | 'ok' | 'warn' | 'error' | 'muted'
-export type RequestView = { status: string; tone: Tone; reason: string | null; notes: string[]; canCancel: boolean; canResolve: boolean; answer: string | null; late: string | null; diagnostic: string | null }
+export type RequestView = { status: string; tone: Tone; reason: string | null; notes: string[]; canCancel: boolean; canResolve: boolean; answer: string | null; screen: boolean; late: string | null; lateLabel: string; diagnostic: string | null }
 
 const REASONS: Record<string, string> = {
   target_exited: 'o alvo encerrou',
@@ -28,6 +28,7 @@ const REASONS: Record<string, string> = {
   delivery_error: 'erro durante a entrega',
   late_reply: 'resposta chegou depois de um estado incerto',
   paste_only: 'o texto foi colado sem Enter: confira a caixa do agente',
+  screen_reply: 'o alvo ficou ocioso; a resposta é a última tela dele',
 }
 const SOURCES = { hook: 'pelo hook do agente', screen: 'pela tela do agente' }
 export const shortId = (id: string) => id.slice(0, 8)
@@ -41,7 +42,7 @@ export const AGENT_CHANGED = 'O agente deste terminal mudou; a fila foi atualiza
 
 export function describeRequest(request: QueueRequest): RequestView {
   const reason = request.reason ? REASONS[request.reason] ?? request.reason : null
-  const base = { reason, notes: [] as string[], canCancel: false, canResolve: false, answer: null as string | null, late: null as string | null, diagnostic: request.candidate }
+  const base = { reason, notes: [] as string[], canCancel: false, canResolve: false, answer: null as string | null, screen: false, late: null as string | null, lateLabel: 'Resposta tardia após cancelamento (não conta como sucesso)', diagnostic: request.candidate }
   const confirmed = request.confirmation ? `Entrega confirmada ${SOURCES[request.confirmation.source]}` : null
   // An uncertain request someone resolved by hand: the decision, never a proof.
   if (request.deliveryState === 'unknown' && request.resolution) {
@@ -53,6 +54,9 @@ export function describeRequest(request: QueueRequest): RequestView {
   }
   switch (request.outcome) {
     case 'replied':
+      // 5.27: resolved by itself once the target went idle; the answer is its last screen, and a stcore reply that
+      // still comes is kept apart.
+      if (request.reason === 'screen_reply') return { ...base, status: 'Respondido pela tela', tone: 'ok', answer: request.result, screen: true, late: request.lateResult, lateLabel: 'Resposta explícita tardia', notes: confirmed ? [confirmed + '.'] : [] }
       return { ...base, status: 'Respondido', tone: 'ok', answer: request.result, notes: [...(confirmed ? [confirmed + '.'] : []), ...(request.reason === 'late_reply' || request.deliveryState === 'unknown' ? ['Resposta tardia: aceita sem reexecução.'] : [])] }
     case 'cancelled':
       return { ...base, status: 'Cancelado', tone: 'muted', late: request.lateResult, notes: ['Cancelar para o acompanhamento; não desfaz trabalho já iniciado.'] }
@@ -107,10 +111,19 @@ function RequestItem({ request, agent, busy, onCancel, onResolve }: { request: Q
     {view.reason && <p className="queue-reason">Motivo: {view.reason}</p>}
     {view.notes.map(note => <p key={note} className="queue-note">{note}</p>)}
     {request.replacementOf && <p className="queue-note">Reenvio de {shortId(request.replacementOf)}.</p>}
-    {view.answer !== null && <section aria-label={`Resposta do pedido ${id}`}><h4>Resposta</h4><pre>{view.answer}</pre></section>}
-    {view.late !== null && <details><summary>Resposta tardia após cancelamento (não conta como sucesso)</summary><pre>{view.late}</pre></details>}
+    {view.answer !== null && view.screen && <details open className="queue-screen"><summary>Tela capturada do alvo</summary><ScreenText text={view.answer}/></details>}
+    {view.answer !== null && !view.screen && <section aria-label={`Resposta do pedido ${id}`}><h4>Resposta</h4><pre>{view.answer}</pre></section>}
+    {view.late !== null && <details><summary>{view.lateLabel}</summary><pre>{view.late}</pre></details>}
     {view.diagnostic !== null && <details><summary>Diagnóstico: última mensagem do turno (não é resposta)</summary><pre>{view.diagnostic}</pre></details>}
   </li>
+}
+
+// A captured screen: its last SCREEN_LINES lines, the rest behind "mostrar tudo".
+export const SCREEN_LINES = 40
+function ScreenText({ text }: { text: string }) {
+  const [all, setAll] = useState(false), lines = text.split('\n'), cut = !all && lines.length > SCREEN_LINES
+  return <><pre>{cut ? lines.slice(-SCREEN_LINES).join('\n') : text}</pre>
+    {cut && <button className="nodrag" onClick={() => setAll(true)}>Mostrar tudo ({lines.length} linhas)</button>}</>
 }
 
 const HOOK_SOURCES: Record<HookDiagnostics['configuration']['source'], string> = { unknown: 'desconhecida', none: 'nenhuma', file: 'arquivo', argv: 'linha de comando' }
