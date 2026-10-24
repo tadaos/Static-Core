@@ -179,7 +179,32 @@ function App() {
       const node: CanvasNode = { id: crypto.randomUUID(), type: 'component', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title: name, componentId } }
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
     }
+    // Duplicar (§6): a new card of the same kind beside it. A Terminal is created by main from the same options (its
+    // agent's conversation is not carried); a note takes the name, color and text; a Portal its name only (the URL is
+    // main's, chosen again in its bar); a component its package.
+    const duplicate = async (nodeId: string) => {
+      const layout = layouts.get(workspaceId), node = layout?.nodes.find(item => item.id === nodeId)
+      if (!layout || !node) return
+      const measured = document.querySelector<HTMLElement>(`.react-flow__node[data-id="${nodeId}"]`)
+      const width = node.width ?? measured?.offsetWidth ?? 420, height = node.height ?? measured?.offsetHeight ?? 250
+      const area = { x: node.position.x + width + 24, y: node.position.y, width, height }
+      const named = normalizeTitle(`${String(node.data.title)} (cópia)`.slice(0, 80), layout.nodes.map(other => String(other.data.title)))
+      const title = 'title' in named ? named.title : String(node.data.title)
+      if (node.type === 'terminal') {
+        const data = node.data as Record<string, unknown>
+        await layouts.settled()
+        const options = { title, preset: typeof data.preset === 'string' ? data.preset : 'shell', startup: typeof data.startup === 'string' ? data.startup : '', autoResume: data.autoResume === true, ...(typeof data.cwd === 'string' && data.cwd ? { cwd: data.cwd } : {}) }
+        const created = await api.createTerminal(workspaceId, options, area)
+        const current = layouts.get(workspaceId)
+        if (current) layouts.set(workspaceId, { ...current, nodes: [...current.nodes, { id: created.nodeId, type: 'terminal', schemaVersion: 1, position: { x: area.x, y: area.y }, width, height, data: { ...options, program: 'pwsh', sessionId: created.sessionId } }] })
+        return
+      }
+      const data = node.type === 'note' ? { title, content: node.data.content ?? '', revision: 0, ...(node.data.color ? { color: node.data.color } : {}) }
+        : node.type === 'component' ? { title, componentId: node.data.componentId } : { title }
+      updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, { id: crypto.randomUUID(), type: node.type, schemaVersion: 1, position: { x: area.x, y: area.y }, width, height, data } as CanvasNode] })
+    }
     const context: CardContext = {
+      duplicate: nodeId => duplicate(nodeId).catch(error => setError(String(error))),
       workspace: workspaceId, visible: workspaceId === active, error: setError, rename, links, capture, settled: () => saveQueue.current,
       grid: layouts.get(workspaceId)?.view?.mode === 'grid', connections,
       async reopen(nodeId, resume) {
