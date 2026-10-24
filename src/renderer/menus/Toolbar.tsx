@@ -1,8 +1,8 @@
 import { useAgentCount } from '../agent-count'
 
 // The topbar (spec §3, 38 px): the mark, the workspace's breadcrumb (name / folder, its modal: A4 name, folder,
-// Fechar), the active agents, the visible canvas's component menu and mode switch (portaled into the slot by its
-// Flow), and the search that opens the command palette.
+// Fechar), the active agents, the visible canvas's mode switch (portaled into the slot by its Flow; the component
+// dock floats over the canvas), and the search that opens the command palette.
 export const TOPBAR_SLOT = 'topbar-slot'
 export function Toolbar({ collapsed, onSidebar, workspace, name, cwd, onOptions }: { collapsed: boolean; onSidebar(): void; workspace?: string; name?: string; cwd?: string; onOptions?(): void }) {
   const agents = useAgentCount(workspace)

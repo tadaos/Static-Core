@@ -71,6 +71,7 @@ export function CommandPalette({ workspaces, onSelect, onCreate, onCredentials, 
           <span>{command.label}</span><small>{command.group}</small></li>)}
         {!shown.length && <li className="palette-empty" aria-disabled="true">Nenhum comando</li>}
       </ul>
+      <p className="palette-keys" aria-hidden="true"><span>↑↓ navegar</span><span>enter executar</span><span>esc fechar</span></p>
     </div>
   </div>
 }

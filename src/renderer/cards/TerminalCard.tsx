@@ -95,7 +95,7 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
     <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)} dev={dev}
       actions={ended ? [] : [{ label: 'Limpar', title: 'Limpa a tela deste terminal (o histórico do shell fica)', run: () => { xterm.current?.clear(); xterm.current?.focus() } }]}/>
     {capturing && agent && <CaptureDialog binding={agent.binding} diagnostic={capturing === 'diagnostic'} onClose={() => setCapturing(false)}/>}
-    <header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
+    <header><span className="card-icon" aria-hidden>{preset === 'shell' ? '$_' : '>_'}</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
       {role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}
       <small className="card-state"><i className={`state-dot tone-${stateTone}`} aria-hidden/>{state}</small>{actions}{fila}</header>
     {hint && !ended && !agent && <p className="card-hint" role="status">{hint}</p>}

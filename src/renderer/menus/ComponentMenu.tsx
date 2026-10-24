@@ -19,9 +19,13 @@ export function ComponentMenu({ tool, disabled, choose }: { tool: ToolKind | nul
     setOpen(true); setCustom(null)
     void api.componentsList().then(setCustom, () => setCustom([]))
   }
-  return <div className="component-menu card-menu" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false) }} onKeyDown={event => { if (event.key === 'Escape') setOpen(false) }}>
-    <button aria-label="Componentes" title="Escolha um componente e desenhe sua área no canvas" aria-haspopup="menu" aria-expanded={open} aria-pressed={Boolean(tool)} disabled={disabled}
-      onClick={() => tool ? choose(null) : toggle()}>{tool ? 'Cancelar desenho' : '+ Componente'}</button>
+  // The prototype's dock (top centre of the canvas): one icon per built-in kind, then, past a rule, the full menu.
+  return <nav className="component-dock" aria-label="Adicionar componente">
+    {QUICK.map(([kind, icon, name]) => <button key={kind} aria-label={`Adicionar ${name}`} title={`Adicionar ${name}: desenhe sua área no canvas`} aria-pressed={tool === kind} disabled={disabled}
+      onClick={() => { setOpen(false); choose(tool === kind ? null : kind) }}>{icon}</button>)}
+    <div className="component-menu card-menu" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false) }} onKeyDown={event => { if (event.key === 'Escape') setOpen(false) }}>
+    <button aria-label="Componentes" title={tool ? 'Cancelar desenho' : 'Todos os componentes: escolha um e desenhe sua área no canvas'} aria-haspopup="menu" aria-expanded={open} aria-pressed={Boolean(tool)} disabled={disabled}
+      onClick={() => tool ? choose(null) : toggle()}>{tool ? '✕' : '▥ +'}</button>
     {open && <div role="menu" aria-label="Componentes">
       <button role="menuitem" onClick={() => pick('terminal')}>Terminal</button>
       <button role="menuitem" onClick={() => pick('note')}>Nota</button>
@@ -34,5 +38,7 @@ export function ComponentMenu({ tool, disabled, choose }: { tool: ToolKind | nul
       <button role="menuitem" onClick={() => { setOpen(false); setCredentials(true) }}>Credenciais…</button>
     </div>}
     {credentials && createPortal(<div className="nokey nodrag nowheel"><CredentialManager back="Fechar" onBack={() => setCredentials(false)}/></div>, document.body)}
-  </div>
+    </div>
+  </nav>
 }
+const QUICK: [ToolKind, string, string][] = [['terminal', '>_', 'Terminal'], ['note', '≡', 'Nota'], ['portal', '◎', 'Portal']]

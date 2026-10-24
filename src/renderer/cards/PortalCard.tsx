@@ -138,7 +138,7 @@ export function PortalBody({ id, data, dropTarget, ports, active = true, moved =
   const recover = () => void api.portalRecover(node).catch(fail)
   return <article className={`card portal${dropTarget ? ' drop-target' : ''}`}>
     <CardToolbar id={id} title={String(data.title)} active={active} end={{ label: 'Remover', confirm: true, run: () => void context.remove(id) }} onRename={() => setRenaming(true)}/>
-    <header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
+    <header><span className="card-icon" aria-hidden>◎</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
       <small className="card-state portal-title" title={progress?.title ?? undefined}><i className={`state-dot tone-${problem || stalled ? 'error' : loading || !progress?.attached ? 'progress' : 'ok'}`} aria-hidden/>{progress?.title || (problem || stalled ? 'erro' : loading || !progress?.attached ? 'carregando' : 'carregado')}</small></header>
     <form className="portal-bar nodrag nokey" onSubmit={event => { event.preventDefault(); go(address ?? progress?.url ?? '') }}>
       <button type="button" aria-label="Voltar" title="Voltar" disabled={!progress?.canGoBack} onClick={() => history('back')}>←</button>

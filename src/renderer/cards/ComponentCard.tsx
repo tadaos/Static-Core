@@ -96,7 +96,7 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   const title = String(data.title)
   return <article className={`card component${dropTarget ? ' drop-target' : ''}`} data-phase={phase}>
     <CardToolbar id={id} title={title} active={active} end={{ label: 'Remover', confirm: true, run: () => void context.remove(id) }} onRename={() => setRenaming(true)}/>
-    <header><CardTitle title={title} editing={renaming} onEditing={setRenaming} onRename={next => context.rename(id, next)}/><small className="card-state"><i className={`state-dot tone-${TONES[phase]}`} aria-hidden/>{PHASES[phase]}</small>
+    <header><span className="card-icon" aria-hidden>▥</span><CardTitle title={title} editing={renaming} onEditing={setRenaming} onRename={next => context.rename(id, next)}/><small className="card-state"><i className={`state-dot tone-${TONES[phase]}`} aria-hidden/>{PHASES[phase]}</small>
       {status && status.grants.length > 0 && <button className="nodrag component-grants-open" onClick={() => setGranting(status)}>Permissões</button>}</header>
     {problem && <p className="card-hint" role="status">{problem}<button className="nodrag" onClick={() => setAttempt(value => value + 1)}>Recarregar</button></p>}
     {!problem && status && undecided.length > 0 && <p className="card-hint" role="status">Este componente pede acesso a: {undecided.map(grant => capabilityLabel(grant.capability)).join(', ')}.<button className="nodrag" onClick={() => setGranting(status)}>Revisar</button></p>}

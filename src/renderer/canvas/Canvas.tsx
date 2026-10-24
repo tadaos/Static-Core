@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
-import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, MiniMap, ConnectionMode, NodeResizer, Panel, applyNodeChanges, MarkerType, useReactFlow, useStore, type NodeProps, type Viewport } from '@xyflow/react'
+import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, MiniMap, ConnectionMode, NodeResizer, Panel, applyNodeChanges, useReactFlow, useStore, type NodeProps, type Viewport } from '@xyflow/react'
 import type { CanvasNode, GridSplit, Layout, LayoutView } from '../../../packages/protocol'
 import { Context, OffGrid, Ports } from '../cards/context'
 import { canvasCommands } from '../menus/CommandPalette'
@@ -51,7 +51,9 @@ const GRID_TOP = 100, OFF_WIDTH = 216
 function Minimap() {
   const flow = useReactFlow()
   return <MiniMap className="minimap" style={{ width: 180, height: 112 }} position="bottom-right" pannable ariaLabel="Minimapa"
-    nodeColor="var(--sc-line-strong)" nodeStrokeColor="var(--sc-line)" nodeBorderRadius={2} maskColor="color-mix(in srgb, var(--sc-bg) 60%, transparent)" maskStrokeColor="var(--sc-accent)" maskStrokeWidth={2}
+    nodeColor={node => node.selected ? 'color-mix(in srgb, var(--sc-accent) 30%, transparent)' : 'color-mix(in srgb, var(--sc-accent2) 22%, transparent)'}
+    nodeStrokeColor={node => node.selected ? 'var(--sc-accent)' : 'var(--sc-accent2)'} nodeStrokeWidth={1} nodeBorderRadius={0}
+    maskColor="color-mix(in srgb, var(--sc-bg) 45%, transparent)" maskStrokeColor="var(--sc-text)" maskStrokeWidth={1.2}
     onClick={(_event, position) => void flow.setCenter(position.x, position.y, { zoom: flow.getZoom() })}/>
 }
 // Zoom (prototype §6): −, 100%, +, ajustar, left of the minimap. React Flow's Controls keep their buttons (and classes).
@@ -121,7 +123,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     const slot = active !== null && placement.slots[active] !== undefined ? placement.slots[active] : count - 1
     onChange(placeInGrid(layout, nodeId, slot, count)); setActive(nodeId)
   }
-  return <GridMode.Provider value={grid}><OffGrid.Provider value={off}><ActivityContext.Provider value={activity}><ReactFlow ariaLabelConfig={ARIA} minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: grid, markerEnd: { type: MarkerType.ArrowClosed } }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
+  return <GridMode.Provider value={grid}><OffGrid.Provider value={off}><ActivityContext.Provider value={activity}><ReactFlow ariaLabelConfig={ARIA} minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: grid }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
     panOnDrag={!tool && !grid} zoomOnScroll={false} panOnScroll={!grid}zoomOnPinch={!grid} zoomOnDoubleClick={!grid} nodesDraggable={!grid} nodesConnectable={!grid}
     multiSelectionKeyCode={null} selectionKeyCode={null} onPaneClick={() => setActive(null)} className={grid ? 'grid-mode' : undefined}
     onKeyDownCapture={event => {
@@ -157,8 +159,9 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
       if (nodeId && nodeId !== connection.fromNode.id) connect(connection.fromNode.id, nodeId)
     }}>
     <GridViewport grid={grid}/>
-    {!grid && <><Background gap={24} color="var(--sc-dot)"/><Zoom/><Minimap/></>}
-    {slot && createPortal(<div className="component-panel"><ComponentMenu tool={tool} disabled={false} choose={choose}/><ViewSwitch grid={grid} split={split} onView={view}/></div>, slot)}
+    {!grid && <><Background gap={24} size={2} color="var(--sc-dot)"/><Zoom/><Minimap/></>}
+    <Panel position="top-center" className="component-panel"><ComponentMenu tool={tool} disabled={false} choose={choose}/></Panel>
+    {slot && createPortal(<ViewSwitch grid={grid} split={split} onView={view}/>, slot)}
     {grid && placement.off.length > 0 && <Panel position="top-right" className="off-grid-list">
       <p id="off-grid-title">Fora da grade</p>
       <ul aria-labelledby="off-grid-title">{placement.off.map(nodeId => { const title = String(layout.nodes.find(node => node.id === nodeId)?.data.title)
