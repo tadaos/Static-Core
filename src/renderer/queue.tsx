@@ -29,6 +29,9 @@ const REASONS: Record<string, string> = {
   late_reply: 'resposta chegou depois de um estado incerto',
   paste_only: 'o texto foi colado sem Enter: confira a caixa do agente',
   screen_reply: 'o alvo ficou ocioso; a resposta é a última tela dele',
+  screen_reply_timeout: 'Sem resposta pela tela em 15 min',
+  edge_revoked: 'Conexão revogada',
+  human_input: 'Você digitou no alvo; pedido liberado',
 }
 const SOURCES = { hook: 'pelo hook do agente', screen: 'pela tela do agente' }
 export const shortId = (id: string) => id.slice(0, 8)
@@ -62,6 +65,10 @@ export function describeRequest(request: QueueRequest): RequestView {
       return { ...base, status: 'Cancelado', tone: 'muted', late: request.lateResult, notes: ['Cancelar para o acompanhamento; não desfaz trabalho já iniciado.'] }
     case 'failed':
       return { ...base, status: 'Não enviado', tone: 'error', notes: ['Nada foi escrito no alvo.'] }
+    case 'unknown':
+      // 5.27c: a delivered request main let go (screen timeout, edge revoked, target exited, the user typed in it): a
+      // warning with its reason, never a block; a late explicit reply is still taken. An uncertain delivery is below.
+      if (request.deliveryState !== 'unknown') return { ...base, status: 'Sem resposta', tone: 'warn', notes: ['É um aviso: as próximas entregas seguem; uma resposta tardia ainda é aceita.'] }
   }
   switch (request.deliveryState) {
     case 'queued': return { ...base, status: 'Aguardando caixa pronta', tone: 'neutral', canCancel: true }

@@ -153,6 +153,15 @@ describe('reply read from the screen (5.27)', () => {
     expect(html).toContain('Mostrar tudo (50 linhas)')
     expect(html).toContain('Resposta explícita tardia')
   })
+  it('names why main let a delivered request go (5.27c), as a warning that blocks nothing', () => {
+    const cases: [string, string][] = [['screen_reply_timeout', 'Sem resposta pela tela em 15 min'], ['edge_revoked', 'Conexão revogada'], ['target_exited', 'o alvo encerrou'], ['human_input', 'Você digitou no alvo; pedido liberado']]
+    for (const [reason, text] of cases) {
+      const released = request({ deliveryState: 'confirmed', outcome: 'unknown', reason })
+      const view = describeRequest(released)
+      expect(view).toMatchObject({ status: 'Sem resposta', tone: 'warn', reason: text, canResolve: false })
+      expect(unconfirmed([released])).toBe(0)
+    }
+  })
   it('shows an unknown reason as its raw text', () => {
     expect(describeRequest(request({ outcome: 'replied', reason: 'novo_motivo', result: 'x' })).reason).toBe('novo_motivo')
   })
