@@ -4,7 +4,7 @@ import { migrate } from './database'
 import { DeliveryRecords } from './delivery/records'
 import { migrateDelivery } from './delivery/states'
 import type { DeliveryState } from '../../packages/protocol/delivery'
-import { SCREEN_REPLY_REASON } from '../../packages/protocol/delivery'
+import { SCREEN_REPLY_REASON, ScreenReplyStopReason } from '../../packages/protocol/delivery'
 export const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 export type Delivery = 'queued' | 'injected_unconfirmed' | 'submitted'
 export type Outcome = 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'
@@ -83,15 +83,30 @@ export class Requests {
     this.db.prepare("UPDATE agent_requests SET candidate=? WHERE target=? AND turn=? AND delivery_state='submitted'").run(candidate.slice(0, 32768), target, turn)
   }
   screenReply(id: string, result: string) {
+    const marker = '\n[stcore: viewport truncated]'
+    if (Buffer.byteLength(result) > 131072) {
+      const bytes = Buffer.from(result)
+      let end = 131072 - Buffer.byteLength(marker)
+      // If the next byte continues a character, exclude its incomplete prefix.
+      while ((bytes[end] & 0xc0) === 0x80) end--
+      result = bytes.subarray(0, end).toString('utf8') + marker
+    }
     // An explicit reply/cancel/deadline during inspection wins this compare-and-set.
-    this.db.prepare("UPDATE agent_requests SET outcome='replied',result=?,reason=?,confirmation=? WHERE id=? AND outcome='pending' AND delivery_phase='confirmed' AND result IS NULL AND resolution IS NULL AND operator_resolved_at IS NULL").run(result, SCREEN_REPLY_REASON, JSON.stringify({source:'screen',at:Date.now()}), id)
+    this.db.prepare("UPDATE agent_requests SET outcome='replied',result=?,reason=? WHERE id=? AND outcome='pending' AND delivery_phase='confirmed' AND result IS NULL AND resolution IS NULL AND operator_resolved_at IS NULL").run(result, SCREEN_REPLY_REASON, id)
     return this.get(id)
+  }
+  stopScreenReply(id: string, reason: ScreenReplyStopReason) {
+    this.db.prepare("UPDATE agent_requests SET outcome='unknown',reason=? WHERE id=? AND outcome='pending' AND delivery_phase='confirmed'").run(ScreenReplyStopReason.parse(reason), id)
+  }
+  expireScreenReplies(now = Date.now()) {
+    this.db.prepare("UPDATE agent_requests SET outcome='unknown',reason='screen_reply_timeout' WHERE outcome='pending' AND delivery_phase='confirmed' AND COALESCE(json_extract(confirmation,'$.at'),attempted_at,created_at)<=?").run(now - 900000)
   }
   reply(actor: string, id: string, result: string) {
     const row = this.get(id)
     if (actor !== row.target) throw new Error('Somente o alvo responde')
     if (Buffer.byteLength(result) > 131072) throw new Error('Resposta grande demais')
     if (row.reason === SCREEN_REPLY_REASON) {
+      if (row.late_result !== null && row.late_result !== result) throw new Error('Resposta tardia conflitante')
       this.db.prepare('UPDATE agent_requests SET late_result=? WHERE id=?').run(result, id)
       return this.get(id)
     }
@@ -102,7 +117,7 @@ export class Requests {
     } else this.db.prepare("UPDATE agent_requests SET outcome='replied',result=?,reason=? WHERE id=?").run(result, row.outcome === 'unknown' || row.client_deadline_at ? 'late_reply' : null, id)
     return this.get(id)
   }
-  expire(id: string) { this.db.prepare("UPDATE agent_requests SET outcome=CASE WHEN delivery_state='queued' THEN 'pending' ELSE 'unknown' END,delivery_phase=CASE WHEN delivery_phase IN ('attempting','attempted') THEN 'unknown' ELSE delivery_phase END,reason='client_deadline',client_deadline_at=COALESCE(client_deadline_at,?) WHERE id=? AND outcome='pending'").run(Date.now(),id); return this.get(id) }
+  expire(id: string) { this.db.prepare("UPDATE agent_requests SET outcome=CASE WHEN delivery_state='queued' OR delivery_phase='confirmed' THEN 'pending' ELSE 'unknown' END,delivery_phase=CASE WHEN delivery_phase IN ('attempting','attempted') THEN 'unknown' ELSE delivery_phase END,reason='client_deadline',client_deadline_at=COALESCE(client_deadline_at,?) WHERE id=? AND outcome='pending'").run(Date.now(),id); return this.get(id) }
   uncertain(id: string, reason: string) { this.db.prepare("UPDATE agent_requests SET outcome='unknown',delivery_phase='unknown',reason=? WHERE id=? AND outcome='pending' AND delivery_phase<>'confirmed'").run(reason, id); return this.get(id) }
   failDelivery(id: string, reason: string) {this.db.prepare("UPDATE agent_requests SET outcome='failed',delivery_phase='failed',reason=? WHERE id=? AND outcome='pending' AND delivery_phase IN ('queued','attempting') AND attempted_at IS NULL").run(reason,id);return this.get(id)}
   cancel(actor: string, id: string) {

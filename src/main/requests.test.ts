@@ -5,6 +5,31 @@ const stores: Store[] = []
 function open() { const store = new Store(':memory:'); stores.push(store); const requests = new Requests(store.db); requests.grant('A', 'B', 'ask'); return requests }
 afterEach(() => stores.splice(0).forEach(store => store.close()))
 describe('request contract', () => {
+  it('bounds screen replies in UTF-8, preserves confirmation and rejects conflicting late replies', () => {
+    const requests=open(),row=requests.send('A','B','body\nsecond line')
+    requests.attempted(row.id)
+    expect(requests.submit('B','claude',renderEnvelope(row),'turn')).toBe(true)
+    const confirmation=requests.get(row.id).confirmation
+    const replied=requests.screenReply(row.id,'🙂'.repeat(40000))
+    expect(replied.confirmation).toBe(confirmation)
+    expect(replied.result).toContain('[stcore: viewport truncated]')
+    expect(replied.result).not.toContain('\ufffd')
+    expect(Buffer.byteLength(replied.result!)).toBeLessThanOrEqual(131072)
+    expect(requests.reply('B',row.id,'full')).toMatchObject({late_result:'full'})
+    expect(requests.reply('B',row.id,'full')).toMatchObject({late_result:'full'})
+    expect(()=>requests.reply('B',row.id,'different')).toThrow('tardia conflitante')
+  })
+  it('expires confirmed only at fifteen minutes and preserves original proof', () => {
+    const requests=open(),row=requests.send('A','B','body')
+    requests.attempted(row.id); requests.submit('B','codex',renderEnvelope(row),'turn')
+    const confirmation=requests.get(row.id).confirmation!,at=JSON.parse(confirmation).at
+    expect(requests.expire(row.id)).toMatchObject({outcome:'pending',delivery_phase:'confirmed',reason:'client_deadline',confirmation})
+    requests.expireScreenReplies(at+899999)
+    expect(requests.get(row.id).outcome).toBe('pending')
+    requests.expireScreenReplies(at+900000)
+    expect(requests.get(row.id)).toMatchObject({outcome:'unknown',reason:'screen_reply_timeout',confirmation,delivery_phase:'confirmed'})
+    expect(requests.screenReply(row.id,'late screen').result).toBeNull()
+  })
   it('never downgrades an exact persisted confirmation on later uncertainty', () => {
     const requests = open()
     const row = requests.send('A', 'B', 'body')

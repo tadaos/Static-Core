@@ -39,7 +39,10 @@ export class Dispatcher {
   }
   constructor(readonly registry: SessionRegistry, readonly requests: Requests, private delivery: Partial<Record<'claude'|'codex', Deliver>> = {}, private services?: (session: ManagedSession, method: string, params: unknown) => unknown|Promise<unknown>, private names?: (workspaceId: string) => WorkspaceName[], tui?:TuiDelivery) {
     if (tui) this.useTuiDelivery(tui)
-    registry.onRevoke(id => this.host?.forget(id))
+    registry.onRevoke(id => {
+      this.host?.forget(id)
+      for (const row of this.requests.pendingTarget(id)) this.requests.stopScreenReply(row.id, 'target_exited')
+    })
   }
   useTuiDelivery(deps:TuiDelivery): void {
     if (this.tasks.size || this.host) throw new Error('delivery_already_started')
@@ -196,8 +199,15 @@ export class Dispatcher {
     return task
   }
   private async runPump(id: string) {
-    if (this.busy.has(id) || this.abort.signal.aborted) return
+    if (this.abort.signal.aborted) return
+    this.requests.expireScreenReplies()
     const s = this.registry.get(id)
+    for (const row of this.requests.pendingTarget(id)) {
+      if (row.delivery_phase !== 'confirmed' || row.outcome !== 'pending') continue
+      if (!s.active || s.providerChanged || !this.registry.invocationEligible(id)) this.requests.stopScreenReply(row.id, 'target_exited')
+      else if (!this.requests.permits(row.origin, id, 'ask')) this.requests.stopScreenReply(row.id, 'edge_revoked')
+    }
+    if (this.busy.has(id)) return
     if (!s.active || s.paused || (s.provider === 'pwsh' && !s.rawPreset)) return
     if (!this.registry.invocationEligible(id)) {
       s.deliveryReason = s.shellId && s.invocationState !== 'running' ? 'awaiting_invocation_start' : this.registry.missingHookReason(id)
@@ -213,12 +223,17 @@ export class Dispatcher {
     if (confirmed && this.host && this.tui && binding) {
       const launch = s.launchBaseline ?? this.tui.deliveryLaunchBaseline(id)
       const preset = this.tui.preset(s)
-      if (!launch || !preset?.detector || !sameBinding(readJson<DeliveryBinding>(confirmed.target_binding), binding)) return
+      if (!sameBinding(readJson<DeliveryBinding>(confirmed.target_binding), binding)) { this.requests.stopScreenReply(confirmed.id, 'target_exited'); return }
+      if (!launch || !preset?.detector) return
       this.busy.add(id)
       try {
         const result = await this.host.observeReply({ requestId: confirmed.id, binding, launch, preset: preset.detector, signal: this.abort.signal,
-          eligible: () => s.active && !s.paused && !s.providerChanged && s.generation === generation && this.registry.invocationEligible(id) &&
-            sameBinding(this.binding(id) ?? null, binding) && this.requests.permits(confirmed.origin, id, 'ask') && this.requests.get(confirmed.id).outcome === 'pending'
+          stopped: reason => this.requests.stopScreenReply(confirmed.id, reason),
+          eligible: () => {
+            if (!s.active || s.providerChanged || s.generation !== generation || !this.registry.invocationEligible(id) || !sameBinding(this.binding(id) ?? null, binding)) this.requests.stopScreenReply(confirmed.id, 'target_exited')
+            else if (!this.requests.permits(confirmed.origin, id, 'ask')) this.requests.stopScreenReply(confirmed.id, 'edge_revoked')
+            return !s.paused && this.requests.get(confirmed.id).outcome === 'pending'
+          }
         })
         if (result !== null) this.requests.screenReply(confirmed.id, result)
       } catch { /* Inspection failure is no proof of completion. Never retry a write. */ }

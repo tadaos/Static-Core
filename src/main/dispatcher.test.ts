@@ -11,7 +11,7 @@ it.each(['attempting', 'attempted', 'confirmed'] as const)('blocks a subsequent 
   const dispatcher = new Dispatcher(registry, requests, { codex: async input => { input.onAttempt(); writes++; return { state: 'attempted' } } })
   requests.grant(origin.id, target.id, 'ask')
   const first = requests.send(origin.id, target.id, 'first'), second = requests.send(origin.id, target.id, 'second')
-  db.prepare('UPDATE agent_requests SET delivery_phase=?,attempted_at=1 WHERE id=?').run(phase, first.id)
+  db.prepare('UPDATE agent_requests SET delivery_phase=?,attempted_at=? WHERE id=?').run(phase, Date.now(), first.id)
   try {
     await dispatcher.pump(target.id)
     expect(writes).toBe(0)

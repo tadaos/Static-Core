@@ -3,6 +3,8 @@ import { HookDiagnostics } from './hook-diagnostics'
 
 export const RequestId = z.string().regex(/^[\w-]{8,80}$/)
 export const SCREEN_REPLY_REASON = 'screen_reply' as const
+export const ScreenReplyStopReason = z.enum(['screen_reply_timeout', 'target_exited', 'edge_revoked', 'human_input'])
+export type ScreenReplyStopReason = z.infer<typeof ScreenReplyStopReason>
 export const DeliveryState = z.enum(['queued', 'attempting', 'attempted', 'confirmed', 'unknown', 'failed'])
 export type DeliveryState = z.infer<typeof DeliveryState>
 export const DeliveryBinding = z.object({

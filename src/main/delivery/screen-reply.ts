@@ -7,10 +7,11 @@ export class ScreenReplyObserver {
   private previous?: DeliveryScreen
   private stableSince = 0
   private humanRevision?: number
+  interrupted = false
   observe(preset: string, screen: DeliveryScreen): string | null {
     const previous = this.previous
     this.humanRevision ??= screen.humanInputRevision
-    if (screen.humanInputRevision !== this.humanRevision) return null
+    if (screen.humanInputRevision !== this.humanRevision) { this.interrupted = true; return null }
     this.previous = structuredClone(screen)
     const same = previous && previous.humanInputRevision === screen.humanInputRevision &&
       previous.cols === screen.cols && previous.rows === screen.rows &&
@@ -19,6 +20,12 @@ export class ScreenReplyObserver {
     if (!same) this.stableSince = screen.parsedAt
     if (!previous || screen.exited || screen.humanInputRevision !== previous.humanInputRevision) return null
     const text = screen.lines.join('\n')
+    // Even a motionless spinner is ongoing work. This guard applies to BOTH
+    // positive recognition and the two-second fallback, including permission UI.
+    const busy = screen.lines.some(line => /esc to interrupt|running \w+ hooks/i.test(line) ||
+      /^\s*(?:[•●]\s*)?(?:working|thinking)\b/i.test(line) ||
+      !/^✻\s+.*·\s*done\b/i.test(line.trim()) && /^[·✢✳✶✻✽*]\s+\S.*(?:…|\.\.\.)/.test(line.trim()))
+    if (busy) return null
     const permission = /Do you want to (?:proceed|make this edit|create|run)|Would you like to run|allow once|permission required|approve this/i.test(text)
     const box = preset === 'claude' ? claudeLayoutReadiness(screen).box : null
     const row = screen.lines.findLastIndex(line => /^› /.test(line) && !(permission && /^› \d+[.)]\s/.test(line)))

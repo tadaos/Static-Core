@@ -76,6 +76,9 @@ export class DeliveryHost {
       return false
     }
     active.confirmed = true
+    const observer = new ScreenReplyObserver()
+    observer.observe(active.adapter.preset, active.context.baseline)
+    this.replies.set(active.input.requestId, { agentId: active.input.binding.agentId, observer })
     return true
   }
 
@@ -86,7 +89,7 @@ export class DeliveryHost {
     }
   }
 
-  async observeReply(input: { requestId: string; binding: DeliveryBinding; launch: LaunchBaseline; preset: string; signal: AbortSignal; eligible(): boolean }): Promise<string | null> {
+  async observeReply(input: { requestId: string; binding: DeliveryBinding; launch: LaunchBaseline; preset: string; signal: AbortSignal; eligible(): boolean; stopped(reason: 'human_input' | 'target_exited'): void }): Promise<string | null> {
     if (input.signal.aborted || !input.eligible()) return null
     let entry = this.replies.get(input.requestId)
     if (!entry) {
@@ -94,12 +97,17 @@ export class DeliveryHost {
       entry = { agentId: input.binding.agentId, observer: new ScreenReplyObserver() }
       this.replies.set(input.requestId, entry)
     }
-    const screen = await this.inspect(input, input.signal)
+    const screen = await this.inspect(input, AbortSignal.any([input.signal, AbortSignal.timeout(2000)]))
     if (input.signal.aborted || !input.eligible() || screen.exited || screen.promptRevision !== input.launch.promptRevision || screen.promptSeq !== input.launch.promptSeq) {
       this.replies.delete(input.requestId)
+      if (screen.exited || screen.promptRevision !== input.launch.promptRevision || screen.promptSeq !== input.launch.promptSeq) input.stopped('target_exited')
       return null
     }
     const result = entry.observer.observe(input.preset, screen)
+    if (entry.observer.interrupted) {
+      this.replies.delete(input.requestId)
+      input.stopped('human_input')
+    }
     if (result !== null) this.replies.delete(input.requestId)
     return result
   }
