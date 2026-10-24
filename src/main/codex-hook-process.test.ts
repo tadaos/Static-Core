@@ -35,10 +35,23 @@ it.skipIf(process.platform !== 'win32')('runs the real generated Codex hook unde
     const run = async (outer: string, line: string, environment: NodeJS.ProcessEnv = env) => {
       const argv = outer === 'cmd.exe' ? ['/d', '/s', '/c', `"${line}"`] : ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', line]
       return await new Promise<{ code: number | null; stdout: string; stderr: string }>((done, reject) => {
-        const child = spawn(outer, argv, { env: environment, windowsHide: true, windowsVerbatimArguments: outer === 'cmd.exe', timeout: 5000 })
+        const child = spawn(outer, argv, { env: environment, windowsHide: true, windowsVerbatimArguments: outer === 'cmd.exe' })
         let stdout = '', stderr = ''
+        let settled = false
+        // Bound each shell separately, including startup. spawn's timeout can
+        // leave close waiting for inherited stdio in a nested PowerShell child.
+        const finish = (error?: Error, code: number | null = null) => {
+          if (settled) return
+          settled = true; clearTimeout(timer)
+          if (error) {
+            child.kill(); child.stdin.destroy(); child.stdout.destroy(); child.stderr.destroy()
+            reject(error)
+          } else done({ code, stdout, stderr })
+        }
+        const timer = setTimeout(() => finish(new Error(`${outer}: startup/hook deadline (15 s); stdout=${JSON.stringify(stdout)} stderr=${JSON.stringify(stderr)}`)), 15000)
         child.stdout.on('data', chunk => { stdout += chunk }); child.stderr.on('data', chunk => { stderr += chunk })
-        child.on('error', reject); child.on('close', code => done({ code, stdout, stderr }))
+        child.on('error', error => finish(error)); child.on('close', code => finish(undefined, code))
+        child.stdin.on('error', error => finish(error))
         child.stdin.end(JSON.stringify({ hook_event_name: 'SessionStart', session_id: randomUUID(), source: 'resume' }))
       })
     }
@@ -47,7 +60,7 @@ it.skipIf(process.platform !== 'win32')('runs the real generated Codex hook unde
     expect(old.code).not.toBe(0); expect(old.stderr).not.toBe(''); expect(frames).toHaveLength(0)
     for (const outer of ['cmd.exe', 'powershell.exe']) expect(await run(outer, command)).toEqual({ code: 0, stdout: '{}\n', stderr: '' })
     expect(frames).toHaveLength(2)
-    expect(frames[0]).toMatchObject({ id: agent.id, method: 'hook.event', params: { event: 'SessionStart', payload: { source: 'resume' } } })
+    for (const frame of frames) expect(frame).toMatchObject({ id: agent.id, method: 'hook.event', params: { event: 'SessionStart', payload: { source: 'resume' } } })
     expect(registry.hookDiagnostics(agent.id).lastPipeAt).not.toBeNull()
     // A hypothetically stripped environment does NOT confirm or send anything.
     const stripped = Object.fromEntries(Object.entries(env).filter(([key]) => !/^STCORE_/i.test(key)))
@@ -55,5 +68,7 @@ it.skipIf(process.platform !== 'win32')('runs the real generated Codex hook unde
     expect(frames).toHaveLength(2)
     await server.close()
     expect(await run('cmd.exe', command)).toEqual({ code: 0, stdout: '{}\n', stderr: 'stcore hook: rpc_failed\n' })
-  } finally { await server.close(); await rm(root, { recursive: true, force: true }) }
-}, 30000)
+  } finally { await server.close(); registry.close(); await rm(root, { recursive: true, force: true }) }
+  // Five independently bounded processes, plus build and cleanup. Production
+  // hook/RPC deadlines remain unchanged; this is only the integration budget.
+}, 120000)
