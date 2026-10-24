@@ -152,6 +152,10 @@ export class ComponentRouter {
       connection.timers.set(topic, setTimeout(() => { void this.emit(connection, topic) }, 100))
     }
   }
+  themeChanged() {
+    // One process-wide theme, including live instances in hidden workspaces.
+    for (const workspaceId of new Set([...this.connections.values()].map(value => value.binding.workspaceId))) this.notify(workspaceId, 'theme')
+  }
   decisionChanged(key: ComponentDecisionKey) {
     for (const connection of this.connections.values()) {
       const binding = connection.binding

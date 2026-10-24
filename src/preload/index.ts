@@ -43,6 +43,7 @@ const api: DesktopApi = {
   portalRecover: node => ipcRenderer.invoke('portal:recover', node),
   componentsList: () => ipcRenderer.invoke('components:list'),
   componentReserve: (workspace, node) => ipcRenderer.invoke('component:reserve', workspace, node),
+  componentThemeSet: theme => ipcRenderer.invoke('component:theme:set', theme),
   componentHello: (workspace, node, instance) => ipcRenderer.invoke('component:hello', workspace, node, instance),
   componentEcho: (workspace, node, message) => ipcRenderer.invoke('component:echo', workspace, node, message),
   componentDestroy: (workspace, node) => ipcRenderer.invoke('component:destroy', workspace, node),

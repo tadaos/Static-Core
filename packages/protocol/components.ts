@@ -1,5 +1,15 @@
 import { z } from 'zod'
 
+// Host renderer only (core.handle), not a component-port capability.
+export const ComponentThemeInput = z.object({
+  accent: z.string().regex(/^#[0-9a-f]{6}$/i),
+  accent2: z.string().regex(/^#[0-9a-f]{6}$/i),
+  bg: z.string().regex(/^#[0-9a-f]{6}$/i),
+  r: z.number().min(0).max(12),
+  scan: z.number().min(0).max(0.4)
+}).strict()
+export type ComponentThemeInput = z.infer<typeof ComponentThemeInput>
+
 export const ComponentId = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/)
 export const ComponentOrigin = z.string().max(2048).refine(value => {
   try {

@@ -78,8 +78,8 @@ describe('component follow-up', () => {
       expect(subscription.requestId).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)
       expect(subscription.method).toBe('on')
       port.onmessage({ data: { version: 1, kind: 'response', requestId: subscription.requestId, result: { ok: true, value: null } } })
-      port.onmessage({ data: { version: 1, kind: 'event', event: 'theme', value: { '--stcore-fg': '#fff', '--stcore-bg': 'url(secret)', color: 'red' } } })
-      expect([...properties]).toEqual([['--stcore-fg', '#fff']])
+      port.onmessage({ data: { version: 1, kind: 'event', event: 'theme', value: { '--stcore-fg': '#fff', '--stcore-accent2': '#38e1ff', '--stcore-radius': '9px', '--stcore-bg': 'url(secret)', color: 'red' } } })
+      expect([...properties]).toEqual([['--stcore-fg', '#fff'], ['--stcore-accent2', '#38e1ff'], ['--stcore-radius', '9px']])
       const result = window.staticcore.workspace.info()
       const request = port.postMessage.mock.calls[1][0]
       expect(request.requestId).not.toBe(subscription.requestId)

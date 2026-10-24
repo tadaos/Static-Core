@@ -4,7 +4,7 @@ import type { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveIn
 import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } from './delivery'
 import type { PortalBinding, PortalGrantConfirmation } from './portal'
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
-import type { ComponentBinding, ComponentChanged, ComponentHandshake } from './components'
+import type { ComponentBinding, ComponentChanged, ComponentHandshake, ComponentThemeInput } from './components'
 import type { HookDiagnostics } from './hook-diagnostics'
 export * from './invocations'
 export * from './delivery'
@@ -180,6 +180,7 @@ export interface DesktopApi {
   // its echo; main transfers the port to the preload), and the card's end. Events: a package that changed (files: the
   // card reloads; manifest: review first) and Esc inside a component (it gives the card up).
   componentsList(): Promise<ComponentListing[]>
+  componentThemeSet(theme: ComponentThemeInput): Promise<void>
   componentReserve(workspace: string, node: string): Promise<{ binding: ComponentBinding; src: string; name: string }>
   componentHello(workspace: string, node: string, instance: string): Promise<z.infer<typeof ComponentHandshake>>
   componentEcho(workspace: string, node: string, message: z.infer<typeof ComponentHandshake>): Promise<void>

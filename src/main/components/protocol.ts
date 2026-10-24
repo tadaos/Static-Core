@@ -83,7 +83,7 @@ addEventListener('message', e => {
   const applyTheme = value => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return;
     for (const [key, text] of Object.entries(value)) {
-      if (/^--stcore-[a-z-]+$/.test(key) && typeof text === 'string' && /^[a-zA-Z0-9#.,% ()-]{1,128}$/.test(text) && !/url|expression/i.test(text)) document.documentElement.style.setProperty(key, text);
+      if (/^--stcore-[a-z][a-z0-9-]*$/.test(key) && typeof text === 'string' && /^[a-zA-Z0-9#.,% ()-]{1,128}$/.test(text) && !/url|expression/i.test(text)) document.documentElement.style.setProperty(key, text);
     }
   };
   window.staticcore.on('theme', applyTheme);
@@ -118,7 +118,7 @@ export function componentProtocol(bridge: ComponentBridge, theme: () => Record<s
         mime = 'text/javascript; charset=utf-8'
       } else if (url.pathname === '/__sdk/theme.css') {
         const entries = Object.entries(theme())
-        if (entries.some(([key, text]) => !/^--stcore-[a-z-]+$/.test(key) || !/^[a-zA-Z0-9#.,% ()-]{1,128}$/.test(text) || /url|expression/i.test(text))) throw new Error('component_protocol_invalid')
+        if (entries.some(([key, text]) => !/^--stcore-[a-z][a-z0-9-]*$/.test(key) || !/^[a-zA-Z0-9#.,% ()-]{1,128}$/.test(text) || /url|expression/i.test(text))) throw new Error('component_protocol_invalid')
         data = Buffer.from(`:root{${entries.map(([key, text]) => `${key}:${text}`).join(';')}}`)
         mime = 'text/css; charset=utf-8'
       } else {

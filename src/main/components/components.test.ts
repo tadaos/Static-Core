@@ -8,10 +8,11 @@ import { listPackages, loadPackage, readContained } from './packages'
 import { ComponentBridge, type ComponentPort } from './bridge'
 import { componentProtocol, componentScheme } from './protocol'
 import { watchComponent } from './watch'
+import { ComponentTheme } from './theme'
 
 const manifest = { schemaVersion: 1, id: 'demo', name: 'Demo', icon: 'agents', defaultSize: { width: 300, height: 200 }, requests: {} }
 const frame = { frameTreeNodeId: 3, processId: 4, routingId: 5 }
-async function setup() {
+async function setup(theme: () => Record<string, string> = () => ({ '--stcore-color': '#ffffff' })) {
   const directory = await mkdtemp(path.join(tmpdir(), 'component-test-'))
   await mkdir(path.join(directory, 'demo'))
   await writeFile(path.join(directory, 'demo', 'component.json'), JSON.stringify(manifest))
@@ -22,10 +23,23 @@ async function setup() {
   const transfer = vi.fn()
   const bridge = new ComponentBridge({ channel: () => ({ port1: port, port2: port }), transfer, escape: vi.fn() })
   const reservation = bridge.reserve(randomUUID(), randomUUID(), pkg, 10)
-  const handler = componentProtocol(bridge, () => ({ '--stcore-color': '#ffffff' }))
+  const handler = componentProtocol(bridge, theme)
   return { directory, pkg, bridge, reservation, handler, close, transfer, cleanup: () => rm(directory, { recursive: true, force: true }) }
 }
 describe('component isolation', () => {
+  it('serves current theme CSS to existing and newly reserved instances', async () => {
+    const theme = new ComponentTheme(), s = await setup(theme.tokens)
+    try {
+      expect(s.bridge.navigate(10, frame, s.reservation.src)).toBe(true)
+      const css = async (instance: string) => (await s.handler(new Request(`stcore-component://${instance}/__sdk/theme.css`))).text()
+      expect(await css(s.reservation.binding.instance)).toContain('--stcore-accent:#e6d94c')
+      theme.set({ accent: '#ff3e9d', accent2: '#38e1ff', bg: '#0b0914', r: 9, scan: 0.06 })
+      expect(await css(s.reservation.binding.instance)).toContain('--stcore-radius:9px')
+      const fresh = s.bridge.reserve(randomUUID(), randomUUID(), s.pkg, 10)
+      expect(s.bridge.navigate(10, { ...frame, frameTreeNodeId: 30, routingId: 50 }, fresh.src)).toBe(true)
+      expect(await css(fresh.binding.instance)).toContain('--stcore-accent:#ff3e9d')
+    } finally { s.bridge.close(); await s.cleanup() }
+  })
   it('validates strict manifests, origins, dependency and size', () => {
     expect(ComponentManifest.safeParse(manifest).success).toBe(true)
     for (const value of [

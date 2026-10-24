@@ -5,6 +5,7 @@ import { ComponentCredentialRef, ComponentCredentialUnselect, ComponentHandshake
 import type { ComponentStatus } from '../../../packages/protocol'
 import { ComponentBridge, type ComponentInstance, type ComponentPort } from '../components/bridge'
 import { componentProtocol, componentScheme } from '../components/protocol'
+import { componentTheme } from '../components/theme'
 import { listPackages, loadInstalledPackage } from '../components/packages'
 import { watchComponent } from '../components/watch'
 import { asked, decisionKey, grants, proofOf, proven } from './component-grants'
@@ -17,12 +18,7 @@ export function registerComponentScheme() { protocol.registerSchemesAsPrivileged
 
 // The theme a component gets in /__sdk/theme.css (§6.4 §6): the renderer's --sc-* tokens (C1), resolved to colors
 // because the iframe has no access to the host's custom properties.
-const theme = () => ({
-  '--stcore-bg': '#090c10', '--stcore-surface': '#1d1f23', '--stcore-border': '#35351c', '--stcore-fg': '#e6f9f7',
-  '--stcore-muted': '#778283', '--stcore-accent': '#e6d94c', '--stcore-accent2': '#4fd1c5', '--stcore-warn': '#e6d94c',
-  '--stcore-danger': '#ff4d6d', '--stcore-radius': '3px',
-  '--stcore-font': 'IBM Plex Sans, Segoe UI, system-ui, sans-serif', '--stcore-mono': 'JetBrains Mono, Cascadia Mono, Consolas, monospace'
-})
+const theme = componentTheme.tokens
 
 // Custom components (§6.4, B2): the packages installed under <userData>/components and the factory ones (read only,
 // in the app's resources; the checkout's components folder in dev), which always win an id. One reserved instance per
@@ -60,6 +56,8 @@ export function wireComponents(core: Core) {
   })
   bridge.bindWindow(window.webContents)
   protocol.handle(componentScheme.scheme, componentProtocol(bridge, theme))
+  const stopTheme = componentTheme.onChange(() => host.router.themeChanged())
+  handle('component:theme:set', input => { componentTheme.set(input) })
   // Each card's watcher and its current instance; the watcher lives as long as the card is mounted.
   const cards = new Map<string, { instance: string; stop(): void }>()
   const key = (workspaceId: string, nodeId: string) => `${workspaceId}:${nodeId}`
@@ -110,7 +108,7 @@ export function wireComponents(core: Core) {
   })
   // What changes a component's snapshots (§6.4 §8), no polling: the terminals running, named or active in a project
   // (agents), the project itself (workspace: name, cwd, closed); decisions go through router.decisionChanged. The theme
-  // changes only with the visual identity (C1). A project closed or removed ends its instances.
+  // is resent by the renderer through component:theme:set. A project closed or removed ends its instances.
   core.links.componentEvent = (workspaceId, topic) => {
     if (topic === 'workspace' && !store.list().some(each => each.id === workspaceId && !each.closed)) {
       for (const [at, card] of cards) if (at.startsWith(`${workspaceId}:`)) { cards.delete(at); epoch(at); card.stop(); end(card.instance) }
@@ -168,7 +166,7 @@ export function wireComponents(core: Core) {
     close() {
       closed = true
       for (const card of cards.values()) { card.stop(); expected.add(card.instance) }
-      cards.clear(); host.close(); bridge.close()
+      stopTheme(); cards.clear(); host.close(); bridge.close()
     }
   }
 }
