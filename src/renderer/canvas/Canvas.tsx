@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
-import { ReactFlow, ReactFlowProvider, Background, Controls, ConnectionMode, NodeResizer, Panel, applyNodeChanges, MarkerType, useReactFlow, useStore, type NodeProps, type Viewport } from '@xyflow/react'
+import { ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, ConnectionMode, NodeResizer, Panel, applyNodeChanges, MarkerType, useReactFlow, useStore, type NodeProps, type Viewport } from '@xyflow/react'
 import type { CanvasNode, GridSplit, Layout, LayoutView } from '../../../packages/protocol'
 import { OffGrid, Ports } from '../cards/context'
 import { ComponentMenu } from '../menus/ComponentMenu'
@@ -39,6 +39,14 @@ const GRID_TOP = 100, OFF_WIDTH = 216
 // custom component too (main says so: the page has the keys).
 // Grid mode (B1, plano §4.6) is the same React Flow with the same nodes, each one placed in its quadrant at zoom 1: no
 // card remounts, so terminals and Portals go on as they were, and the canvas positions are never touched.
+// The canvas minimap (prototype §6, 180 × 112, bottom right): cards and the visible area; a click centers the view
+// there at the current zoom, a drag pans. React Flow's MiniMap draws no edges.
+function Minimap() {
+  const flow = useReactFlow()
+  return <MiniMap className="minimap" style={{ width: 180, height: 112 }} position="bottom-right" pannable ariaLabel="Minimapa"
+    nodeColor="var(--sc-line-strong)" nodeStrokeColor="var(--sc-line)" nodeBorderRadius={2} maskColor="color-mix(in srgb, var(--sc-bg) 60%, transparent)" maskStrokeColor="var(--sc-accent)" maskStrokeWidth={2}
+    onClick={(_event, position) => void flow.setCenter(position.x, position.y, { zoom: flow.getZoom() })}/>
+}
 export function Canvas(props: { layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area): void }) {
   return <ReactFlowProvider><Flow {...props}/></ReactFlowProvider>
 }
@@ -99,7 +107,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
       if (nodeId && nodeId !== connection.fromNode.id) connect(connection.fromNode.id, nodeId)
     }}>
     <GridViewport grid={grid}/>
-    {!grid && <><Background gap={24} color="var(--sc-dot)"/><Controls/></>}
+    {!grid && <><Background gap={24} color="var(--sc-dot)"/><Controls/><Minimap/></>}
     <Panel position="top-left" className="component-panel"><ComponentMenu tool={tool} disabled={false} choose={choose}/><ViewSwitch grid={grid} split={split} onView={view}/></Panel>
     {grid && placement.off.length > 0 && <Panel position="top-right" className="off-grid-list">
       <p id="off-grid-title">Fora da grade</p>
