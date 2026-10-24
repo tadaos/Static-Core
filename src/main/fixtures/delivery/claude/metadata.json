@@ -7,8 +7,8 @@
   "styles": "synthetic: plain runs for empty/draft; dim runs for prediction; inverse for selection",
   "cols": 120,
   "rows": 36,
-  "validation": "paste-only",
-  "reason": "No real styled captures for the v5 detector. Tests may explicitly exercise submit-validated without enabling it in production.",
+  "validation": "synthetic-test-only",
+  "reason": "Text/styles exercise detector behavior in tests; production Enter depends on live paste evidence, never this fixture or version.",
   "cases": {
     "empty": "doneIdle; cursor x=2 on prompt; bracketed paste on",
     "startup": "startupIdle; prediction dim or italic required; unstyled prediction rejected",
@@ -18,8 +18,8 @@
     "slash-popup": "inverse selection above composer; zero writes",
     "at-popup": "suggestions above composer; zero writes",
     "full": "exact envelope lines with two-column prompt/continuation prefix; seq increases",
-    "collapsed": "new [Pasted text #N +K lines], K equals number of LF in envelope; requires hooks",
+    "collapsed": "new [Pasted text #N +K lines], K equals number of LF in envelope",
     "truncated": "partial envelope; no Enter",
-    "post-enter": "empty composer alone never confirms"
+    "post-enter": "a newer empty composer confirms submission by screen"
   }
 }

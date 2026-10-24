@@ -29,11 +29,10 @@ function inputLines(screen: DeliveryScreen, top: number, bottom: number): string
 }
 
 // Maestri mode submits by screen evidence, independent of version fixtures.
-export function createClaudeAdapter(options: { submitValidated?: boolean } = {}): DeliveryAdapter {
+export function createClaudeAdapter(): DeliveryAdapter {
   let previous: DeliveryScreen | undefined
   return {
     preset: 'claude',
-    validation: options.submitValidated === false ? 'paste-only' : 'submit-validated',
     ready(screen) {
       // Repeated calls for the same inspection are not independent samples.
       const same = previous && screen.humanInputRevision === previous.humanInputRevision && screen.promptRevision === previous.promptRevision && screen.promptSeq === previous.promptSeq && screen.cols === previous.cols && screen.rows === previous.rows && screen.altScreen === previous.altScreen && JSON.stringify(screen.styled) === JSON.stringify(previous.styled) && JSON.stringify(screen.lines) === JSON.stringify(previous.lines) && screen.cursor.x === previous.cursor.x && screen.cursor.y === previous.cursor.y

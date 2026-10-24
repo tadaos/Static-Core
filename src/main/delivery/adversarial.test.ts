@@ -51,7 +51,7 @@ function scenario(provider: 'claude' | 'codex', mutate: (screen: Inspection, sta
     },
     unknown: () => {}
   }
-  const adapter = provider === 'claude' ? createClaudeAdapter({ submitValidated: true }) : createCodexAdapter({ submitValidated: true })
+  const adapter = provider === 'claude' ? createClaudeAdapter() : createCodexAdapter()
   return { host, input, adapter, bytes, confirmations, elapsed: () => clock - 100000, advance: (ms: number) => { clock += ms }, revoke: () => { allowed = false } }
 }
 

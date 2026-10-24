@@ -8,12 +8,13 @@ export const HOOK_TIMEOUT_SECONDS = 3
 // Claude uses Git Bash. Codex's selected shell may be PowerShell OR COMSPEC.
 // Encode only public paths; both outer shells invoke an explicit PowerShell,
 // and its literal paths cannot expand $, backticks or shell metacharacters.
-export function dispatcherCommand(node: string, cli: string, shell: 'bash' | 'powershell') {
+export function dispatcherCommand(node: string, cli: string, _shell?: 'bash' | 'powershell') {
   if ([node, cli].some(path => /["'‘’‚‛\r\n\0]/.test(path))) throw new Error('Caminho do dispatcher inválido')
   // Codex can use either the selected PowerShell or the COMSPEC fallback. A bare
   // `& 'node' ...` works only in the former. The encoded script is public (paths
   // only), and gives both outer shells a command with no embedded quoting.
-  return shell === 'powershell' ? windowsCommand(`& '${node}' '${cli}' hook`) : `"${node}" "${cli}" hook`
+  const quote = (path: string) => '"' + path.replace(/[$`\\]/g, '\\$&') + '"'
+  return process.platform === 'win32' ? windowsCommand(`& '${node}' '${cli}' hook`) : `${quote(node)} ${quote(cli)} hook`
 }
 const windowsPrefix = 'powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand '
 function windowsCommand(script: string) { return windowsPrefix + Buffer.from(script, 'utf16le').toString('base64') }

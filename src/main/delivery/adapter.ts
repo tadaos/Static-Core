@@ -22,7 +22,6 @@ export type ConfirmationInput =
   | { kind: 'screen'; beforeEnter: DeliveryScreen; afterEnter: DeliveryScreen }
 export interface DeliveryAdapter {
   readonly preset: Preset
-  readonly validation: 'paste-only' | 'submit-validated'
   ready(screen: DeliveryScreen): Verdict
   paste(ctx: AttemptContext): Promise<void>
   verify(screen: DeliveryScreen, ctx: AttemptContext): PasteEvidence

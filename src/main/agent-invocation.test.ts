@@ -6,7 +6,6 @@ import { InvocationReserveResultSchema } from '../../packages/protocol/invocatio
 import { agentCommandLine, invocationPreparer, planClaude, planCodex, rememberedArgv, type PreparerDeps } from './agent-invocation'
 import { Invocations } from './invocations'
 import { SessionRegistry } from './session-registry'
-import type { ClaudeBinary } from './claude-trust'
 
 const ID = '0199a1b2-c3d4-4e5f-8a6b-7c8d9e0f1a2b'
 const BIN = 'C:\\tools\\agent.exe'
@@ -96,7 +95,6 @@ describe('the command a card remembers for Reabrir (L4.4 F3)', () => {
 
 function deps(over: Partial<PreparerDeps> = {}) {
   const resolved: string[][] = []
-  const binaries = new Map<string, ClaudeBinary>()
   const value: PreparerDeps = {
     runtimeDir: mkdtempSync(join(tmpdir(), 'stcore-invocation-')),
     hookCommand: shell => `node stcore hook --shell ${shell}`,
@@ -105,11 +103,9 @@ function deps(over: Partial<PreparerDeps> = {}) {
     resolve: (_, args) => { resolved.push(args); return { file: BIN, args } },
     claudeVersion: async () => '2.1.305',
     codexVersion: async () => '0.163.0',
-    hash: async () => 'a'.repeat(64),
-    binaries,
     ...over
   }
-  return { value, resolved, binaries }
+  return { value, resolved }
 }
 const registry = () => {
   const sessions = new SessionRegistry('\\\\.\\pipe\\test')
@@ -118,22 +114,20 @@ const registry = () => {
 }
 
 describe('preparing the reserved invocation', () => {
-  it('Claude: final argv = staticCore flags then the user argv; files, version, hash and binary under the invocation id; release removes them', async () => {
-    const { value, resolved, binaries } = deps(), { sessions, shell } = registry()
+  it('Claude: prepares final argv and files without binary trust; release removes files', async () => {
+    const { value, resolved } = deps(), { sessions, shell } = registry()
     const invocation = sessions.reserveInvocation(shell.id, 'claude', 'C:\\repo')
     const prepared = await invocationPreparer(value)({ shell, invocation, input: { provider: 'claude', argv: ['--model', 'opus', '--resume', ID], cwd: 'C:\\repo' } })
     const directory = join(value.runtimeDir, 'claude', invocation.id)
     expect(resolved).toEqual([['--resume', ID, '--settings', join(directory, 'settings.json'), '--append-system-prompt-file', join(directory, 'instructions.md'), '--model', 'opus']])
-    expect(prepared.launch).toEqual({ file: BIN, args: resolved[0], env: { DISABLE_AUTOUPDATER: '1' }, preparedFiles: [join(directory, 'settings.json'), join(directory, 'instructions.md')], version: '2.1.305', sha256: 'a'.repeat(64) })
+    expect(prepared.launch).toEqual({ file: BIN, args: resolved[0], env: { DISABLE_AUTOUPDATER: '1' }, preparedFiles: [join(directory, 'settings.json'), join(directory, 'instructions.md')], version: '2.1.305', sha256: null })
     expect(prepared).toMatchObject({ providerId: ID, role: { name: 'revisor', hash: 'f'.repeat(64) } })
     expect(prepared).not.toHaveProperty('bootstrapPrompt')
     expect(readFileSync(join(directory, 'instructions.md'), 'utf8')).toMatch(/ROLE$/)
-    expect(binaries.get(invocation.id)).toEqual({ version: '2.1.305', sha256: 'a'.repeat(64) })
     // No credential in what goes back to the wrapper.
     expect(JSON.stringify(prepared.launch)).not.toContain(invocation.token)
     prepared.release(); prepared.release()
     expect(existsSync(directory)).toBe(false)
-    expect(binaries.has(invocation.id)).toBe(false)
   })
   it('Claude: a new conversation gets its --session-id; --continue gets none and no expected id', async () => {
     const { value, resolved } = deps(), { sessions, shell } = registry()
@@ -147,11 +141,10 @@ describe('preparing the reserved invocation', () => {
     picked.release()
   })
   it('Claude: a failure after the files exist removes them; a conflict prepares nothing', async () => {
-    const { value, binaries } = deps({ resolve: () => { throw new Error('claude só disponível via wrapper .cmd') } }), { sessions, shell } = registry()
+    const { value } = deps({ resolve: () => { throw new Error('claude só disponível via wrapper .cmd') } }), { sessions, shell } = registry()
     const invocation = sessions.reserveInvocation(shell.id, 'claude', 'C:\\repo')
     await expect(invocationPreparer(value)({ shell, invocation, input: { provider: 'claude', argv: [], cwd: 'C:\\repo' } })).rejects.toThrow('.cmd')
     expect(existsSync(join(value.runtimeDir, 'claude', invocation.id))).toBe(false)
-    expect(binaries.size).toBe(0)
     await expect(invocationPreparer(value)({ shell, invocation, input: { provider: 'claude', argv: ['--settings', 'x'], cwd: 'C:\\repo' } })).rejects.toThrow(/^invocation_conflict: /)
     expect(existsSync(join(value.runtimeDir, 'claude', invocation.id))).toBe(false)
   })

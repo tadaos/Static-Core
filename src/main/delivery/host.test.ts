@@ -7,7 +7,7 @@ import type { Inspection } from '../terminals'
 import { Requests } from '../requests'
 import { binding, envelope, hook, inspection, pasted } from './test-screens'
 
-function harness(options: { validated?: boolean; confirm?: boolean; collapsed?: boolean; change?: (raw: Inspection, stage: string, clock: number) => Inspection } = {}) {
+function harness(options: { confirm?: boolean; collapsed?: boolean; change?: (raw: Inspection, stage: string, clock: number) => Inspection } = {}) {
   let clock = 100000
   let stage = 'empty'
   let permission: string | null = null
@@ -45,7 +45,7 @@ function harness(options: { validated?: boolean; confirm?: boolean; collapsed?: 
   }
   return {
     host, input, log, controller,
-    adapter: createClaudeAdapter({ submitValidated: options.validated ?? true }),
+    adapter: createClaudeAdapter(),
     revoke: () => { permission = 'permission_revoked' },
     advance: (ms: number) => { clock += ms }
   }
@@ -148,10 +148,7 @@ describe('shared delivery host', () => {
       expect(h.log).not.toContain('enter')
     }
   })
-  it('paste-only never submits; collapsed paste requires exact hook, not a screen change', async () => {
-    const manual = harness({ validated: false })
-    expect(await manual.host.attempt(manual.adapter, manual.input)).toEqual({ state: 'unknown', reason: 'paste_only_manual_submit' })
-    expect(manual.log).not.toContain('enter')
+  it('submits a proved collapsed paste and waits for confirmation', async () => {
     const collapsed = harness({ collapsed: true })
     expect(await collapsed.host.attempt(collapsed.adapter, collapsed.input)).toEqual({ state: 'unknown', reason: 'confirmation_timeout' })
     expect(collapsed.log).toContain('enter')

@@ -3,10 +3,6 @@
 // Version and binary trust are informational; layout recognition controls readiness.
 import type { Inspection } from './terminals'
 
-export const CLAUDE_VERSIONS: readonly string[] = ['2.1.305']
-// Revision of these rules. Bump it whenever the detector or the paste check changes: it invalidates every
-// "trust this version" opt-in (claude-trust.ts), which then needs a new T3 run.
-export const CLAUDE_ADAPTER = 'claude-tui-2'
 export type ClaudeScreen = Pick<Inspection, 'lines' | 'cursor' | 'exited'>
 export type InputBox = { top: number; bottom: number }
 export type Readiness = { ready: boolean; reasons: string[]; box: InputBox | null }

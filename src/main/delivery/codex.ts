@@ -52,10 +52,9 @@ function pasteProof(lines: string[], envelope: string): PasteEvidence['proof'] {
 }
 
 // Maestri mode submits by screen evidence, independent of version fixtures.
-export function createCodexAdapter(options: { submitValidated?: boolean } = {}): DeliveryAdapter {
+export function createCodexAdapter(): DeliveryAdapter {
   return {
     preset: 'codex',
-    validation: options.submitValidated === false ? 'paste-only' : 'submit-validated',
     ready(screen) {
       const found = composer(screen)
       if (found.reason) return { ready: false, reason: found.reason }

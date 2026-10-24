@@ -2,12 +2,7 @@ import { z } from 'zod'
 import { execFile } from 'node:child_process'
 import { basename, extname } from 'node:path'
 import { agentEnvironment, resolveCommand } from './terminals'
-import type { CodexVersionInfo } from '../../packages/protocol'
 import { codexHookArgs } from '../hooks/settings'
-export const CODEX_VERSIONS: readonly string[] = ['0.163.0']
-export function codexVersionInfo(version: string | null): CodexVersionInfo {
-  return { version, state: version === null ? 'unavailable' : CODEX_VERSIONS.includes(version) ? 'known' : 'untested' }
-}
 // Version inspection only: no session, shell, hook trust or paid turn.
 export async function detectCodexVersion(command?: { file: string; args: string[] }, options: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}): Promise<string | null> {
   try {

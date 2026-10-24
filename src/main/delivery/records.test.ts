@@ -8,6 +8,14 @@ import { Dispatcher } from '../dispatcher'
 import { SessionRegistry } from '../session-registry'
 import { agentQueue } from '../agent-queue'
 const databases:DatabaseSync[]=[]
+it('rejects removed binary trust/version fields in the delivery protocol', () => {
+  const schema = DeliveryQueueSnapshot.shape.delivery
+  const delivery = { enabled: true, reason: null, blockedBy: [] }
+  expect(schema.safeParse(delivery).success).toBe(true)
+  for (const removed of [{ trust: { state: 'available', version: '9.0.0', sha256: 'a'.repeat(64) } }, { codexVersion: { state: 'untested', version: '9.0.0' } }]) {
+    expect(schema.safeParse({ ...delivery, ...removed }).success).toBe(false)
+  }
+})
 afterEach(()=>databases.splice(0).forEach(db=>db.close()))
 function fixture(){
   const db=new DatabaseSync(':memory:');databases.push(db)

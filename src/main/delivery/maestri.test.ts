@@ -23,7 +23,6 @@ it.each(['claude', 'codex'] as const)('%s tolerates current chrome above and bel
   }
   raw.styled = raw.lines.map((text, row) => ({ row, runs: [{ text, fg: -1, bg: -1, dim: false, italic: false, inverse: false }] }))
   const adapter = provider === 'claude' ? createClaudeAdapter() : createCodexAdapter()
-  expect(adapter.validation).toBe('submit-validated')
   expect(adapter.ready(deliveryScreen(raw, 0, null)).ready).toBe(true)
 })
 

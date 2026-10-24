@@ -91,7 +91,7 @@ it('returns a closed hooks_review observation immediately without writing or app
     sleep() { throw new Error('must not wait the whole budget') },
     resolveResume: () => ({ binding, adapter, launch: { promptRevision: 1, promptSeq: 1 } })
   })
-  const adapter = createCodexAdapter({ submitValidated: true })
+  const adapter = createCodexAdapter()
   expect(await host.observeResumeReady(binding, new AbortController().signal, reason => observed.push(reason))).toEqual({ ready: false, reason: null, detailCode: null, readinessReason: 'hooks_review' })
   expect(observed).toEqual(['inspect_pending', 'hooks_review'])
 })

@@ -19,7 +19,6 @@ describe('Claude v5 positive styled recognition', () => {
     expect(adapter.ready({ ...first, parsedAt: 1300 }).reason).toContain('busy-spinner')
   })
   it('enables production submission based on screen evidence', () => {
-    expect(adapter.validation).toBe('submit-validated')
     expect(adapter.ready(screen())).toEqual({ ready: true, reason: null })
   })
   it('requires styles and rejects inverse selections, human drafts and permission pickers', () => {

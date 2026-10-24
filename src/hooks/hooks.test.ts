@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { PassThrough } from 'node:stream'
 import { claudeHookSettings, codexHookArgs, dispatcherCommand } from './settings'
 import { execFileSync } from 'node:child_process'
@@ -110,8 +110,8 @@ describe('hook process wrapper', () => {
   })
 })
 
-describe('dispatcher command per shell', () => {
-  it('runs through PowerShell (Codex) with spaces and $ in the path, receiving the event', () => {
+describe('dispatcher command per platform', () => {
+  it.skipIf(process.platform !== 'win32')('runs through PowerShell with spaces and $ in the path, receiving the event', () => {
     const dir = mkdtempSync(join(tmpdir(), 'stcore hook $x ')), script = join(dir, 'index.cjs')
     writeFileSync(script, "process.stdout.write(JSON.stringify(process.argv.slice(2)))")
     const args = codexHookArgs(dispatcherCommand(process.execPath, script, 'powershell'))
@@ -120,8 +120,26 @@ describe('dispatcher command per shell', () => {
     const out = execFileSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8' })
     expect(JSON.parse(out)).toEqual(['hook', 'Stop'])
   })
-  it('keeps the double-quoted form for Claude (Git Bash) and refuses quotes or control characters', () => {
-    expect(dispatcherCommand('C:\\n\\node.exe', 'C:\\c\\index.cjs', 'bash')).toBe('"C:\\n\\node.exe" "C:\\c\\index.cjs" hook')
+  it.skipIf(process.platform === 'win32')('runs the quoted command through a POSIX shell without expanding path characters', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'stcore hook $x `literal` ')), script = join(dir, 'index.cjs')
+    writeFileSync(script, 'process.stdout.write(JSON.stringify(process.argv.slice(2)))')
+    const args = codexHookArgs(dispatcherCommand(process.execPath, script))
+    const command = JSON.parse(/command=("(?:\\.|[^"\\])*")/.exec(args[5])![1])
+    expect(JSON.parse(execFileSync('/bin/sh', ['-c', command], { encoding: 'utf8' }))).toEqual(['hook', 'Stop'])
+  })
+  it.each(['win32', 'linux', 'darwin'])('selects the hook command by platform (%s), independent of provider shell', platform => {
+    vi.stubGlobal('process', { ...process, platform })
+    try {
+      for (const shell of ['bash', 'powershell'] as const) {
+        const command = dispatcherCommand('/node path/node', '/cli path/index.cjs', shell)
+        if (platform === 'win32') {
+          expect(command).toMatch(/^powershell.exe .* -EncodedCommand /)
+          expect(Buffer.from(command.split(' ').at(-1)!, 'base64').toString('utf16le')).toBe("& '/node path/node' '/cli path/index.cjs' hook")
+        } else expect(command).toBe('"/node path/node" "/cli path/index.cjs" hook')
+      }
+    } finally { vi.unstubAllGlobals() }
+  })
+  it('refuses quotes or control characters', () => {
     for (const bad of ["C:\\it's\\node.exe", 'C:\\a"b\\node.exe', 'C:\\a\nb']) expect(() => dispatcherCommand(bad, 'C:\\c.cjs', 'powershell')).toThrow('inválido')
   })
 })

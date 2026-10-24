@@ -4,7 +4,6 @@
 // that would replace staticCore's (invocation_conflict) and picks the executable, outside any wrapper.
 import type { InvocationInput, InvocationLaunch } from '../../packages/protocol/invocations'
 import type { RoleInfo } from '../../packages/protocol'
-import type { ClaudeBinary } from './claude-trust'
 import type { PrepareInvocation, PreparedInvocation } from './invocations'
 import { prepareClaudeLaunch, releaseClaudeLaunch } from './claude-launch'
 import { prepareCodexLaunch } from './codex-launch'
@@ -147,10 +146,6 @@ export type PreparerDeps = {
   resolve(provider: 'claude' | 'codex', args: string[]): { file: string; args: string[] }
   claudeVersion(): Promise<string | null>
   codexVersion(): Promise<string | null>
-  // null (unreadable binary) keeps delivery off, as for a legacy agent card; it does not refuse the launch.
-  hash(file: string): Promise<string | null>
-  // Claude binaries by invocation id, read by the delivery's version rules.
-  binaries: Map<string, ClaudeBinary>
   // The card's command for "Reabrir", once the invocation is prepared (a refused one is not remembered).
   remember?(shellId: string, command: AgentCommand): void
 }
@@ -169,14 +164,11 @@ async function claude(deps: PreparerDeps, invocationId: string, input: Invocatio
   const plan = planClaude(input.argv)
   const prepared = await prepareClaudeLaunch({ sessionId: invocationId, cwd: input.cwd, roleText: role?.instructions, dispatcherCommand: deps.hookCommand('bash'), runtimeDir: deps.runtimeDir, resume: plan.resume, unbound: plan.unbound }, deps.claudeVersion)
   let released = false
-  const release = () => { if (released) return; released = true; deps.binaries.delete(invocationId); releaseClaudeLaunch(deps.runtimeDir, invocationId) }
+  const release = () => { if (released) return; released = true; releaseClaudeLaunch(deps.runtimeDir, invocationId) }
   try {
     const command = deps.resolve('claude', [...prepared.args, ...plan.args])
-    // The hash is of the file that will run, the same one the version was read from (resolveCommand over the same PATH).
-    const sha256 = prepared.version ? await deps.hash(command.file) : null
-    deps.binaries.set(invocationId, { version: prepared.version, sha256 })
     const preparedFiles = prepared.args.flatMap((arg, index) => ['--settings', '--append-system-prompt-file'].includes(prepared.args[index - 1]) ? [arg] : [])
-    const launch: InvocationLaunch = { file: command.file, args: command.args, env: { DISABLE_AUTOUPDATER: '1' }, preparedFiles, version: prepared.version, sha256 }
+    const launch: InvocationLaunch = { file: command.file, args: command.args, env: { DISABLE_AUTOUPDATER: '1' }, preparedFiles, version: prepared.version, sha256: null }
     return { launch, ...(prepared.providerId ? { providerId: prepared.providerId } : {}), role: frozen, release }
   } catch (error) { release(); throw error }
 }

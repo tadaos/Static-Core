@@ -74,15 +74,12 @@ export const WorkspaceNameSchema = z.string().trim().min(1).max(80).regex(/^[^\p
 export type RoleInfo = { name: string; source: 'global' | 'project'; path: string; hash: string }
 export type Snapshot = { sessionId: string; data: string; seq: number; cols: number; rows: number; exited: boolean }
 export type QueueRequest = { id: string; origin: string; target: string; deliveryState: 'queued' | 'injected_unconfirmed' | 'submitted'; outcome: 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'; reason: string | null; createdAt: number; result: string | null; lateResult: string | null; candidate: string | null; operatorResolvedAt?: number | null }
-// trust: the "trust this version" opt-in for a Claude binary outside the tested versions (Plano §5), when it applies.
-export type ClaudeTrustOffer = { state: 'available' | 'trusted'; version: string; sha256: string }
-export type CodexVersionInfo = { state: 'known' | 'untested' | 'unavailable'; version: string | null }
 // The card's current agent (L4.4 F3): the invocation typed in its shell, or a legacy agent card itself (invocationId =
 // its session id). starting until the agent started and its SessionStart confirmed it; active does not mean delivery.
 // An agent that ended is no longer the card's: the snapshot then has agent null.
 export type QueueAgent = { invocationId: string; generation: number; provider: 'claude' | 'codex'; state: 'starting' | 'active'; version: string | null }
 // agent null: no agent in the card (an idle shell, its normal state), with no requests and delivery off.
-export type QueueSnapshot = { agent: QueueAgent | null; paused: boolean; requests: QueueRequest[]; delivery: { enabled: boolean; reason: string | null; trust?: ClaudeTrustOffer; codexVersion?: CodexVersionInfo; hooks?: HookDiagnostics } }
+export type QueueSnapshot = { agent: QueueAgent | null; paused: boolean; requests: QueueRequest[]; delivery: { enabled: boolean; reason: string | null; hooks?: HookDiagnostics } }
 export type Capability = z.infer<typeof CapabilitySchema>
 // binding: the concrete ends the grants are bound to (a note's node id, an agent's invocation id), null while none is.
 export type EdgeStatus = { granted: Capability[]; allowed: Capability[]; problem: string | null; binding: { originId: string; targetId: string } | null; portal?: { originId: string; originGeneration: number; binding: PortalBinding } }
@@ -154,7 +151,6 @@ export interface DesktopApi {
   cancelRequest(card: string, expectedAgentId: string, requestId: string): Promise<void>
   // The three actions on an unknown request (6.2 §6): mark_delivered, resend (to the agent the user confirmed), cancel.
   resolveDelivery(input: ResolveDelivery): Promise<ResolveDeliveryResult>
-  trustClaude(card: string, expectedAgentId: string, trusted: boolean): Promise<void>
   edgeStatus(workspace: string): Promise<Record<string, EdgeStatus>>
   authorizeEdge(workspace: string, edgeId: string, capabilities: Capability[], confirmation?: PortalGrantConfirmation): Promise<Capability[]>
   revokeEdge(workspace: string, edgeId: string): Promise<void>

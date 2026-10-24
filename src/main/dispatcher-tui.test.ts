@@ -32,7 +32,7 @@ for (const provider of ['claude','codex'] as const) {
     ], {
       deliveryLaunchBaseline: () => ({promptRevision:1,promptSeq:1}),
       preset: () => ({delivery:'tui',detector:provider,hooks:true}),
-      adapters: {claude:createClaudeAdapter({submitValidated:true}),codex:createCodexAdapter({submitValidated:true})},
+      adapters: {claude:createClaudeAdapter(),codex:createCodexAdapter()},
       terminal: {
         now: () => clock,
         async sleep(ms) {
@@ -74,7 +74,7 @@ for (const provider of ['claude','codex'] as const) {
   })
 }
 
-it.each(['modal','truncated','paste-only'] as const)('keeps %s safe without blind Enter or replay', async mode => {
+it.each(['modal','truncated'] as const)('keeps %s safe without blind Enter or replay', async mode => {
   const db = new DatabaseSync(':memory:')
   const registry = new SessionRegistry('pipe')
   const requests = new Requests(db)
@@ -88,7 +88,7 @@ it.each(['modal','truncated','paste-only'] as const)('keeps %s safe without blin
   const dispatcher = new Dispatcher(registry,requests,{},undefined,()=>[{nodeId,title:'target',type:'terminal',sessionId:target.id}],{
     deliveryLaunchBaseline:()=>({promptRevision:1,promptSeq:1}),
     preset:()=>({delivery:'tui',detector:'codex',hooks:true}),
-    adapters:{codex:createCodexAdapter({submitValidated:mode!=='paste-only'})},
+    adapters:{codex:createCodexAdapter()},
     terminal:{
       now:()=>clock,
       sleep:async ms=>{clock+=ms},

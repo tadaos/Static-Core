@@ -69,7 +69,6 @@ it.each(['wrapped', 'collapsed', 'no-footer', 'human-draft', 'human-edit'] as co
 
 it('enables screen submission and recognizes only an empty, styled, idle composer', () => {
   const adapter = createCodexAdapter()
-  expect(adapter.validation).toBe('submit-validated')
   expect(adapter.ready(deliveryScreen(codexInspection(), 0, null)).ready).toBe(true)
   for (const draft of ['human draft', '/model', '@file']) {
     expect(adapter.ready(deliveryScreen(codexInspection(draft), 0, null)).ready).toBe(false)
@@ -107,7 +106,7 @@ function hooksReviewInspection() {
 }
 
 it('classifies synthetic hook review before overlay/composer guards and never treats it as ready', () => {
-  const adapter = createCodexAdapter({ submitValidated: true })
+  const adapter = createCodexAdapter()
   const screen = deliveryScreen(hooksReviewInspection(), 0, null)
   expect(adapter.ready(screen)).toEqual({ ready: false, reason: 'hooks_review' })
   expect(adapter.verify(screen, context())).toMatchObject({ ok: false, reason: 'hooks_review' })

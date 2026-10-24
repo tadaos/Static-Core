@@ -257,7 +257,7 @@ export class DeliveryHost {
         writeEnter: () => {
           const stop = this.guard(input, latest, second)
           if (stop) throw new Error(stop)
-          if (writeWindow !== 'enter' || active?.confirmed || !wrote || entered || adapter.validation !== 'submit-validated' || !pasteEvidence?.ok) throw new Error('enter_without_proof')
+          if (writeWindow !== 'enter' || active?.confirmed || !wrote || entered || !pasteEvidence?.ok) throw new Error('enter_without_proof')
           const proof = adapter.verify(latest, context)
           if (!proof.ok || proof.proof !== pasteEvidence.proof) throw new Error('paste_changed')
           entered = true
@@ -284,7 +284,6 @@ export class DeliveryHost {
         if (pasteEvidence.ok) break
       }
       if (!pasteEvidence?.ok) return uncertain('paste_not_verified')
-      if (adapter.validation !== 'submit-validated') return uncertain('paste_only_manual_submit')
       latest = await this.inspect(input)
       if (active.confirmed) return { state: 'confirmed' }
       reason = this.guard(input, latest, second)
