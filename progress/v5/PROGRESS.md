@@ -83,3 +83,4 @@
 - main 8b6d76a (Claude Code #2): UI/IPC de trust e versão removidos, `trustClaude` fora do DesktopApi/preload, smoke segue.
 - Gate combinado: 33 arquivos + 2 remoções, scan 0 alertas, tsc ok, vitest 599 passed / 1 skipped (POSIX nativo), SMOKE PASS.
 - Pendente de aceite real do usuário: 5.11 (stcore ask com Enter automático, envelope curto) e pacote 5.12.
+- 2026-10-23 23:30: contratos 6.2/6.5 atualizados para o modo Maestri (Codex, 482ef21; só .md). **5.13 fechado** (Claude #2): cabeçalho do card de terminal com ponto de estado (tom do cardStatus com agente; sem agente ok/neutro/erro por código de saída) e rodapé `.card-foot` com cwd (data.cwd → agent.cwd → "pasta do workspace") e agente ou preset; item 2 da ordem do protótipo. Gate typecheck + vitest + SMOKE PASS. Pacote regerado. Próximos: aceite real do usuário (5.11, 5.12, 5.13); Codex sem item de backend.
