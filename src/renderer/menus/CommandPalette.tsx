@@ -46,8 +46,10 @@ export function CommandPalette({ workspaces, onSelect, onCreate, onCredentials, 
       if (!(letter === 'p' && event.shiftKey) && !(letter === 'k' && !event.shiftKey && !typing)) return
       event.preventDefault(); event.stopPropagation(); if (open) setOpen(false); else show()
     }
-    window.addEventListener('keydown', key, true)
-    return () => window.removeEventListener('keydown', key, true)
+    // The topbar's Buscar opens it too.
+    const search = () => { if (!open) show() }
+    window.addEventListener('keydown', key, true); window.addEventListener('stcore:palette', search)
+    return () => { window.removeEventListener('keydown', key, true); window.removeEventListener('stcore:palette', search) }
   })
   useEffect(() => { if (open) input.current?.focus() }, [open])
   if (!open) return null

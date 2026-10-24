@@ -1,5 +1,17 @@
-// The workspace's folder and its modal (A4: name, folder, Fechar). Cards are created from the canvas's component menu
-// (A1a) and act through the active card's menu (A2b).
-export function Toolbar({ cwd, onOptions }: { cwd?: string; onOptions?(): void }) {
-  return <div className="toolbar"><span title={cwd}>{cwd ?? 'Abra uma pasta para começar'}</span>{onOptions && <button onClick={onOptions}>Projeto…</button>}</div>
+import { useAgentCount } from '../agent-count'
+
+// The topbar (spec §3, 38 px): the mark, the workspace's breadcrumb (name / folder, its modal: A4 name, folder,
+// Fechar), the active agents, the visible canvas's component menu and mode switch (portaled into the slot by its
+// Flow), and the search that opens the command palette.
+export const TOPBAR_SLOT = 'topbar-slot'
+export function Toolbar({ workspace, name, cwd, onOptions }: { workspace?: string; name?: string; cwd?: string; onOptions?(): void }) {
+  const agents = useAgentCount(workspace)
+  return <div className="toolbar topbar">
+    <span className="topbar-mark" aria-hidden="true">sc<i>_</i></span>
+    <nav className="topbar-crumb" aria-label="Workspace atual">{name ? <><b>{name}</b><span title={cwd}>{cwd}</span></> : <span>Abra uma pasta para começar</span>}</nav>
+    {workspace && <small className="topbar-agents" role="status" title="Terminais com um agente ativo neste workspace"><i className={`state-dot tone-${agents ? 'ok' : 'muted'}`} aria-hidden/>{agents} {agents === 1 ? 'agente' : 'agentes'}</small>}
+    <div id={TOPBAR_SLOT} className="topbar-slot"/>
+    <button className="topbar-search" title="Paleta de comandos (Ctrl/Cmd+K fora do terminal, Ctrl/Cmd+Shift+P em qualquer lugar)" onClick={() => window.dispatchEvent(new Event('stcore:palette'))}>Buscar <kbd>Ctrl K</kbd></button>
+    {onOptions && <button onClick={onOptions}>Projeto…</button>}
+  </div>
 }

@@ -647,7 +647,7 @@ try {
   await page.evaluate(async id => { await window.stcore.input(id, "'GRID_' + (6 * 7)\r") }, projectB.session)
   await until('marca no terminal de B', async () => (await inB('Terminal').locator('.xterm-rows').innerText()).includes('GRID_42'))
   const canvasB = { positions: Object.fromEntries((await layoutB()).nodes.map(node => [node.id, node.position])), viewport: await shown('.react-flow__viewport').evaluate(element => element.style.transform), cols: (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).cols, portal: (await portal()).progress, loads: hits['/b'] }
-  const modes = shown('[role=group][aria-label="Modo de exibição"]')
+  const modes = page.locator('.topbar [role=group][aria-label="Modo de exibição"]')
   await modes.getByRole('button', { name: 'Grade', exact: true }).click()
   await until('grade salva com uma vaga por card', async () => { const layout = await layoutB(); const slots = layout.nodes.map(node => node.data.grid?.slot); return layout.view?.mode === 'grid' && new Set(slots).size === 4 && slots.every(slot => slot >= 0 && slot < 4) })
   if (await shown('.react-flow__edge').count()) throw new Error('A grade desenhou as arestas')

@@ -213,7 +213,7 @@ function App() {
   const open = workspaces.filter(w => !w.closed)
   const [credentials, setCredentials] = useState(false), [themeEditor, setThemeEditor] = useState(false)
   return <div className="app"><WorkspaceNav workspaces={workspaces} active={active} live={live} onSelect={setActive} onCreate={createWorkspace} onReopen={reopenWorkspace} onRemove={id => setWorkspaceModal({ kind: 'remove', id })}/>
-    <main><Toolbar cwd={current?.cwd} onOptions={current ? () => setWorkspaceModal({ kind: 'options', id: current.id }) : undefined}/>
+    <main><Toolbar workspace={current?.id} name={current?.name} cwd={current?.cwd} onOptions={current ? () => setWorkspaceModal({ kind: 'options', id: current.id }) : undefined}/>
     {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Fechar</button></div>}
     {open.length ? open.map(workspace => {
       const { context, edges, connect, create } = scoped(workspace.id)

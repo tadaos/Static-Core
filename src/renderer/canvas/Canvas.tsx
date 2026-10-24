@@ -3,6 +3,8 @@ import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, Mini
 import type { CanvasNode, GridSplit, Layout, LayoutView } from '../../../packages/protocol'
 import { Context, OffGrid, Ports } from '../cards/context'
 import { canvasCommands } from '../menus/CommandPalette'
+import { TOPBAR_SLOT } from '../menus/Toolbar'
+import { createPortal } from 'react-dom'
 import { ComponentMenu } from '../menus/ComponentMenu'
 import { DrawLayer, type Area, type ToolKind } from './DrawLayer'
 import { NoteNode } from '../cards/NoteCard'
@@ -102,6 +104,9 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
   const view = (next: LayoutView) => { setTool(null); onChange({ ...layout, view: next }) }
   // The palette's canvas actions, for the visible workspace only (re-registered on each render, so never stale).
   const shownWorkspace = useContext(Context).visible !== false, flow = useReactFlow()
+  // The component menu and the mode switch live in the topbar, for the visible workspace only.
+  const [slot, setSlot] = useState<HTMLElement | null>(null)
+  useEffect(() => { setSlot(shownWorkspace ? document.getElementById(TOPBAR_SLOT) : null) }, [shownWorkspace])
   useEffect(() => {
     if (!shownWorkspace) return
     canvasCommands.current = {
@@ -153,7 +158,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     }}>
     <GridViewport grid={grid}/>
     {!grid && <><Background gap={24} color="var(--sc-dot)"/><Zoom/><Minimap/></>}
-    <Panel position="top-left" className="component-panel"><ComponentMenu tool={tool} disabled={false} choose={choose}/><ViewSwitch grid={grid} split={split} onView={view}/></Panel>
+    {slot && createPortal(<div className="component-panel"><ComponentMenu tool={tool} disabled={false} choose={choose}/><ViewSwitch grid={grid} split={split} onView={view}/></div>, slot)}
     {grid && placement.off.length > 0 && <Panel position="top-right" className="off-grid-list">
       <p id="off-grid-title">Fora da grade</p>
       <ul aria-labelledby="off-grid-title">{placement.off.map(nodeId => { const title = String(layout.nodes.find(node => node.id === nodeId)?.data.title)

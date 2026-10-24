@@ -12,6 +12,7 @@ import { Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps }
 import { QueueContainer, useCardQueue } from './use-card-queue'
 import { useTerminalView } from './use-terminal-view'
 import { ActivityContext } from '../canvas/CapabilityEdge'
+import { reportAgent } from '../agent-count'
 
 export function TerminalBody({ id, data, dropTarget, ports, active = true }: CardBodyProps) {
   const [showQueue, setShowQueue] = useState(false)
@@ -33,6 +34,9 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
   // An Enter typed in the card reads its agent soon (useCardQueue).
   onEnter.current = queue.nudge
   const agent = queue.snapshot?.agent ?? null
+  // The topbar counts the cards an agent holds.
+  const holding = Boolean(agent) && !ended
+  useEffect(() => { reportAgent(context.workspace, sessionId, holding); return () => reportAgent(context.workspace, sessionId, false) }, [context.workspace, sessionId, holding])
   // Its pending requests light the connection they travel on (CapabilityEdge).
   const { report } = useContext(ActivityContext)
   const pairs = (queue.snapshot?.requests ?? []).filter(request => request.outcome === 'pending').map(request => `${request.origin}>${request.target}`).join()
