@@ -15,10 +15,12 @@ describe('request contract', () => {
     expect(requests.get(row.id)).toEqual(confirmed)
     expect(confirmed).toMatchObject({ delivery_phase: 'confirmed', outcome: 'pending' })
   })
-  it('instructs shell execution with the concrete ID without changing the body hash', () => {
+  it('renders only the header and body, with exact submit confirmation and unchanged body hash', () => {
     const requests=open(), body='ação\n17*23', row=requests.send('A','B',body), text=renderEnvelope(row,'Revisor "A"\nx')
-    expect(text).toBe(`[stcore] pedido ${row.id} de "Revisor  A  x": ação\n17*23\nResponda executando: stcore reply ${row.id} "<resposta>" (ou stcore reply ${row.id} - lendo do stdin)`)
+    expect(text).toBe(`[stcore] pedido ${row.id} de "Revisor  A  x": ação\n17*23`)
+    expect(requests.submit('B','codex',text+'\nResponda executando: stcore reply','old-envelope')).toBe(false)
     expect(renderEnvelope(row)).toContain(`de "A": `)
+    expect(renderEnvelope({...row,body:'oi'})).toBe(`[stcore] pedido ${row.id} de "A": oi`)
     expect(text).not.toContain('<requestId>')
     // The title is read back from the prompt: a rename after the delivery still confirms it.
     expect(requests.submit('B','codex',text,'turn-shell')).toBe(true)

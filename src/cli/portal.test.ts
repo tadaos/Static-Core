@@ -22,5 +22,6 @@ it('lists without granting and sends strict portal commands with a bounded trans
 it('reports failures by command, keeping the ask warning out of Portal failures', () => {
   expect(commandFailureMessage('portal', { code: 'portal_timeout', mayHaveActed: true })).toBe('stcore portal: portal_timeout; may have acted; inspect the Portal before retrying\n')
   expect(commandFailureMessage('portal', { code: 'portal_forbidden', mayHaveActed: false })).not.toMatch(/stcore ask|no confirmed reply/)
-  expect(commandFailureMessage('ask', {})).toMatch(/consult request status before retrying/)
+  expect(commandFailureMessage('ask', {})).toContain('stcore check <alvo> e stcore status <id>')
+  expect(commandFailureMessage('ask', {})).toContain('não reenvie automaticamente')
 })

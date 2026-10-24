@@ -1,0 +1,74 @@
+import { expect, it } from 'vitest'
+import { randomUUID } from 'node:crypto'
+import { DatabaseSync } from 'node:sqlite'
+import { Dispatcher } from './dispatcher'
+import { SessionRegistry } from './session-registry'
+import { Requests } from './requests'
+import { inspection, pasted } from './delivery/test-screens'
+import { codex164Inspection } from './delivery/codex.test-screens'
+
+for (const preset of ['claude','codex'] as const) {
+  it.each(['idle','permission','explicit-before','explicit-during','explicit-after','revoked','human','replaced','unknown'] as const)(`${preset}: screen reply %s`, async mode => {
+    const db = new DatabaseSync(':memory:'), registry = new SessionRegistry('pipe'), requests = new Requests(db)
+    const workspace = randomUUID(), origin = registry.create(workspace,'claude'), target = registry.create(workspace,preset), nodeId = randomUUID()
+    let clock = 100000, content: string | undefined, entered = false, capture = false, human = 0
+    let onInspect: (()=>void) | undefined
+    const writes: string[] = []
+    const dispatcher = new Dispatcher(registry,requests,{},undefined,()=>[{nodeId,title:'Target',type:'terminal',sessionId:target.id}],{
+      deliveryLaunchBaseline:()=>({promptRevision:1,promptSeq:1}),
+      preset:()=>({delivery:'tui',detector:preset,hooks:false}),
+      terminal:{now:()=>clock,sleep:async ms=>{clock+=ms},confirmationTimeoutMs:300,
+        inspect:async()=>{
+          onInspect?.(); onInspect=undefined
+          const raw = preset==='claude' ? content!==undefined && !entered ? pasted(content) : inspection() : codex164Inspection(entered?undefined:content)
+          raw.seq = entered ? 3 : content===undefined ? 1 : 2
+          raw.humanInputRevision=human
+          if (entered) {
+            raw.lines[0]=capture ? mode==='permission' ? 'Do you want to run this command? Enter to confirm' : preset==='claude'?'✻ Cooked for 5s · done 10:46':'Worked for 5s' : 'Working… esc to interrupt'
+            raw.lines[1]='answer kept local: sk-do-not-redact'
+            if(mode==='unknown') raw.lines[raw.cursor.y]+='draft remains'
+            raw.styled=raw.lines.map((text,row)=>({row,runs:[{text,fg:-1,bg:-1,dim:false,italic:false,inverse:false}]}))
+          }
+          return raw
+        },write:(_id,text)=>{writes.push(text);if(text==='\r')entered=true;else content=text.slice(6,-6)}
+      }
+    })
+    requests.grant(origin.id,target.id,'ask')
+    const row=requests.send(origin.id,target.id,'hello',randomUUID())
+    const next=requests.send(origin.id,target.id,'next',randomUUID())
+    try {
+      await dispatcher.pump(target.id)
+      expect(writes).toHaveLength(2)
+      if(mode==='unknown') {
+        expect(requests.get(row.id).outcome).toBe('unknown')
+        await dispatcher.pump(target.id)
+        expect(requests.get(row.id).result).toBeNull()
+        return
+      }
+      expect(requests.get(row.id).delivery_phase).toBe('confirmed')
+      capture=true
+      if(mode==='explicit-before') requests.reply(target.id,row.id,'explicit answer')
+      if(mode==='revoked') requests.revoke(origin.id,target.id)
+      if(mode==='human') human++
+      if(mode==='replaced') registry.revoke(target.id)
+      await dispatcher.pump(target.id)
+      clock+=mode==='permission'?2000:500
+      if(mode==='explicit-during') onInspect=()=>{requests.reply(target.id,row.id,'explicit answer')}
+      await dispatcher.pump(target.id)
+      const result=requests.get(row.id)
+      if(mode==='revoked'||mode==='human'||mode==='replaced') expect(result.result).toBeNull()
+      else if(mode.startsWith('explicit-') && mode!=='explicit-after') expect(result.result).toBe('explicit answer')
+      else {
+        expect(result).toMatchObject({outcome:'replied',reason:'screen_reply'})
+        expect(result.result).toContain('answer kept local: sk-do-not-redact')
+        expect(JSON.parse(result.confirmation!)).toMatchObject({source:'screen'})
+        if(mode==='explicit-after') {
+          expect(await dispatcher.rpc(target,'reply',{requestId:row.id,result:'long complete answer'})).toMatchObject({result:result.result,late_result:'long complete answer'})
+        }
+      }
+      // Observation must not submit the queued successor, or approve a permission prompt.
+      if(mode!=='explicit-before') expect(writes).toHaveLength(2)
+      if(mode!=='explicit-before') expect(requests.get(next.id).attempted_at).toBeNull()
+    } finally { await dispatcher.close(); registry.close(); db.close() }
+  })
+}

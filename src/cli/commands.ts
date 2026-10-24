@@ -6,7 +6,7 @@ import { QueueStateInput, ResolveDelivery } from '../../packages/protocol/delive
 import { PortalCommandInput } from '../../packages/protocol/portal'
 type RequestStatus = { id: string; outcome: string; result: string|null }
 export function commandFailureMessage(command: string | undefined, result: unknown): string {
-  if (command === 'ask') return 'stcore ask: no confirmed reply; consult request status before retrying\n'
+  if (command === 'ask') return `stcore ask: prazo sem resposta; use stcore check <alvo> e stcore status ${(result as { id?: string } | null)?.id ?? '<id>'}; não reenvie automaticamente\n`
   if (command === 'portal') {
     const failure = result as { code?: string; mayHaveActed?: boolean }
     return `stcore portal: ${failure.code ?? 'operation failed'}${failure.mayHaveActed ? '; may have acted; inspect the Portal before retrying' : '; no action confirmed'}\n`
@@ -78,7 +78,7 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
   }
   if (command === 'send' || command === 'ask') {
     const target = required(args.shift(),'target')
-    const timeoutIndex = args.indexOf('--timeout-ms'), timeout = timeoutIndex < 0 ? 60000 : Number(args[timeoutIndex+1])
+    const timeoutIndex = args.indexOf('--timeout-ms'), timeout = timeoutIndex < 0 ? 600000 : Number(args[timeoutIndex+1])
     if (timeoutIndex >= 0) args.splice(timeoutIndex,2)
     if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 3600000) throw new Error('Invalid timeout')
     const idIndex = args.indexOf('--request-id'), requestId = idIndex < 0 ? randomUUID() : required(args[idIndex+1],'request id')

@@ -92,8 +92,13 @@ describe('claude paste confirmation before Enter', () => {
     expect(claudePasteLanded(screen, text.replace('cef9ab3a', 'cef9ab3b'), V).ok).toBe(false)
   })
   it('accepts the collapsed form only with the right line count and cursor', () => {
-    expect(claudePasteLanded(withInput(idle, ['❯ [Pasted text #1 +1 lines]'], { x: 29 }), envelope, V)).toMatchObject({ ok: true, mode: 'collapsed' })
-    expect(claudePasteLanded(withInput(idle, ['❯ [Pasted text #1 +3 lines]'], { x: 29 }), envelope, V).ok).toBe(false)
+    // The envelope adds no LF; only newlines in the body count as extra lines.
+    const multiline = renderEnvelope(request('Revise o diff\ne responda com ação 🙂'))
+    const collapsed = withInput(idle, ['❯ [Pasted text #1 +1 lines]'], { x: 29 })
+    expect(claudePasteLanded(collapsed, multiline, V)).toMatchObject({ ok: true, mode: 'collapsed' })
+    expect(claudePasteLanded(withInput(idle, ['❯ [Pasted text #1 +3 lines]'], { x: 29 }), multiline, V).ok).toBe(false)
+    expect(claudePasteLanded({ ...collapsed, cursor: { x: 29, y: collapsed.cursor.y - 1 } }, multiline, V).ok).toBe(false)
+    expect(claudePasteLanded(collapsed, envelope, V).ok).toBe(false)
   })
   it('rejects a tampered body, extra human text, another request or a cursor elsewhere', () => {
     expect(claudePasteLanded(withInput(idle, literal(envelope.replace('ação', 'acao')), { x: 10 }), envelope, V).ok).toBe(false)

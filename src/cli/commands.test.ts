@@ -1,9 +1,23 @@
 import { it, expect } from 'vitest'
-import { runCommand, commandExitCode } from './commands'
+import { runCommand, commandExitCode, commandFailureMessage } from './commands'
 import type { RpcCall } from '../hooks/dispatch'
 import { RpcApplicationError, RpcTransportError } from './errors'
 import { commandHelp } from './help'
 const credentials={pipe:'pipe',sessionId:'session',generation:1,token:'secret'}
+it('ask waits 600000 ms by default and returns exit 2 with check/status guidance, without resending', async () => {
+  let clock = 0
+  const methods: string[] = []
+  const call: RpcCall = async <T>(_c: unknown, method: string) => {
+    methods.push(method)
+    return {id:'request-timeout',outcome:method==='expire'?'unknown':'pending',result:null} as T
+  }
+  const result = await runCommand(['ask','Peer','hello'], credentials, call, {readStdin:async()=>'',now:()=>clock,sleep:async ms=>{clock+=ms}})
+  expect(clock).toBe(600000)
+  expect(methods.filter(m=>m==='send')).toHaveLength(1)
+  expect(methods.at(-1)).toBe('expire')
+  expect(commandExitCode('ask',result)).toBe(2)
+  expect(commandFailureMessage('ask',result)).toContain('stcore check <alvo> e stcore status request-timeout')
+})
 it('treats help flags after the first positional argument as body text and performs the RPC',async()=>{
   const cases=[
     {argv:['ask','Revisor','explique','a','flag','-h'],method:'send',body:'explique a flag -h'},

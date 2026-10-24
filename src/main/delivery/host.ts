@@ -5,6 +5,7 @@ import type { Inspection } from '../terminals'
 import type { AttemptContext, ConfirmationInput, DeliveryAdapter, DeliveryScreen, PasteEvidence } from './adapter'
 import { AutoResumeReadinessReason, type AutoResumeReadyResult } from '../../../packages/protocol/auto-resume'
 import { abortableResumeStep } from '../resume/abortable'
+import { ScreenReplyObserver } from './screen-reply'
 
 export type LaunchBaseline = { promptRevision: number; promptSeq: number }
 export type HostAttempt = {
@@ -51,6 +52,7 @@ export class DeliveryHost {
   private cards = new Set<string>()
   private running = new Map<string, Running>()
   private typing = new Map<string, { revision: number; at: number | null }>()
+  private replies = new Map<string, { agentId: string; observer: ScreenReplyObserver }>()
   private now: () => number
   private sleep: (ms: number) => Promise<void>
   private pollMs: number
@@ -78,9 +80,28 @@ export class DeliveryHost {
   }
 
   forget(agentId: string): void {
+    for (const [id, entry] of this.replies) if (entry.agentId === agentId) this.replies.delete(id)
     for (const key of this.typing.keys()) {
       if (key.startsWith(agentId + ':')) this.typing.delete(key)
     }
+  }
+
+  async observeReply(input: { requestId: string; binding: DeliveryBinding; launch: LaunchBaseline; preset: string; signal: AbortSignal; eligible(): boolean }): Promise<string | null> {
+    if (input.signal.aborted || !input.eligible()) return null
+    let entry = this.replies.get(input.requestId)
+    if (!entry) {
+      for (const [id, old] of this.replies) if (old.agentId === input.binding.agentId) this.replies.delete(id)
+      entry = { agentId: input.binding.agentId, observer: new ScreenReplyObserver() }
+      this.replies.set(input.requestId, entry)
+    }
+    const screen = await this.inspect(input, input.signal)
+    if (input.signal.aborted || !input.eligible() || screen.exited || screen.promptRevision !== input.launch.promptRevision || screen.promptSeq !== input.launch.promptSeq) {
+      this.replies.delete(input.requestId)
+      return null
+    }
+    const result = entry.observer.observe(input.preset, screen)
+    if (result !== null) this.replies.delete(input.requestId)
+    return result
   }
 
   private async inspect(input: Pick<HostAttempt, 'binding'>, signal?: AbortSignal): Promise<DeliveryScreen> {
@@ -309,6 +330,9 @@ export class DeliveryHost {
           if (adapter.confirm(evidence, context).ok) {
             input.confirmed(evidence)
             active.confirmed = true
+            const observer = new ScreenReplyObserver()
+            observer.observe(adapter.preset, latest)
+            this.replies.set(input.requestId, { agentId: input.binding.agentId, observer })
             return { state: 'confirmed' }
           }
         }

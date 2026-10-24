@@ -6,7 +6,7 @@ import { codex164Inspection, codexInspection } from './codex.test-screens'
 import { renderEnvelope, type Request } from '../requests'
 import hooksReview from '../fixtures/delivery/codex/hooks-review.synthetic.json'
 
-const realEnvelope = renderEnvelope({ id: '666d35fa-0000-4000-8000-000000000001', origin: 'claude-card', target: 'codex-card', body: 'diga oi; preserve  dois espaços e confira a ação', body_hash: 'a'.repeat(64) } as Request)
+const realEnvelope = renderEnvelope({ id: '666d35fa-0000-4000-8000-000000000001', origin: 'claude-card', target: 'codex-card', body: 'diga oi; preserve  dois espaços e confira a ação; ' + 'conteúdo longo para testar omissão real. '.repeat(8), body_hash: 'a'.repeat(64) } as Request)
 const collapsed = realEnvelope.replace(/\n/g, '').slice(0, 96) + '[…]' + realEnvelope.replace(/\n/g, '').slice(-96)
 
 it.each([realEnvelope, collapsed])('recognizes synthetic Codex 0.164.0 wrapped/collapsed paste without mistaking it for a human draft (%#)', text => {

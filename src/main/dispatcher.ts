@@ -209,6 +209,22 @@ export class Dispatcher {
     if (!this.host && !deliver) return
     // Unknown attempts remain warnings. They are never retried automatically.
     const all = this.requests.pendingTarget(id)
+    const confirmed = all.find(r => r.outcome === 'pending' && r.delivery_phase === 'confirmed')
+    if (confirmed && this.host && this.tui && binding) {
+      const launch = s.launchBaseline ?? this.tui.deliveryLaunchBaseline(id)
+      const preset = this.tui.preset(s)
+      if (!launch || !preset?.detector || !sameBinding(readJson<DeliveryBinding>(confirmed.target_binding), binding)) return
+      this.busy.add(id)
+      try {
+        const result = await this.host.observeReply({ requestId: confirmed.id, binding, launch, preset: preset.detector, signal: this.abort.signal,
+          eligible: () => s.active && !s.paused && !s.providerChanged && s.generation === generation && this.registry.invocationEligible(id) &&
+            sameBinding(this.binding(id) ?? null, binding) && this.requests.permits(confirmed.origin, id, 'ask') && this.requests.get(confirmed.id).outcome === 'pending'
+        })
+        if (result !== null) this.requests.screenReply(confirmed.id, result)
+      } catch { /* Inspection failure is no proof of completion. Never retry a write. */ }
+      finally { this.busy.delete(id) }
+      return
+    }
     // A cleared composer proves submission, not completion of the agent's turn.
     // Only unknown is a non-blocking warning; pending writes still serialize turns.
     if (all.some(r => r.outcome === 'pending' && (r.attempted_at != null || ['attempting', 'attempted', 'confirmed'].includes(r.delivery_phase ?? '') || r.delivery_state === 'submitted'))) return

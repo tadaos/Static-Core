@@ -4,6 +4,7 @@ import { migrate } from './database'
 import { DeliveryRecords } from './delivery/records'
 import { migrateDelivery } from './delivery/states'
 import type { DeliveryState } from '../../packages/protocol/delivery'
+import { SCREEN_REPLY_REASON } from '../../packages/protocol/delivery'
 export const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 export type Delivery = 'queued' | 'injected_unconfirmed' | 'submitted'
 export type Outcome = 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'
@@ -14,8 +15,7 @@ export type Request = { id: string; origin: string; target: string; body: string
 const ENVELOPE = /^\[stcore\] pedido (\S+) de "([^"\r\n]*)": /
 const label = (title: string) => title.replace(/["\p{Cc}]/gu, ' ').slice(0, 80)
 export function renderEnvelope(request: Request, originTitle: string = request.origin) {
-  return `[stcore] pedido ${request.id} de "${label(originTitle)}": ${request.body}\n` +
-    `Responda executando: stcore reply ${request.id} "<resposta>" (ou stcore reply ${request.id} - lendo do stdin)`
+  return `[stcore] pedido ${request.id} de "${label(originTitle)}": ${request.body}`
 }
 export function normalizePrompt(provider: string, prompt: string) {
   if (provider !== 'claude') return prompt
@@ -82,10 +82,19 @@ export class Requests {
   stop(target: string, turn: string, candidate: string) {
     this.db.prepare("UPDATE agent_requests SET candidate=? WHERE target=? AND turn=? AND delivery_state='submitted'").run(candidate.slice(0, 32768), target, turn)
   }
+  screenReply(id: string, result: string) {
+    // An explicit reply/cancel/deadline during inspection wins this compare-and-set.
+    this.db.prepare("UPDATE agent_requests SET outcome='replied',result=?,reason=?,confirmation=? WHERE id=? AND outcome='pending' AND delivery_phase='confirmed' AND result IS NULL AND resolution IS NULL AND operator_resolved_at IS NULL").run(result, SCREEN_REPLY_REASON, JSON.stringify({source:'screen',at:Date.now()}), id)
+    return this.get(id)
+  }
   reply(actor: string, id: string, result: string) {
     const row = this.get(id)
     if (actor !== row.target) throw new Error('Somente o alvo responde')
     if (Buffer.byteLength(result) > 131072) throw new Error('Resposta grande demais')
+    if (row.reason === SCREEN_REPLY_REASON) {
+      this.db.prepare('UPDATE agent_requests SET late_result=? WHERE id=?').run(result, id)
+      return this.get(id)
+    }
     if (row.result !== null) { if (row.result !== result) throw new Error('Resposta conflitante'); return row }
     if (row.outcome === 'cancelled' || row.outcome === 'failed') {
       if (row.late_result !== null && row.late_result !== result) throw new Error('Resposta tardia conflitante')
