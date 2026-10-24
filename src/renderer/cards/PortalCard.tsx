@@ -141,8 +141,8 @@ export function PortalBody({ id, data, dropTarget, ports, active = true, moved =
     <header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
       <small className="card-state portal-title" title={progress?.title ?? undefined}><i className={`state-dot tone-${problem || stalled ? 'error' : loading || !progress?.attached ? 'progress' : 'ok'}`} aria-hidden/>{progress?.title || (problem || stalled ? 'erro' : loading || !progress?.attached ? 'carregando' : 'carregado')}</small></header>
     <form className="portal-bar nodrag nokey" onSubmit={event => { event.preventDefault(); go(address ?? progress?.url ?? '') }}>
-      <button type="button" aria-label="Voltar" disabled={!progress?.canGoBack} onClick={() => history('back')}>←</button>
-      <button type="button" aria-label="Avançar" disabled={!progress?.canGoForward} onClick={() => history('forward')}>→</button>
+      <button type="button" aria-label="Voltar" title="Voltar" disabled={!progress?.canGoBack} onClick={() => history('back')}>←</button>
+      <button type="button" aria-label="Avançar" title="Avançar" disabled={!progress?.canGoForward} onClick={() => history('forward')}>→</button>
       <button type="button" aria-label={loading ? 'Parar' : 'Recarregar'} disabled={!progress?.attached} onClick={() => history(loading ? 'stop' : 'reload')}>{loading ? '✕' : '⟳'}</button>
       <input aria-label="Endereço do Portal" placeholder="Endereço (http://localhost:3000, exemplo.com)" spellCheck={false} value={address ?? progress?.url ?? ''} onChange={event => setAddress(event.target.value)} onBlur={() => setAddress(null)}/>
     </form>

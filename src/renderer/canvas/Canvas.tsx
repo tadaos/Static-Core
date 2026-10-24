@@ -28,6 +28,8 @@ function resizable(Card: ComponentType<NodeProps>, minWidth: number, minHeight: 
 // Internal registry only; no external plugin execution.
 const nodeTypes = { terminal: resizable(TerminalNode, 320, 180), note: resizable(NoteNode, 200, 140), portal: resizable(PortalNode, 320, 200), component: resizable(ComponentNode, 220, 140), unknown: resizable(UnknownNode, 200, 100) }
 const edgeTypes = { capability: CapabilityEdge }
+// React Flow's own buttons and regions, named in the app's language (the zoom buttons are icons only).
+const ARIA = { 'controls.ariaLabel': 'Zoom', 'controls.zoomIn.ariaLabel': 'Aumentar zoom', 'controls.zoomOut.ariaLabel': 'Diminuir zoom', 'controls.fitView.ariaLabel': 'Ajustar ao conteúdo', 'minimap.ariaLabel': 'Minimapa' }
 // Esc where the keys belong to something else (a terminal, a field, a menu, a modal) is theirs, not the canvas's.
 const OWNS_ESCAPE = '.xterm, input, textarea, select, [role=menu], [role=dialog], .card-menu'
 // The grid's area (B1): below the component panel and the band where the active card of the first row shows its menu,
@@ -112,7 +114,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     const slot = active !== null && placement.slots[active] !== undefined ? placement.slots[active] : count - 1
     onChange(placeInGrid(layout, nodeId, slot, count)); setActive(nodeId)
   }
-  return <GridMode.Provider value={grid}><OffGrid.Provider value={off}><ActivityContext.Provider value={activity}><ReactFlow minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: grid, markerEnd: { type: MarkerType.ArrowClosed } }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
+  return <GridMode.Provider value={grid}><OffGrid.Provider value={off}><ActivityContext.Provider value={activity}><ReactFlow ariaLabelConfig={ARIA} minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: grid, markerEnd: { type: MarkerType.ArrowClosed } }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
     panOnDrag={!tool && !grid} zoomOnScroll={false} panOnScroll={!grid}zoomOnPinch={!grid} zoomOnDoubleClick={!grid} nodesDraggable={!grid} nodesConnectable={!grid}
     multiSelectionKeyCode={null} selectionKeyCode={null} onPaneClick={() => setActive(null)} className={grid ? 'grid-mode' : undefined}
     onNodesChange={changes => {
