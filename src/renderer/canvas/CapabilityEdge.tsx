@@ -7,14 +7,19 @@ import { CAPABILITY_LABELS, edgeLabel } from '../edge-label'
 // it. Only these renderer IPC paths authorize; a layout save never does.
 export type EdgeActions = { status: Record<string, EdgeStatus>; authorize(edgeId: string, selection: Capability[]): Promise<void>; remove(edgeId: string): Promise<void> }
 export const EdgeContext = createContext<EdgeActions>({ status: {}, async authorize() {}, async remove() {} })
+// Live pairs ('origin>target', session ids) with a pending request, as each terminal's Fila reports them: the
+// connection between them lights up (prototype §6). No new IPC: the cards' own queue snapshots.
+export type Activity = { live: ReadonlySet<string>; report(card: string, pairs: readonly string[]): void }
+export const ActivityContext = createContext<Activity>({ live: new Set(), report() {} })
 export function CapabilityEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, markerEnd, data }: EdgeProps) {
-  const edges = useContext(EdgeContext), status = edges.status[id]
+  const edges = useContext(EdgeContext), status = edges.status[id], { live } = useContext(ActivityContext)
+  const busy = Boolean(status?.binding && live.has(`${status.binding.originId}>${status.binding.targetId}`))
   const [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })
   const [open, setOpen] = useState(false), [selection, setSelection] = useState<Capability[]>([]), [working, setWorking] = useState(false)
   const remembered = (data as { capabilities?: Capability[] } | undefined)?.capabilities ?? []
   const label = edgeLabel(status, remembered), granted = label.granted ? status!.granted : []
   const act = async (action: () => Promise<void>) => { setWorking(true); try { await action(); setOpen(false) } finally { setWorking(false) } }
-  return <><BaseEdge id={id} path={path} markerEnd={markerEnd} style={{ stroke: granted.length ? 'var(--sc-accent2)' : 'var(--sc-line-strong)', strokeDasharray: granted.length ? undefined : '6 5' }}/>
+  return <><BaseEdge id={id} path={path} markerEnd={markerEnd} className={busy ? 'edge-live' : undefined} style={busy ? { stroke: 'var(--sc-accent)', strokeDasharray: '7 9' } : { stroke: 'var(--sc-line-strong)', strokeDasharray: granted.length ? undefined : '6 5' }}/>
     <EdgeLabelRenderer><div className="edge-label nodrag nopan" style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}>
       <button aria-expanded={open} title={label.title} onClick={() => { setSelection(granted); setOpen(value => !value) }}>{label.text}</button>
       {open && <div role="group" aria-label="Permissões da conexão" className="edge-panel">

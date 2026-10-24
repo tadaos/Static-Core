@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
-import { ReactFlow, ReactFlowProvider, Background, Controls, MiniMap, ConnectionMode, NodeResizer, Panel, applyNodeChanges, MarkerType, useReactFlow, useStore, type NodeProps, type Viewport } from '@xyflow/react'
+import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, MiniMap, ConnectionMode, NodeResizer, Panel, applyNodeChanges, MarkerType, useReactFlow, useStore, type NodeProps, type Viewport } from '@xyflow/react'
 import type { CanvasNode, GridSplit, Layout, LayoutView } from '../../../packages/protocol'
 import { OffGrid, Ports } from '../cards/context'
 import { ComponentMenu } from '../menus/ComponentMenu'
@@ -9,7 +9,7 @@ import { TerminalNode } from '../cards/TerminalCard'
 import { PortalNode } from '../cards/PortalCard'
 import { ComponentNode } from '../cards/ComponentCard'
 import { api } from '../api'
-import { CapabilityEdge } from './CapabilityEdge'
+import { ActivityContext, CapabilityEdge } from './CapabilityEdge'
 import { SPLITS, cellRect, gridPlacement, placeInGrid, splitOf, withSlots } from './grid'
 
 function UnknownNode({ data }: NodeProps) { return <article className="card"><header>{String(data.title)}</header><p>Módulo indisponível. Configuração preservada.</p><Ports/></article> }
@@ -47,6 +47,14 @@ function Minimap() {
     nodeColor="var(--sc-line-strong)" nodeStrokeColor="var(--sc-line)" nodeBorderRadius={2} maskColor="color-mix(in srgb, var(--sc-bg) 60%, transparent)" maskStrokeColor="var(--sc-accent)" maskStrokeWidth={2}
     onClick={(_event, position) => void flow.setCenter(position.x, position.y, { zoom: flow.getZoom() })}/>
 }
+// Zoom (prototype §6): −, 100%, +, ajustar, left of the minimap. React Flow's Controls keep their buttons (and classes).
+function Zoom() {
+  const flow = useReactFlow(), zoom = useStore(state => state.transform[2])
+  return <Controls className="zoom-bar" position="bottom-right" orientation="horizontal" showFitView={false} showInteractive={false}>
+    <ControlButton className="zoom-reset" title="Voltar a 100%" onClick={() => void flow.zoomTo(1)}>{Math.round(zoom * 100)}%</ControlButton>
+    <ControlButton className="zoom-fit" title="Ajustar ao conteúdo" onClick={() => void flow.fitView()}>ajustar</ControlButton>
+  </Controls>
+}
 export function Canvas(props: { layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area): void }) {
   return <ReactFlowProvider><Flow {...props}/></ReactFlowProvider>
 }
@@ -54,6 +62,10 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
   const [tool, setTool] = useState<ToolKind | null>(null)
   const [active, setActive] = useState<string | null>(null)
   const cancel = useCallback(() => setTool(null), [])
+  // The pairs each terminal reports as busy, joined for the edges.
+  const [busy, setBusy] = useState<Record<string, readonly string[]>>({})
+  const report = useCallback((card: string, pairs: readonly string[]) => setBusy(current => (current[card] ?? []).join() === pairs.join() ? current : { ...current, [card]: pairs }), [])
+  const activity = useMemo(() => ({ live: new Set(Object.values(busy).flat()), report }), [busy, report])
   useEffect(() => {
     const leave = (event: KeyboardEvent) => { if (event.key === 'Escape' && !(event.target instanceof Element && event.target.closest(OWNS_ESCAPE))) setActive(null) }
     window.addEventListener('keydown', leave)
@@ -88,8 +100,8 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     const slot = active !== null && placement.slots[active] !== undefined ? placement.slots[active] : count - 1
     onChange(placeInGrid(layout, nodeId, slot, count)); setActive(nodeId)
   }
-  return <GridMode.Provider value={grid}><OffGrid.Provider value={off}><ReactFlow nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: grid, markerEnd: { type: MarkerType.ArrowClosed } }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
-    panOnDrag={!tool && !grid} zoomOnScroll={!grid} zoomOnPinch={!grid} zoomOnDoubleClick={!grid} nodesDraggable={!grid} nodesConnectable={!grid}
+  return <GridMode.Provider value={grid}><OffGrid.Provider value={off}><ActivityContext.Provider value={activity}><ReactFlow minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: grid, markerEnd: { type: MarkerType.ArrowClosed } }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
+    panOnDrag={!tool && !grid} zoomOnScroll={false} panOnScroll={!grid}zoomOnPinch={!grid} zoomOnDoubleClick={!grid} nodesDraggable={!grid} nodesConnectable={!grid}
     multiSelectionKeyCode={null} selectionKeyCode={null} onPaneClick={() => setActive(null)} className={grid ? 'grid-mode' : undefined}
     onNodesChange={changes => {
       for (const change of changes) if (change.type === 'select') setActive(current => change.selected ? change.id : current === change.id ? null : current)
@@ -107,7 +119,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
       if (nodeId && nodeId !== connection.fromNode.id) connect(connection.fromNode.id, nodeId)
     }}>
     <GridViewport grid={grid}/>
-    {!grid && <><Background gap={24} color="var(--sc-dot)"/><Controls/><Minimap/></>}
+    {!grid && <><Background gap={24} color="var(--sc-dot)"/><Zoom/><Minimap/></>}
     <Panel position="top-left" className="component-panel"><ComponentMenu tool={tool} disabled={false} choose={choose}/><ViewSwitch grid={grid} split={split} onView={view}/></Panel>
     {grid && placement.off.length > 0 && <Panel position="top-right" className="off-grid-list">
       <p id="off-grid-title">Fora da grade</p>
@@ -115,7 +127,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
         return <li key={nodeId}><button title={active && placement.slots[active] !== undefined ? 'Troca com o card ativo' : 'Vai para a última vaga'} onClick={() => bring(nodeId)}>{title}</button></li> })}</ul>
     </Panel>}
     {tool && <DrawLayer tool={tool} onCancel={cancel} onDraw={area => { setTool(null); create(tool, area) }}/>}
-  </ReactFlow></OffGrid.Provider></GridMode.Provider>
+  </ReactFlow></ActivityContext.Provider></OffGrid.Provider></GridMode.Provider>
 }
 
 // The canvas's viewport is kept while the grid shows (at zoom 1, unmoved) and comes back with the canvas.
