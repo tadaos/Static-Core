@@ -3,13 +3,14 @@ import type { ComponentListing } from '../../../packages/protocol'
 import { api } from '../api'
 import type { ToolKind } from '../canvas/DrawLayer'
 import { rank, type Command } from '../palette-search'
+import { PRESETS, applyTheme } from '../theme'
 
 // The command palette (prototype §9, ctrl/cmd+K): only actions the app already has. The visible workspace's canvas
 // registers what it can do (Flow), the app adds the workspaces.
 export type CanvasCommands = { cards(): { id: string; title: string }[]; focus(nodeId: string): void; fit(): void; grid: boolean; toggleView(): void; add(tool: ToolKind): void }
 export const canvasCommands: { current: CanvasCommands | null } = { current: null }
 
-export function CommandPalette({ workspaces, onSelect, onCreate, onCredentials }: { workspaces: { id: string; name: string }[]; onSelect(id: string): void; onCreate(): void; onCredentials(): void }) {
+export function CommandPalette({ workspaces, onSelect, onCreate, onCredentials, onThemeEditor }: { workspaces: { id: string; name: string }[]; onSelect(id: string): void; onCreate(): void; onCredentials(): void; onThemeEditor(): void }) {
   const [open, setOpen] = useState(false)
   const [commands, setCommands] = useState<Command[]>([])
   const [query, setQuery] = useState(''), [index, setIndex] = useState(0)
@@ -30,6 +31,8 @@ export function CommandPalette({ workspaces, onSelect, onCreate, onCredentials }
       list.push({ id: 'view', group: 'Ações', label: canvas.grid ? 'Alternar para canvas' : 'Alternar para grade', run: canvas.toggleView })
     }
     list.push({ id: 'credentials', group: 'Ações', label: 'Credenciais…', run: onCredentials })
+    for (const theme of PRESETS) list.push({ id: `theme:${theme.name}`, group: 'Temas', label: `Tema ${theme.name}`, run: () => applyTheme(theme) })
+    list.push({ id: 'theme:editor', group: 'Temas', label: 'Editor de tema…', run: onThemeEditor })
     return list
   }
   const show = () => { setQuery(''); setIndex(0); setCommands(build([])); setOpen(true); void api.componentsList().then(custom => setCommands(build(custom)), () => {}) }
