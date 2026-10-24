@@ -128,6 +128,8 @@ export function PortalBody({ id, data, dropTarget, ports, active = true, moved =
   }
   const history = (action: 'back' | 'forward' | 'reload' | 'stop') => void api.portalHistory({ workspaceId, portalId: id, action }).catch(fail)
   const loading = progress?.loading === true
+  // The footer (prototype §4): the page's host, or the file's name for a local page.
+  const host = (() => { try { const url = new URL(progress?.url ?? ''); return url.host || url.pathname.split('/').pop() || null } catch { return null } })()
   const problem = progress?.error ? `${ERRORS[progress.error.code] ?? progress.error.code}${progress.error.mayHaveActed ? ' O agente pode ter agido antes.' : ''}` : null
   // An agent driving the page (B3.3b): main shows it while it acts and for a while after its last command. Interromper
   // revokes the Portal's grants and cancels its queue; Retomar automação is the human's, after DevTools closed.
@@ -137,7 +139,7 @@ export function PortalBody({ id, data, dropTarget, ports, active = true, moved =
   return <article className={`card portal${dropTarget ? ' drop-target' : ''}`}>
     <CardToolbar id={id} title={String(data.title)} active={active} end={{ label: 'Remover', confirm: true, run: () => void context.remove(id) }} onRename={() => setRenaming(true)}/>
     <header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
-      {progress?.title && <small className="portal-title" title={progress.title}>{progress.title}</small>}</header>
+      <small className="card-state portal-title" title={progress?.title ?? undefined}><i className={`state-dot tone-${problem || stalled ? 'error' : loading || !progress?.attached ? 'progress' : 'ok'}`} aria-hidden/>{progress?.title || (problem || stalled ? 'erro' : loading || !progress?.attached ? 'carregando' : 'carregado')}</small></header>
     <form className="portal-bar nodrag nokey" onSubmit={event => { event.preventDefault(); go(address ?? progress?.url ?? '') }}>
       <button type="button" aria-label="Voltar" disabled={!progress?.canGoBack} onClick={() => history('back')}>←</button>
       <button type="button" aria-label="Avançar" disabled={!progress?.canGoForward} onClick={() => history('forward')}>→</button>
@@ -149,6 +151,7 @@ export function PortalBody({ id, data, dropTarget, ports, active = true, moved =
     {stalled && <p className="card-hint" role="status">O Portal não abriu.<button className="nodrag" onClick={() => setAttempt(value => value + 1)}>Tentar de novo</button></p>}
     {problem && <p className="card-hint" role="status">{problem}{progress?.error?.code === 'portal_debugger_detached' && <button className="nodrag" onClick={recover}>Retomar automação</button>}</p>}
     {ports}<div className="card-body nodrag nowheel" ref={frame}>{attach && <webview ref={view} className="portal-view" src={attach.src} partition={attach.partition}/>}<Shield active={active}/></div>
+    {host && <footer className="card-foot"><span title={progress?.url}>{host}</span></footer>}
   </article>
 }
 export function PortalNode({ id, data, selected, positionAbsoluteX, positionAbsoluteY }: NodeProps) {

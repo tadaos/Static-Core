@@ -20,6 +20,7 @@ const ERRORS: Record<string, string> = {
 const message = (error: unknown) => ERRORS[clean(error).match(/\bcomponent_[a-z_]+/)?.[0] ?? ''] ?? 'O componente não pôde ser aberto.'
 type Phase = 'reserving' | 'loading' | 'connected' | 'error' | 'manifest' | 'disconnected'
 const PHASES: Record<Phase, string> = { reserving: 'Abrindo…', loading: 'Conectando…', connected: 'Conectado', error: 'Falhou', manifest: 'Manifesto mudou', disconnected: 'Desconectado' }
+const TONES: Record<Phase, string> = { reserving: 'progress', loading: 'progress', connected: 'ok', error: 'error', manifest: 'warn', disconnected: 'muted' }
 
 // A custom component (§6.4, B2 part 1): its package's page in a sandboxed iframe (scripts only, an opaque origin), from
 // the instance main reserved for this card. The page says ready; the card asks main for the hello and passes it in;
@@ -95,7 +96,7 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   const title = String(data.title)
   return <article className={`card component${dropTarget ? ' drop-target' : ''}`} data-phase={phase}>
     <CardToolbar id={id} title={title} active={active} end={{ label: 'Remover', confirm: true, run: () => void context.remove(id) }} onRename={() => setRenaming(true)}/>
-    <header><CardTitle title={title} editing={renaming} onEditing={setRenaming} onRename={next => context.rename(id, next)}/><small>{PHASES[phase]}</small>
+    <header><CardTitle title={title} editing={renaming} onEditing={setRenaming} onRename={next => context.rename(id, next)}/><small className="card-state"><i className={`state-dot tone-${TONES[phase]}`} aria-hidden/>{PHASES[phase]}</small>
       {status && status.grants.length > 0 && <button className="nodrag component-grants-open" onClick={() => setGranting(status)}>Permissões</button>}</header>
     {problem && <p className="card-hint" role="status">{problem}<button className="nodrag" onClick={() => setAttempt(value => value + 1)}>Recarregar</button></p>}
     {!problem && status && undecided.length > 0 && <p className="card-hint" role="status">Este componente pede acesso a: {undecided.map(grant => capabilityLabel(grant.capability)).join(', ')}.<button className="nodrag" onClick={() => setGranting(status)}>Revisar</button></p>}
@@ -103,6 +104,7 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
     {ports}<div className="card-body nodrag nowheel">
       {reservation && <iframe key={reservation.instance} ref={frame} className="component-view" title={title} sandbox="allow-scripts" allow="" referrerPolicy="no-referrer" src={reservation.src} data-component-instance={reservation.instance}/>}
       <Shield active={active && visible}/></div>
+    {typeof data.componentId === 'string' && <footer className="card-foot"><span>{data.componentId}</span></footer>}
   </article>
 }
 export function ComponentNode({ id, data, selected }: NodeProps) {
