@@ -1,15 +1,13 @@
-import { useState } from 'react'
 import type { Workspace } from '../../../packages/protocol'
 import { useAgentCounts } from '../agent-count'
 
 // The sidebar (spec §8, 208 px, collapsed from the topbar): the open projects, each with its components and active
 // agents, and a hidden one with how many terminals keep running in it (A4); the closed ones, which open again or are
-// removed from here; settings (theme, credentials) at the foot. A double click opens the project's modal, where it
+// removed from here; Configurações (§10) at the foot. A double click opens the project's modal, where it
 // is renamed.
-export function WorkspaceNav({ workspaces, active, live, onSelect, onCreate, onReopen, onRemove, onRename, onTheme, onCredentials }: { workspaces: Workspace[]; active: string; live: Record<string, number>; onSelect(id: string): void; onCreate(): void; onReopen(id: string): void; onRemove(id: string): void; onRename(id: string): void; onTheme(): void; onCredentials(): void }) {
+export function WorkspaceNav({ workspaces, active, live, onSelect, onCreate, onReopen, onRemove, onRename, onSettings }: { workspaces: Workspace[]; active: string; live: Record<string, number>; onSelect(id: string): void; onCreate(): void; onReopen(id: string): void; onRemove(id: string): void; onRename(id: string): void; onSettings(): void }) {
   const open = workspaces.filter(w => !w.closed), closed = workspaces.filter(w => w.closed)
   const agents = useAgentCounts()
-  const [settings, setSettings] = useState(false)
   return <aside className="sidebar">
     <header className="sidebar-head"><span>Workspaces</span><button aria-label="Abrir projeto" title="Abrir projeto (uma pasta)" onClick={onCreate}>+</button></header>
     <nav>{open.map(w => {
@@ -23,13 +21,9 @@ export function WorkspaceNav({ workspaces, active, live, onSelect, onCreate, onR
     {closed.length > 0 && <details className="closed-workspaces"><summary>Fechados ({closed.length})</summary>
       <ul>{closed.map(w => <li key={w.id}><span title={w.cwd}>{w.name}</span><button onClick={() => onReopen(w.id)}>Abrir</button><button aria-label={`Remover ${w.name}`} onClick={() => onRemove(w.id)}>Remover…</button></li>)}</ul>
     </details>}
-    <footer className="sidebar-foot card-menu" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setSettings(false) }} onKeyDown={event => { if (event.key === 'Escape') setSettings(false) }}>
+    <footer className="sidebar-foot">
       <small title="Fechar o app encerra os terminais; recarregar a interface mantém as sessões.">layout salvo automaticamente</small>
-      <button aria-label="Configurações" title="Configurações" aria-haspopup="menu" aria-expanded={settings} onClick={() => setSettings(value => !value)}>⚙</button>
-      {settings && <div role="menu" aria-label="Configurações">
-        <button role="menuitem" onClick={() => { setSettings(false); onTheme() }}>Editor de tema…</button>
-        <button role="menuitem" onClick={() => { setSettings(false); onCredentials() }}>Credenciais…</button>
-      </div>}
+      <button aria-label="Configurações" title="Configurações" aria-haspopup="dialog" onClick={onSettings}>⚙</button>
     </footer>
   </aside>
 }

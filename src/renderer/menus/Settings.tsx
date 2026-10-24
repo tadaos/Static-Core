@@ -1,0 +1,57 @@
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import type { EdgeStatus, Workspace } from '../../../packages/protocol'
+import { api } from '../api'
+import { CAPABILITY_LABELS } from '../edge-label'
+import { PRESETS, applyTheme, loadTheme } from '../theme'
+import { Modal } from './Modal'
+
+// Configurações (spec §10): Temas and Conexões. Templates stay out (an open decision, §13). Credenciais and the theme
+// editor open their own dialogs from here.
+const TABS = [['themes', 'Temas'], ['connections', 'Conexões']] as const
+type Tab = typeof TABS[number][0]
+export function Settings({ workspace, onClose, onThemeEditor, onCredentials }: { workspace?: Workspace; onClose(): void; onThemeEditor(): void; onCredentials(): void }) {
+  const [tab, setTab] = useState<Tab>('themes')
+  const [theme, setTheme] = useState(loadTheme)
+  const tabs = useRef<(HTMLButtonElement | null)[]>([])
+  // Arrows move between the tabs (the focused one is selected), Home/End to the ends.
+  const keys = (event: KeyboardEvent, at: number) => {
+    const next = event.key === 'ArrowRight' ? at + 1 : event.key === 'ArrowLeft' ? at - 1 : event.key === 'Home' ? 0 : event.key === 'End' ? TABS.length - 1 : null
+    if (next === null) return
+    event.preventDefault(); const index = (next + TABS.length) % TABS.length
+    setTab(TABS[index][0]); tabs.current[index]?.focus()
+  }
+  return <Modal label="Configurações" onClose={onClose} onSubmit={onClose}>
+    <div role="tablist" aria-label="Seções das configurações" className="settings-tabs">
+      {TABS.map(([id, label], at) => <button key={id} type="button" role="tab" id={`settings-tab-${id}`} aria-controls={`settings-panel-${id}`} aria-selected={tab === id} tabIndex={tab === id ? 0 : -1}
+        ref={element => { tabs.current[at] = element }} onClick={() => setTab(id)} onKeyDown={event => keys(event, at)}>{label}</button>)}
+    </div>
+    {tab === 'themes' && <div role="tabpanel" id="settings-panel-themes" aria-labelledby="settings-tab-themes" className="settings-panel">
+      <div className="theme-cards">{PRESETS.map(preset => <button key={preset.name} type="button" className="theme-card" aria-pressed={theme.name === preset.name} onClick={() => { applyTheme(preset); setTheme(preset) }}
+        style={{ background: preset.bg, color: preset.accent, borderColor: theme.name === preset.name ? preset.accent : undefined }}>
+        <span>{preset.name}</span><i style={{ background: preset.accent }}/><i style={{ background: preset.accent2 }}/></button>)}</div>
+      <div className="settings-row"><button type="button" onClick={onThemeEditor}>Editor de tema…</button><button type="button" onClick={onCredentials}>Credenciais…</button></div>
+    </div>}
+    {tab === 'connections' && <div role="tabpanel" id="settings-panel-connections" aria-labelledby="settings-tab-connections" className="settings-panel">
+      <Connections workspace={workspace}/>
+    </div>}
+    <div className="modal-actions"><button type="submit">Fechar</button></div>
+  </Modal>
+}
+
+// The current workspace's connections: origin → target, what was granted, and Revogar (the edge stays; its grants go).
+function Connections({ workspace }: { workspace?: Workspace }) {
+  const [status, setStatus] = useState<Record<string, EdgeStatus> | null>(null), [error, setError] = useState('')
+  const read = () => { if (workspace) void api.edgeStatus(workspace.id).then(setStatus, failure => setError(String(failure))) }
+  useEffect(read, [workspace?.id])
+  if (!workspace) return <p>Abra um projeto para ver suas conexões.</p>
+  const title = (id: string) => String(workspace.layout.nodes.find(node => node.id === id)?.data.title ?? id)
+  const edges = workspace.layout.edges
+  if (!edges.length) return <p>Nenhuma conexão neste projeto. No canvas, arraste da alça de um card até outro card (ou use Conectar no menu do card) para ligar os dois e conceder as permissões do par.</p>
+  return <>{error && <p className="modal-error" role="alert">{error}</p>}
+    <ul className="settings-connections">{edges.map(edge => {
+      const granted = status?.[edge.id]?.granted ?? []
+      return <li key={edge.id}><b>{title(edge.source)} → {title(edge.target)}</b>
+        <small>{status === null ? 'Lendo…' : granted.length ? granted.map(capability => CAPABILITY_LABELS[capability]).join(' · ') : 'Nada concedido'}</small>
+        <button type="button" disabled={!granted.length} aria-label={`Revogar ${title(edge.source)} → ${title(edge.target)}`} onClick={() => void api.revokeEdge(workspace.id, edge.id).then(read, failure => setError(String(failure)))}>Revogar</button></li>
+    })}</ul></>
+}

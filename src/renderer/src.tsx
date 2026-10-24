@@ -17,6 +17,7 @@ import { RemoveWorkspace, WorkspaceOptions } from './workspaces/WorkspaceOptions
 import { CommandPalette } from './menus/CommandPalette'
 import { CredentialManager } from './menus/ComponentGrants'
 import { ThemeEditor } from './menus/ThemeEditor'
+import { Settings } from './menus/Settings'
 import { applyTheme, loadTheme } from './theme'
 import '@xyflow/react/dist/style.css'
 import '@xterm/xterm/css/xterm.css'
@@ -236,12 +237,12 @@ function App() {
   const reopenWorkspace = (workspaceId: string) => void api.reopenWorkspace(workspaceId).then(show, error => setError(String(error)))
   const removed = (workspaceId: string) => replaceWorkspaces(rows => rows.filter(w => w.id !== workspaceId))
   const open = workspaces.filter(w => !w.closed)
-  const [credentials, setCredentials] = useState(false), [themeEditor, setThemeEditor] = useState(false)
+  const [credentials, setCredentials] = useState(false), [themeEditor, setThemeEditor] = useState(false), [settings, setSettings] = useState(false)
   // The sidebar's collapsed state is the user's, kept in this renderer's localStorage.
   const [collapsed, setCollapsed] = useState(() => { try { return localStorage.getItem('stcore.sidebar') === 'collapsed' } catch { return false } })
   const toggleSidebar = () => setCollapsed(value => { try { localStorage.setItem('stcore.sidebar', value ? 'open' : 'collapsed') } catch { /* kept for this run */ } return !value })
   return <div className="app">{!collapsed && <WorkspaceNav workspaces={workspaces} active={active} live={live} onSelect={setActive} onCreate={createWorkspace} onReopen={reopenWorkspace} onRemove={id => setWorkspaceModal({ kind: 'remove', id })}
-      onRename={id => setWorkspaceModal({ kind: 'options', id })} onTheme={() => setThemeEditor(true)} onCredentials={() => setCredentials(true)}/>}
+      onRename={id => setWorkspaceModal({ kind: 'options', id })} onSettings={() => setSettings(true)}/>}
     <main><Toolbar collapsed={collapsed} onSidebar={toggleSidebar} workspace={current?.id} name={current?.name} cwd={current?.cwd} onOptions={current ? () => setWorkspaceModal({ kind: 'options', id: current.id }) : undefined}/>
     {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Fechar</button></div>}
     {open.length ? open.map(workspace => {
@@ -257,8 +258,9 @@ function App() {
     }) : <div className="empty"><h2>Um canvas para cada projeto</h2><p>Abra uma pasta e adicione terminais ou notas.</p></div>}
     {workspaceModal?.kind === 'options' && modalWorkspace && <WorkspaceOptions workspace={modalWorkspace} live={live[modalWorkspace.id] ?? 0} onSaved={show} onClosed={() => closed(modalWorkspace.id)} onClose={() => setWorkspaceModal(null)}/>}
     {workspaceModal?.kind === 'remove' && modalWorkspace && <RemoveWorkspace workspace={modalWorkspace} onRemoved={() => removed(modalWorkspace.id)} onClose={() => setWorkspaceModal(null)}/>}
-    <CommandPalette workspaces={open} onSelect={setActive} onCreate={createWorkspace} onCredentials={() => setCredentials(true)} onThemeEditor={() => setThemeEditor(true)}/>
+    <CommandPalette workspaces={open} onSelect={setActive} onCreate={createWorkspace} onCredentials={() => setCredentials(true)} onThemeEditor={() => setThemeEditor(true)} onSettings={() => setSettings(true)}/>
     {themeEditor && <ThemeEditor onClose={() => setThemeEditor(false)}/>}
+    {settings && <Settings workspace={current} onClose={() => setSettings(false)} onThemeEditor={() => { setSettings(false); setThemeEditor(true) }} onCredentials={() => { setSettings(false); setCredentials(true) }}/>}
     {credentials && <div className="nokey nodrag nowheel"><CredentialManager back="Fechar" onBack={() => setCredentials(false)}/></div>}
   </main></div>
 }
