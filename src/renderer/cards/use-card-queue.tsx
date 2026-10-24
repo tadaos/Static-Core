@@ -20,8 +20,10 @@ export function useCardQueue(workspaceId: string, nodeId: string, sessionId: str
   const withAgent = Boolean(snapshot?.agent)
   useEffect(() => { setSnapshot(null); setError('') }, [workspaceId, nodeId, sessionId])
   useEffect(() => {
-    if (!visible) return
-    void refresh(); const timer = setInterval(() => void refresh(), withAgent ? 3000 : 15000)
+    // Hidden (A4), only a card an agent holds is read, slowly: the sidebar's attention dot (§8) follows it.
+    if (!visible && !withAgent) return
+    if (visible) void refresh()
+    const timer = setInterval(() => void refresh(), !visible ? 10000 : withAgent ? 3000 : 15000)
     return () => { clearInterval(timer); latest.current++ }
   }, [refresh, withAgent, sessionId, visible])
   // The agent takes a moment to reserve its invocation after the Enter; two reads cover it without a fast poll. Hidden

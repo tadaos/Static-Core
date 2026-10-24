@@ -12,7 +12,7 @@ import { Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps }
 import { QueueContainer, useCardQueue } from './use-card-queue'
 import { useTerminalView } from './use-terminal-view'
 import { ActivityContext } from '../canvas/CapabilityEdge'
-import { reportAgent } from '../agent-count'
+import { reportAgent, reportRequests } from '../agent-count'
 
 export function TerminalBody({ id, data, dropTarget, ports, active = true }: CardBodyProps) {
   const [showQueue, setShowQueue] = useState(false)
@@ -37,6 +37,10 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
   // The topbar counts the cards an agent holds.
   const holding = Boolean(agent) && !ended
   useEffect(() => { reportAgent(context.workspace, sessionId, holding); return () => reportAgent(context.workspace, sessionId, false) }, [context.workspace, sessionId, holding])
+  // And whether a request to its agent waits or a reply came (the sidebar's attention dot, §8).
+  const requestKey = (queue.snapshot?.requests ?? []).map(request => `${request.id}:${request.outcome}`).join()
+  useEffect(() => { reportRequests(context.workspace, sessionId, queue.snapshot?.requests ?? []) }, [context.workspace, sessionId, requestKey])
+  useEffect(() => () => reportRequests(context.workspace, sessionId, null), [context.workspace, sessionId])
   // Its pending requests light the connection they travel on (CapabilityEdge).
   const { report } = useContext(ActivityContext)
   const pairs = (queue.snapshot?.requests ?? []).filter(request => request.outcome === 'pending').map(request => `${request.origin}>${request.target}`).join()

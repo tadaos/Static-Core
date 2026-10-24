@@ -18,6 +18,7 @@ import { CommandPalette } from './menus/CommandPalette'
 import { CredentialManager } from './menus/ComponentGrants'
 import { ThemeEditor } from './menus/ThemeEditor'
 import { Settings } from './menus/Settings'
+import { setVisibleWorkspace } from './agent-count'
 import { applyTheme, loadTheme } from './theme'
 import '@xyflow/react/dist/style.css'
 import '@xterm/xterm/css/xterm.css'
@@ -27,6 +28,7 @@ import './style.css'
 function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
   const [active, setActive] = useState('')
+  useEffect(() => setVisibleWorkspace(active), [active])
   const [error, setError] = useState('')
   const saveQueue = useRef(Promise.resolve())
   useEffect(() => api.onFlush(() => saveQueue.current), [])

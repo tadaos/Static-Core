@@ -17,3 +17,30 @@ export function useAgentCount(workspace: string | undefined) {
 }
 // Every workspace's count, for the sidebar (a new object only when one changes).
 export function useAgentCounts() { return useSyncExternalStore(subscribe, () => counts) }
+
+// Attention (spec §8, idea): per workspace, whether a request to one of its agents is pending and whether a reply
+// arrived since the workspace was last visible. In memory only: a reply counts as seen once its workspace is the
+// visible one (while visible, every reply is seen as it comes).
+export type Attention = 'reply' | 'pending' | null
+const cardState = new Map<string, { workspace: string; pending: boolean; replies: string[] }>(), seen = new Set<string>()
+let visibleWorkspace = '', attention: Record<string, Attention> = {}
+const recompute = () => {
+  const next: Record<string, Attention> = {}
+  for (const { workspace, pending, replies } of cardState.values()) {
+    if (workspace === visibleWorkspace) continue
+    if (replies.some(id => !seen.has(id))) next[workspace] = 'reply'
+    else if (pending && !next[workspace]) next[workspace] = 'pending'
+  }
+  if (JSON.stringify(next) === JSON.stringify(attention)) return
+  attention = next
+  for (const listener of listeners) listener()
+}
+const markSeen = () => { for (const state of cardState.values()) if (state.workspace === visibleWorkspace) for (const id of state.replies) seen.add(id) }
+export function reportRequests(workspace: string, card: string, requests: readonly { id: string; outcome: string }[] | null) {
+  if (requests === null) cardState.delete(card)
+  else cardState.set(card, { workspace, pending: requests.some(request => request.outcome === 'pending'), replies: requests.filter(request => request.outcome === 'replied').map(request => request.id) })
+  markSeen(); recompute()
+}
+export function setVisibleWorkspace(workspace: string) { visibleWorkspace = workspace; markSeen(); recompute() }
+export function attentionOf(workspace: string) { return attention[workspace] ?? null }
+export function useAttention() { return useSyncExternalStore(subscribe, () => attention) }
