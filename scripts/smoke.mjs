@@ -160,7 +160,7 @@ try {
     const workspace = (await window.stcore.workspaces())[0], node = workspace.layout.nodes.find(node => node.data.sessionId === id), read = () => window.stcore.queue(workspace.id, node.id)
     const before = await read(); const pause = await window.stcore.pauseQueue(id, crypto.randomUUID(), true).then(() => 'accepted', error => String(error)); return { before, pause, after: await read() }
   }, id)
-  if (queue.before.agent !== null || queue.before.paused || queue.after.paused || queue.before.requests.length || queue.before.delivery.enabled || queue.before.delivery.blockedBy.length || queue.before.delivery.reason !== 'Nenhum agente ativo neste terminal.' || 'codexVersion' in queue.before.delivery || !/agent_changed/.test(queue.pause)) throw new Error('Fila inconsistente: ' + JSON.stringify(queue))
+  if (queue.before.agent !== null || queue.before.paused || queue.after.paused || queue.before.requests.length || queue.before.delivery.enabled || queue.before.delivery.blockedBy?.length || queue.before.delivery.reason !== 'Nenhum agente ativo neste terminal.' || 'codexVersion' in queue.before.delivery || !/agent_changed/.test(queue.pause)) throw new Error('Fila inconsistente: ' + JSON.stringify(queue))
   // L4.1: the agent and "Entrega desligada" badges and the Fila follow the agent; an idle Terminal shows the chips.
   if (await page.locator('.card.terminal .delivery-off, .card.terminal .agent-badge').count() || await page.locator('.card.terminal').getByRole('button', { name: 'Fila', exact: true }).count()) throw new Error('Selo ou Fila num Terminal ocioso')
   await page.locator('.card.terminal').getByRole('button', { name: 'claude', exact: true }).waitFor()

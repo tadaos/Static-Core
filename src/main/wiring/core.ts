@@ -9,7 +9,6 @@ import { Requests } from '../requests'
 import { roles } from '../roles'
 import { SessionRegistry, type ManagedSession } from '../session-registry'
 import { instancePipe } from '../pipe'
-import { ClaudeTrust, type ClaudeBinary } from '../claude-trust'
 import { releaseClaudeLaunch } from '../claude-launch'
 import { migrateLayout } from '../card-data'
 import type { AgentCommand } from '../agent-invocation'
@@ -46,12 +45,9 @@ export function createCore(env: Environment) {
   const id = z.string().uuid()
   const pipeName = instancePipe(env.instance)
   const registry = new SessionRegistry(pipeName)
-  // Binary identity of each Claude session, captured at launch; the opt-in is matched against it.
-  const claudeTrust = new ClaudeTrust(join(app.getPath('userData'), 'claude-trust.json')), claudeBinaries = new Map<string, ClaudeBinary>()
   const terminals = new Terminals(event => { if (!window.isDestroyed()) window.webContents.send('terminal:event', event) }, id => {
     if (state.shuttingDown) return
     requests.targetExited(id)
-    claudeBinaries.delete(id)
     shellPrompts.delete(id)
     try { const session = registry.get(id); if (session.active) registry.revoke(id); if (session.provider === 'claude') releaseClaudeLaunch(runtimeDir, id) } catch {}
     links.publishLive()
@@ -78,6 +74,6 @@ export function createCore(env: Environment) {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Origem IPC recusada')
     return handler(...args)
   })
-  return { env, runtimeDir, store, requests, bootCards, window, state, links, id, pipeName, registry, claudeTrust, claudeBinaries, terminals, shellPrompts, roleList, agentCommands, shellCwds, launchedProviders, handle }
+  return { env, runtimeDir, store, requests, bootCards, window, state, links, id, pipeName, registry, terminals, shellPrompts, roleList, agentCommands, shellCwds, launchedProviders, handle }
 }
 export type Core = ReturnType<typeof createCore>

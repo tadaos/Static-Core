@@ -2,7 +2,6 @@ import { app } from 'electron'
 import { existsSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { resolveCommand } from '../terminals'
-import { hashBinary, type ClaudeBinary } from '../claude-trust'
 import { detectClaudeVersion, prepareClaudeLaunch, releaseClaudeLaunch } from '../claude-launch'
 import { Invocations } from '../invocations'
 import { invocationPreparer } from '../agent-invocation'
@@ -17,7 +16,7 @@ import type { Core } from './core'
 
 // The cards' startup commands (§6.1 §4), the agents typed in them (invocations, L4.4) and every PTY launch.
 export function createLaunches(core: Core) {
-  const { env, runtimeDir, store, requests, state, links, registry, claudeBinaries, terminals, shellPrompts, roleList, agentCommands, shellCwds, launchedProviders } = core
+  const { env, runtimeDir, store, requests, state, links, registry, terminals, shellPrompts, roleList, agentCommands, shellCwds, launchedProviders } = core
   // §6.1 §4: the cards' startup commands run with Enter, except under STCORE_NO_AUTORUN=1 (read once, here).
   // lifecycle: the raw-execution reservation of presets without hooks (§6.2 §7), its baseline the prompt the ticket
   // was typed at (never ticket.seq, which counts any output). Once it runs, the card's remembered edges bind to it.
@@ -63,7 +62,7 @@ export function createLaunches(core: Core) {
   const baselines = launchBaselines(terminals)
   registry.onRevoke(id => baselines.forget(id))
   const invocations = new Invocations(registry, requests, baselines.preparer(invocationPreparer({
-    runtimeDir, hookCommand: env.hookCommand, codexHooks, skill: installStcoreSkill, binaries: claudeBinaries, hash: hashBinary,
+    runtimeDir, hookCommand: env.hookCommand, codexHooks, skill: installStcoreSkill,
     role: (workspaceId, provider) => {
       const name = preferredRole(store, workspaceId, provider)
       const role = name ? roleList(workspaceId).find(role => role.name === name) : undefined
@@ -101,7 +100,7 @@ export function createLaunches(core: Core) {
     if (role && program === 'pwsh') throw new Error('Role disponível apenas para agentes')
     if (resume && program === 'pwsh') throw new Error('Shell comum não tem conversa para continuar')
     const sessionId = randomUUID()
-    let options: string[] = [], launchEnv: Record<string, string> = {}, providerId: string | undefined = resume, version: string | null = null, binary: ClaudeBinary | undefined
+    let options: string[] = [], launchEnv: Record<string, string> = {}, providerId: string | undefined = resume, version: string | null = null
     // One cleanup for every step up to the spawn. prepareClaudeLaunch removes its own files when it fails; after it
     // succeeds they are released here.
     let prepared = false, registered = false
@@ -111,9 +110,8 @@ export function createLaunches(core: Core) {
         const claude = await prepareClaudeLaunch({ sessionId, cwd: workspace.cwd, roleText: role?.instructions, dispatcherCommand: env.hookCommand('bash'), runtimeDir, resume })
         prepared = true
         options = claude.args; launchEnv = claude.env; providerId = claude.providerId; version = claude.version
-        binary = { version, sha256: version ? await hashBinary(resolveCommand('claude').file) : null }
       } else if (program === 'codex') {
-        // Primer before the role in developer_instructions (L2.2); the card's hash stays the role's.
+        // Only the role in developer_instructions (the stcore skill replaces the primer, D16); the card's hash stays the role's.
         installStcoreSkill('codex')
         options = prepareCodexLaunch({ roleText: role?.instructions, dispatcherCommand: env.hookCommand('powershell'), hooks: codexHooks(), resume }).args
         version = await detectCodexVersion()
@@ -129,7 +127,6 @@ export function createLaunches(core: Core) {
       const session = registry.create(workspace.id, program, { id: sessionId, providerId, version: version ?? undefined })
       registered = true
       if (role) session.role = { name: role.name, hash: role.hash, source: role.source, path: role.path }
-      if (binary) claudeBinaries.set(sessionId, binary)
       const directory = program === 'pwsh' && cwd ? cwd : workspace.cwd
       if (program === 'pwsh') shellCwds.set(sessionId, directory)
       // A legacy direct card is its own agent, with no shell prompt before it runs; its cwd, set before the spawn, arms
@@ -140,7 +137,6 @@ export function createLaunches(core: Core) {
       return { id: sessionId, generation: session.generation, version, ...(role ? { role: { name: role.name, source: role.source, path: role.path, hash: role.hash } } : {}) }
     } catch (error) {
       if (registered) registry.revoke(sessionId)
-      claudeBinaries.delete(sessionId)
       if (prepared) releaseClaudeLaunch(runtimeDir, sessionId)
       throw error
     }

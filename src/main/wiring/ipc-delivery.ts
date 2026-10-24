@@ -5,7 +5,6 @@ import { z } from 'zod'
 import { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, ResolveDelivery, type DeliveryQueueSnapshot, type QueueSnapshot } from '../../../packages/protocol'
 import type { ManagedSession } from '../session-registry'
 import { FixtureCapture } from '../delivery/capture'
-import { codexVersionInfo } from '../codex-launch'
 import { NO_AGENT, agentQueue } from '../agent-queue'
 import type { Core } from './core'
 import type { Services } from './dispatcher'
@@ -23,16 +22,15 @@ const DELIVERY_REASONS: Record<string, string> = {
   detector_unavailable: 'Entrega automática ainda não validada para este agente.',
   launch_baseline_unavailable: 'Agente iniciado sem referência do prompt do shell: entrega automática desligada.',
   binding_unavailable: 'Card do agente não encontrado no layout.',
-  delivery_unknown: 'Um pedido anterior ficou sem confirmação: resolva-o na fila.',
   hook_never_connected: 'O hook do agente nunca se conectou ao app: confira a configuração de hooks.',
   hook_auth_failed: 'O hook do agente falhou na autenticação com o app.',
   hook_rejected: 'O app recusou o SessionStart do agente.',
   hook_session_start_missing: 'O hook conectou, mas o SessionStart do agente não chegou.'
 }
 
-// The card's Fila and its delivery state (6.2 §5-§6), the Claude binary's trust, and the dev fixture capture.
+// The card's Fila and its delivery state (6.2 §5-§6), and the dev fixture capture.
 export function wireDelivery(core: Core, { dispatcher, agentScreens }: Services, pipe: PipeState) {
-  const { store, requests, id, registry, claudeTrust, claudeBinaries, handle } = core
+  const { store, requests, id, registry, handle } = core
   // Dev only (6.2): a real delivery fixture from a card's agent screen, sanitized by FixtureCapture. Main fixes where it
   // goes (the checkout's fixtures, never a path from the renderer) and offers it only in an unpackaged run whose
   // checkout is writable. The card's binding is resolved from main's layout (node.sessionId -> its card -> its current
@@ -60,42 +58,32 @@ export function wireDelivery(core: Core, { dispatcher, agentScreens }: Services,
     return capture.save(captureId, { confirmed, digest })
   })
   // Why automatic delivery to this agent is off, if it is; shown next to its queue. The dispatcher decides (§6.2);
-  // main adds only the pipe's state, and the Claude binary's trust as information (never a gate).
+  // main adds only the pipe's state.
   const deliveryStatus = (session: ManagedSession): QueueSnapshot['delivery'] => explained(session, dispatcher.deliveryStatus(session.id))
-  // The dispatcher's reason (a code) in words, gated by the pipe; the Claude binary's trust as information only.
-  // The hook diagnostics go along on every path, the pipe's failures included.
+  // The dispatcher's reason (a code) in words, gated by the pipe. The hook diagnostics go along on every path, the
+  // pipe's failures included.
   const explained = (session: ManagedSession, { enabled, reason, hooks: diagnostics }: ReturnType<Dispatcher['deliveryStatus']>): QueueSnapshot['delivery'] => {
     const hooks = diagnostics ? { hooks: diagnostics } : {}
     if (pipe.error) return { enabled: false, reason: `Pipe do CLI indisponível: ${pipe.error}`, ...hooks }
     if (!pipe.server) return { enabled: false, reason: 'Pipe do CLI ainda não está pronto.', ...hooks }
-    const binary = claudeBinaries.get(session.id), trust = claudeTrust.state(binary)
-    const offer = session.version && binary?.sha256 && (trust === 'available' || trust === 'trusted') ? { trust: { state: trust, version: session.version, sha256: binary.sha256 } } : {}
     const why = reason === 'provider_session_changed' ? `A sessão do agente mudou (/clear, fork ou resume): ${session.shellId ? 'rode o agente de novo neste terminal' : 'abra um novo terminal'} para voltar a receber pedidos.` : reason && (DELIVERY_REASONS[reason] ?? `Entrega automática desligada: ${reason}`)
     const late = session.deliveryReason ? `Última tentativa adiada: ${DELIVERY_REASONS[session.deliveryReason] ?? session.deliveryReason}` : null
-    return { enabled, reason: enabled ? late : why, ...offer, ...hooks }
+    return { enabled, reason: enabled ? late : why, ...hooks }
   }
-  // The card's Fila (6.2 §5-§6), by its stable node: the dispatcher's snapshot (shown with no agent too, for an uncertain
-  // request still blocking the card), its reasons in words, and the agent's version information.
+  // The card's Fila (6.2 §5-§6), by its stable node: the dispatcher's snapshot (shown with no agent too, for an
+  // unconfirmed request to resolve) and its reasons in words.
   const queueSnapshot = (workspaceId: string, nodeId: string): DeliveryQueueSnapshot => {
     const snapshot = dispatcher.queueState({ workspaceId, nodeId })
     const agent = snapshot.agent ? registry.get(snapshot.agent.binding.agentId) : undefined
-    const { blockedBy } = snapshot.delivery
-    if (!agent) return { ...snapshot, delivery: { enabled: false, reason: blockedBy.length ? DELIVERY_REASONS.delivery_unknown : NO_AGENT, blockedBy } }
-    const status = explained(agent, snapshot.delivery)
-    return { ...snapshot, delivery: { ...status, enabled: status.enabled && !blockedBy.length, blockedBy, ...(agent.provider === 'codex' ? { codexVersion: codexVersionInfo(agent.version) } : {}) } }
+    if (!agent) return { ...snapshot, delivery: { ...snapshot.delivery, enabled: false, reason: NO_AGENT } }
+    return { ...snapshot, delivery: { ...snapshot.delivery, ...explained(agent, snapshot.delivery) } }
   }
   // By card (L4.4 F3): the card's current agent, captured once; the actions name the agent the user saw.
-  const queues = agentQueue({ registry, requests, delivery: agent => ({ ...deliveryStatus(agent), ...(agent.provider === 'codex' ? { codexVersion: codexVersionInfo(agent.version) } : {}) }) })
+  const queues = agentQueue({ registry, requests, delivery: deliveryStatus })
   handle('queue:state', (workspace, node): DeliveryQueueSnapshot => queueSnapshot(id.parse(workspace), id.parse(node)))
   // The three actions on an uncertain request (6.2 §6), as the workspace's local operator: the original binding of the
   // row seen, and for resend the card's current agent the user confirmed (expectedTarget).
   handle('delivery:resolve', input => { const parsed = ResolveDelivery.parse(input); store.workspace(parsed.binding.workspaceId); return dispatcher.resolveDelivery(parsed, { actor: 'desktop', workspaceId: parsed.binding.workspaceId, source: 'desktop' }) })
-  // Opt-in per binary + version + adapter, only from the renderer; it never skips readiness checks.
-  handle('claude:trust', (card, expected, trusted) => {
-    const agent = queues.agent(id.parse(card), id.parse(expected)), binary = claudeBinaries.get(agent.id)
-    if (agent.provider !== 'claude' || !binary) throw new Error('Sessão sem binário do Claude identificado')
-    if (z.boolean().parse(trusted)) claudeTrust.grant(binary); else claudeTrust.revoke(binary)
-  })
   handle('queue:pause', (card, expected, paused) => dispatcher.pauseCard(id.parse(card), id.parse(expected), z.boolean().parse(paused)))
   const queueRow = (card: unknown, expected: unknown, requestId: unknown) => queues.row(id.parse(card), id.parse(expected), z.string().max(80).parse(requestId))
   // Atomic in SQL: only queued+pending rows are withdrawn; the dispatcher revalidates the same state in onAttempt.

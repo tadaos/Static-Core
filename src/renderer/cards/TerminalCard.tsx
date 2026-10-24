@@ -2,7 +2,7 @@ import { useContext, useEffect, useState } from 'react'
 import type { NodeProps } from '@xyflow/react'
 import type { RoleInfo } from '../../../packages/protocol'
 import { api } from '../api'
-import { AGENT_CHANGED, AgentStatus, DeliveryBadge, agentChanged, agentLabel, cardStatus } from '../queue'
+import { AgentStatus, DeliveryBadge, agentLabel, cardStatus, unconfirmed } from '../queue'
 import { CardTitle } from '../card-title'
 import { AgentChips, prefillAgent, type Agent } from '../agent-chips'
 import { autoResumeStatus } from '../auto-resume'
@@ -32,8 +32,8 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
   // An Enter typed in the card reads its agent soon (useCardQueue).
   onEnter.current = queue.nudge
   const agent = queue.snapshot?.agent ?? null
-  // The Fila also shows with no agent while an uncertain request blocks the card (6.2 §5).
-  const blocked = Boolean(queue.snapshot?.delivery.blockedBy.length)
+  // The Fila also shows with no agent while the card has an unconfirmed request to resolve (6.2 §5).
+  const blocked = unconfirmed(queue.snapshot?.requests ?? []) > 0
   // "Continuar conversa" needs a conversation main saved for the card (data.agent of a Terminal, data.providerId of a
   // legacy agent card); it is main's data, read from the saved layout once the card ended. A Shell card (no startup
   // command) has nothing to resume with: the button stays, disabled, saying why (§6.1 §6).
@@ -60,7 +60,6 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
   // Dev only: a real delivery fixture from the agent's screen as it is now (the binding the user sees).
   const [capturing, setCapturing] = useState<false | 'ready' | 'diagnostic'>(false)
   const dev = context.capture && agent && !ended ? [{ label: 'Capturar fixture de entrega', onSelect: () => setCapturing('ready') }, { label: 'Captura diagnóstica (mesmo não pronto)', onSelect: () => setCapturing('diagnostic') }] : []
-  const trust = async (trusted: boolean) => { await api.trustClaude(sessionId, agent!.binding.agentId, trusted).catch(error => context.error(agentChanged(error) ? AGENT_CHANGED : String(error))); await queue.refresh() }
   const actions = ended
     ? <><button className="nodrag" disabled={working} title="Abre o terminal de novo e roda o seu comando de inicialização" onClick={() => void act(() => context.reopen(id, false))}>Reabrir</button>
       {resumable && <button className="nodrag" disabled={working || resumable === 'no_startup'} title={resumable === 'no_startup' ? 'Defina o comando de inicialização em Opções' : 'Abre o terminal de novo e roda o comando de inicialização retomando a conversa anterior'} onClick={() => void act(() => context.reopen(id, true))}>Continuar conversa</button>}</>
@@ -80,7 +79,7 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
       <small>{state}</small>{actions}{fila}</header>
     {hint && !ended && !agent && <p className="card-hint" role="status">{hint}</p>}
     {resumeStatus && <p className="card-hint auto-resume" role="status">{resumeStatus.text}{resumeStatus.running && <button className="nodrag" onClick={() => void context.cancelAutoResume(id)}>Parar</button>}</p>}
-    {agent && !ended && <DeliveryBadge delivery={queue.snapshot!.delivery} requests={queue.snapshot!.requests} onTrust={trust}/>}
+    {agent && !ended && <DeliveryBadge requests={queue.snapshot!.requests}/>}
     {ports}<div className="card-body"><div className="terminal-body nodrag nowheel" ref={container}/><Shield active={active}/></div>
     {showQueue && (agent || blocked) && <QueueContainer key={agent?.binding.agentId ?? 'no-agent'} cardId={sessionId} snapshot={queue.snapshot!} error={queue.error} refresh={queue.refresh}/>}
   </article>

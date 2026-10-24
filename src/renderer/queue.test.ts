@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { agentChanged, agentLabel, cardStatus, codexVersionLabel, DeliveryBadge, describeRequest, hookLines, QueuePanel, type QueueAgent, type QueueRequest, type QueueState } from './queue'
+import { agentChanged, agentLabel, cardStatus, DeliveryBadge, describeRequest, hookLines, QueuePanel, unconfirmed, type QueueAgent, type QueueRequest, type QueueState } from './queue'
 
 const SESSION = '7d1c5a52-3f0e-4a8e-9a0c-2b3c4d5e6f70', NODE = '00000000-0000-4000-8000-000000000001', W = '00000000-0000-4000-8000-00000000000a'
 const binding = (agentId = SESSION, generation = 1) => ({ workspaceId: W, nodeId: NODE, cardId: '00000000-0000-4000-8000-0000000000c1', agentId, generation })
@@ -86,51 +86,23 @@ describe('QueuePanel markup', () => {
   })
 })
 
-describe('Claude version opt-in', () => {
-  const offer = { version: '2.1.306', sha256: 'f6bc9de38f507c36'.padEnd(64, '0') }
-  const panel = (state: 'available' | 'trusted', onTrust: typeof noop | undefined) => render({ trust: { state, ...offer } }, { onTrust })
-  it('offers trust only behind a confirmation step and shows the bound binary once trusted', () => {
-    expect(panel('available', noop)).toContain('Confiar nesta versão…')
-    expect(panel('available', noop)).not.toContain('Revogar')
-    expect(panel('trusted', noop)).toContain('Revogar confiança')
-    expect(panel('trusted', noop)).toContain('Claude 2.1.306 · SHA256 f6bc9de38f50')
-  })
-  it('shows nothing without an opt-in handler', () => {
-    expect(panel('available', undefined)).not.toContain('Confiar')
+describe('no version trust (5.12)', () => {
+  it('the Fila offers no trust nor version label', () => {
+    const html = render({ notice: 'Entrega automática desligada' })
+    expect(html).not.toMatch(/Confiar|Revogar|queue-version|versão não testada/)
   })
 })
 
-describe('Codex version label', () => {
-  const panel = (codexVersion?: QueueState['codexVersion']) => render({ codexVersion, notice: 'Entrega automática desligada' })
-  it('labels known, untested and undetected versions', () => {
-    expect(codexVersionLabel({ state: 'known', version: '0.163.0' })).toBe('Codex 0.163.0')
-    expect(codexVersionLabel({ state: 'untested', version: '0.170.0' })).toBe('Codex 0.170.0, versão não testada')
-    expect(codexVersionLabel({ state: 'unavailable', version: null })).toBe('Versão do Codex não detectada')
-    expect(panel({ state: 'known', version: '0.163.0' })).toContain('<p class="queue-version">Codex 0.163.0</p>')
-    expect(panel({ state: 'untested', version: '0.170.0' })).toContain('<p class="queue-version tone-warn">Codex 0.170.0, versão não testada</p>')
-  })
-  it('is informative only: no action, and absent for Claude and pwsh', () => {
-    const buttons = (html: string) => html.match(/<button/g)?.length
-    expect(buttons(panel({ state: 'untested', version: '0.170.0' }))).toBe(buttons(panel()))
-    expect(panel()).not.toContain('queue-version')
-  })
-})
-
-describe('delivery badge on the card (L4.1, 5.10)', () => {
-  const badge = (delivery: Parameters<typeof DeliveryBadge>[0]['delivery'], requests: QueueRequest[] = []) => renderToStaticMarkup(createElement(DeliveryBadge, { delivery, requests, onTrust: noop }))
-  const trust = { state: 'available' as const, version: '2.1.308', sha256: 'ab'.repeat(32) }
-  it('offers the confirmed opt-in for an untested version', () => {
-    const html = badge({ enabled: false, reason: 'Claude 2.1.308 não está entre as versões testadas (2.1.305): entrega automática desligada.', trust })
-    expect(html).toContain('Confiar nesta versão…')
-    expect(html).toContain('2.1.308 não está entre')
-  })
-  it('a busy screen is no strip; an unconfirmed request is a warning, not a block', () => {
-    expect(badge(null)).toBe('')
-    expect(badge({ enabled: false, reason: 'O agente ainda está iniciando.' })).toBe('')
-    expect(badge({ enabled: true, reason: null })).toBe('')
-    const html = badge({ enabled: true, reason: null }, [request({ deliveryState: 'unknown', outcome: 'unknown' })])
+describe('delivery badge on the card (L4.1, 5.10, 5.12)', () => {
+  const badge = (requests: QueueRequest[] = []) => renderToStaticMarkup(createElement(DeliveryBadge, { requests }))
+  it('only an unconfirmed request shows the strip, as a warning, not a block', () => {
+    expect(badge()).toBe('')
+    expect(badge([request({ deliveryState: 'attempted', outcome: 'pending' })])).toBe('')
+    expect(badge([unknown({ resolution: resolution('mark_delivered') })])).toBe('')
+    const html = badge([request({ deliveryState: 'unknown', outcome: 'unknown' })])
     expect(html).toContain('Um pedido não foi confirmado')
-    expect(html).not.toContain('Entrega desligada')
+    expect(html).not.toMatch(/Entrega desligada|Confiar/)
+    expect(unconfirmed([unknown(), unknown({ outcome: 'replied' })])).toBe(1)
   })
   it('card states: pronto, ocupado, aguardando você', () => {
     const active = { state: 'active' as const }
@@ -139,7 +111,6 @@ describe('delivery badge on the card (L4.1, 5.10)', () => {
     expect(cardStatus(active, { enabled: false, reason: 'Tela ocupada' })).toMatchObject({ label: 'ocupado', why: 'Tela ocupada' })
     expect(cardStatus(active, { enabled: true, reason: null }, [request({ deliveryState: 'attempted', outcome: 'pending' })]).label).toBe('ocupado')
     expect(cardStatus(active, { enabled: true, reason: null }, [request({ deliveryState: 'unknown', outcome: 'unknown' })])).toMatchObject({ label: 'aguardando você', tone: 'warn' })
-    expect(cardStatus(active, { enabled: false, reason: 'x', trust }).label).toBe('aguardando você')
   })
 })
 

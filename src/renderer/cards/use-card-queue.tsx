@@ -35,14 +35,14 @@ export function useCardQueue(workspaceId: string, nodeId: string, sessionId: str
   return { snapshot, error, refresh, nudge }
 }
 
-// Keyed by the agent, so another agent in the card starts with a clean panel. Pause, cancel and trust name the agent
+// Keyed by the agent, so another agent in the card starts with a clean panel. Pause and cancel name the agent
 // shown; once another one holds the card they are refused (agent_changed) and the panel refreshes instead. Resolving an
 // uncertain request names the row's original binding; resend goes to the agent shown (expectedTarget). Each action
 // keeps its ids (resolutionId, newRequestId) so that repeating it after an error is the same action, never a second.
 export function QueueContainer({ cardId, snapshot, error, refresh }: { cardId: string; snapshot: DeliveryQueueSnapshot; error: string; refresh(): Promise<void> }) {
   const agent = snapshot.agent, agentId = agent?.binding.agentId
   const ids = useRef(new Map<string, { resolutionId: string; newRequestId: string }>())
-  const state: QueueState = { agent, paused: snapshot.paused, requests: snapshot.requests, loading: false, ...(error ? { error } : {}), notice: snapshot.delivery.reason, trust: snapshot.delivery.trust, codexVersion: snapshot.delivery.codexVersion, hooks: snapshot.delivery.hooks }
+  const state: QueueState = { agent, paused: snapshot.paused, requests: snapshot.requests, loading: false, ...(error ? { error } : {}), notice: snapshot.delivery.reason, hooks: snapshot.delivery.hooks }
   const act = async (action: () => Promise<unknown>) => {
     try { await action() } catch (error) { await refresh(); throw agentChanged(error) ? new Error(AGENT_CHANGED) : error }
     await refresh()
@@ -60,6 +60,5 @@ export function QueueContainer({ cardId, snapshot, error, refresh }: { cardId: s
   return <QueuePanel name={agentId ? shortId(agentId) : 'este card'} state={state} onRefresh={refresh}
     onPause={agentId ? paused => act(() => api.pauseQueue(cardId, agentId, paused)) : undefined}
     onCancel={requestId => act(() => agentId ? api.cancelRequest(cardId, agentId, requestId) : Promise.reject(new Error('Sem agente no card.')))}
-    onResolve={resolve}
-    onTrust={agentId ? trusted => act(() => api.trustClaude(cardId, agentId, trusted)) : undefined}/>
+    onResolve={resolve}/>
 }

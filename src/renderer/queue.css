@@ -19,8 +19,6 @@
 .queue-error{background:var(--sc-hot-soft)}
 .queue-notice{background:var(--sc-raised);color:var(--sc-text)}
 .queue-empty{color:var(--sc-muted)}
-.queue>p.queue-version{padding:4px 14px;color:var(--sc-muted);font-size:11px;border:0}
-.queue>p.queue-version.tone-warn{color:var(--sc-pending)}
 .queue h4{font-size:11px;margin:8px 0 4px;color:var(--sc-muted)}
 .queue pre{margin:4px 0 0;white-space:pre-wrap;word-break:break-word;background:var(--sc-sunken);padding:8px;border-radius:var(--sc-r);font:12px/1.5 var(--sc-mono)}
 .queue summary{cursor:pointer;margin-top:6px;color:var(--sc-muted)}

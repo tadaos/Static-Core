@@ -5,15 +5,15 @@
 // was written. Only an unknown request has actions (mark delivered, resend, cancel), each behind its warning; none of
 // them runs silently, and the panel shows with no agent too while such a request blocks the card.
 import React, { useState } from 'react'
-import type { ClaudeTrustOffer, CodexVersionInfo, DeliveryQueueSnapshot, HookDiagnostics, ResolutionRecord } from '../../packages/protocol'
+import type { DeliveryQueueSnapshot, HookDiagnostics, ResolutionRecord } from '../../packages/protocol'
 import './queue.css'
 
 export type QueueRequest = DeliveryQueueSnapshot['requests'][number]
 export type QueueAgent = NonNullable<DeliveryQueueSnapshot['agent']>
 export type Resolution = ResolutionRecord['action']
 // notice: why automatic delivery is off for this card, when it is.
-export type QueueState = { agent: QueueAgent | null; paused: boolean; requests: QueueRequest[]; loading: boolean; error?: string; notice?: string | null; trust?: ClaudeTrustOffer; codexVersion?: CodexVersionInfo; hooks?: HookDiagnostics }
-export type QueuePanelProps = { name: string; state: QueueState; onPause?(paused: boolean): Promise<void>; onCancel(requestId: string): Promise<void>; onRefresh(): Promise<void>; onResolve?(request: QueueRequest, action: Resolution): Promise<void>; onTrust?(trusted: boolean): Promise<void> }
+export type QueueState = { agent: QueueAgent | null; paused: boolean; requests: QueueRequest[]; loading: boolean; error?: string; notice?: string | null; hooks?: HookDiagnostics }
+export type QueuePanelProps = { name: string; state: QueueState; onPause?(paused: boolean): Promise<void>; onCancel(requestId: string): Promise<void>; onRefresh(): Promise<void>; onResolve?(request: QueueRequest, action: Resolution): Promise<void> }
 export type Tone = 'neutral' | 'progress' | 'ok' | 'warn' | 'error' | 'muted'
 export type RequestView = { status: string; tone: Tone; reason: string | null; notes: string[]; canCancel: boolean; canResolve: boolean; answer: string | null; late: string | null; diagnostic: string | null }
 
@@ -38,11 +38,6 @@ export function agentLabel(agent: QueueAgent): string {
 // An action refused because the card's agent changed since the snapshot the user acted on (agent_changed).
 export const agentChanged = (error: unknown) => /\bagent_changed\b/.test(String(error))
 export const AGENT_CHANGED = 'O agente deste terminal mudou; a fila foi atualizada.'
-// Informative only (L3.2): an untested or undetected Codex version never blocks delivery, so the label offers no action.
-export function codexVersionLabel(info: CodexVersionInfo): string {
-  if (info.state === 'unavailable' || info.version === null) return 'Versão do Codex não detectada'
-  return info.state === 'known' ? `Codex ${info.version}` : `Codex ${info.version}, versão não testada`
-}
 
 export function describeRequest(request: QueueRequest): RequestView {
   const reason = request.reason ? REASONS[request.reason] ?? request.reason : null
@@ -118,23 +113,6 @@ function RequestItem({ request, agent, busy, onCancel, onResolve }: { request: Q
   </li>
 }
 
-// Opt-in for an untested Claude version: bound to this binary + version + adapter, revocable, behind a confirmation.
-function TrustVersion({ offer, busy, onTrust }: { offer: ClaudeTrustOffer; busy: boolean; onTrust(trusted: boolean): void }) {
-  const [confirming, setConfirming] = useState(false)
-  const binary = `Claude ${offer.version} · SHA256 ${offer.sha256.slice(0, 12)}…`
-  if (offer.state === 'trusted') return <div className="queue-trust" role="group" aria-label="Confiança nesta versão do Claude">
-    <p title={offer.sha256}>{binary}: confiada pelo usuário. As verificações de prontidão continuam valendo.</p>
-    <button className="nodrag" disabled={busy} onClick={() => onTrust(false)}>Revogar confiança</button>
-  </div>
-  return confirming
-    ? <div role="group" aria-label="Confirmar confiança nesta versão do Claude" className="queue-confirm">
-        <p title={offer.sha256}>Confiar em {binary} aplica a ela as regras de prontidão testadas. Faça isso só depois de rodar a suíte T3 contra esta versão. Vale apenas para este binário e esta revisão do adapter, e pode ser revogado.</p>
-        <button className="nodrag" disabled={busy} onClick={() => { setConfirming(false); onTrust(true) }}>Confiar nesta versão</button>
-        <button className="nodrag" onClick={() => setConfirming(false)}>Voltar</button>
-      </div>
-    : <button className="nodrag queue-resolve" disabled={busy} onClick={() => setConfirming(true)}>Confiar nesta versão…</button>
-}
-
 const HOOK_SOURCES: Record<HookDiagnostics['configuration']['source'], string> = { unknown: 'desconhecida', none: 'nenhuma', file: 'arquivo', argv: 'linha de comando' }
 const SESSION_START: Record<HookDiagnostics['sessionStart'], string> = { never: 'nunca chegou', received: 'recebido, ainda não aceito', accepted: 'aceito', rejected: 'recusado' }
 const HOOK_REJECTIONS: Record<NonNullable<HookDiagnostics['rejection']>, string> = { auth: 'autenticação', event_mismatch: 'evento inesperado', invalid_payload: 'conteúdo inválido', subagent: 'vindo de um subagente', provider_mismatch: 'sessão de outro agente', session_ended: 'sessão já encerrada', internal: 'erro interno' }
@@ -155,17 +133,13 @@ function HookDetails({ hooks }: { hooks: HookDiagnostics }) {
   return <details className="queue-hooks"><summary>Hooks do agente</summary><ul>{hookLines(hooks).map(line => <li key={line}>{line}</li>)}</ul></details>
 }
 
-// L4.1: why automatic delivery is off, on the card itself; the Fila keeps the details. Gone once delivery is on. A
-// version outside the tested ones offers the same confirmed opt-in as the Fila.
 // The card's agent in three states (5.10 modo Maestri): pronto, ocupado (starting, busy screen, a delivery in flight)
-// or aguardando você (a version to trust, a request left unconfirmed). The reason rides in the title; the hooks stay in
-// the Fila's details.
+// or aguardando você (a request left unconfirmed). The reason rides in the title; the hooks stay in the Fila's details.
 export type CardStatus = { label: 'pronto' | 'ocupado' | 'aguardando você'; tone: Tone; why: string | null }
-type BadgeDelivery = Pick<DeliveryQueueSnapshot['delivery'], 'enabled' | 'reason' | 'trust'>
-const unconfirmed = (requests: readonly QueueRequest[]) => requests.filter(request => request.deliveryState === 'unknown' && !request.resolution && request.outcome !== 'replied' && request.outcome !== 'cancelled').length
+type BadgeDelivery = Pick<DeliveryQueueSnapshot['delivery'], 'enabled' | 'reason'>
+export const unconfirmed = (requests: readonly QueueRequest[]) => requests.filter(request => request.deliveryState === 'unknown' && !request.resolution && request.outcome !== 'replied' && request.outcome !== 'cancelled').length
 export function cardStatus(agent: Pick<QueueAgent, 'state'>, delivery: BadgeDelivery, requests: readonly QueueRequest[] = []): CardStatus {
   const open = unconfirmed(requests)
-  if (delivery.trust?.state === 'available') return { label: 'aguardando você', tone: 'warn', why: delivery.reason }
   if (open) return { label: 'aguardando você', tone: 'warn', why: `${open === 1 ? 'Um pedido não confirmado' : `${open} pedidos não confirmados`}: confira o terminal e resolva na Fila.` }
   const flying = requests.some(request => request.outcome === 'pending' && ['attempting', 'attempted', 'confirmed'].includes(request.deliveryState))
   if (agent.state === 'starting' || !delivery.enabled || flying) return { label: 'ocupado', tone: 'progress', why: delivery.reason ?? (agent.state === 'starting' ? 'O agente está iniciando.' : flying ? 'Entregando um pedido.' : null) }
@@ -174,21 +148,17 @@ export function cardStatus(agent: Pick<QueueAgent, 'state'>, delivery: BadgeDeli
 export function AgentStatus({ status }: { status: CardStatus }) {
   return <small className={`queue-badge agent-status tone-${status.tone}`} role="status" title={status.why ?? undefined}>{status.label}</small>
 }
-// The yellow strip under the card's header: a version to trust (its button) or an unconfirmed request. A warning only:
-// the Fila keeps delivering; the resolution buttons are in the Fila.
-export function DeliveryBadge({ delivery, requests = [], onTrust }: { delivery: BadgeDelivery | null; requests?: readonly QueueRequest[]; onTrust(trusted: boolean): Promise<void> }) {
-  const [busy, setBusy] = useState(false)
-  if (!delivery) return null
-  const offer = delivery.trust?.state === 'available' ? delivery.trust : null, open = unconfirmed(requests)
-  if (!offer && !open) return null
+// The yellow strip under the card's header: only for an unconfirmed request. A warning only: the Fila keeps
+// delivering; the resolution buttons are in the Fila.
+export function DeliveryBadge({ requests = [] }: { requests?: readonly QueueRequest[] }) {
+  const open = unconfirmed(requests)
+  if (!open) return null
   return <div className="delivery-off nodrag" role="status" aria-label="Aviso de entrega">
-    {offer && delivery.reason && <p title={delivery.reason}>{delivery.reason}</p>}
-    {open > 0 && <p>{open === 1 ? 'Um pedido não foi confirmado' : `${open} pedidos não foram confirmados`}: confira o terminal e resolva na Fila.</p>}
-    {offer && <TrustVersion offer={offer} busy={busy} onTrust={trusted => { setBusy(true); void onTrust(trusted).finally(() => setBusy(false)) }}/>}
+    <p>{open === 1 ? 'Um pedido não foi confirmado' : `${open} pedidos não foram confirmados`}: confira o terminal e resolva na Fila.</p>
   </div>
 }
 
-export function QueuePanel({ name, state, onPause, onCancel, onRefresh, onResolve, onTrust }: QueuePanelProps) {
+export function QueuePanel({ name, state, onPause, onCancel, onRefresh, onResolve }: QueuePanelProps) {
   const [busy, setBusy] = useState<string | null>(null)
   const [actionError, setActionError] = useState('')
   const run = async (key: string, action: () => Promise<void>) => {
@@ -205,9 +175,7 @@ export function QueuePanel({ name, state, onPause, onCancel, onRefresh, onResolv
     </header>
     {state.paused && <p role="status" className="queue-paused">Entregas pausadas. Pausar não cancela pedidos nem interrompe o alvo.</p>}
     {state.notice && <p role="status" className="queue-notice">{state.notice}</p>}
-    {state.codexVersion && <p className={`queue-version${state.codexVersion.state === 'known' ? '' : ' tone-warn'}`}>{codexVersionLabel(state.codexVersion)}</p>}
     {state.hooks && <HookDetails hooks={state.hooks}/>}
-    {state.trust && onTrust && <TrustVersion offer={state.trust} busy={busy !== null} onTrust={trusted => void run('trust', () => onTrust(trusted))}/>}
     {state.error && <p role="alert" className="queue-error">{state.error}</p>}
     {actionError && <p role="alert" className="queue-error">{actionError}</p>}
     {state.loading && !state.requests.length ? <p role="status">Carregando pedidos…</p>
