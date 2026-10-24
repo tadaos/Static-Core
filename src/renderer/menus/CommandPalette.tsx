@@ -1,0 +1,70 @@
+import { useEffect, useRef, useState } from 'react'
+import type { ComponentListing } from '../../../packages/protocol'
+import { api } from '../api'
+import type { ToolKind } from '../canvas/DrawLayer'
+import { rank, type Command } from '../palette-search'
+
+// The command palette (prototype §9, ctrl/cmd+K): only actions the app already has. The visible workspace's canvas
+// registers what it can do (Flow), the app adds the workspaces.
+export type CanvasCommands = { cards(): { id: string; title: string }[]; focus(nodeId: string): void; fit(): void; grid: boolean; toggleView(): void; add(tool: ToolKind): void }
+export const canvasCommands: { current: CanvasCommands | null } = { current: null }
+
+export function CommandPalette({ workspaces, onSelect, onCreate, onCredentials }: { workspaces: { id: string; name: string }[]; onSelect(id: string): void; onCreate(): void; onCredentials(): void }) {
+  const [open, setOpen] = useState(false)
+  const [commands, setCommands] = useState<Command[]>([])
+  const [query, setQuery] = useState(''), [index, setIndex] = useState(0)
+  const input = useRef<HTMLInputElement>(null)
+  // Rebuilt on each opening (§9): the canvas and the custom components as they are now.
+  const build = (custom: ComponentListing[]) => {
+    const canvas = canvasCommands.current, list: Command[] = []
+    if (canvas) {
+      const add = (tool: ToolKind, label: string) => list.push({ id: `add:${tool}`, group: 'Componentes', label: `Adicionar ${label}`, run: () => canvas.add(tool) })
+      add('terminal', 'Terminal'); add('note', 'Nota'); add('portal', 'Portal')
+      for (const item of custom) if (!item.error) add(`component:${item.id}`, item.name)
+      if (!canvas.grid) for (const card of canvas.cards()) list.push({ id: `focus:${card.id}`, group: 'No canvas', label: `Focar ${card.title}`, run: () => canvas.focus(card.id) })
+    }
+    for (const workspace of workspaces) list.push({ id: `ws:${workspace.id}`, group: 'Workspaces', label: `Ir para ${workspace.name}`, run: () => onSelect(workspace.id) })
+    list.push({ id: 'ws:new', group: 'Ações', label: 'Novo workspace', run: onCreate })
+    if (canvas) {
+      if (!canvas.grid) list.push({ id: 'fit', group: 'Ações', label: 'Ajustar zoom', run: canvas.fit })
+      list.push({ id: 'view', group: 'Ações', label: canvas.grid ? 'Alternar para canvas' : 'Alternar para grade', run: canvas.toggleView })
+    }
+    list.push({ id: 'credentials', group: 'Ações', label: 'Credenciais…', run: onCredentials })
+    return list
+  }
+  const show = () => { setQuery(''); setIndex(0); setCommands(build([])); setOpen(true); void api.componentsList().then(custom => setCommands(build(custom)), () => {}) }
+  useEffect(() => {
+    // Ctrl/Cmd+K, except in a terminal or a text field (the shell's kill-line, the note's own keys); Ctrl/Cmd+Shift+P
+    // anywhere, the terminal included.
+    const key = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      const letter = event.key.toLowerCase(), focused = document.activeElement
+      const typing = focused instanceof Element && !focused.closest('.palette') && Boolean(focused.closest('.xterm, textarea, input'))
+      if (!(letter === 'p' && event.shiftKey) && !(letter === 'k' && !event.shiftKey && !typing)) return
+      event.preventDefault(); event.stopPropagation(); if (open) setOpen(false); else show()
+    }
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
+  })
+  useEffect(() => { if (open) input.current?.focus() }, [open])
+  if (!open) return null
+  const shown = rank(commands, query), current = Math.min(index, shown.length - 1)
+  const run = (command: Command | undefined) => { if (!command) return; setOpen(false); command.run() }
+  return <div className="modal-backdrop palette-backdrop nodrag nowheel" onMouseDown={event => { if (event.target === event.currentTarget) setOpen(false) }}>
+    <div className="palette" role="dialog" aria-modal="true" aria-label="Paleta de comandos">
+      <input ref={input} role="combobox" aria-expanded="true" aria-controls="palette-list" aria-activedescendant={shown[current] ? `palette-${current}` : undefined} aria-label="Buscar comando"
+        placeholder="Buscar comando…  (Ctrl/Cmd+K fora do terminal · Ctrl/Cmd+Shift+P em qualquer lugar)" value={query} onBlur={() => input.current?.focus()} onChange={event => { setQuery(event.target.value); setIndex(0) }}
+        onKeyDown={event => {
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); if (shown.length) setIndex((current + (event.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length) }
+          else if (event.key === 'Enter') { event.preventDefault(); run(shown[current]) }
+          else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false) }
+          else if (event.key === 'Tab') event.preventDefault()
+        }}/>
+      <ul id="palette-list" role="listbox" aria-label="Comandos">
+        {shown.map((command, at) => <li key={command.id} id={`palette-${at}`} role="option" aria-selected={at === current} onMouseDown={event => event.preventDefault()} onMouseMove={() => setIndex(at)} onClick={() => run(command)}>
+          <span>{command.label}</span><small>{command.group}</small></li>)}
+        {!shown.length && <li className="palette-empty" aria-disabled="true">Nenhum comando</li>}
+      </ul>
+    </div>
+  </div>
+}

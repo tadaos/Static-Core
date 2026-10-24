@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, MiniMap, ConnectionMode, NodeResizer, Panel, applyNodeChanges, MarkerType, useReactFlow, useStore, type NodeProps, type Viewport } from '@xyflow/react'
 import type { CanvasNode, GridSplit, Layout, LayoutView } from '../../../packages/protocol'
-import { OffGrid, Ports } from '../cards/context'
+import { Context, OffGrid, Ports } from '../cards/context'
+import { canvasCommands } from '../menus/CommandPalette'
 import { ComponentMenu } from '../menus/ComponentMenu'
 import { DrawLayer, type Area, type ToolKind } from './DrawLayer'
 import { NoteNode } from '../cards/NoteCard'
@@ -95,6 +96,17 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     return { ...shown, position: { x: cell.x, y: cell.y }, width: cell.width, height: cell.height, draggable: false, className: 'sized in-grid' }
   })
   const view = (next: LayoutView) => { setTool(null); onChange({ ...layout, view: next }) }
+  // The palette's canvas actions, for the visible workspace only (re-registered on each render, so never stale).
+  const shownWorkspace = useContext(Context).visible !== false, flow = useReactFlow()
+  useEffect(() => {
+    if (!shownWorkspace) return
+    canvasCommands.current = {
+      cards: () => layout.nodes.map(node => ({ id: node.id, title: String(node.data.title ?? node.type) })), grid,
+      focus: nodeId => { const node = flow.getNode(nodeId); if (!node) return; setActive(nodeId); void flow.fitView({ nodes: [{ id: nodeId }], maxZoom: 1, duration: 200 }) },
+      fit: () => void flow.fitView(), toggleView: () => view({ mode: grid ? 'canvas' : 'grid', split }), add: choose
+    }
+    return () => { canvasCommands.current = null }
+  })
   // A card from the list takes the active card's slot (that one leaves the grid) or, with none active, the last one.
   const bring = (nodeId: string) => {
     const slot = active !== null && placement.slots[active] !== undefined ? placement.slots[active] : count - 1

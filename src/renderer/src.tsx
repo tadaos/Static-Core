@@ -14,6 +14,8 @@ import { Toolbar } from './menus/Toolbar'
 import { PortalGrant } from './menus/PortalGrant'
 import { WorkspaceNav } from './workspaces/WorkspaceNav'
 import { RemoveWorkspace, WorkspaceOptions } from './workspaces/WorkspaceOptions'
+import { CommandPalette } from './menus/CommandPalette'
+import { CredentialManager } from './menus/ComponentGrants'
 import '@xyflow/react/dist/style.css'
 import '@xterm/xterm/css/xterm.css'
 import './tokens.css'
@@ -207,6 +209,7 @@ function App() {
   const reopenWorkspace = (workspaceId: string) => void api.reopenWorkspace(workspaceId).then(show, error => setError(String(error)))
   const removed = (workspaceId: string) => replaceWorkspaces(rows => rows.filter(w => w.id !== workspaceId))
   const open = workspaces.filter(w => !w.closed)
+  const [credentials, setCredentials] = useState(false)
   return <div className="app"><WorkspaceNav workspaces={workspaces} active={active} live={live} onSelect={setActive} onCreate={createWorkspace} onReopen={reopenWorkspace} onRemove={id => setWorkspaceModal({ kind: 'remove', id })}/>
     <main><Toolbar cwd={current?.cwd} onOptions={current ? () => setWorkspaceModal({ kind: 'options', id: current.id }) : undefined}/>
     {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Fechar</button></div>}
@@ -223,6 +226,8 @@ function App() {
     }) : <div className="empty"><h2>Um canvas para cada projeto</h2><p>Abra uma pasta e adicione terminais ou notas.</p></div>}
     {workspaceModal?.kind === 'options' && modalWorkspace && <WorkspaceOptions workspace={modalWorkspace} live={live[modalWorkspace.id] ?? 0} onSaved={show} onClosed={() => closed(modalWorkspace.id)} onClose={() => setWorkspaceModal(null)}/>}
     {workspaceModal?.kind === 'remove' && modalWorkspace && <RemoveWorkspace workspace={modalWorkspace} onRemoved={() => removed(modalWorkspace.id)} onClose={() => setWorkspaceModal(null)}/>}
+    <CommandPalette workspaces={open} onSelect={setActive} onCreate={createWorkspace} onCredentials={() => setCredentials(true)}/>
+    {credentials && <div className="nokey nodrag nowheel"><CredentialManager back="Fechar" onBack={() => setCredentials(false)}/></div>}
   </main></div>
 }
 createRoot(document.getElementById('root')!).render(<App/> )
