@@ -25,4 +25,14 @@ export function applyTheme(theme: Theme, save = true) {
   root.setProperty('--sc-accent', theme.accent); root.setProperty('--sc-accent2', theme.accent2); root.setProperty('--sc-bg', theme.bg)
   root.setProperty('--sc-r', `${theme.r}px`); root.setProperty('--sc-scan', String(theme.scan))
   if (save) try { localStorage.setItem(KEY, JSON.stringify(theme)) } catch { /* the theme still applies */ }
+  pushTheme(theme)
+}
+// Custom components follow the theme through main (5.19): its five fields, never the name; a range being dragged
+// sends only its last value (main debounces too). A failure is only logged.
+type Send = (theme: Omit<Theme, 'name'>) => Promise<void>
+let timer: ReturnType<typeof setTimeout> | undefined
+const ipc: Send = theme => (globalThis as { stcore?: { componentThemeSet(theme: Omit<Theme, 'name'>): Promise<void> } }).stcore?.componentThemeSet(theme) ?? Promise.resolve()
+export function pushTheme({ accent, accent2, bg, r, scan }: Theme, send: Send = ipc, delay = 50) {
+  clearTimeout(timer)
+  timer = setTimeout(() => { void send({ accent, accent2, bg, r, scan }).catch(error => console.error('component theme', error)) }, delay)
 }

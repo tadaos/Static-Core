@@ -1,5 +1,20 @@
-import { describe, expect, it } from 'vitest'
-import { PRESETS, parseTheme } from './theme'
+import { describe, expect, it, vi } from 'vitest'
+import { PRESETS, parseTheme, pushTheme } from './theme'
+
+describe('component theme push', () => {
+  it('sends the last of quick changes once, without the name, and only logs a failure', async () => {
+    vi.useFakeTimers()
+    const send = vi.fn(async () => { throw new Error('ipc down') })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    pushTheme({ ...PRESETS[1], r: 2 }, send); pushTheme({ ...PRESETS[1], r: 5 }, send)
+    expect(send).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(60)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledWith({ accent: '#3ddc84', accent2: '#8affc1', bg: '#060b08', r: 5, scan: 0.06 })
+    expect(error).toHaveBeenCalled()
+    error.mockRestore(); vi.useRealTimers()
+  })
+})
 
 describe('theme', () => {
   it('keeps a valid stored theme', () => {
