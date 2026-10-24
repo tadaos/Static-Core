@@ -68,6 +68,13 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
       {agent && <AgentStatus status={cardStatus(agent, queue.snapshot!.delivery, queue.snapshot!.requests)}/>}</>
   const fila = (agent || blocked) && <button className="nodrag" aria-expanded={showQueue} onClick={() => setShowQueue(open => !open)}>Fila</button>
   // A running terminal closes (its session ends, the card stays); an ended one is removed with its connections.
+  // The header's dot (prototype §4): the agent's status while one holds the card, else the process (exit 0 is neutral).
+  const exit = /\((-?\d+)\)/.exec(state)?.[1]
+  const stateTone = ended ? (exit && exit !== '0' ? 'error' : 'muted') : agent ? cardStatus(agent, queue.snapshot!.delivery, queue.snapshot!.requests).tone : state === 'Ativo' ? 'ok' : 'neutral'
+  // The footer: the card's own cwd (else its last agent's, else the workspace's folder) and the agent or preset.
+  const saved = data.agent as { cwd?: string } | undefined
+  const cwd = typeof data.cwd === 'string' && data.cwd ? data.cwd : saved?.cwd
+  const preset = typeof data.preset === 'string' ? data.preset : program
   const end = ended
     ? { label: 'Remover' as const, run: () => void act(() => context.remove(id)) }
     : { label: 'Fechar' as const, run: () => void api.stop(sessionId).catch(error => context.error(String(error))) }
@@ -76,12 +83,13 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
     {capturing && agent && <CaptureDialog binding={agent.binding} diagnostic={capturing === 'diagnostic'} onClose={() => setCapturing(false)}/>}
     <header><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
       {role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}
-      <small>{state}</small>{actions}{fila}</header>
+      <small className="card-state"><i className={`state-dot tone-${stateTone}`} aria-hidden/>{state}</small>{actions}{fila}</header>
     {hint && !ended && !agent && <p className="card-hint" role="status">{hint}</p>}
     {resumeStatus && <p className="card-hint auto-resume" role="status">{resumeStatus.text}{resumeStatus.running && <button className="nodrag" onClick={() => void context.cancelAutoResume(id)}>Parar</button>}</p>}
     {agent && !ended && <DeliveryBadge requests={queue.snapshot!.requests}/>}
     {ports}<div className="card-body"><div className="terminal-body nodrag nowheel" ref={container}/><Shield active={active}/></div>
     {showQueue && (agent || blocked) && <QueueContainer key={agent?.binding.agentId ?? 'no-agent'} cardId={sessionId} snapshot={queue.snapshot!} error={queue.error} refresh={queue.refresh}/>}
+    <footer className="card-foot" title={cwd ?? 'Pasta do workspace'}><span>⌂ {cwd ?? 'pasta do workspace'}</span><span>{agent ? agentLabel(agent) : preset}</span></footer>
   </article>
 }
 export function TerminalNode({ id, data, selected }: NodeProps) {
