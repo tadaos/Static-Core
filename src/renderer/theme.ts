@@ -27,6 +27,17 @@ export function applyTheme(theme: Theme, save = true) {
   if (save) try { localStorage.setItem(KEY, JSON.stringify(theme)) } catch { /* the theme still applies */ }
   pushTheme(theme)
 }
+// WCAG contrast (§11) of the derived text (tokens.css: white 86% + accent2 14%, in sRGB) and of accent, on bg.
+const rgb = (hex: string) => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16))
+const luminance = (channels: number[]) => {
+  const [r, g, b] = channels.map(value => { const c = value / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 })
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+const ratio = (a: number[], b: number[]) => { const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05) }
+export function contrast({ accent, accent2, bg }: Pick<Theme, 'accent' | 'accent2' | 'bg'>) {
+  const text = rgb(accent2).map(value => 255 * 0.86 + value * 0.14)
+  return { text: ratio(text, rgb(bg)), accent: ratio(rgb(accent), rgb(bg)) }
+}
 // Custom components follow the theme through main (5.19): its five fields, never the name; a range being dragged
 // sends only its last value (main debounces too). A failure is only logged.
 type Send = (theme: Omit<Theme, 'name'>) => Promise<void>

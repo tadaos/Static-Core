@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
-import { PRESETS, parseTheme, pushTheme } from './theme'
+import { PRESETS, contrast, parseTheme, pushTheme } from './theme'
 
+describe('theme contrast', () => {
+  it('passes for the presets and flags a light background', () => {
+    for (const theme of PRESETS) { const ratios = contrast(theme); expect(ratios.text).toBeGreaterThanOrEqual(4.5); expect(ratios.accent).toBeGreaterThanOrEqual(3) }
+    const light = contrast({ accent: '#e6d94c', accent2: '#4fd1c5', bg: '#ffffff' })
+    expect(light.text).toBeLessThan(4.5); expect(light.accent).toBeLessThan(3)
+    expect(contrast({ accent: '#ffffff', accent2: '#ffffff', bg: '#000000' }).accent).toBeCloseTo(21, 5)
+  })
+})
 describe('component theme push', () => {
   it('sends the last of quick changes once, without the name, and only logs a failure', async () => {
     vi.useFakeTimers()

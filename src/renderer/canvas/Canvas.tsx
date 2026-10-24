@@ -26,7 +26,9 @@ function resizable(Card: ComponentType<NodeProps>, minWidth: number, minHeight: 
   }
 }
 // Internal registry only; no external plugin execution.
-const nodeTypes = { terminal: resizable(TerminalNode, 320, 180), note: resizable(NoteNode, 200, 140), portal: resizable(PortalNode, 320, 200), component: resizable(ComponentNode, 220, 140), unknown: resizable(UnknownNode, 200, 100) }
+const MINIMUM = { terminal: [320, 180], note: [200, 140], portal: [320, 200], component: [220, 140], unknown: [200, 100] } as const
+const nodeTypes = { terminal: resizable(TerminalNode, ...MINIMUM.terminal), note: resizable(NoteNode, ...MINIMUM.note), portal: resizable(PortalNode, ...MINIMUM.portal), component: resizable(ComponentNode, ...MINIMUM.component), unknown: resizable(UnknownNode, ...MINIMUM.unknown) }
+const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
 const edgeTypes = { capability: CapabilityEdge }
 // React Flow's own buttons and regions, named in the app's language (the zoom buttons are icons only).
 const ARIA = { 'controls.ariaLabel': 'Zoom', 'controls.zoomIn.ariaLabel': 'Aumentar zoom', 'controls.zoomOut.ariaLabel': 'Diminuir zoom', 'controls.fitView.ariaLabel': 'Ajustar ao conteúdo', 'minimap.ariaLabel': 'Minimapa' }
@@ -117,6 +119,23 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
   return <GridMode.Provider value={grid}><OffGrid.Provider value={off}><ActivityContext.Provider value={activity}><ReactFlow ariaLabelConfig={ARIA} minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: grid, markerEnd: { type: MarkerType.ArrowClosed } }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
     panOnDrag={!tool && !grid} zoomOnScroll={false} panOnScroll={!grid}zoomOnPinch={!grid} zoomOnDoubleClick={!grid} nodesDraggable={!grid} nodesConnectable={!grid}
     multiSelectionKeyCode={null} selectionKeyCode={null} onPaneClick={() => setActive(null)} className={grid ? 'grid-mode' : undefined}
+    onKeyDownCapture={event => {
+      // §11: the focused card itself (not a terminal or field inside it) moves by arrows, 8 px or 32 with Shift, and
+      // resizes with Alt down to its kind's D9 minimum; saved like a drag or a NodeResizer change.
+      const step = ARROWS[event.key], target = event.target as HTMLElement
+      if (grid || !step || !target.classList?.contains('react-flow__node') || event.ctrlKey || event.metaKey) return
+      const nodeId = target.getAttribute('data-id'), node = layout.nodes.find(item => item.id === nodeId)
+      if (!node) return
+      event.preventDefault(); event.stopPropagation()
+      const by = event.shiftKey ? 32 : 8, [dx, dy] = [step[0] * by, step[1] * by]
+      let next: CanvasNode
+      if (event.altKey) {
+        const measured = flow.getNode(node.id)?.measured, [minWidth, minHeight] = MINIMUM[node.type as keyof typeof MINIMUM] ?? MINIMUM.unknown
+        const width = node.width ?? measured?.width ?? minWidth, height = node.height ?? measured?.height ?? minHeight
+        next = { ...node, width: Math.max(minWidth, Math.round(width + dx)), height: Math.max(minHeight, Math.round(height + dy)) }
+      } else next = { ...node, position: { x: node.position.x + dx, y: node.position.y + dy } }
+      onChange({ ...layout, nodes: layout.nodes.map(item => item.id === node.id ? next : item) })
+    }}
     onNodesChange={changes => {
       for (const change of changes) if (change.type === 'select') setActive(current => change.selected ? change.id : current === change.id ? null : current)
       // In the grid the nodes' place and size are the grid's: only the canvas's changes are saved.
