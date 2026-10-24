@@ -13,25 +13,28 @@ export function Settings({ workspace, onClose, onThemeEditor, onCredentials }: {
   const [tab, setTab] = useState<Tab>('themes')
   const [theme, setTheme] = useState(loadTheme)
   const tabs = useRef<(HTMLButtonElement | null)[]>([])
-  // Arrows move between the tabs (the focused one is selected), Home/End to the ends.
+  // The prototype's layout (.sbox): the tabs in a 170 px column on the left, the open section on the right under its
+  // name. Arrows (up/down, also left/right) move between the tabs (the focused one is selected), Home/End to the ends.
   const keys = (event: KeyboardEvent, at: number) => {
-    const next = event.key === 'ArrowRight' ? at + 1 : event.key === 'ArrowLeft' ? at - 1 : event.key === 'Home' ? 0 : event.key === 'End' ? TABS.length - 1 : null
+    const next = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? at + 1 : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? at - 1 : event.key === 'Home' ? 0 : event.key === 'End' ? TABS.length - 1 : null
     if (next === null) return
     event.preventDefault(); const index = (next + TABS.length) % TABS.length
     setTab(TABS[index][0]); tabs.current[index]?.focus()
   }
   return <Modal label="Configurações" onClose={onClose} onSubmit={onClose}>
-    <div role="tablist" aria-label="Seções das configurações" className="settings-tabs">
+    <div role="tablist" aria-label="Seções das configurações" aria-orientation="vertical" className="settings-tabs">
       {TABS.map(([id, label], at) => <button key={id} type="button" role="tab" id={`settings-tab-${id}`} aria-controls={`settings-panel-${id}`} aria-selected={tab === id} tabIndex={tab === id ? 0 : -1}
         ref={element => { tabs.current[at] = element }} onClick={() => setTab(id)} onKeyDown={event => keys(event, at)}>{label}</button>)}
     </div>
     {tab === 'themes' && <div role="tabpanel" id="settings-panel-themes" aria-labelledby="settings-tab-themes" className="settings-panel">
+      <h3 className="settings-title">Temas</h3>
       <div className="theme-cards">{PRESETS.map(preset => <button key={preset.name} type="button" className="theme-card" aria-pressed={theme.name === preset.name} onClick={() => { applyTheme(preset); setTheme(preset) }}
         style={{ background: preset.bg, color: preset.accent, borderColor: theme.name === preset.name ? preset.accent : undefined }}>
         <span>{preset.name}</span><i style={{ background: preset.accent }}/><i style={{ background: preset.accent2 }}/></button>)}</div>
       <div className="settings-row"><button type="button" onClick={onThemeEditor}>Editor de tema…</button><button type="button" onClick={onCredentials}>Credenciais…</button></div>
     </div>}
     {tab === 'connections' && <div role="tabpanel" id="settings-panel-connections" aria-labelledby="settings-tab-connections" className="settings-panel">
+      <h3 className="settings-title">Conexões</h3>
       <Connections workspace={workspace}/>
     </div>}
     <div className="modal-actions"><button type="submit">Fechar</button></div>
