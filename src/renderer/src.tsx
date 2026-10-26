@@ -11,7 +11,6 @@ import { CAPABILITY_LABELS, edgeLabel } from './edge-label'
 import type { Area } from './canvas/DrawLayer'
 import { CardOptions, type OptionsTarget } from './menus/CardOptions'
 import { Toolbar } from './menus/Toolbar'
-import { PortalGrant } from './menus/PortalGrant'
 import { WorkspaceNav } from './workspaces/WorkspaceNav'
 import { RemoveWorkspace, WorkspaceOptions } from './workspaces/WorkspaceOptions'
 import { CommandPalette } from './menus/CommandPalette'
@@ -25,10 +24,17 @@ import '@xterm/xterm/css/xterm.css'
 import './tokens.css'
 import './style.css'
 
+// The workspace open when the app last closed (D25), kept in this renderer's localStorage; else the first open one.
+const LAST_WORKSPACE = 'stcore.workspace'
+function lastWorkspace(rows: Workspace[]) {
+  let last: string | null = null
+  try { last = localStorage.getItem(LAST_WORKSPACE) } catch { /* none */ }
+  return rows.find(w => w.id === last && !w.closed)?.id ?? rows.find(w => !w.closed)?.id ?? ''
+}
 function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
   const [active, setActive] = useState('')
-  useEffect(() => setVisibleWorkspace(active), [active])
+  useEffect(() => { setVisibleWorkspace(active); if (active) try { localStorage.setItem(LAST_WORKSPACE, active) } catch { /* kept for this run */ } }, [active])
   const [error, setError] = useState('')
   const saveQueue = useRef(Promise.resolve())
   useEffect(() => api.onFlush(() => saveQueue.current), [])
@@ -67,7 +73,7 @@ function App() {
   useEffect(() => {
     const unsubscribe = api.onAutoResume(follow)
     void api.workspaces().then(async rows => {
-      workspacesRef.current = rows; setWorkspaces(rows); setActive(rows.find(w => !w.closed)?.id ?? '')
+      workspacesRef.current = rows; setWorkspaces(rows); setActive(lastWorkspace(rows))
       for (const workspace of rows) if (!workspace.closed) for (const progress of (await api.autoResumeState(workspace.id)).items) follow(progress)
     }).catch(error => setError(String(error)))
     return unsubscribe
@@ -80,18 +86,13 @@ function App() {
   // Shown only over its own workspace: switching while a card is created leaves its modal there.
   const [options, setOptions] = useState<OptionsTarget | null>(null)
   // Dirigir o Portal (§6.3, B3.3b): the proof (the origin's agent and generation, the Portal's instance and generation,
-  // from main's edge status) is frozen BEFORE the dialog and sent with Permitir; main refuses it if either changed since.
-  // Never granted without the dialog: not on connecting, not on a new agent in the card, not on Reabrir.
-  const [portalGrant, setPortalGrant] = useState<{ workspaceId: string; origin: string; portal: string; answer(allowed: boolean): void } | null>(null)
+  // from main's edge status) is read from main's edge status; main refuses it if either changed since.
+  // D24: no dialog, every connection is allowed: the proof is taken and sent at once (main still refuses a stale one).
   const confirmPortal = async (workspaceId: string, edgeId: string): Promise<Capability[] | null> => {
     const status = (await api.edgeStatus(workspaceId))[edgeId]
     if (!status?.portal) throw new Error(status?.problem ?? 'portal_not_ready')
     const proof: PortalGrantConfirmation = { portalConfirmed: true, originId: status.portal.originId, originGeneration: status.portal.originGeneration, binding: { ...status.portal.binding } }
-    const layout = layouts.get(workspaceId), edge = layout?.edges.find(each => each.id === edgeId)
-    const title = (nodeId?: string) => String(layout?.nodes.find(node => node.id === nodeId)?.data.title ?? '')
-    const allowed = await new Promise<boolean>(answer => setPortalGrant({ workspaceId, origin: title(edge?.source), portal: title(edge?.target), answer }))
-    setPortalGrant(null)
-    return allowed ? api.authorizeEdge(workspaceId, edgeId, ['portal'], proof) : null
+    return api.authorizeEdge(workspaceId, edgeId, ['portal'], proof)
   }
   const portalRefusal = (error: unknown) => {
     const message = String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
@@ -106,7 +107,7 @@ function App() {
     const refresh = () => workspaceId === active ? refreshEdges() : Promise.resolve()
     const edges = {
       status: workspaceId === active ? edgeStatus : {},
-      // Dirigir o Portal goes through the identity dialog (confirmPortal); Cancelar there changes nothing.
+      // Dirigir o Portal sends main's identity proof with the grant (confirmPortal).
       async authorize(edgeId: string, selection: Capability[]) {
         await saveQueue.current
         try {
@@ -127,7 +128,7 @@ function App() {
     }
     const connect = (source: string | null, target: string | null) => {
       if (!source || !target) return
-      // An edge to a Portal is granted only from its dialog, right after it is created (menu and drag alike).
+      // An edge to a Portal is granted with its proof right after it is created (menu and drag alike).
       void connectCards(api, layouts, workspaceId, source, target)
         .then(async portal => { for (const edgeId of portal) await edges.authorize(edgeId, ['portal']) }, error => setError(error instanceof Error ? error.message : String(error))).then(refresh)
     }
@@ -252,7 +253,6 @@ function App() {
       return <div key={workspace.id} className="workspace-canvas" hidden={workspace.id !== active}>
         <Context.Provider value={context}>
           <EdgeContext.Provider value={edges}><Canvas layout={workspace.layout} onChange={layout => updateIn(workspace.id, layout)} connect={connect} create={create}/></EdgeContext.Provider>
-          {portalGrant?.workspaceId === workspace.id && workspace.id === active && <PortalGrant origin={portalGrant.origin} portal={portalGrant.portal} onAnswer={portalGrant.answer}/>}
           {options?.workspaceId === workspace.id && workspace.id === active && <CardOptions target={options} workspaceCwd={workspace.cwd} layouts={layouts} warn={setError} onClose={() => setOptions(null)}/>}
           <div className="canvas-hint">Conectar concede as permissões do par; ajuste ou revogue no rótulo da conexão</div>
         </Context.Provider>

@@ -110,8 +110,8 @@ try {
   await created('Opções da nota')
   await activate('Nota')
   await page.getByRole('textbox', { name: 'Conteúdo da nota' }).fill('ação 🙂 persistida')
-  await page.getByRole('button', { name: 'Salvar', exact: true }).click()
-  await page.getByText('Salva', { exact: true }).waitFor()
+  // Saved by itself (D21): no Salvar button; the revision goes up after the pause.
+  await page.locator('.card.note .card-state', { hasText: 'r1' }).waitFor()
   await choose('Terminal')
   await draw(460, 90, 680, 420)
   await created('Opções do terminal')
@@ -675,9 +675,8 @@ try {
   if (JSON.stringify(back.positions) !== JSON.stringify(canvasB.positions) || back.viewport !== canvasB.viewport) throw new Error('Voltar ao canvas não restaurou as posições: ' + JSON.stringify({ canvasB, back }))
   if (hits['/b'] !== canvasB.loads || back.portal.binding.instance !== canvasB.portal.binding.instance || back.portal.epoch !== canvasB.portal.epoch || !back.portal.attached) throw new Error('A grade recarregou o Portal: ' + JSON.stringify({ before: canvasB.portal, after: back.portal }))
   // B3.3b: a (fake) agent in B's terminal drives the Portal. `stcore portal list` shows its binding; with no edge a
-  // command is refused; Conectar asks for the identity dialog first, then navigate/read/type/click act on a local page
-  // and the card shows the band; Interromper revokes; confirmed again by the label, a new agent in the same card does
-  // not inherit it.
+  // command is refused; Conectar grants it with no dialog, then navigate/read/type/click act on a local page and the
+  // card shows the band; Interromper revokes; granted again by the label, a new agent in the same card inherits it.
   const terminalB = (await layoutB()).nodes.find(node => node.type === 'terminal'), portalNodeB = (await layoutB()).nodes.find(node => node.type === 'portal')
   const agentB = () => page.evaluate(({ workspace, node }) => window.stcore.queue(workspace, node), { workspace: projectB.id, node: terminalB.id })
   const startAgentB = async () => {
@@ -710,12 +709,9 @@ try {
   await activateB('Terminal')
   await actionsB('Terminal').getByRole('button', { name: 'Conectar', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Portal', exact: true }).click()
-  const grantDialog = page.getByRole('dialog', { name: 'Dirigir o Portal' })
-  await grantDialog.getByText('O agente age com os seus logins deste projeto: pode enviar formulários e comprar.', { exact: true }).waitFor()
   const portalEdge = async () => page.evaluate(async ({ workspace, portal }) => { const layout = (await window.stcore.workspaces()).find(w => w.id === workspace).layout, edge = layout.edges.find(edge => edge.target === portal); return edge ? { edge, status: (await window.stcore.edgeStatus(workspace))[edge.id] } : null }, { workspace: projectB.id, portal: portalNodeB.id })
-  if ((await portalEdge())?.status?.granted?.length) throw new Error('Portal concedido antes do diálogo: ' + JSON.stringify(await portalEdge()))
-  await grantDialog.getByRole('button', { name: 'Permitir', exact: true }).click()
-  await until('Portal concedido pelo diálogo', async () => (await portalEdge())?.status?.granted?.includes('portal'))
+  // D24: no dialog; connecting grants it.
+  await until('Portal concedido ao conectar', async () => (await portalEdge())?.status?.granted?.includes('portal'))
   const navigated = await portalCommand('navigate', '--url', `http://localhost:${fixturePort}/form`)
   if (navigated.status !== 0 || navigated.json?.ok !== true) throw new Error('stcore portal navigate falhou: ' + JSON.stringify(navigated))
   await portalUntil('agente abriu o formulário', progress => progress?.title === 'Fixture Form')
@@ -734,18 +730,19 @@ try {
   await band.getByRole('button', { name: 'Interromper', exact: true }).click()
   await until('Interromper revogou o Portal', async () => !(await portalEdge())?.status?.granted?.includes('portal'))
   if (!refused(await portalCommand('read'))) throw new Error('Comando depois de Interromper não foi recusado')
-  // Confirmed again from the edge's label (the same dialog), then a new agent in the card starts without it.
+  // Granted again from the edge's label (no dialog), then a new agent in the card starts without it.
   await shown('.react-flow__edgelabel-renderer button').filter({ hasText: 'Requer confirmação' }).click()
   await shown('.edge-panel').getByRole('checkbox', { name: 'Dirigir o Portal' }).check()
   await shown('.edge-panel').getByRole('button', { name: 'Aplicar', exact: true }).click()
-  await grantDialog.getByRole('button', { name: 'Permitir', exact: true }).click()
   await until('Portal concedido de novo pelo rótulo', async () => (await portalEdge())?.status?.granted?.includes('portal'))
   await page.evaluate(id => window.stcore.input(id, '\x03'), projectB.session)
   await until('agente falso encerrado', async () => !(await agentB()).agent, 20000)
   const secondAgent = await startAgentB()
   if (secondAgent === firstAgent) throw new Error('O novo agente reaproveitou a invocação anterior')
-  if (!refused(await portalCommand('read'))) throw new Error('Um novo agente no mesmo card herdou a permissão do Portal')
-  await shown('.react-flow__edgelabel-renderer button').filter({ hasText: 'Requer confirmação' }).waitFor()
+  // 5.30b (connections always allowed): main grants the Portal again to the card's new agent, no confirmation.
+  await until('novo agente herdou o Portal', async () => (await portalEdge())?.status?.granted?.includes('portal'))
+  const inherited = await portalCommand('read')
+  if (inherited.status !== 0 || inherited.json?.ok !== true) throw new Error('Um novo agente no mesmo card não herdou o Portal: ' + JSON.stringify(inherited))
   await until('terminal de B de volta ao tamanho do canvas', async () => (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).cols === canvasB.cols)
   // B2 part 1: the user's "Smoke" component (Olá's files), installed in this run's components folder, is created from the menu; its
   // page (sandboxed iframe, CSP from the protocol, SDK at /__sdk/v1.js) completes the handshake through main and gets
@@ -898,5 +895,5 @@ try {
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close(); fixture.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, identity dialog before the grant, band, Interromper revokes, new agent does not inherit (B3.3b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight, credential manager from the menu creates, lists and deletes a profile without showing the token, credential chosen and unselected (Nenhuma) for jira (B2 part 2)','real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, granted on connecting with no dialog, band, Interromper revokes, new agent in the same card inherits (B3.3b, 5.30b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight, credential manager from the menu creates, lists and deletes a profile without showing the token, credential chosen and unselected (Nenhuma) for jira (B2 part 2)','real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)

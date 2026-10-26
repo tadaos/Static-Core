@@ -27,6 +27,14 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
     const terminal = new Terminal({ fontSize: 13, scrollback: 2000, windowsPty: { backend: 'conpty' }, theme: { background: '#06080b', foreground: '#e6f9f7', cursor: '#e6d94c', selectionBackground: '#4fd1c555' } }) // xterm takes resolved colors: --sc-sunken, --sc-text, --sc-accent, --sc-accent2
     xterm.current = terminal
     const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(container.current!)
+    // Ctrl+C copies the selection (none: it goes to the PTY as ^C); Ctrl+V pastes the clipboard as the human's input (D20).
+    terminal.attachCustomKeyEventHandler(event => {
+      if (event.type !== 'keydown' || !event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return true
+      const key = event.key.toLowerCase()
+      if (key === 'c' && terminal.hasSelection()) { event.preventDefault(); void navigator.clipboard.writeText(terminal.getSelection()).catch(() => {}); terminal.clearSelection(); return false }
+      if (key === 'v') { event.preventDefault(); void navigator.clipboard.readText().then(text => { if (text && !disposed) terminal.paste(text) }, () => {}); return false }
+      return true
+    })
     let disposed = false, attached = false, seq = 0, syncing = false
     let buffer: TerminalEvent[] = []
     let work = Promise.resolve()
