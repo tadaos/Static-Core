@@ -8,6 +8,7 @@ import { createClaudeAdapter } from './delivery/claude'
 import { createCodexAdapter } from './delivery/codex'
 import type { DeliveryAdapter } from './delivery/adapter'
 import { readJson, sameBinding } from './delivery/records'
+import type { Inspection, PrefillResult, PrefillTicket, SubmitResult } from './terminals'
 import type { AutoResumeReadyResult, AutoResumeReadinessReason } from '../../packages/protocol/auto-resume'
 import type { HookDiagnostics, HookRejection } from '../../packages/protocol/hook-diagnostics'
 import { PortalCommandInput } from '../../packages/protocol/portal'
@@ -20,7 +21,17 @@ export type TuiDelivery = {
   // A preset with delivery:none, or an unknown preset, returns undefined.
   preset(agent:ManagedSession): {delivery:'tui'|'none';detector:string|null;hooks:boolean} | undefined
   adapters?: Partial<Record<string,DeliveryAdapter>>
+  // A plain shell as a target (5.35): the request's text is pre-typed at its idle prompt and entered, and its screen
+  // once the prompt is back is the reply. Without this, a shell with no agent refuses requests.
+  shell?: ShellDelivery
 }
+export type ShellDelivery = {
+  prefill(id: string, text: string, options?: { timeout?: number; quiet?: number }): Promise<PrefillResult>
+  submit(id: string, text: string, ticket: PrefillTicket, beforeEnter: () => void): SubmitResult
+  inspect(id: string): Promise<Pick<Inspection, 'lines' | 'promptRevision' | 'exited' | 'generation'>>
+}
+// What a shell may run as one command line: one line, no control characters, at most 512 characters (prefill's rule).
+export const shellCommandOk = (text: string) => /^[^\p{Cc}\p{Cf}]{1,512}$/u.test(text)
 export type WorkspaceName = { nodeId: string; title: string; type: 'terminal'|'note'|'portal'; sessionId?: string }
 export type DeliveryResult = { state: 'not_ready'|'attempted'|'unknown'|'failed'; reason?: string }
 export type Deliver = (input: { sessionId: string; generation: number; envelope: string; signal: AbortSignal; onAttempt: () => void }) => Promise<DeliveryResult>
@@ -215,7 +226,12 @@ export class Dispatcher {
       else if (!this.requests.connected(row.origin, id)) this.requests.stopScreenReply(row.id, 'edge_revoked')
     }
     if (this.busy.has(id)) return
-    if (!s.active || s.paused || (s.provider === 'pwsh' && !s.rawPreset)) return
+    if (!s.active || s.paused) return
+    if (s.provider === 'pwsh' && !s.rawPreset) {
+      // A shell with no agent runs the request itself (5.35); with an agent, the agent's own pump handles it.
+      if (this.tui?.shell && !s.shellId && !this.registry.activeInvocation(s.id)) await this.pumpShell(s)
+      return
+    }
     if (!this.registry.invocationEligible(id)) {
       s.deliveryReason = s.shellId && s.invocationState !== 'running' ? 'awaiting_invocation_start' : this.registry.missingHookReason(id)
       return
@@ -323,6 +339,77 @@ export class Dispatcher {
     } catch { if (attempted) this.requests.uncertain(row.id, 'delivery_error') }
     finally { this.busy.delete(id) }
   }
+  // The prompt revision each shell request was entered at: its reply is the screen once the shell marks a new prompt.
+  private shellRuns = new Map<string, { promptRevision: number; generation: number }>()
+  private async pumpShell(s: ManagedSession) {
+    const shell = this.tui!.shell!, id = s.id, generation = s.generation
+    const all = this.requests.pendingTarget(id)
+    const confirmed = all.find(r => r.outcome === 'pending' && r.delivery_phase === 'confirmed')
+    if (confirmed) {
+      const run = this.shellRuns.get(confirmed.id)
+      // Entered in another run of the app: nothing more can be read for it.
+      if (!run) { this.requests.stopScreenReply(confirmed.id, 'target_exited'); return }
+      this.busy.add(id)
+      try {
+        const screen = await shell.inspect(id)
+        if (screen.exited || screen.generation !== run.generation) { this.requests.stopScreenReply(confirmed.id, 'target_exited'); this.shellRuns.delete(confirmed.id); return }
+        if (screen.promptRevision === run.promptRevision) return
+        const lines = [...screen.lines]
+        while (lines.length && !lines.at(-1)!.trim()) lines.pop()
+        this.requests.screenReply(confirmed.id, lines.map(line => line.trimEnd()).join('\n'))
+        this.shellRuns.delete(confirmed.id)
+      } catch { /* Inspection failure is no proof of completion. */ }
+      finally { this.busy.delete(id) }
+      return
+    }
+    if (all.some(r => r.outcome === 'pending' && (r.attempted_at != null || ['attempting', 'attempted', 'confirmed'].includes(r.delivery_phase ?? '')))) return
+    const row = all.filter(r => r.delivery_phase === 'queued' && r.outcome === 'pending').sort((a, b) => a.created_at - b.created_at)[0]
+    if (!row) return
+    const binding = this.binding(id)
+    if (!binding) { s.deliveryReason ??= 'binding_unavailable'; return }
+    if (!row.target_binding) this.requests.delivery.bind(row.id, binding)
+    else if (!sameBinding(readJson<DeliveryBinding>(row.target_binding), binding)) { s.deliveryReason = 'binding_changed'; return }
+    const command = renderEnvelope(row)
+    if (!shellCommandOk(command)) { this.requests.failDelivery(row.id, 'shell_command_unsupported'); return }
+    this.busy.add(id)
+    let attempted = false
+    try {
+      this.requests.delivery.transition(row.id, 'prepare')
+      const eligible = () => s.active && s.generation === generation && !s.paused && this.requests.connected(row.origin, id) && this.requests.get(row.id).outcome === 'pending'
+      if (!eligible()) { this.requests.delivery.transition(row.id, 'defer', 'not_eligible'); return }
+      const prefilled = await shell.prefill(id, command, { timeout: 2000 })
+      if (!prefilled.ok) {
+        // busy/timeout: the shell is running something or the human is on the line; asked again on the next pump.
+        this.requests.delivery.transition(row.id, 'defer', `shell_${prefilled.reason}`)
+        s.deliveryReason = `shell_${prefilled.reason}`
+        return
+      }
+      const beforeEnter = () => {
+        if (!eligible()) throw new Error('not_eligible')
+        this.requests.delivery.transition(row.id, 'write'); attempted = true
+      }
+      let result = shell.submit(id, command, prefilled.ticket, beforeEnter)
+      for (const deadline = Date.now() + 3000; result.submitted === false && result.reason === 'changed' && Date.now() < deadline;) {
+        await new Promise(resolve => setTimeout(resolve, 50))
+        result = shell.submit(id, command, prefilled.ticket, beforeEnter)
+      }
+      if (result.submitted === true) {
+        this.shellRuns.set(row.id, { promptRevision: prefilled.ticket.promptRevision, generation })
+        this.requests.delivery.transition(row.id, 'confirm', 'shell_entered')
+        s.deliveryReason = null
+      } else if (result.submitted === 'unknown') this.requests.uncertain(row.id, 'shell_enter_unknown')
+      else {
+        // The text may be sitting at the prompt without Enter: never retried by itself.
+        if (!attempted) this.requests.delivery.transition(row.id, 'write')
+        this.requests.uncertain(row.id, `shell_${result.reason}`)
+        s.deliveryReason = `shell_${result.reason}`
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'delivery_error'
+      if (attempted) this.requests.uncertain(row.id, reason)
+      else try { this.requests.delivery.transition(row.id, 'defer', reason) } catch { /* already closed */ }
+    } finally { this.busy.delete(id) }
+  }
   hook(session: ManagedSession, input: unknown) {
     const sessionStart = !!input && typeof input === 'object' && (input as { event?: unknown }).event === 'SessionStart'
     this.registry.hookReceived(session.id, sessionStart)
@@ -402,7 +489,9 @@ export class Dispatcher {
       const p = z.object({ target: z.string().min(1).max(200), body: z.string(), requestId: z.string(), askBack: z.boolean().optional() }).parse(input)
       p.target = this.resolve(session,p.target,'terminal')
       const target = this.registry.get(p.target)
-      if (!target.active || (target.provider==='pwsh' && !target.rawPreset) || target.workspaceId !== session.workspaceId) throw new Error('Target unavailable')
+      // A plain shell is a target when shell delivery is wired (5.35): the text is run as one command line.
+      if (!target.active || (target.provider==='pwsh' && !target.rawPreset && !this.tui?.shell) || target.workspaceId !== session.workspaceId) throw new Error('Target unavailable')
+      if (target.provider==='pwsh' && !target.rawPreset && !shellCommandOk(p.body)) throw new Error('A shell runs one command line: a single line, no control characters, up to 512 characters')
       if (!this.requests.connected(session.id, p.target)) throw this.missingAsk(session, p.target)
       const binding=this.binding(p.target)
       let row

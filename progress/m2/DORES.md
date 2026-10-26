@@ -32,3 +32,5 @@ Uma linha por dor, com data, projeto e o que aconteceu. Só o que estiver aqui v
 | 2026-10-25 | staticCore (dev) | O app deveria abrir no último workspace usado. | D25 → 5.31 |
 | 2026-10-25 | staticCore (dev) | Claude não identificou que havia um portal aberto e não pôde interagir com ele. | D26 → 5.32 |
 | 2026-10-26 | staticCore (dev) | As conexões ainda carregam um esquema de permissões (ask/read-note/edit-note/portal, rótulo com caixas, Revogar). Eliminar: se um componente está conectado a outro, interage como quiser. | D27 → 5.34 |
+| 2026-10-26 | staticCore (stable) | Um ask do Claude ao Codex com uma seta (→) ficou sem Enter: a colagem no Codex perdeu o símbolo e a verificação não reconheceu o texto (paste_not_verified). | D28 → 5.35 |
+| 2026-10-26 | staticCore (stable) | Os agentes leem um shell comum (check), mas não conseguem mandar comandos para ele; o usuário quer que usem um terminal externo, visível no canvas, em vez do shell interno. | D29 → 5.35 |

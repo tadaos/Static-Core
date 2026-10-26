@@ -20,6 +20,8 @@ export function createDispatcher(core: Core, launches: Launches) {
   dispatcher.useTuiDelivery({
     terminal: { inspect: (id, options) => agentScreens.inspect(id, options), write: (id, text) => agentScreens.write(id, text) },
     deliveryLaunchBaseline: launches.baselines.get,
+    // A plain shell card runs a request as one command line (5.35), through the same prefill/submit as a startup.
+    shell: { prefill: (id, text, options) => terminals.prefill(id, text, options), submit: (id, text, ticket, beforeEnter) => terminals.submit(id, text, ticket, beforeEnter), inspect: id => terminals.inspect(id) },
     preset: agent => {
       const id = agent.rawPreset ?? (agent.provider === 'pwsh' ? undefined : agent.provider)
       if (!id) return undefined

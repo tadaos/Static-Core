@@ -33,6 +33,7 @@ export function skillText(): string {
     '- `stcore cancel <requestId>`: cancel your pending request; text already delivered cannot be removed.',
     '- `stcore note read <note>`: prints the note and its revision. `stcore note write <note> <revision> <text>`: replaces it only if `<revision>` is still current; on a conflict, read again and redo.',
     '- `stcore check <card>`: read the current screen of a terminal you may ask.',
+    '- A connected Terminal with no agent (a plain PowerShell) is also a target: `stcore ask "Terminal" "<command>"` types the text as one command line at its idle prompt, presses Enter and returns its screen once the prompt is back. One line, no control characters, up to 512 characters; the user watches it run in the card. Prefer it over an internal shell when the user should see the command.',
     '',
     '## Asking another agent',
     '',
