@@ -21,3 +21,13 @@ Uma linha por dor, com data, projeto e o que aconteceu. Só o que estiver aqui v
 | 2026-10-23 | staticCore (stable) | Redimensionar funciona, mas os terminais ficaram com vários bugs visuais depois. | D14 → 5.8 |
 | 2026-10-23 | staticCore (stable) | Modo Maestri: cards prontos na hora e auto-resume voltou tudo; mas o stcore ask colou o prompt no Codex e não apertou Enter. | D15 → 5.11 |
 | 2026-10-23 | staticCore (stable) | Quando os terminais interagem, cola um prompt gigantesco ensinando a usar o stcore; o usuário quer uma skill instalada, como o Maestri faz, e um envelope curto. | D16 → 5.11 |
+| 2026-10-25 | staticCore (dev) | Ao abrir o app (npm run dev) o pipe do CLI não subiu: `stcore: connect ENOENT \.\pipe\stcore-dev-3140-…`; claude não iniciou, card esperou 60 s. | D17 |
+| 2026-10-25 | staticCore (dev) | Claude→Codex e Codex→Claude: o texto foi digitado no alvo mas o Enter não foi enviado (pedidos 888c27d0 e a14897cb: injected_unconfirmed, unknown, target_exited sem o alvo ter saído). | D18 → 5.30 |
+| 2026-10-25 | staticCore (dev) | Bug visual: algo que parece a barra de rolagem renderiza no meio do terminal. | D19 → 5.31 |
+| 2026-10-25 | staticCore (dev) | Ctrl+C / Ctrl+V não copiam nem colam nos terminais. | D20 → 5.31 |
+| 2026-10-25 | staticCore (dev) | Claude disse que escreveu numa nota via stcore, mas a nota não mostrou o texto. | D21 → 5.30/5.31 |
+| 2026-10-25 | staticCore (dev) | Permissões nas ligações entre componentes não são necessárias: tudo sempre permitido, sem caixa de diálogo no caminho. | D22 → 5.31 |
+| 2026-10-25 | staticCore (dev) | Notas: tirar o botão Salvar e salvar automaticamente, como no Maestri. | D23 → 5.31 |
+| 2026-10-25 | staticCore (dev) | Ao reabrir, os terminais entram numa fila para o resume; no Maestri não há fila. Retomar todos em paralelo. | D24 → 5.32 |
+| 2026-10-25 | staticCore (dev) | O app deveria abrir no último workspace usado. | D25 → 5.31 |
+| 2026-10-25 | staticCore (dev) | Claude não identificou que havia um portal aberto e não pôde interagir com ele. | D26 → 5.32 |
