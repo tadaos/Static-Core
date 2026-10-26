@@ -18,6 +18,7 @@ export type Tone = 'neutral' | 'progress' | 'ok' | 'warn' | 'error' | 'muted'
 export type RequestView = { status: string; tone: Tone; reason: string | null; notes: string[]; canCancel: boolean; canResolve: boolean; answer: string | null; screen: boolean; late: string | null; lateLabel: string; diagnostic: string | null }
 
 const REASONS: Record<string, string> = {
+  ask_back: 'Respondido pelo próprio agente',
   target_exited: 'o alvo encerrou',
   client_deadline: 'o prazo de espera do cliente acabou',
   app_restarted: 'o app foi reiniciado',
@@ -59,6 +60,8 @@ export function describeRequest(request: QueueRequest): RequestView {
     case 'replied':
       // 5.27: resolved by itself once the target went idle; the answer is its last screen, and a stcore reply that
       // still comes is kept apart.
+      // 5.33: the target asked the sender back (stcore ask); main resolves the original with that ask's body.
+      if (request.reason === 'ask_back') return { ...base, status: 'Respondido pelo próprio agente', tone: 'ok', answer: request.result, notes: confirmed ? [confirmed + '.'] : [] }
       if (request.reason === 'screen_reply') return { ...base, status: 'Respondido pela tela', tone: 'ok', answer: request.result, screen: true, late: request.lateResult, lateLabel: 'Resposta explícita tardia', notes: confirmed ? [confirmed + '.'] : [] }
       return { ...base, status: 'Respondido', tone: 'ok', answer: request.result, notes: [...(confirmed ? [confirmed + '.'] : []), ...(request.reason === 'late_reply' || request.deliveryState === 'unknown' ? ['Resposta tardia: aceita sem reexecução.'] : [])] }
     case 'cancelled':

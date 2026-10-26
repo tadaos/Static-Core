@@ -153,6 +153,11 @@ describe('reply read from the screen (5.27)', () => {
     expect(html).toContain('Mostrar tudo (50 linhas)')
     expect(html).toContain('Resposta explícita tardia')
   })
+  it('5.33b: an ask back resolves the request as answered by the agent itself, with no resolve actions', () => {
+    const view = describeRequest(request({ deliveryState: 'confirmed', outcome: 'replied', reason: 'ask_back', result: 'pergunta de volta' }))
+    expect(view).toMatchObject({ status: 'Respondido pelo próprio agente', tone: 'ok', answer: 'pergunta de volta' })
+    expect(view.canResolve).toBeFalsy(); expect(view.canCancel).toBeFalsy()
+  })
   it('names why main let a delivered request go (5.27c), as a warning that blocks nothing', () => {
     const cases: [string, string][] = [['screen_reply_timeout', 'Sem resposta pela tela em 15 min'], ['edge_revoked', 'Conexão revogada'], ['target_exited', 'o alvo encerrou'], ['human_input', 'Você digitou no alvo; pedido liberado']]
     for (const [reason, text] of cases) {

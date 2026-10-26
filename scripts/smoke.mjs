@@ -168,7 +168,7 @@ try {
   await until('credenciais STCORE_ no ambiente', async () => (await screen()).includes('ENV_True_64'))
   // CLI on PATH -> named pipe (ACL applied) -> token auth -> registry, from inside the session.
   // The JSON must never carry a session token, own or other.
-  await page.evaluate(async id => { await window.stcore.input(id, "$l = stcore list; $j = $l | ConvertFrom-Json; 'LIST_' + $j[0].program + '_' + ($j[0].state -ne 'exited') + '_TOKEN_' + ($l -match $env:STCORE_TOKEN -or $l -match 'token')\r") }, id)
+  await page.evaluate(async id => { await window.stcore.input(id, "$l = stcore list --json; $j = $l | ConvertFrom-Json; 'LIST_' + $j[0].program + '_' + ($j[0].state -ne 'exited') + '_TOKEN_' + ($l -match $env:STCORE_TOKEN -or $l -match 'token')\r") }, id)
   await until('stcore list pelo pipe, sem token', async () => (await screen()).includes('LIST_pwsh_True_TOKEN_False'), 20000)
   // Card names (L1.2), renamed in the UI and persisted in the layout. Before the edge below, which is saved through
   // IPC behind the renderer's back: a later layout save from the UI would drop it.
@@ -210,7 +210,7 @@ try {
   await readNote('AFTER')
   await until('nota lida com read-note', async () => (await screen()).includes('AFTER_True'), 20000)
   // Card names (L1.2): the cards were renamed above; both are reachable by name.
-  await page.evaluate(async id => { await window.stcore.input(id, "$r = stcore note read 'Plano do dia' 2>&1; $n = (stcore list | ConvertFrom-Json | Where-Object title -eq 'Servidor').Count; 'NAMED_' + ([string]$r -match 'persistida') + '_' + $n\r") }, id)
+  await page.evaluate(async id => { await window.stcore.input(id, "$r = stcore note read 'Plano do dia' 2>&1; $n = (stcore list --json | ConvertFrom-Json | Where-Object title -eq 'Servidor').Count; 'NAMED_' + ([string]$r -match 'persistida') + '_' + $n\r") }, id)
   await until('nota e terminal pelo nome', async () => (await screen()).includes('NAMED_True_1'), 20000)
   await page.evaluate(({ workspace, id }) => window.stcore.revokeEdge(workspace, id), { workspace: edge.workspace, id: edge.id })
   await readNote('REVOKED')
@@ -579,7 +579,7 @@ try {
   const projectB = await page.evaluate(async () => { const workspace = (await window.stcore.workspaces()).find(w => w.name === 'Projeto B'); return { id: workspace.id, session: workspace.layout.nodes[0].data.sessionId } })
   const screenB = () => page.evaluate(id => window.stcore.snapshot(id), projectB.session).then(snapshot => snapshot.data)
   await until('prompt do pwsh em B', async () => (await screenB()).includes('PS '))
-  await page.evaluate(async id => { await window.stcore.input(id, "$l = @(stcore list | ConvertFrom-Json); 'BLIST_' + $l.Count + '_' + $l[0].title\r") }, projectB.session)
+  await page.evaluate(async id => { await window.stcore.input(id, "$l = @(stcore list --json | ConvertFrom-Json); 'BLIST_' + $l.Count + '_' + $l[0].title\r") }, projectB.session)
   await until('stcore list restrito a B', async () => (await screenB()).includes('BLIST_1_Terminal'), 20000)
     .catch(async error => { throw new Error(`${error.message}: ${(await screenB()).slice(-400)}`) })
   // B3.3a: a Portal drawn in B attaches, opens the local server by its URL bar (a host alone becomes http for
