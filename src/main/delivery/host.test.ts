@@ -37,6 +37,7 @@ function harness(options: { confirm?: boolean; collapsed?: boolean; change?: (ra
     signal: controller.signal,
     launch: { promptRevision: 1, promptSeq: 1 },
     hooks: true,
+    shellPromptGuard: true, // This harness models an agent launched in a pwsh card.
     eligible: () => permission,
     prepare: () => { log.push('prepare') },
     written: () => { log.push('written') },

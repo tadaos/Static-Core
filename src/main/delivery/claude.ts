@@ -1,5 +1,6 @@
 import { claudeLayoutReadiness } from '../claude-readiness'
 import { normalizePrompt } from '../requests'
+import { pasteProof, pastePrefix } from './paste-text'
 import type { AttemptContext, ConfirmationInput, DeliveryAdapter, DeliveryScreen, Evidence, PasteEvidence } from './adapter'
 
 const tolerated = new Set(['input-not-empty', 'idle-not-positively-recognized', 'cursor-not-in-input', 'cursor-not-at-start'])
@@ -24,7 +25,7 @@ function composer(screen: DeliveryScreen, pasted: boolean, previous?: DeliverySc
 
 function inputLines(screen: DeliveryScreen, top: number, bottom: number): string[] | null {
   const lines = screen.lines.slice(top + 1, bottom)
-  if (!/^❯[ \u00a0]/.test(lines[0] ?? '')) return null
+  if (!/^❯(?:[ \u00a0]|$)/.test(lines[0] ?? '')) return null
   return lines.map((line, index) => index === 0 ? line.slice(2) : line.startsWith('  ') ? line.slice(2) : line)
 }
 
@@ -35,7 +36,7 @@ export function createClaudeAdapter(): DeliveryAdapter {
     preset: 'claude',
     ready(screen) {
       // Repeated calls for the same inspection are not independent samples.
-      const same = previous && screen.humanInputRevision === previous.humanInputRevision && screen.promptRevision === previous.promptRevision && screen.promptSeq === previous.promptSeq && screen.cols === previous.cols && screen.rows === previous.rows && screen.altScreen === previous.altScreen && JSON.stringify(screen.styled) === JSON.stringify(previous.styled) && JSON.stringify(screen.lines) === JSON.stringify(previous.lines) && screen.cursor.x === previous.cursor.x && screen.cursor.y === previous.cursor.y
+      const same = previous && screen.humanInputRevision === previous.humanInputRevision && screen.cols === previous.cols && screen.rows === previous.rows && screen.altScreen === previous.altScreen && JSON.stringify(screen.styled) === JSON.stringify(previous.styled) && JSON.stringify(screen.lines) === JSON.stringify(previous.lines) && screen.cursor.x === previous.cursor.x && screen.cursor.y === previous.cursor.y
       const prior = same && screen.parsedAt - previous!.parsedAt >= 150 ? previous : undefined
       const found = composer(screen, false, prior)
       if (!same) previous = structuredClone(screen)
@@ -65,10 +66,8 @@ export function createClaudeAdapter(): DeliveryAdapter {
       if (screen.seq <= context.baseline.seq) return no('paste_not_redrawn')
       const input = inputLines(screen, top, bottom)
       if (!input) return no('unknown_input_layout')
-      // Preserve LF and all content whitespace. A substring/hash/whitespace-squashed match is not proof.
-      if (input.join('\n') === context.envelope) {
-        return { ok: true, proof: 'full-text', reason: null, seq: screen.seq }
-      }
+      const proof = pasteProof(input, context.envelope)
+      if (proof) return { ok: true, proof, reason: null, seq: screen.seq }
       const extraLines = context.envelope.split('\n').length - 1
       const match = input.length === 1 ? /^\[Pasted text #(\d+) \+(\d+) lines?\]$/.exec(input[0]) : null
       const old = context.baseline.lines.join('\n')
@@ -77,6 +76,13 @@ export function createClaudeAdapter(): DeliveryAdapter {
         return { ok: true, proof: 'collapsed-marker', reason: null, seq: screen.seq }
       }
       return no('paste_mismatch')
+    },
+    verifyPrefix(screen, context) {
+      const found = composer(screen, true), box = found.box
+      const lines = box && inputLines(screen, box.top, box.bottom)
+      const ok = !found.reason && !!box && screen.cursor.y > box.top && screen.cursor.y < box.bottom &&
+        screen.seq > context.baseline.seq && screen.humanInputRevision === context.humanInputRevision && !!lines && pastePrefix(lines, context.envelope)
+      return { ok, proof: ok ? 'prefix' : null, reason: ok ? null : 'paste_prefix_mismatch', seq: screen.seq }
     },
     async submit(context) {
       context.writeEnter()

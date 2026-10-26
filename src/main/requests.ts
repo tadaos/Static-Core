@@ -95,6 +95,9 @@ export class Requests {
     this.db.prepare("UPDATE agent_requests SET outcome='replied',result=?,reason=? WHERE id=? AND outcome='pending' AND delivery_phase='confirmed' AND result IS NULL AND resolution IS NULL AND operator_resolved_at IS NULL").run(result, SCREEN_REPLY_REASON, id)
     return this.get(id)
   }
+  unverifiedEnter(id: string) {
+    this.db.prepare("UPDATE agent_requests SET reason='paste_unverified_enter' WHERE id=? AND outcome='pending' AND delivery_phase='attempted'").run(id)
+  }
   stopScreenReply(id: string, reason: ScreenReplyStopReason) {
     this.db.prepare("UPDATE agent_requests SET outcome='unknown',reason=? WHERE id=? AND outcome='pending' AND delivery_phase='confirmed'").run(ScreenReplyStopReason.parse(reason), id)
   }

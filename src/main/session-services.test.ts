@@ -13,6 +13,8 @@ it('note services enforce capability, workspace and CAS; role set applies only t
     expect(()=>services(s,'note.read',{noteId})).toThrow('capability')
     requests.grant(s.id,noteId,'read-note');expect(services(s,'note.read',{noteId})).toEqual({content:'',revision:0})
     requests.grant(s.id,noteId,'edit-note');services(s,'note.write',{noteId,content:'ação',revision:0})
+    expect(services(s,'note.read',{noteId})).toEqual({content:'ação',revision:1})
+    expect(store.workspace(ws.id).layout.nodes.find(node=>node.id===noteId)?.data).toMatchObject({content:'ação',revision:1})
     expect(()=>services(s,'note.write',{noteId,content:'lost',revision:0})).toThrow('Conflito')
     requests.grant(s.id,foreign,'read-note');expect(()=>services(s,'note.read',{noteId:foreign})).toThrow('workspace')
     services(s,'role.set',{name:'reviewer'});expect(preferredRole(store,ws.id,'claude')).toBe('reviewer');expect(s.role.name).toBe('old')

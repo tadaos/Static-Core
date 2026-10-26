@@ -15,6 +15,8 @@ export type HostAttempt = {
   signal: AbortSignal
   launch: LaunchBaseline
   hooks: boolean
+  shellPromptGuard?: boolean
+  unverifiedEnter?(): void
   // Synchronous checks of identity, lifecycle, permissions, pause and persistent blockers.
   eligible(): string | null
   isConfirmed?(): boolean
@@ -26,7 +28,7 @@ export type HostAttempt = {
 }
 export type HostResult = { state: 'not_ready' | 'confirmed' | 'unknown' | 'failed'; reason?: string }
 export type HostDependencies = {
-  resolveResume?(binding: DeliveryBinding): { binding: DeliveryBinding; adapter: DeliveryAdapter | null; launch: LaunchBaseline; state?: 'not_started' } | undefined
+  resolveResume?(binding: DeliveryBinding): { binding: DeliveryBinding; adapter: DeliveryAdapter | null; launch: LaunchBaseline; shellPromptGuard?: boolean; state?: 'not_started' } | undefined
   inspect(id: string, options: { styled: number[] }): Promise<Inspection>
   write(id: string, data: string): void
   now?: () => number
@@ -89,7 +91,7 @@ export class DeliveryHost {
     }
   }
 
-  async observeReply(input: { requestId: string; binding: DeliveryBinding; launch: LaunchBaseline; preset: string; signal: AbortSignal; eligible(): boolean; stopped(reason: 'human_input' | 'target_exited'): void }): Promise<string | null> {
+  async observeReply(input: { requestId: string; binding: DeliveryBinding; launch: LaunchBaseline; shellPromptGuard?: boolean; preset: string; signal: AbortSignal; eligible(): boolean; stopped(reason: 'human_input' | 'target_exited' | 'shell_prompt_changed'): void }): Promise<string | null> {
     if (input.signal.aborted || !input.eligible()) return null
     let entry = this.replies.get(input.requestId)
     if (!entry) {
@@ -98,9 +100,10 @@ export class DeliveryHost {
       this.replies.set(input.requestId, entry)
     }
     const screen = await this.inspect(input, AbortSignal.any([input.signal, AbortSignal.timeout(2000)]))
-    if (input.signal.aborted || !input.eligible() || screen.exited || screen.promptRevision !== input.launch.promptRevision || screen.promptSeq !== input.launch.promptSeq) {
+    const shellChanged = input.shellPromptGuard && (screen.promptRevision !== input.launch.promptRevision || screen.promptSeq !== input.launch.promptSeq)
+    if (input.signal.aborted || !input.eligible() || screen.exited || shellChanged) {
       this.replies.delete(input.requestId)
-      if (screen.exited || screen.promptRevision !== input.launch.promptRevision || screen.promptSeq !== input.launch.promptSeq) input.stopped('target_exited')
+      if (screen.exited || shellChanged) input.stopped(screen.exited ? 'target_exited' : 'shell_prompt_changed')
       return null
     }
     const result = entry.observer.observe(input.preset, screen)
@@ -174,7 +177,8 @@ export class DeliveryHost {
         }
         if (!current || !same(current.binding) || current.adapter !== resolved.adapter || current.launch.promptRevision !== initial.promptRevision || current.launch.promptSeq !== initial.promptSeq) return { ready: false, reason: 'generation_changed', detailCode: null }
         if (screen.seq < initial.promptSeq) return { ready: false, reason: 'generation_changed', detailCode: null }
-        if (screen.exited || screen.promptRevision !== initial.promptRevision || screen.promptSeq !== initial.promptSeq) return { ready: false, reason: 'target_exited', detailCode: null }
+        if (screen.exited) return { ready: false, reason: 'target_exited', detailCode: null }
+        if (resolved.shellPromptGuard && (screen.promptRevision !== initial.promptRevision || screen.promptSeq !== initial.promptSeq)) return { ready: false, reason: 'generation_changed', detailCode: null }
         const verdict = resolved.adapter.ready(screen)
         const styles = screen.styled.length === screen.rows && new Set(screen.styled.map(row => row.row)).size === screen.rows
         if (verdict.reason === 'hooks_review') {
@@ -203,7 +207,7 @@ export class DeliveryHost {
     const ineligible = input.eligible()
     if (ineligible) return ineligible
     if (screen.exited) return 'target_exited'
-    if (screen.promptRevision !== input.launch.promptRevision || screen.promptSeq !== input.launch.promptSeq) return 'shell_prompt_changed'
+    if (input.shellPromptGuard && (screen.promptRevision !== input.launch.promptRevision || screen.promptSeq !== input.launch.promptSeq)) return 'shell_prompt_changed'
     if (!screen.bracketedPaste) return 'no_bracketed_paste'
     if (screen.styled.length !== screen.rows || new Set(screen.styled.map(row => row.row)).size !== screen.rows) return 'styles_unavailable'
     if (screen.lastTypedAt !== null && this.now() - screen.lastTypedAt < (this.deps.quietMs ?? 15000)) return 'human_control'
@@ -225,6 +229,7 @@ export class DeliveryHost {
     let wrote = false
     let prepared = false
     let entered = false
+    let unverified = false
     let active: Running | undefined
     const uncertain = (reason: string): HostResult => {
       if (active?.confirmed || input.isConfirmed?.()) return { state: 'confirmed' }
@@ -287,8 +292,13 @@ export class DeliveryHost {
           const stop = this.guard(input, latest, second)
           if (stop) throw new Error(stop)
           if (writeWindow !== 'enter' || active?.confirmed || !wrote || entered || !pasteEvidence?.ok) throw new Error('enter_without_proof')
-          const proof = adapter.verify(latest, context)
-          if (!proof.ok || proof.proof !== pasteEvidence.proof) throw new Error('paste_changed')
+          const proof = unverified ? adapter.verifyPrefix?.(latest, context) : adapter.verify(latest, context)
+          if (!proof?.ok || proof.proof !== pasteEvidence.proof) throw new Error('paste_changed')
+          if (unverified) {
+            input.unverifiedEnter?.()
+            const changed = this.guard(input, latest, second)
+            if (changed) throw new Error(changed)
+          }
           entered = true
           this.deps.write(input.binding.agentId, '\r')
         }
@@ -312,13 +322,17 @@ export class DeliveryHost {
         pasteEvidence = adapter.verify(latest, context)
         if (pasteEvidence.ok) break
       }
-      if (!pasteEvidence?.ok) return uncertain('paste_not_verified')
+      if (!pasteEvidence?.ok) {
+        pasteEvidence = adapter.verifyPrefix?.(latest, context)
+        if (!pasteEvidence?.ok) return uncertain('paste_not_verified')
+        unverified = true
+      }
       latest = await this.inspect(input)
       if (active.confirmed) return { state: 'confirmed' }
       reason = this.guard(input, latest, second)
       if (reason) return uncertain(reason)
-      pasteEvidence = adapter.verify(latest, context)
-      if (!pasteEvidence.ok) return uncertain('paste_changed_before_enter')
+      pasteEvidence = unverified ? adapter.verifyPrefix?.(latest, context) : adapter.verify(latest, context)
+      if (!pasteEvidence?.ok) return uncertain('paste_changed_before_enter')
       const beforeEnter = latest
       writeWindow = 'enter'
       const submit = adapter.submit(context)
@@ -341,11 +355,11 @@ export class DeliveryHost {
             const observer = new ScreenReplyObserver()
             observer.observe(adapter.preset, latest)
             this.replies.set(input.requestId, { agentId: input.binding.agentId, observer })
-            return { state: 'confirmed' }
+            return { state: 'confirmed', ...(unverified ? {reason:'paste_unverified_enter'} : {}) }
           }
         }
       }
-      return uncertain('confirmation_timeout')
+      return uncertain(unverified ? 'paste_unverified_enter' : 'confirmation_timeout')
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'delivery_error'
       if (active?.confirmed) return { state: 'confirmed' }

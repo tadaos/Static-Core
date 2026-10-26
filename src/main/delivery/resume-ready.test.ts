@@ -60,8 +60,8 @@ it('waits through modals and changed human revisions and cancels without writing
 it('refuses stale generations, a returned shell, and an unavailable adapter', async () => {
   for (const kind of ['generation', 'prompt', 'adapter'] as const) {
     const adapter = createClaudeAdapter()
-    const host = new DeliveryHost({ write() {}, inspect: async () => inspection(undefined, kind === 'generation' ? { generation: 2 } : kind === 'prompt' ? { promptRevision: 2 } : {}), resolveResume: () => ({ binding, adapter: kind === 'adapter' ? null : adapter, launch: { promptRevision: 1, promptSeq: 1 } }) })
-    expect((await host.observeResumeReady(binding, new AbortController().signal)).reason).toBe(kind === 'adapter' ? 'detector_unavailable' : kind === 'generation' ? 'generation_changed' : 'target_exited')
+    const host = new DeliveryHost({ write() {}, inspect: async () => inspection(undefined, kind === 'generation' ? { generation: 2 } : kind === 'prompt' ? { promptRevision: 2 } : {}), resolveResume: () => ({ binding, adapter: kind === 'adapter' ? null : adapter, shellPromptGuard:true, launch: { promptRevision: 1, promptSeq: 1 } }) })
+    expect((await host.observeResumeReady(binding, new AbortController().signal)).reason).toBe(kind === 'adapter' ? 'detector_unavailable' : 'generation_changed')
   }
 })
 it('resets stability after typing and rechecks the binding after each asynchronous inspection', async () => {

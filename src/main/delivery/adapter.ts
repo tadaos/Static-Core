@@ -2,7 +2,7 @@ import type { DeliveryBinding } from '../../../packages/protocol/delivery'
 export type Preset = 'claude' | 'codex' | 'opencode' | 'antigravity'
 export type Verdict = { ready: boolean; reason: string | null }
 export type Evidence = { ok: boolean; reason: string | null; seq: number }
-export type PasteEvidence = Evidence & { proof: 'full-text' | 'collapsed-marker' | null }
+export type PasteEvidence = Evidence & { proof: 'full-text' | 'collapsed-marker' | 'prefix' | null }
 export type StyledCell = { text: string; fg: number; bg: number; dim: boolean; italic: boolean; inverse: boolean }
 // Styled rows use Terminals' runs without expanding wide/combining glyphs into fake columns.
 export type DeliveryScreen = {
@@ -25,6 +25,7 @@ export interface DeliveryAdapter {
   ready(screen: DeliveryScreen): Verdict
   paste(ctx: AttemptContext): Promise<void>
   verify(screen: DeliveryScreen, ctx: AttemptContext): PasteEvidence
+  verifyPrefix?(screen: DeliveryScreen, ctx: AttemptContext): PasteEvidence
   submit(ctx: AttemptContext): Promise<void>
   confirm(evidence: ConfirmationInput, ctx: AttemptContext): Evidence
 }

@@ -1,4 +1,5 @@
 import type { DeliveryAdapter, DeliveryScreen, PasteEvidence } from './adapter'
+import { pasteProof, pastePrefix } from './paste-text'
 
 function composer(screen: DeliveryScreen, confirming = false) {
   // Synthetic negative fixture only. Recognition can stop an observer, never approve a hook.
@@ -24,31 +25,6 @@ function composer(screen: DeliveryScreen, confirming = false) {
   const row = candidates.at(-1) ?? -1
   if (row < 0 || screen.cursor.y < row) return { row, reason: 'no_composer' }
   return { row, reason: null }
-}
-
-function pasteProof(lines: string[], envelope: string): PasteEvidence['proof'] {
-  // Terminal wrapping adds visual line breaks; retain spaces inside each row.
-  // Empty padding below the cursor is chrome, not an extra logical newline.
-  while (lines.length && !lines.at(-1)!.trim()) lines.pop()
-  if (lines.join('\n') === envelope) return 'full-text'
-  const visible = lines.join(''), expected = envelope.replace(/\n/g, '')
-  if (visible === expected) return 'full-text'
-  // inspect() trims trailing terminal cells. Only at visual row boundaries may
-  // spaces/newlines therefore be absent; spaces inside a row remain exact.
-  const pattern = (value: string) => value.split('\n').map(row => row.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[ \\n]*')
-  if (new RegExp('^' + pattern(lines.join('\n')) + '$').test(envelope)) return 'full-text'
-  // A bare paste counter cannot identify our request. A collapsed rendering must
-  // show substantial, exact beginning AND ending evidence, with an explicit gap.
-  const gaps = /\[…\]|\[\.\.\.\]|\[\d+ (?:lines?|characters?) (?:omitted|hidden)\]|…|\.{3}/g
-  const rendered = lines.join('\n')
-  for (const match of rendered.matchAll(gaps)) {
-    const prefix = rendered.slice(0, match.index), suffix = rendered.slice(match.index! + match[0].length)
-    if (prefix.replace(/\n/g, '').length < 64 || suffix.replace(/\n/g, '').length < 64) continue
-    const start = new RegExp('^' + pattern(prefix)).exec(envelope)
-    const end = new RegExp(pattern(suffix) + '$').exec(envelope)
-    if (start && end && start[0].length + end[0].length < envelope.length) return 'collapsed-marker'
-  }
-  return null
 }
 
 // Maestri mode submits by screen evidence, independent of version fixtures.
@@ -84,6 +60,13 @@ export function createCodexAdapter(): DeliveryAdapter {
       const proof = pasteProof(input, context.envelope)
       if (!proof) return no('paste_mismatch')
       return { ok: true, proof, reason: null, seq: screen.seq }
+    },
+    verifyPrefix(screen, context) {
+      const found = composer(screen)
+      const input = found.row < 0 ? [] : screen.lines.slice(found.row, screen.cursor.y + 1).map((line, row) => row === 0 ? line.slice(2) : line.startsWith('  ') ? line.slice(2) : line)
+      const ok = !found.reason && screen.seq > context.baseline.seq && screen.humanInputRevision === context.humanInputRevision &&
+        this.ready(context.baseline).ready && pastePrefix(input, context.envelope)
+      return { ok, proof: ok ? 'prefix' : null, reason: ok ? null : 'paste_prefix_mismatch', seq: screen.seq }
     },
     async submit(context) {
       context.writeEnter()

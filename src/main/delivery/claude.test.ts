@@ -53,9 +53,10 @@ describe('Claude v5 positive styled recognition', () => {
       expect(adapter.ready(screen(raw)).ready).toBe(false)
     }
   })
-  it('proves exact full text without deleting whitespace or losing LF', () => {
+  it('accepts visual line breaks while preserving spaces inside rows', () => {
     expect(adapter.verify(screen(pasted()), context()).proof).toBe('full-text')
-    for (const text of [envelope.replace('  ', ' '), envelope.replace('\n', ''), envelope.slice(0, -1), envelope + ' extra']) {
+    expect(adapter.verify(screen(pasted(envelope.replace('\n', ''))), context()).ok).toBe(true)
+    for (const text of [envelope.replace('  ', ' '), envelope.slice(0, -1), envelope + ' extra']) {
       expect(adapter.verify(screen(pasted(text)), context()).ok).toBe(false)
     }
   })

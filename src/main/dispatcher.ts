@@ -58,7 +58,7 @@ export class Dispatcher {
         if (!launch) return undefined
         const preset = deps.preset(agent)
         const adapter = preset?.detector ? deps.adapters?.[preset.detector] ?? builtins[preset.detector] ?? null : null
-        return { binding: current, adapter, launch, state: agent.invocationState === 'reserved' ? 'not_started' : undefined }
+        return { binding: current, adapter, launch, shellPromptGuard: !!agent.shellId || agent.provider === 'pwsh', state: agent.invocationState === 'reserved' ? 'not_started' : undefined }
       } catch {
         return undefined
       }
@@ -227,7 +227,7 @@ export class Dispatcher {
       if (!launch || !preset?.detector) return
       this.busy.add(id)
       try {
-        const result = await this.host.observeReply({ requestId: confirmed.id, binding, launch, preset: preset.detector, signal: this.abort.signal,
+        const result = await this.host.observeReply({ requestId: confirmed.id, binding, launch, shellPromptGuard: !!s.shellId || s.provider === 'pwsh', preset: preset.detector, signal: this.abort.signal,
           stopped: reason => this.requests.stopScreenReply(confirmed.id, reason),
           eligible: () => {
             if (!s.active || s.providerChanged || s.generation !== generation || !this.registry.invocationEligible(id) || !sameBinding(this.binding(id) ?? null, binding)) this.requests.stopScreenReply(confirmed.id, 'target_exited')
@@ -279,6 +279,8 @@ export class Dispatcher {
           signal: this.abort.signal,
           launch,
           hooks: preset!.hooks,
+          shellPromptGuard: !!s.shellId || s.provider === 'pwsh',
+          unverifiedEnter: () => { this.requests.unverifiedEnter(row.id) },
           eligible,
           isConfirmed: () => this.requests.get(row.id).delivery_phase === 'confirmed',
           prepare: () => { this.requests.delivery.transition(row.id, 'prepare') },
@@ -287,7 +289,7 @@ export class Dispatcher {
             attempted = true
           },
           confirmed: evidence => {
-            if (evidence.kind === 'screen') this.requests.delivery.transition(row.id, 'confirm')
+            if (evidence.kind === 'screen') this.requests.delivery.transition(row.id, 'confirm', this.requests.get(row.id).reason === 'paste_unverified_enter' ? 'paste_unverified_enter' : null)
             // Exact hooks have already been persisted by Requests.submit, below.
           },
           unknown: reason => { this.requests.uncertain(row.id, reason) }
