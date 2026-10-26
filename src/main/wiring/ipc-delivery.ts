@@ -68,7 +68,8 @@ export function wireDelivery(core: Core, { dispatcher, agentScreens }: Services,
     if (!pipe.server) return { enabled: false, reason: 'Pipe do CLI ainda não está pronto.', ...hooks }
     const why = reason === 'provider_session_changed' ? `A sessão do agente mudou (/clear, fork ou resume): ${session.shellId ? 'rode o agente de novo neste terminal' : 'abra um novo terminal'} para voltar a receber pedidos.` : reason && (DELIVERY_REASONS[reason] ?? `Entrega automática desligada: ${reason}`)
     const late = session.deliveryReason ? `Última tentativa adiada: ${DELIVERY_REASONS[session.deliveryReason] ?? session.deliveryReason}` : null
-    return { enabled, reason: enabled ? late : why, ...hooks }
+    const degraded = pipe.degraded ? `Pipe do CLI degradado: ACL do sandbox indisponível (${pipe.degraded}).` : null
+    return { enabled, reason: enabled ? [late, degraded].filter(Boolean).join(' ') || null : why, ...hooks }
   }
   // The card's Fila (6.2 §5-§6), by its stable node: the dispatcher's snapshot (shown with no agent too, for an
   // unconfirmed request to resolve) and its reasons in words.

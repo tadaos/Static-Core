@@ -10,7 +10,7 @@ export function instancePipe(instance: string) {
   return `\\\\.\\pipe\\stcore-${instance}-${process.pid}-${randomUUID()}`
 }
 export function applySandboxAcl(pipe: string, helper: string): Promise<string> {
-  return new Promise((resolve, reject) => execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helper, '-PipePath', pipe], { windowsHide: true, timeout: 5000, maxBuffer: 16384 }, (error, stdout) => error ? reject(error) : resolve(stdout.trim())))
+  return new Promise((resolve, reject) => execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helper, '-PipePath', pipe], { windowsHide: true, timeout: 15000, maxBuffer: 16384 }, (error, stdout) => error ? reject(error) : resolve(stdout.trim())))
 }
 export async function startPipe(options: { pipe: string; registry: SessionRegistry; handler: (session: ManagedSession, method: string, params: unknown) => unknown|Promise<unknown>; applyAcl: () => Promise<unknown>; invocations?: Invocations }) {
   let ready = false
@@ -73,6 +73,16 @@ export async function startPipe(options: { pipe: string; registry: SessionRegist
     })
   })
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(options.pipe, resolve) })
-  try { await options.applyAcl(); ready = true } catch (error) { server.close(); for (const socket of sockets) socket.destroy(); throw error }
-  return { close: async () => { ready = false; for (const [socket,lifecycle] of lifecycles){lifecycle.close();socket.destroy()}; for (const socket of sockets) socket.destroy(); await new Promise<void>(resolve => server.close(() => resolve())) } }
+  let aclError: string | null = null
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try { await options.applyAcl(); aclError = null; break }
+    catch (error) {
+      aclError = String(error instanceof Error ? error.message : error)
+      console.error(`[stcore pipe] sandbox ACL attempt ${attempt}/3 failed: ${aclError}`)
+    }
+  }
+  // Keep the OS-default pipe permissions and RPC authentication. Only sandbox access is degraded.
+  ready = true
+  if (aclError) console.error('[stcore pipe] running degraded: sandbox ACL unavailable')
+  return { degraded: aclError, close: async () => { ready = false; for (const [socket,lifecycle] of lifecycles){lifecycle.close();socket.destroy()}; for (const socket of sockets) socket.destroy(); await new Promise<void>(resolve => server.close(() => resolve())) } }
 }

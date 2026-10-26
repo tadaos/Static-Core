@@ -32,7 +32,7 @@ function setup(over: Setup) {
   const resume = new AutoResume(deps)
   const states = (nodeId: string) => calls.events.filter(event => event.nodeId === nodeId).map(event => event.reason ? `${event.state}/${event.reason}` : event.state)
   const last = (nodeId: string) => resume.snapshot(W).items.find(item => item.nodeId === nodeId)!
-  return { resume, calls, states, last, expire: () => budgets.at(-1)!.abort(), tick: (ms: number) => { time += ms } }
+  return { resume, calls, states, last, expire: (index = 0) => budgets[index]!.abort(), tick: (ms: number) => { time += ms } }
 }
 const claude: BootCard = { preset: 'claude', startup: 'claude --model opus', autoResume: true, agent: true }
 const codex: BootCard = { preset: 'codex', startup: 'codex', autoResume: true, agent: false }
@@ -41,7 +41,7 @@ const cards = (...list: BootCard[]) => Object.fromEntries(list.map((card, i) => 
 const all = (setupCards: Record<string, BootCard>) => Object.keys(setupCards).map(nodeId => ({ workspaceId: W, nodeId }))
 
 describe('the boot auto-resume (§6.5 §3)', () => {
-  it('restores Claude with its id, Codex without one and a Shell, one after another, only through reopen', async () => {
+  it('restores Claude with its id, Codex without one and a Shell, only through reopen', async () => {
     const list = cards(claude, codex, shell)
     const { resume, calls, states, last } = setup({ cards: list })
     await resume.start(all(list))
@@ -55,16 +55,18 @@ describe('the boot auto-resume (§6.5 §3)', () => {
     // The seq grows by operation; the snapshot holds each card's last state.
     expect(calls.events.filter(event => event.nodeId === node(1)).map(event => event.seq)).toEqual([0, 1, 2, 3, 4])
   })
-  it('the next card waits for the previous one to be ready', async () => {
-    const list = cards(claude, codex)
-    let release!: (result: AutoResumeReadyResult) => void
-    const { resume, calls } = setup({ cards: list, ready: binding => binding.nodeId === node(1) ? new Promise(done => { release = done }) : Promise.resolve({ ready: true, reason: null, detailCode: null }) })
+  it('N cards launch and wait for readiness concurrently, independently', async () => {
+    const list = cards(claude, codex, claude, codex)
+    const releases = new Map<string, (result: AutoResumeReadyResult) => void>()
+    const { resume, calls, last } = setup({ cards: list, ready: binding => new Promise(done => { releases.set(binding.nodeId, done) }) })
     const running = resume.start(all(list))
     await new Promise(resolve => setTimeout(resolve, 10))
-    expect(calls.reopen.map(([nodeId]) => nodeId)).toEqual([node(1)])
-    release({ ready: true, reason: null, detailCode: null })
+    expect(calls.reopen.map(([nodeId]) => nodeId)).toEqual(Object.keys(list))
+    expect([...releases.keys()]).toEqual(Object.keys(list))
+    expect(Object.keys(list).map(id=>last(id).state)).toEqual(Array(4).fill('waiting_ready'))
+    for (const release of releases.values()) release({ ready: true, reason: null, detailCode: null })
     await running
-    expect(calls.reopen.map(([nodeId]) => nodeId)).toEqual([node(1), node(2)])
+    expect(Object.keys(list).map(id=>last(id).state)).toEqual(Array(4).fill('ready'))
   })
   it('autoResume off types the startup without Enter; STCORE_NO_AUTORUN types every line (with the resume) and waits for no agent', async () => {
     const off = cards({ ...claude, autoResume: false })
@@ -79,7 +81,7 @@ describe('the boot auto-resume (§6.5 §3)', () => {
     expect([node(1), node(2), node(3)].map(nodeId => second.states(nodeId).at(-1))).toEqual(['prefilled/no_autorun', 'prefilled/no_autorun', 'skipped/empty'])
     expect(second.calls.ready).toEqual([])
   })
-  it('60 s per card, then waiting for the user, and the queue goes on; a preset without a detector ends launched', async () => {
+  it('60 s per card, then waiting for the user; an independent preset without a detector ends launched', async () => {
     const list = cards(claude, { preset: 'opencode', startup: 'opencode', autoResume: true, agent: false })
     let expire!: () => void
     const ready = (_: DeliveryBinding, signal: AbortSignal) => new Promise<AutoResumeReadyResult>(done => { signal.addEventListener('abort', () => done({ ready: false, reason: 'superseded', detailCode: null })); expire() })
@@ -103,27 +105,27 @@ describe('the boot auto-resume (§6.5 §3)', () => {
     expect(states(node(3)).at(-1)).toBe('waiting_user/write_unknown')
     expect(states(node(4)).at(-1)).toBe('cancelled/superseded')
   })
-  it('a manual action cancels a queued item at once and waits for a running one; cancel is idempotent; the shutdown stops the rest', async () => {
+  it('a manual action cancels its running item independently; cancel is idempotent; shutdown stops unfinished items', async () => {
     const list = cards(claude, codex, shell)
     let entered!: () => void
     const inReady = new Promise<void>(done => { entered = done })
     const run = setup({ cards: list, ready: (_, signal) => { entered(); return new Promise(done => signal.addEventListener('abort', () => done({ ready: false, reason: 'superseded', detailCode: null }))) } })
     const running = run.resume.start(all(list))
     expect(await run.resume.cancel(W, node(2))).toMatchObject({ cancelled: true })
-    expect(run.states(node(2))).toEqual(['queued', 'cancelled/superseded'])
+    expect(run.states(node(2)).at(-1)).toBe('cancelled/superseded')
     await inReady
     const cancelled = await run.resume.cancel(W, node(1))
     expect(cancelled).toEqual({ cancelled: true, operationId: run.last(node(1)).operationId })
     expect(run.states(node(1)).at(-1)).toBe('cancelled/superseded')
     expect(await run.resume.cancel(W, node(1))).toEqual({ cancelled: false, operationId: null })
     await running
-    expect(run.calls.reopen.map(([nodeId]) => nodeId)).toEqual([node(1), node(3)])
+    expect(run.calls.reopen.map(([nodeId]) => nodeId)).toEqual([node(1), node(2), node(3)])
     const late = setup({ cards: list, ready: (_, signal) => new Promise(done => signal.addEventListener('abort', () => done({ ready: false, reason: 'superseded', detailCode: null }))) })
     const pending = late.resume.start(all(list))
     await new Promise(resolve => setTimeout(resolve, 10))
     await late.resume.close()
     await pending
-    expect([node(1), node(2), node(3)].map(nodeId => late.states(nodeId).at(-1))).toEqual(['cancelled/shutdown', 'cancelled/shutdown', 'cancelled/shutdown'])
+    expect([node(1), node(2), node(3)].map(nodeId => late.states(nodeId).at(-1))).toEqual(['cancelled/shutdown', 'cancelled/shutdown', 'skipped/empty'])
   })
   it('the item’s budget reaches the launch in flight: a cancel or the deadline aborts its signal (the launcher then writes no Enter); a config change during it is superseded', async () => {
     const list = cards(claude, codex, claude)
@@ -143,7 +145,7 @@ describe('the boot auto-resume (§6.5 §3)', () => {
     expect(signals[0].aborted).toBe(true)
     expect(run.states(node(1)).at(-1)).toBe('cancelled/superseded')
     await new Promise(resolve => setTimeout(resolve, 0))
-    run.expire()
+    run.expire(1)
     await running
     expect(signals[1].aborted).toBe(true)
     expect(run.states(node(2)).at(-1)).toBe('waiting_user/timeout')
@@ -160,7 +162,7 @@ describe('the boot auto-resume (§6.5 §3)', () => {
 
 describe('the auto-resume ceiling and readiness (5.7)', () => {
   const settle = () => new Promise(resolve => setTimeout(resolve, 0))
-  it('a reopen that never settles ends at the deadline as waiting_user/timeout; the queue goes on and the late result publishes nothing', async () => {
+  it('a hung reopen ends at its own deadline as waiting_user/timeout; another card runs independently and late results publish nothing', async () => {
     let late!: (result: ReopenResult) => void
     const run = setup({ cards: cards(claude, codex), reopen: nodeId => nodeId === node(1) ? new Promise(resolve => { late = resolve }) : { session: { id: session(2), generation: 1 }, program: 'pwsh', granted: {}, startup: entered } })
     const done = run.resume.start(all(cards(claude, codex)))
@@ -169,7 +171,7 @@ describe('the auto-resume ceiling and readiness (5.7)', () => {
     await settle()
     expect(run.last(node(1))).toMatchObject({ state: 'waiting_user', reason: 'timeout' })
     await settle()
-    run.expire() // the second card's budget; its own turn already ended, nothing changes
+    run.expire(1) // the second card's budget; its own turn already ended, nothing changes
     await done
     expect(run.calls.reopen.map(([id]) => id)).toEqual([node(1), node(2)])
     const before = run.states(node(1))
@@ -188,7 +190,7 @@ describe('the auto-resume ceiling and readiness (5.7)', () => {
     expect(run.last(node(1))).toMatchObject({ state: 'waiting_user', reason: 'timeout', readinessReason: 'modal_or_busy' })
     expect(run.last(node(2))).toMatchObject({ state: 'skipped' })
   })
-  it('a hooks review is left to the user with no reason and no fallback; the next card goes on', async () => {
+  it('a hooks review is left to the user with no reason and no fallback; another card becomes ready independently', async () => {
     const run = setup({ cards: cards(codex, claude), ready: async binding => binding.nodeId === node(1) ? { ready: false, reason: null, detailCode: null, readinessReason: 'hooks_review' } : { ready: true, reason: null, detailCode: null } })
     await run.resume.start(all(cards(codex, claude)))
     expect(run.last(node(1))).toMatchObject({ state: 'waiting_user', reason: null, readinessReason: 'hooks_review' })

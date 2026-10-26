@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { SessionRegistry } from './session-registry'
 import { instancePipe, startPipe } from './pipe'
 import { rpcCall } from '../cli/client'
@@ -43,8 +43,25 @@ describe('authenticated local pipe', () => {
       expect(calls).toBe(1)
     } finally { await server.close() }
   })
-  it('does not become ready if ACL application fails', async () => {
-    const pipe = instancePipe('test'), registry = new SessionRegistry(pipe)
-    await expect(startPipe({ pipe, registry, handler: () => ({}), applyAcl: async () => { throw new Error('ACL denied') } })).rejects.toThrow('ACL denied')
+  it('retries ACL three times, logs failures and keeps authenticated RPC available in degraded mode', async () => {
+    const pipe = instancePipe('test'), registry = new SessionRegistry(pipe), session=registry.create('w','codex')
+    const log=vi.spyOn(console,'error').mockImplementation(()=>{})
+    const applyAcl=vi.fn(async()=>{throw new Error('ACL denied')})
+    const server=await startPipe({ pipe, registry, handler: () => ({ok:true}), applyAcl })
+    try {
+      expect(applyAcl).toHaveBeenCalledTimes(3)
+      expect(server.degraded).toBe('ACL denied')
+      expect(log).toHaveBeenCalledTimes(4)
+      expect(await rpcCall(registry.credentials(session.id),'list',{})).toEqual({ok:true})
+      await expect(rpcCall({...registry.credentials(session.id),token:'0'.repeat(64)},'list',{})).rejects.toThrow('Unauthorized')
+    } finally {await server.close();log.mockRestore()}
+  })
+  it('recovers from transient ACL failure without marking delivery degraded',async()=>{
+    const pipe=instancePipe('test'),registry=new SessionRegistry(pipe)
+    const log=vi.spyOn(console,'error').mockImplementation(()=>{})
+    const applyAcl=vi.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValue(undefined)
+    const server=await startPipe({pipe,registry,handler:()=>({}),applyAcl})
+    try {expect(applyAcl).toHaveBeenCalledTimes(2);expect(server.degraded).toBeNull()}
+    finally {await server.close();log.mockRestore()}
   })
 })

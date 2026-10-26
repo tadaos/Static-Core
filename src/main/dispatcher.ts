@@ -182,6 +182,14 @@ export class Dispatcher {
           state: !s.active?'exited':s.paused||effective.paused?'paused':this.registry.invocationEligible(effective.id)?'ready':'starting',
           capabilities: (effective.provider!=='pwsh'||effective.rawPreset)&&effective.active&&this.requests.permits(session.id,effective.id,'ask')?['ask']:[] }
       }),
+      ...nodes.filter(n=>n.type==='portal').flatMap(n=>{
+        try {
+          const snapshot = this.portal?.lifecycle.snapshot({workspaceId:session.workspaceId,portalId:n.nodeId})
+          if (!snapshot || snapshot.destroyed) return []
+          const permitted = this.portal?.broker.permits({workspaceId:session.workspaceId,agentId:session.id,generation:session.generation,name:''},snapshot.binding) === true
+          return permitted ? [{id:n.nodeId,nodeId:n.nodeId,title:n.title,type:'portal',state:'available',capabilities:['portal'],binding:snapshot.binding}] : []
+        } catch { return [] }
+      }),
       ...nodes.filter(n=>n.type==='note').flatMap(n=>{
         const capabilities = ['read-note','edit-note'].filter(c=>this.requests.permits(session.id,n.nodeId,c as 'read-note'|'edit-note'))
         return capabilities.length ? [{id:n.nodeId,nodeId:n.nodeId,title:n.title,type:'note',state:'available',capabilities}] : []

@@ -1,16 +1,16 @@
-// The boot's auto-resume (contract §6.5 §3): one serial queue for every workspace, in the saved order of workspaces and
-// of their nodes. Each Terminal card is reopened through reopen() only (the same path as Reabrir/Continuar): a Shell
+// Boot auto-resume: all saved cards launch concurrently, each with its own cancellation and 60 s budget.
+// Each Terminal card is reopened through reopen() only (the same path as Reabrir/Continuar): a Shell
 // returns to its prompt, a card with autoResume off gets its startup typed without Enter, and one with autoResume on
-// runs its startup with the conversation's resume, then waits until its agent is ready (observeReady) before the next
-// card. Each card has one 60 s budget from the start of its turn, never renewed; when it runs out the card is left to
-// the user ("aguardando você") and the queue goes on, its process alive. Nothing is retried. A manual action on a card
+// runs its startup with the conversation's resume, then waits for its own agent (observeReady).
+// Each budget is never renewed; when it runs out the card is left to
+// the user ("aguardando você"), its process alive. Nothing is retried. A manual action on a card
 // cancels its item and waits for it first (cancel). Progress goes out as closed codes (AutoResumeProgress).
 import { randomUUID } from 'node:crypto'
 import type { AutoResumeDetailCode, AutoResumeProgress, AutoResumeReadinessReason, AutoResumeReadyResult, AutoResumeReason, AutoResumeState, DeliveryBinding, ReopenResult, StartupResult } from '../../packages/protocol'
 import { abortableResumeStep } from './resume/abortable'
 
 export const AUTO_RESUME_BUDGET = 60000
-// What the queue reads of a card when its turn comes; undefined when it is gone or no longer a closed Terminal.
+// What boot reads of each card before launch; undefined when it is gone or no longer a closed Terminal.
 export type BootCard = { preset: string; startup: string; autoResume: boolean; agent: boolean }
 export type AutoResumeDeps = {
   clock: { now(): number; wallNow(): number }
@@ -37,7 +37,7 @@ const FINAL: readonly AutoResumeState[] = ['ready', 'launched', 'prefilled', 'sk
 const PTY_LIMIT = /Limite de terminais/
 const TAKEN = /ainda está ativo|já está sendo reaberto/
 
-// Why a startup was not entered, as the queue tells it.
+// Why a startup was not entered, as boot reports it.
 function notEntered(startup: Exclude<StartupResult, { submitted: true }>): { reason: AutoResumeReason; detailCode: AutoResumeDetailCode | null } {
   if (startup.submitted === 'unknown') return { reason: 'write_unknown', detailCode: null }
   if (startup.reason === 'human_typed') return { reason: 'human_input', detailCode: null }
@@ -66,7 +66,8 @@ export class AutoResume {
       this.order.push(item)
       this.deps.emit(item.last)
     }
-    this.running = (async () => { for (const item of this.order) await this.run(item) })()
+    // Each card owns its budget, cancellation and readiness/prefill. A slow card never delays another launch.
+    this.running = Promise.all(this.order.map(item => this.run(item))).then(() => {})
     return this.running
   }
   snapshot(workspaceId: string): { bootId: string; items: AutoResumeProgress[] } {
@@ -80,12 +81,12 @@ export class AutoResume {
     await item.done
     return { cancelled: true, operationId: item.operationId }
   }
-  // Shutdown: the queue and its observers stop before the terminals close.
+  // Shutdown: all items and their observers stop before the terminals close.
   async close(): Promise<void> {
     for (const item of this.order) if (!item.ended) this.abort(item, 'shutdown')
     await this.running
   }
-  // An item whose turn has not come ends at once; a running one stops at its next step.
+  // An item not yet started ends at once; a running one stops at its next step.
   private abort(item: Item, reason: 'superseded' | 'shutdown') {
     item.controller.abort(reason)
     if (item.started) return
@@ -117,8 +118,8 @@ export class AutoResume {
     if (item.ended || item.settled || budget.aborted) throw new Error('auto_resume_stopped')
   }
 
-  // One budget per item, from the start of its turn and never renewed; the turn races it, so a dependency that ignores
-  // the signal cannot hold the queue: the item ends at the deadline and the queue goes on without waiting for it.
+  // One budget per item, from its start and never renewed; the item races it, so a dependency that ignores
+  // the signal cannot hold completion past its deadline. Other items run independently.
   private async run(item: Item): Promise<void> {
     if (item.ended || item.started) return
     item.started = true
@@ -176,7 +177,7 @@ export class AutoResume {
     const known = association === 'unchanged' ? {} : { association }
     if (ready.ready) return void this.publish(item, { state: 'ready', readinessReason: null, ...known })
     if (ready.reason === 'detector_unavailable') return void this.publish(item, { state: 'launched', ...known })
-    // The agent asks the user to review its hooks: left to them, its process alive, the queue goes on.
+    // The agent asks the user to review its hooks: left to them, its process alive; other cards are independent.
     if (ready.readinessReason === 'hooks_review') return void this.publish(item, { state: 'waiting_user', reason: null, readinessReason: 'hooks_review', ...known })
     this.publish(item, { state: 'waiting_user', reason: ready.reason ?? 'generation_changed', detailCode: ready.detailCode ?? item.last.detailCode, ...(ready.readinessReason !== undefined ? { readinessReason: ready.readinessReason } : {}), ...known })
   }

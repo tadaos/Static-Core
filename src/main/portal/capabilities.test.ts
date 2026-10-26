@@ -98,6 +98,10 @@ it('regrants remembered Portal edges on generation and agent changes without hoo
     expect(requests.permits(shell.id,node.portalId,'portal')).toBe(false)
     const actor={workspaceId:workspace.id,agentId:agent.id,generation:agent.generation}
     expect(caps.permitsPortal(actor,binding)).toBe(true)
+    const dispatcher=new Dispatcher(registry,requests,{},undefined,()=>[{nodeId:node.portalId,title:'Portal conectado',type:'portal'}])
+    dispatcher.usePortal({lifecycle,broker:{close(){},permits:caps.permitsPortal} as unknown as PortalBroker})
+    expect(await dispatcher.rpc(agent,'list',{})).toContainEqual({id:node.portalId,nodeId:node.portalId,title:'Portal conectado',type:'portal',state:'available',capabilities:['portal'],binding})
+    await dispatcher.close()
     caps.revokePortalNode(node)
     lifecycle.update(binding,{title:'progress after interrupt'})
     expect(caps.permitsPortal(actor,binding)).toBe(false)

@@ -11,6 +11,7 @@ describe('stcore skill (D16)', () => {
     expect(front).toMatch(/^description: .*`\[stcore\] pedido`.*Not Maestri\.$/m)
     for (const fragment of ['not Maestri', 'stcore list', 'stcore ask <card>', 'stcore reply <requestId>', 'stcore note read', 'stcore note write <note> <revision>', 'stcore check <card>', 'only by the user', 'answer normally in chat', '600000 ms', 'late_result', 'ask back']) expect(text).toContain(fragment)
     expect(text).not.toContain('Responda executando')
+    for (const fragment of ['connected Portals','stcore portal list','stcore portal read --portal','stcore help portal','permitted automatically']) expect(text).toContain(fragment)
   })
   it('goes where each CLI reads user skills', () => {
     expect(skillFile('claude', {}, 'H')).toBe(join('H', '.claude', 'skills', 'stcore', 'SKILL.md'))
