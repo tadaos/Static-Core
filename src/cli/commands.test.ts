@@ -1,5 +1,5 @@
 import { it, expect } from 'vitest'
-import { runCommand, commandExitCode, commandFailureMessage } from './commands'
+import { runCommand, commandExitCode, commandFailureMessage, commandOutput } from './commands'
 import type { RpcCall } from '../hooks/dispatch'
 import { RpcApplicationError, RpcTransportError } from './errors'
 import { commandHelp } from './help'
@@ -69,9 +69,10 @@ it('passes names with spaces intact to server-side resolution, including ask',as
   expect(calls[1]).toEqual({m:'check',p:{target:'Revisor diário'}})
   expect(calls[2]).toEqual({m:'note.read',p:{noteId:'Plano diário'}})
 })
-it('ask succeeds only with an explicit reply, including a queued client deadline',()=>{
+it('ask succeeds with a replied outcome from screen, ask back or compatibility reply',()=>{
   for(const outcome of ['pending','unknown','failed','cancelled'])expect(commandExitCode('ask',{outcome})).toBe(2)
   expect(commandExitCode('ask',{outcome:'replied'})).toBe(0)
+  for(const reason of ['screen_reply','ask_back',null]) expect(commandOutput('ask',{outcome:'replied',reason,result:'result'})).toBe('result\n')
   expect(commandExitCode('send',{outcome:'pending'})).toBe(0)
 })
 it('ask expires without reexecuting send; preserves explicit request id and stdin newline', async () => {
@@ -79,8 +80,28 @@ it('ask expires without reexecuting send; preserves explicit request id and stdi
   const call:RpcCall = async <T>(_c:unknown,method:string,params:unknown) => { calls.push({method,params}); return {id:'request-test',outcome:method==='expire'?'unknown':'pending',result:null} as T }
   const result=await runCommand(['ask','target','--timeout-ms','10','--request-id','request-test','-'],credentials,call,{readStdin:async()=>'ação\r\n',now:()=>clock,sleep:async ms=>{clock+=ms}})
   expect(result).toMatchObject({outcome:'unknown'}); expect(calls.filter(c=>c.method==='send')).toHaveLength(1)
-  expect(calls[0].params).toEqual({target:'target',requestId:'request-test',body:'ação\r\n'})
+  expect(calls[0].params).toEqual({target:'target',requestId:'request-test',body:'ação\r\n',askBack:true})
   expect(calls.at(-1)?.method).toBe('expire')
+})
+it('prints a readable list with own title first, separate sections and one line per connected card',()=>{
+  const rows=[{title:'Other',type:'terminal',state:'ready',capabilities:['ask']},{title:'Codex #2',type:'terminal',self:true},
+    {title:'Plan',type:'note',state:'available',capabilities:['read-note','edit-note']},{title:'Browser',type:'portal',state:'available',capabilities:['portal']}]
+  expect(commandOutput('list',rows)).toBe('You: "Codex #2"\n\nConnected agents:\n  - name: "Other"; state: "ready"; permissions: ask\n\nConnected notes:\n  - name: "Plan"; state: "available"; permissions: read-note, edit-note\n\nConnected portals:\n  - name: "Browser"; state: "available"; permissions: portal\n')
+  expect(JSON.parse(commandOutput('list',rows,['--json']))).toEqual(rows)
+  expect(commandOutput('list',rows,['--json'])).toBe(JSON.stringify(rows)+'\n')
+  expect(commandOutput('ask',{outcome:'replied',result:'first\nsecond'})).toBe('first\nsecond\n')
+  expect(commandOutput('send',{id:'request'})).toBe('{"id":"request"}\n')
+})
+it('validates list flags locally and leaves the list RPC unchanged for scripts',async()=>{
+  const calls:unknown[]=[],rows=[{title:'Self',self:true}]
+  const call:RpcCall=async<T>(_c:unknown,method:string,params:unknown)=>{calls.push({method,params});return rows as T}
+  const io={readStdin:async()=>''}
+  expect(await runCommand(['list','--json'],credentials,call,io)).toBe(rows)
+  expect(calls).toEqual([{method:'list',params:{}}])
+  for(const args of [['--invalid'],['--json','--json'],['extra'],['--json','extra']]) await expect(runCommand(['list',...args],credentials,call,io)).rejects.toThrow('stcore list [--json]')
+  expect(calls).toHaveLength(1)
+  expect(commandHelp(['help','list'])).toContain('--json')
+  expect(commandOutput('list',[])).toBe('You: ""\n\nConnected agents:\n  (none)\n\nConnected notes:\n  (none)\n\nConnected portals:\n  (none)\n')
 })
 it('note writes require revision and no silent last-writer-wins', async () => {
   const calls:unknown[]=[]; const call:RpcCall=async<T>(_c:unknown,m:string,p:unknown)=>{calls.push({m,p});return {} as T}

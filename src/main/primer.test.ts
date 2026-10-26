@@ -5,11 +5,16 @@ import { join } from 'node:path'
 import { installSkill, skillFile, skillText } from './primer'
 
 describe('stcore skill (D16)', () => {
-  it('is a skill: frontmatter name and a description that fires on stcore and on the envelope', () => {
+  it('is an intent-oriented skill with plain prompts, exact names, ask back and safe follow-up', () => {
     const text = skillText(), [, front] = text.split('---\n')
     expect(front).toMatch(/^name: stcore$/m)
-    expect(front).toMatch(/^description: .*`\[stcore\] pedido`.*Not Maestri\.$/m)
-    for (const fragment of ['not Maestri', 'stcore list', 'stcore ask <card>', 'stcore reply <requestId>', 'stcore note read', 'stcore note write <note> <revision>', 'stcore check <card>', 'only by the user', 'answer normally in chat', '600000 ms', 'late_result', 'ask back']) expect(text).toContain(fragment)
+    expect(front).toMatch(/^description: .*user asks.*Not Maestri\.$/m)
+    expect(front).toContain('user-invocable: true')
+    expect(text).toContain('stcore list --json')
+    expect(text).toContain('only the JSON array (no You header)')
+    for (const fragment of ['not Maestri','stcore list','stcore ask "<Your name>" "<result>"','stcore note read','stcore note write <note> <revision>','stcore check <card>','Answer normally','600000 ms','late_result','You:','Always run','never resend','Never interrupt','unsent text','sender names itself','Identify yourself']) expect(text).toContain(fragment)
+    expect(text).not.toContain('stcore reply')
+    expect(text).not.toContain('[stcore] pedido')
     expect(text).not.toContain('Responda executando')
     for (const fragment of ['connected Portals','stcore portal list','stcore portal read --portal','stcore help portal','permitted automatically']) expect(text).toContain(fragment)
   })

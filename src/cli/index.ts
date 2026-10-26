@@ -2,7 +2,7 @@ import { rpcCall } from './client'
 import { hookCredentials } from '../hooks/dispatch'
 import type { Credentials } from './client'
 import { runHook } from '../hooks/run'
-import { runCommand, commandExitCode, commandFailureMessage } from './commands'
+import { runCommand, commandExitCode, commandFailureMessage, commandOutput } from './commands'
 import { errorExitCode } from './errors'
 import { commandHelp } from './help'
 import { runAgent } from './agent'
@@ -24,7 +24,7 @@ async function main() {
     return Buffer.concat(chunks).toString('utf8')
   }
   const result = await runCommand(argv,credentials,rpcCall,{readStdin})
-  process.stdout.write(JSON.stringify(result)+'\n')
+  process.stdout.write(commandOutput(argv[0],result,argv.slice(1)))
   process.exitCode=commandExitCode(argv[0],result)
   if(process.exitCode!==0)process.stderr.write(commandFailureMessage(argv[0], result))
 }

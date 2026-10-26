@@ -178,7 +178,7 @@ export class Dispatcher {
       ...sessions.filter(s=>!s.shellId).map(s => {
         const invocation = this.registry.activeInvocation(s.id), effective = invocation ?? s
         const agent = invocation ? { provider: invocation.rawPreset ?? invocation.provider, invocationId: invocation.id, state: this.registry.invocationEligible(invocation.id) ? 'active' : 'starting' } : null
-        return { id: s.id, ...(s.provider==='pwsh'?{ program:'pwsh', agent }:{}), title: nodes.find(n=>n.type==='terminal' && n.sessionId===s.id)?.title ?? s.id, type: 'terminal',
+        return { id: s.id, ...(effective.id===session.id || s.id===session.id ? {self:true} : {}), ...(s.provider==='pwsh'?{ program:'pwsh', agent }:{}), title: nodes.find(n=>n.type==='terminal' && n.sessionId===s.id)?.title ?? s.id, type: 'terminal',
           state: !s.active?'exited':s.paused||effective.paused?'paused':this.registry.invocationEligible(effective.id)?'ready':'starting',
           capabilities: (effective.provider!=='pwsh'||effective.rawPreset)&&effective.active&&this.requests.permits(session.id,effective.id,'ask')?['ask']:[] }
       }),
@@ -400,14 +400,14 @@ export class Dispatcher {
     }
     if(method==='delivery.resolve')return this.resolveDelivery(input,{actor:session.id,workspaceId:session.workspaceId,source:'cli'})
     if (method === 'send') {
-      const p = z.object({ target: z.string().min(1).max(200), body: z.string(), requestId: z.string() }).parse(input)
+      const p = z.object({ target: z.string().min(1).max(200), body: z.string(), requestId: z.string(), askBack: z.boolean().optional() }).parse(input)
       p.target = this.resolve(session,p.target,'terminal')
       const target = this.registry.get(p.target)
       if (!target.active || (target.provider==='pwsh' && !target.rawPreset) || target.workspaceId !== session.workspaceId) throw new Error('Target unavailable')
       if (!this.requests.permits(session.id, p.target, 'ask')) throw this.missingAsk(session, p.target)
       const binding=this.binding(p.target)
       let row
-      try { row = binding?this.requests.delivery.send(session.id,binding,p.body,p.requestId):this.requests.send(session.id, p.target, p.body, p.requestId) }
+      try { row = binding?this.requests.delivery.send(session.id,binding,p.body,p.requestId,p.askBack):this.requests.send(session.id, p.target, p.body, p.requestId,p.askBack) }
       catch(error) { if(error instanceof Error && error.message==='Edge não concede ask') throw this.missingAsk(session,p.target); throw error }
       void this.pump(p.target); return this.requests.get(row.id)
     }

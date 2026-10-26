@@ -4,18 +4,15 @@ import { migrate } from './database'
 import { DeliveryRecords } from './delivery/records'
 import { migrateDelivery } from './delivery/states'
 import type { DeliveryState } from '../../packages/protocol/delivery'
-import { SCREEN_REPLY_REASON, ScreenReplyStopReason } from '../../packages/protocol/delivery'
+import { ASK_BACK_REASON, SCREEN_REPLY_REASON, ScreenReplyStopReason } from '../../packages/protocol/delivery'
 export const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 export type Delivery = 'queued' | 'injected_unconfirmed' | 'submitted'
 export type Outcome = 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'
 export type Request = { id: string; origin: string; target: string; body: string; body_hash: string; delivery_state: Delivery; outcome: Outcome; reason: string | null; result: string | null; late_result: string | null; turn: string | null; candidate: string | null; created_at: number; operator_resolved_at?: number|null; client_deadline_at?:number|null;
   delivery_phase?: DeliveryState; target_binding?:string|null; attempt_id?:string|null; attempted_at?:number|null; confirmation?:string|null; resolution?:string|null; replacement_of?:string|null }
-// The short envelope (D16): the stcore skill explains it. The origin's title is a label only (no quotes, one line);
-// the exact confirmation reads it back from the prompt itself, so a rename in between does not break it.
-const ENVELOPE = /^\[stcore\] pedido (\S+) de "([^"\r\n]*)": /
-const label = (title: string) => title.replace(/["\p{Cc}]/gu, ' ').slice(0, 80)
-export function renderEnvelope(request: Request, originTitle: string = request.origin) {
-  return `[stcore] pedido ${request.id} de "${label(originTitle)}": ${request.body}`
+// The transport name stays for compatibility; user-visible prompts are only the sender's literal body.
+export function renderEnvelope(request: Request, _originTitle?: string) {
+  return request.body
 }
 export function normalizePrompt(provider: string, prompt: string) {
   if (provider !== 'claude') return prompt
@@ -49,7 +46,7 @@ export class Requests {
   permits(origin: string, target: string, capability: string) { return !!this.db.prepare('SELECT 1 FROM capabilities WHERE origin=? AND target=? AND capability=?').get(origin, target, capability) }
   revoke(origin: string, target: string) { this.db.prepare('DELETE FROM capabilities WHERE origin=? AND target=?').run(origin, target) }
   revokeSession(id:string) { this.db.prepare('DELETE FROM capabilities WHERE origin=? OR target=?').run(id,id) }
-  send(origin: string, target: string, body: string, id: string = randomUUID()) {
+  send(origin: string, target: string, body: string, id: string = randomUUID(), askBack = false) {
     if (typeof body !== 'string' || Buffer.byteLength(body) > 32768 || !/^[\w-]{8,80}$/.test(id)) throw new Error('Pedido inválido ou grande demais')
     const existing = this.db.prepare('SELECT * FROM agent_requests WHERE id=?').get(id) as Request | undefined
     if (existing) {
@@ -59,18 +56,36 @@ export class Requests {
     if (!this.permits(origin, target, 'ask')) throw new Error('Edge não concede ask')
     const queued = this.db.prepare("SELECT count(*) AS count FROM agent_requests WHERE target=? AND delivery_state='queued' AND outcome IN ('pending','unknown')").get(target) as { count: number }
     if (queued.count >= 32) throw new Error('Fila do alvo cheia')
-    this.db.prepare('INSERT INTO agent_requests(id,origin,target,body,body_hash,created_at) VALUES(?,?,?,?,?,?)').run(id, origin, target, body, digest(body), Date.now())
+    // Savepoint composes with DeliveryRecords.send's binding transaction. An idempotent replay above never
+    // answers a different pending request, and failed authorization/queueing cannot resolve the reverse request.
+    this.db.exec('SAVEPOINT stcore_send')
+    try {
+      this.db.prepare('INSERT INTO agent_requests(id,origin,target,body,body_hash,created_at) VALUES(?,?,?,?,?,?)').run(id, origin, target, body, digest(body), Date.now())
+      if (askBack) this.askBack(origin, target, body)
+      this.db.exec('RELEASE stcore_send')
+    } catch (error) { this.db.exec('ROLLBACK TO stcore_send; RELEASE stcore_send'); throw error }
     return this.get(id)
+  }
+  private askBack(actor: string, recipient: string, result: string) {
+    const row = this.db.prepare(`SELECT * FROM agent_requests WHERE target=? AND origin=? AND delivery_phase='confirmed'
+      AND (outcome='pending' OR (outcome='replied' AND reason=?))
+      ORDER BY CASE WHEN outcome='pending' THEN 0 ELSE 1 END,created_at DESC,rowid DESC LIMIT 1`).get(actor, recipient, SCREEN_REPLY_REASON) as Request | undefined
+    if (!row) return
+    if (row.reason === SCREEN_REPLY_REASON) { this.reply(actor, row.id, result); return }
+    this.db.prepare("UPDATE agent_requests SET outcome='replied',result=?,reason=? WHERE id=? AND outcome='pending' AND delivery_phase='confirmed' AND result IS NULL AND resolution IS NULL AND operator_resolved_at IS NULL").run(result, ASK_BACK_REASON, row.id)
   }
   authorize(actor: string, id: string) { const row = this.get(id); if (row.origin !== actor && row.target !== actor) throw new Error('Pedido não pertence à sessão'); return row }
   attempted(id: string) { this.db.prepare("UPDATE agent_requests SET delivery_state='injected_unconfirmed',delivery_phase='attempted',attempt_id=COALESCE(attempt_id,?),attempted_at=COALESCE(attempted_at,?) WHERE id=? AND delivery_state='queued' AND outcome IN ('pending','unknown')").run(randomUUID(),Date.now(),id) }
   submit(target: string, provider: string, prompt: string, turn: string) {
     const normalized = normalizePrompt(provider, prompt)
-    const header = ENVELOPE.exec(normalized)
-    if (!header) return false
-    const [, id, title] = header
-    const row = this.db.prepare('SELECT * FROM agent_requests WHERE id=?').get(id) as Request | undefined
-    if (!row || row.target !== target || normalized !== renderEnvelope(row, title) || !turn) return false
+    if (!turn) return false
+    const candidates = (this.db.prepare('SELECT * FROM agent_requests WHERE target=? AND body=?').all(target, normalized) as Request[])
+      .filter(row => (!row.turn || row.turn === turn) && (!row.target_binding || !['queued','failed'].includes(row.delivery_phase ?? 'queued')))
+    const correlated = candidates.filter(row => row.turn === turn)
+    // A plain body has no request id: duplicate eligible bodies are ambiguous, never guess a request.
+    const matches = correlated.length ? correlated : candidates
+    if (matches.length !== 1) return false
+    const row = matches[0], id = row.id
     // New bound requests require a recorded write; retain the old API only for unbound v4 callers.
     if(row.target_binding && (row.delivery_phase==='queued' || row.delivery_phase==='failed'))return false
     if (row.turn && row.turn !== turn) return false

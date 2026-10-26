@@ -10,10 +10,10 @@ export function sameBinding(a: DeliveryBinding | null, b: DeliveryBinding): bool
 }
 export class DeliveryRecords {
   constructor(private db: DatabaseSync, private requests: Requests) {}
-  send(origin:string,binding:DeliveryBinding,body:string,id:string) {
+  send(origin:string,binding:DeliveryBinding,body:string,id:string,askBack=false) {
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      const row=this.requests.send(origin,binding.agentId,body,id)
+      const row=this.requests.send(origin,binding.agentId,body,id,askBack)
       this.bind(row.id,binding)
       this.db.exec('COMMIT');return this.requests.get(row.id)
     }catch(error){this.db.exec('ROLLBACK');throw error}

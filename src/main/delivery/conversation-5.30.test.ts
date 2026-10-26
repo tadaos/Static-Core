@@ -42,6 +42,7 @@ for(const sample of cases) {
     const db=new DatabaseSync(':memory:'), requests=new Requests(db)
     requests.grant('origin',binding.agentId,'ask')
     const row=requests.send('origin',binding.agentId,sample.body,sample.id), envelope=renderEnvelope(row)
+    expect(envelope).toBe(sample.body)
     let clock=100000,stage:'empty'|'pasted'|'entered'='empty',prefixAt:number|undefined
     const writes:string[]=[]
     const base=captured(sample.preset,sample.version)
@@ -52,7 +53,7 @@ for(const sample of cases) {
         raw.generation=binding.generation; raw.seq=stage==='empty'?1:stage==='pasted'?2:3
         raw.promptRevision=stage==='empty'?1:9; raw.promptSeq=stage==='empty'?1:8
         if(stage==='pasted') {
-          const content=mode==='prefix'?envelope.slice(0,128):envelope
+          const content=mode==='prefix'?envelope.slice(0,80):envelope
           const width=raw.cols-2,lines:string[]=[]
           for(let i=0;i<content.length;i+=width) lines.push((i?'  ':sample.preset==='claude'?'❯ ':'› ')+content.slice(i,i+width).trimEnd())
           const shift=lines.length-1

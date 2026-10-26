@@ -4,6 +4,27 @@ import { randomUUID } from 'node:crypto'
 import { Requests, renderEnvelope } from './requests'
 import { Dispatcher } from './dispatcher'
 import { SessionRegistry } from './session-registry'
+it.each([false,true])('ask back resolves the reverse request and delivers a new plain prompt (screen first=%s)',async screenFirst=>{
+  const db=new DatabaseSync(':memory:'),requests=new Requests(db),registry=new SessionRegistry('pipe')
+  const origin=registry.create('w','claude'),target=registry.create('w','codex')
+  const prompts:string[]=[]
+  const dispatcher=new Dispatcher(registry,requests,{claude:async input=>{input.onAttempt();prompts.push(input.envelope);return {state:'attempted'}}},undefined,
+    ()=>[{nodeId:'a',type:'terminal',title:'Claude Origin',sessionId:origin.id},{nodeId:'b',type:'terminal',title:'Codex Target',sessionId:target.id}])
+  requests.grant(origin.id,target.id,'ask');requests.grant(target.id,origin.id,'ask')
+  const row=requests.send(origin.id,target.id,'Here is Claude Origin. Do the task.')
+  requests.attempted(row.id);requests.submit(target.id,'codex',row.body,'turn')
+  if(screenFirst) requests.screenReply(row.id,'short screen')
+  origin.paused=true
+  try {
+    const back=await dispatcher.rpc(target,'send',{target:'Claude Origin',body:'Codex Target here. Full result.\nSecond line.',requestId:'ask-back-test',askBack:true}) as {id:string}
+    expect(requests.get(row.id)).toMatchObject(screenFirst?{reason:'screen_reply',result:'short screen',late_result:'Codex Target here. Full result.\nSecond line.'}:{reason:'ask_back',result:'Codex Target here. Full result.\nSecond line.'})
+    expect(requests.get(back.id)).toMatchObject({origin:target.id,target:origin.id,outcome:'pending'})
+    expect(await dispatcher.rpc(target,'list',{})).toContainEqual(expect.objectContaining({title:'Codex Target',self:true}))
+    origin.paused=false
+    await dispatcher.pump(origin.id)
+    expect(prompts).toEqual(['Codex Target here. Full result.\nSecond line.'])
+  } finally {await dispatcher.close();registry.close();db.close()}
+})
 it.each(['attempting', 'attempted', 'confirmed'] as const)('blocks a subsequent request while a %s write has pending outcome', async phase => {
   const db = new DatabaseSync(':memory:'), requests = new Requests(db), registry = new SessionRegistry('pipe')
   const origin = registry.create('w', 'claude'), target = registry.create('w', 'codex')

@@ -46,7 +46,7 @@ for (const preset of ['claude','codex'] as const) {
         return
       }
       expect(requests.get(row.id).delivery_phase).toBe('confirmed')
-      expect(content).toBe(`[stcore] pedido ${row.id} de "${origin.id}": ${row.body}`)
+      expect(content).toBe(row.body)
       const originalConfirmation=requests.get(row.id).confirmation
       capture=true
       if(mode==='explicit-before') requests.reply(target.id,row.id,'explicit answer')

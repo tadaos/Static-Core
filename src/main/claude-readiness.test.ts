@@ -100,10 +100,12 @@ describe('claude paste confirmation before Enter', () => {
     expect(claudePasteLanded({ ...collapsed, cursor: { x: 29, y: collapsed.cursor.y - 1 } }, multiline, V).ok).toBe(false)
     expect(claudePasteLanded(collapsed, envelope, V).ok).toBe(false)
   })
-  it('rejects a tampered body, extra human text, another request or a cursor elsewhere', () => {
+  it('rejects a tampered body, extra human text, another body or a cursor elsewhere', () => {
     expect(claudePasteLanded(withInput(idle, literal(envelope.replace('ação', 'acao')), { x: 10 }), envelope, V).ok).toBe(false)
     expect(claudePasteLanded(withInput(idle, literal(envelope + ' e mais isto'), { x: 10 }), envelope, V).ok).toBe(false)
-    expect(claudePasteLanded(withInput(idle, literal(renderEnvelope(request('Revise o diff e responda com ação 🙂', 'ffffffff-1c1d-4f7e-9a51-6c2f0d9f0e11'))), { x: 10 }), envelope, V).ok).toBe(false)
+    expect(claudePasteLanded(withInput(idle, literal(renderEnvelope(request('Revise outro diff e responda com ação 🙂', 'ffffffff-1c1d-4f7e-9a51-6c2f0d9f0e11'))), { x: 10 }), envelope, V).ok).toBe(false)
+    // With plain prompts, ids are database metadata: identical bodies render identically.
+    expect(renderEnvelope(request('Revise o diff e responda com ação 🙂', 'ffffffff-1c1d-4f7e-9a51-6c2f0d9f0e11'))).toBe(envelope)
     const box = literal(envelope)
     const elsewhere = withInput(idle, box, { x: 10 })
     expect(claudePasteLanded({ ...elsewhere, cursor: { x: 10, y: elsewhere.cursor.y - 1 } }, envelope, V).ok).toBe(false)

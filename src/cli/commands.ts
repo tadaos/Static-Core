@@ -5,6 +5,22 @@ import { RpcTransportError } from './errors'
 import { QueueStateInput, ResolveDelivery } from '../../packages/protocol/delivery'
 import { PortalCommandInput } from '../../packages/protocol/portal'
 type RequestStatus = { id: string; outcome: string; result: string|null }
+export function commandOutput(command: string | undefined, result: unknown, args: readonly string[] = []): string {
+  if (command === 'list' && Array.isArray(result)) {
+    if (args.includes('--json')) return JSON.stringify(result) + '\n'
+    const self = result.find(row => row.self === true)
+    const lines = [`You: ${JSON.stringify(self?.title ?? '')}`]
+    for (const [type, heading] of [['terminal','agents'],['note','notes'],['portal','portals']]) {
+      lines.push('', `Connected ${heading}:`)
+      const cards = result.filter(row => row.type === type && row.self !== true)
+      if (!cards.length) lines.push('  (none)')
+      for (const card of cards) lines.push(`  - name: ${JSON.stringify(card.title)}; state: ${JSON.stringify(card.state)}; permissions: ${card.capabilities?.length ? card.capabilities.join(', ') : 'none'}`)
+    }
+    return lines.join('\n') + '\n'
+  }
+  if (command === 'ask' && (result as RequestStatus | null)?.outcome === 'replied') return ((result as RequestStatus).result ?? '') + '\n'
+  return JSON.stringify(result) + '\n'
+}
 export function commandFailureMessage(command: string | undefined, result: unknown): string {
   if (command === 'ask') return `stcore ask: prazo sem resposta; use stcore check <alvo> e stcore status ${(result as { id?: string } | null)?.id ?? '<id>'}; não reenvie automaticamente\n`
   if (command === 'portal') {
@@ -22,7 +38,10 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
   const invoke = <T>(method: string, params: unknown) => call<T>(credentials, method, params)
   const required = (value: string|undefined, name: string) => { if (!value) throw new Error(`Missing ${name}`); return value }
   const text = async (values: string[]) => values.length === 1 && values[0] === '-' ? io.readStdin() : values.join(' ')
-  if (command === 'list') return invoke('list',{})
+  if (command === 'list') {
+    if (args.length && (args.length !== 1 || args[0] !== '--json')) throw new Error('Usage: stcore list [--json]')
+    return invoke('list',{})
+  }
   if (command === 'portal') {
     const action = required(args.shift(), 'portal command')
     if (action === 'list') {
@@ -85,7 +104,7 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     if (idIndex >= 0) args.splice(idIndex,2)
     const body = await text(args)
     let row: RequestStatus
-    try { row=await invoke<RequestStatus>('send',{target,body,requestId}) } catch(error) {
+    try { row=await invoke<RequestStatus>('send',{target,body,requestId,...(command==='ask'?{askBack:true}:{})}) } catch(error) {
       if(error instanceof RpcTransportError && error.mayHaveBeenSent) throw new RpcTransportError(`send unconfirmed; requestId=${requestId}; query status before any retry (${error.message})`,true)
       throw error
     }

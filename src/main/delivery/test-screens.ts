@@ -10,7 +10,7 @@ export const binding = {
   agentId: '44444444-4444-4444-8444-444444444444',
   generation: 1
 }
-export const envelope = '[stcore] pedido test-request de "Origem": ação  com espaços\nResponda executando: stcore reply test-request "<resposta>" (ou stcore reply test-request - lendo do stdin)'
+export const envelope = 'This is Origem. Please review this ação  com espaços and explain the result in detail.\nKeep the important evidence in your answer and report back to Origem when the task is complete.'
 export function inspection(content?: string, changes: Partial<Inspection> = {}): Inspection {
   const lines = [...fixture.doneIdle.lines]
   let cursor = { ...fixture.doneIdle.cursor }
