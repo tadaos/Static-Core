@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Store } from './store'
 import { Requests, renderEnvelope, digest } from './requests'
 const stores: Store[] = []
-function open() { const store = new Store(':memory:'); stores.push(store); const requests = new Requests(store.db); requests.grant('A', 'B', 'ask'); return requests }
+function open() { const store = new Store(':memory:'); stores.push(store); const requests = new Requests(store.db); return requests }
 afterEach(() => stores.splice(0).forEach(store => store.close()))
 describe('request contract', () => {
   it('bounds screen replies in UTF-8, preserves confirmation and rejects conflicting late replies', () => {
@@ -53,7 +53,6 @@ describe('request contract', () => {
   })
   it.each([false,true])('ask back resolves a confirmed request or preserves a prior screen reply (screen first=%s)', screenFirst=>{
     const requests=open(),row=requests.send('A','B','question')
-    requests.grant('B','A','ask')
     requests.attempted(row.id);requests.submit('B','codex',row.body,'turn')
     const proof=requests.get(row.id).confirmation
     if(screenFirst) requests.screenReply(row.id,'screen')
@@ -69,21 +68,20 @@ describe('request contract', () => {
   })
   it('does not resolve reverse requests for send, queued requests, revoked grants or ambiguous hook bodies',()=>{
     const requests=open(),row=requests.send('A','B','question')
-    requests.grant('B','A','ask')
     requests.send('B','A','before confirmed','queued-back',true)
     expect(requests.get(row.id).outcome).toBe('pending')
     requests.attempted(row.id);requests.submit('B','codex',row.body,'turn')
     requests.send('B','A','plain send','plain-send')
     expect(requests.get(row.id).outcome).toBe('pending')
-    requests.revoke('B','A')
-    expect(()=>requests.send('B','A','forbidden','denied-back',true)).toThrow('Edge')
+    requests.connections=(origin,target)=>!(origin==='B'&&target==='A')
+    expect(()=>requests.send('B','A','forbidden','denied-back',true)).toThrow('conectados')
     expect(requests.get(row.id).outcome).toBe('pending')
     requests.send('A','B','duplicate');requests.send('A','B','duplicate')
     expect(requests.submit('B','codex','duplicate','ambiguous')).toBe(false)
   })
   it('rolls back a conflicting late ask back and leaves both the prior answer and the queue unchanged',()=>{
     const requests=open(),row=requests.send('A','B','question')
-    requests.grant('B','A','ask');requests.attempted(row.id);requests.submit('B','codex',row.body,'turn')
+    requests.attempted(row.id);requests.submit('B','codex',row.body,'turn')
     requests.screenReply(row.id,'screen')
     requests.send('B','A','first answer','first-back',true)
     expect(()=>requests.send('B','A','conflicting answer','conflict-back',true)).toThrow('tardia conflitante')

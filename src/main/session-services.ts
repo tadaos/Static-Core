@@ -19,7 +19,7 @@ export function sessionServices(store: Store, requests: Requests, roleList: (wor
     }
     if(method==='note.read' || method==='note.write') {
       const p=z.object({noteId:z.string().uuid(),content:z.string().max(65536).optional(),revision:z.number().int().nonnegative().optional()}).parse(input)
-      if(!requests.permits(session.id,p.noteId,method==='note.read'?'read-note':'edit-note')) throw new Error('Note capability required')
+      if(!requests.connected(session.id,p.noteId)) throw new Error('Note not connected to this card')
       const workspace=store.workspace(session.workspaceId)
       if(!workspace.layout.nodes.some(n=>n.id===p.noteId && n.type==='note')) throw new Error('Note not in workspace')
       if(method==='note.read') return store.db.prepare('SELECT content,revision FROM notes WHERE workspace_id=? AND id=?').get(session.workspaceId,p.noteId) ?? {content:'',revision:0}

@@ -45,8 +45,7 @@ export class Store {
   setCwd(id: string, cwd: string) { this.update('UPDATE workspaces SET cwd=? WHERE id=?', cwd, id) }
   setClosed(id: string, closed: boolean) { this.update('UPDATE workspaces SET closed=? WHERE id=?', closed ? 1 : 0, id) }
   private update(sql: string, value: string | number, id: string) { if (!this.db.prepare(sql).run(value, id).changes) throw new Error('Workspace inexistente') }
-  // Only a closed workspace: its layout, notes, role preferences, the requests to its cards and the grants of its
-  // cards' sessions go, in one transaction.
+  // Only a closed workspace: its layout, notes, role preferences and the requests to its cards go, in one transaction.
   remove(id: string) {
     const workspace = this.workspace(id)
     if (!workspace.closed) throw new Error('Feche o projeto antes de removê-lo')
@@ -62,7 +61,6 @@ export class Store {
       for (const card of ids) {
         this.db.prepare('DELETE FROM delivery_resolutions WHERE request_id IN (SELECT id FROM agent_requests WHERE origin=? OR target=?)').run(card, card)
         this.db.prepare('DELETE FROM agent_requests WHERE origin=? OR target=?').run(card, card)
-        this.db.prepare('DELETE FROM capabilities WHERE origin=? OR target=?').run(card, card)
       }
       this.db.prepare('DELETE FROM notes WHERE workspace_id=?').run(id)
       this.db.prepare('DELETE FROM role_preferences WHERE workspace_id=?').run(id)

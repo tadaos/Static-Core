@@ -25,8 +25,8 @@ export function skillText(): string {
     '',
     '## Commands',
     '',
-    '- `stcore list`: a readable list starting with `You: "<your card title>"`, followed by Connected agents / notes / portals, one indented line per card with its name, state and permissions. For scripts, `stcore list --json` prints only the JSON array (no You header), including ids and current Portal bindings.',
-    '- `stcore portal list`: discover current Portal bindings (portalId, instance, generation). Use `stcore portal read --portal <portalId> --instance <instance> --generation <generation>` to inspect the page. `stcore portal navigate|click|type|screenshot` operates it; `stcore help portal` gives the options. Use the current binding, never guess identifiers or automatically retry uncertain actions. Portal connections are permitted automatically; they use the user\'s web identity.',
+    '- `stcore list`: a readable list starting with `You: "<your card title>"`, followed by Connected agents / notes / portals, one indented line per card with its name and state. Only cards connected to yours on the canvas appear. For scripts, `stcore list --json` prints only the JSON array (no You header), including ids and current Portal bindings.',
+    '- `stcore portal list`: discover current Portal bindings (portalId, instance, generation). Use `stcore portal read --portal <portalId> --instance <instance> --generation <generation>` to inspect the page. `stcore portal navigate|click|type|screenshot` operates it; `stcore help portal` gives the options. Use the current binding, never guess identifiers or automatically retry uncertain actions. A connected Portal needs no confirmation; it uses the user\'s web identity.',
     '- `stcore ask "Agent Name" "your prompt"`: type the literal text and press Enter, then wait until the target is idle and return its last screen in plain text. Default wait: 600000 ms; use `--timeout-ms <ms>` proportional to the task (up to 3600000 ms). Use `-` as the text to read stdin.',
     '- `stcore send "Agent Name" "your prompt"`: deliver without waiting; returns a request id.',
     '- `stcore status <requestId>`: inspect a request you sent or received. With ask, `--request-id <id>` lets you keep a known id for follow-up.',
@@ -48,9 +48,9 @@ export function skillText(): string {
     '',
     'A message from another agent arrives as a plain prompt; the sender names itself. Answer normally; when you finish, your screen is returned to them. If asked to report back, run `stcore ask "Sender Name" "<result>"` when done, identifying yourself in the text. You do not need a request id to answer.',
     '',
-    '## Permissions',
+    '## Connections',
     '',
-    'Use only the capabilities granted by the canvas connections. A Portal connection grants access automatically, without a confirmation dialog. If a command is refused, tell the user which connection you need; never work around permissions. Note writes use revision checks: on conflict, read again and redo. Never overwrite a note you have not read.',
+    'A connection on the canvas is the whole permission: you may ask, check, read, write and drive any card connected to yours, and nothing else. Nothing is granted per action and no dialog confirms anything. If a command is refused, tell the user which card you need connected; never work around it. Note writes use revision checks: on conflict, read again and redo. Never overwrite a note you have not read.',
     ''
   ].join('\n')
 }

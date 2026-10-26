@@ -9,11 +9,10 @@ import { cardReopener } from '../reopen'
 import type { AutoResume } from '../auto-resume'
 import type { Core } from './core'
 import type { Launches } from './launches'
-import type { Edges } from './portal'
 import type { CardSync } from './card-sync'
 
 // Terminal cards: create, options, Reabrir/Continuar, and the PTY's own channel (snapshot, input, resize, stop).
-export function wireTerminals(core: Core, launches: Launches, { capabilities }: Edges, cards: CardSync, creating: Map<string, Set<string>>, autoResume: () => AutoResume) {
+export function wireTerminals(core: Core, launches: Launches, cards: CardSync, creating: Map<string, Set<string>>, autoResume: () => AutoResume) {
   const { store, id, registry, terminals, roleList, handle, links } = core
   const { launch, launchStartup } = launches
   // A drawn Terminal (A1c, §6.1 §8): the shell starts in the card's effective cwd, main saves the node (as Reabrir
@@ -66,8 +65,7 @@ export function wireTerminals(core: Core, launches: Launches, { capabilities }: 
     stop: sessionId => terminals.stop(sessionId),
     workspaceCwd: workspaceId => store.workspace(workspaceId).cwd,
     presets: () => loadPresets(app.getPath('userData')).presets,
-    launchStartup,
-    authorize: (workspaceId, edgeId, selection) => capabilities.authorize(workspaceId, edgeId, selection)
+    launchStartup
   })
   // Reabrir/Continuar cancel the card's boot item and wait for it first (§6.5 §3); never a second Enter beside it.
   handle('terminal:reopen', async (workspace, node, resume): Promise<ReopenResult> => {

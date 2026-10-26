@@ -33,7 +33,6 @@ for (const preset of ['claude','codex'] as const) {
         },write:(_id,text)=>{writes.push(text);if(text==='\r')entered=true;else content=text.slice(6,-6)}
       }
     })
-    requests.grant(origin.id,target.id,'ask')
     const row=requests.send(origin.id,target.id,mode==='multiline'?'hello\nsecond line':'hello',randomUUID())
     const next=requests.send(origin.id,target.id,'next',randomUUID())
     try {
@@ -50,7 +49,7 @@ for (const preset of ['claude','codex'] as const) {
       const originalConfirmation=requests.get(row.id).confirmation
       capture=true
       if(mode==='explicit-before') requests.reply(target.id,row.id,'explicit answer')
-      if(mode==='revoked') requests.revoke(origin.id,target.id)
+      if(mode==='revoked') requests.connections=()=>false
       if(mode==='human') human++
       if(mode==='replaced') registry.revoke(target.id)
       if(mode==='timeout') vi.spyOn(Date,'now').mockReturnValue(JSON.parse(originalConfirmation!).at+900000)

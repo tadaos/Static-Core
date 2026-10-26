@@ -11,16 +11,16 @@ import { SessionRegistry, type ManagedSession } from '../session-registry'
 import { instancePipe } from '../pipe'
 import { releaseClaudeLaunch } from '../claude-launch'
 import { migrateLayout } from '../card-data'
+import { edgeConnections } from '../connections'
 import type { AgentCommand } from '../agent-invocation'
 import type { LaunchBaseline } from '../delivery/host'
 import type { Environment } from './environment'
 import { forwardNoteChanges } from './note-events'
 
 // What the wiring modules share. links: functions a later module provides (the live count, the card data written by
-// main, the remembered edges granted again, a change custom components subscribe to), called only at run time, once
-// every module is wired.
+// main, a change custom components subscribe to), called only at run time, once every module is wired.
 export type Links = {
-  publishLive(): void; persistCardData(workspaceId: string): void; regrant(cardId: string): void
+  publishLive(): void; persistCardData(workspaceId: string): void
   componentEvent(workspaceId: string, topic: 'agents' | 'workspace'): void
   // A project's layout saved by main or the renderer: notifies agents only if its terminal cards changed.
   componentCards(workspaceId: string): void
@@ -43,10 +43,12 @@ export function createCore(env: Environment) {
   const window = new BrowserWindow({ width: 1450, height: 950, backgroundColor: '#090c10', icon: app.isPackaged ? join(process.resourcesPath, 'icon.ico') : join(app.getAppPath(), 'assets/icon.ico'), title: `staticCore · ${env.instance}`, webPreferences: { preload: join(__dirname, '../preload/index.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: true } })
   forwardNoteChanges(store, window)
   const state = { shuttingDown: false, closed: false }
-  const links: Links = { publishLive() {}, persistCardData() {}, regrant() {}, componentEvent() {}, componentCards() {}, componentHook() {} }
+  const links: Links = { publishLive() {}, persistCardData() {}, componentEvent() {}, componentCards() {}, componentHook() {} }
   const id = z.string().uuid()
   const pipeName = instancePipe(env.instance)
   const registry = new SessionRegistry(pipeName)
+  // A connection between two cards is the whole permission (5.34): every request check reads the saved layout.
+  requests.connections = edgeConnections(store, registry).connected
   const terminals = new Terminals(event => { if (!window.isDestroyed()) window.webContents.send('terminal:event', event) }, id => {
     if (state.shuttingDown) return
     requests.targetExited(id)

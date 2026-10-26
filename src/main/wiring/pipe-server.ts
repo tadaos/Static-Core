@@ -15,11 +15,7 @@ export function startPipeServer(core: Core, launches: Launches, { dispatcher }: 
   const invocations = observedInvocations(launches.invocations, workspaceId => links.componentEvent(workspaceId, 'agents'))
   void startPipe({ pipe: pipeName, registry, invocations, applyAcl: () => applySandboxAcl(pipeName, env.aclHelper), handler: async (session, method, params) => {
     const result = await dispatcher.rpc(session, method, params)
-    if (method === 'hook.event' && (params as { event?: unknown }).event === 'SessionStart' && session.providerConfirmed) {
-      cards.rememberProvider(session)
-      // A new agent in a Terminal card, confirmed: the card's edges bind to it.
-      if (session.shellId && session.active && registry.activeInvocation(session.shellId) === session) cards.regrant(session.shellId)
-    }
+    if (method === 'hook.event' && (params as { event?: unknown }).event === 'SessionStart' && session.providerConfirmed) cards.rememberProvider(session)
     // Only a hook the dispatcher accepted (it threw otherwise) reaches the components' view of the agents.
     if (method === 'hook.event') {
       const { event, payload } = params as { event?: unknown; payload?: unknown }

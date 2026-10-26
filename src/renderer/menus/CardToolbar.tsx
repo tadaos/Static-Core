@@ -20,7 +20,7 @@ export function CardToolbar({ id, title, active, end, onRename, dev = [], action
     <div className="card-toolbar nodrag nokey" role="toolbar" aria-label={`Ações de ${title}`}
       onKeyDown={event => { if (event.key === 'Escape' && !(event.target as Element).closest('[role=menu]')) document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`)?.focus() }}>
       <CardMenu label="Conectar" name="Conectar" hint={context.grid ? 'Liga a outro card' : 'Liga a outro card (ou arraste de uma alça até ele)'} items={links.length ? links : [{ label: 'Nenhum outro card neste projeto', disabled: true }]}/>
-      {connections && <CardMenu label="Conexões" name="Conexões" hint="As conexões deste card e suas permissões" items={connections.length ? connections : [{ label: 'Nenhuma conexão', disabled: true }]}/>}
+      {connections && <CardMenu label="Conexões" name="Conexões" hint="As conexões deste card" items={connections.length ? connections : [{ label: 'Nenhuma conexão', disabled: true }]}/>}
       <button onClick={onRename}>Renomear</button>
       <button onClick={() => context.options(id)}>Opções</button>
       {actions.map(action => <button key={action.label} title={action.title} onClick={action.run}>{action.label}</button>)}

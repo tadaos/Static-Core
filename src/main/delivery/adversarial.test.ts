@@ -143,14 +143,12 @@ it.each(['prepare', 'write'] as const)('crash after %s persists unknown/app_rest
   try {
     const requests = new Requests(db)
     const origin = randomUUID()
-    requests.grant(origin, binding.agentId, 'ask')
     const row = requests.delivery.send(origin, binding, 'body', randomUUID())
     requests.delivery.transition(row.id, 'prepare')
     if (event === 'write') requests.delivery.transition(row.id, 'write')
     const recovered = new Requests(db)
     expect(recovered.get(row.id)).toMatchObject({ delivery_phase: 'unknown', reason: 'app_restarted', outcome: 'unknown' })
     const reopened = { ...binding, cardId: randomUUID(), agentId: randomUUID(), generation: 2 }
-    requests.grant(origin, reopened.agentId, 'ask')
     expect(recovered.delivery.blockedBy(reopened.workspaceId, reopened.nodeId)).toEqual([row.id])
     const newRequestId = randomUUID()
     expect(() => recovered.delivery.resolve({

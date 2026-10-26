@@ -10,7 +10,6 @@ it.each([false,true])('ask back resolves the reverse request and delivers a new 
   const prompts:string[]=[]
   const dispatcher=new Dispatcher(registry,requests,{claude:async input=>{input.onAttempt();prompts.push(input.envelope);return {state:'attempted'}}},undefined,
     ()=>[{nodeId:'a',type:'terminal',title:'Claude Origin',sessionId:origin.id},{nodeId:'b',type:'terminal',title:'Codex Target',sessionId:target.id}])
-  requests.grant(origin.id,target.id,'ask');requests.grant(target.id,origin.id,'ask')
   const row=requests.send(origin.id,target.id,'Here is Claude Origin. Do the task.')
   requests.attempted(row.id);requests.submit(target.id,'codex',row.body,'turn')
   if(screenFirst) requests.screenReply(row.id,'short screen')
@@ -30,7 +29,6 @@ it.each(['attempting', 'attempted', 'confirmed'] as const)('blocks a subsequent 
   const origin = registry.create('w', 'claude'), target = registry.create('w', 'codex')
   let writes = 0
   const dispatcher = new Dispatcher(registry, requests, { codex: async input => { input.onAttempt(); writes++; return { state: 'attempted' } } })
-  requests.grant(origin.id, target.id, 'ask')
   const first = requests.send(origin.id, target.id, 'first'), second = requests.send(origin.id, target.id, 'second')
   db.prepare('UPDATE agent_requests SET delivery_phase=?,attempted_at=? WHERE id=?').run(phase, Date.now(), first.id)
   try {
@@ -55,7 +53,6 @@ it('delivers after SessionStart without a bootstrap or human turn and confirms o
     attempts++
     return { state: 'attempted' }
   } })
-  requests.grant(origin.id, target.id, 'ask')
   const row = requests.send(origin.id, target.id, 'first request')
   try {
     dispatcher.hook(target, {event:'SessionStart', payload:{session_id:providerId}})
@@ -80,7 +77,7 @@ it('binds authenticated hooks, exact envelope and turn, refuses foreign/subagent
   try {
     dispatcher.hook(b,{event:'SessionStart',payload:{session_id:providerId}})
     expect(b.providerId).toBe(providerId); expect(b.providerConfirmed).toBe(true)
-    requests.grant(a.id,b.id,'ask'); const row = requests.send(a.id,b.id,'hello')
+    const row = requests.send(a.id,b.id,'hello')
     dispatcher.hook(b,{event:'UserPromptSubmit',payload:{session_id:providerId,prompt:renderEnvelope(row),turn_id:'turn'}})
     expect(b.providerConfirmed).toBe(true)
     expect(requests.get(row.id).delivery_state).toBe('submitted')
@@ -98,7 +95,7 @@ it('binds authenticated hooks, exact envelope and turn, refuses foreign/subagent
 it('serializes target delivery, pause and queued cancel; never replays uncertain attempt', async () => {
   const db = new DatabaseSync(':memory:'), requests = new Requests(db), registry = new SessionRegistry('pipe')
   const a = registry.create('w','claude'), b = registry.create('w','claude')
-  requests.grant(a.id,b.id,'ask'); const first = requests.send(a.id,b.id,'one'), second = requests.send(a.id,b.id,'two')
+  const first = requests.send(a.id,b.id,'one'), second = requests.send(a.id,b.id,'two')
   let attempts=0
   const dispatcher = new Dispatcher(registry,requests,{claude:async input => { input.onAttempt(); attempts++; return {state:'unknown',reason:'paste_not_confirmed'} }})
   try {
@@ -116,7 +113,7 @@ it('serializes target delivery, pause and queued cancel; never replays uncertain
 })
 it('drains an aborted in-flight delivery before the database can close',async()=>{
   const db=new DatabaseSync(':memory:'),requests=new Requests(db),registry=new SessionRegistry('pipe'),a=registry.create('w','claude'),b=registry.create('w','claude')
-  requests.grant(a.id,b.id,'ask');const row=requests.send(a.id,b.id,'drain')
+  const row=requests.send(a.id,b.id,'drain')
   const dispatcher=new Dispatcher(registry,requests,{claude:async input=>{input.onAttempt();await new Promise<void>(resolve=>input.signal.addEventListener('abort',()=>resolve(),{once:true}));return {state:'unknown',reason:'aborted_after_paste'}}})
   const pumping=dispatcher.pump(b.id)
   await dispatcher.close();await pumping
@@ -124,7 +121,7 @@ it('drains an aborted in-flight delivery before the database can close',async()=
 })
 it('delivers a queued client deadline and continues after a preflight failure',async()=>{
   const db=new DatabaseSync(':memory:'),requests=new Requests(db),registry=new SessionRegistry('pipe'),a=registry.create('w','codex'),b=registry.create('w','codex')
-  requests.grant(a.id,b.id,'ask');const first=requests.send(a.id,b.id,'oversize'),second=requests.send(a.id,b.id,'next');requests.expire(second.id)
+  const first=requests.send(a.id,b.id,'oversize'),second=requests.send(a.id,b.id,'next');requests.expire(second.id)
   let count=0
   const dispatcher=new Dispatcher(registry,requests,{codex:async input=>{if(count++===0)return{state:'failed',reason:'too_large_for_target'};input.onAttempt();return{state:'attempted'}}})
   try {
@@ -134,7 +131,7 @@ it('delivers a queued client deadline and continues after a preflight failure',a
 })
 it('does not erase a provider mismatch arriving during delivery await',async()=>{
   const db=new DatabaseSync(':memory:'),requests=new Requests(db),registry=new SessionRegistry('pipe'),a=registry.create('w','claude'),b=registry.create('w','claude',{providerId:randomUUID()})
-  requests.grant(a.id,b.id,'ask');requests.send(a.id,b.id,'race')
+  requests.send(a.id,b.id,'race')
   const dispatcher=new Dispatcher(registry,requests,{claude:async input=>{input.onAttempt();await Promise.resolve();expect(()=>dispatcher.hook(b,{event:'SessionStart',payload:{session_id:randomUUID()}})).toThrow('mismatch');return{state:'unknown',reason:'paste_not_confirmed'}}})
   try {
     await dispatcher.pump(b.id);expect(b.providerChanged).toBe(true);expect(b.deliveryReason).toBe('provider_session_changed')

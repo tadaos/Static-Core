@@ -211,7 +211,6 @@ describe('shared delivery host', () => {
     const db = new DatabaseSync(':memory:')
     const requests = new Requests(db)
     const origin = binding.workspaceId
-    requests.grant(origin, binding.agentId, 'ask')
     const row = requests.delivery.send(origin, binding, 'body', 'test-request')
     const h = harness()
     h.input.prepare = () => { requests.delivery.transition(row.id, 'prepare') }

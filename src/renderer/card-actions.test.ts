@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import type { Capability, Layout, ReopenResult } from '../../packages/protocol'
-import { connectCards, linkTargets, plannedEdges, removeCard, reopenCard, type Layouts } from './card-actions'
+import type { Layout, ReopenResult } from '../../packages/protocol'
+import { connectCards, linkTargets, plannedEdge, removeCard, reopenCard, type Layouts } from './card-actions'
 
 const A = 'workspace-a', B = 'workspace-b', NODE = '00000000-0000-4000-8000-000000000001', NOTE = '00000000-0000-4000-8000-000000000002', OTHER = '00000000-0000-4000-8000-000000000003'
 const node = (id: string, type: string, data: Record<string, unknown>) => ({ id, type, schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title: 'x', ...data } })
 // The workspace on screen is irrelevant to the actions; what matters is that A's writes only ever touch A.
 function workspaces() {
   const rows = new Map<string, Layout>([
-    [A, { nodes: [node(NODE, 'terminal', { program: 'claude', sessionId: 'old', role: { name: 'r' } }), node(NOTE, 'note', {})], edges: [{ id: 'e1', source: NODE, target: NOTE, data: { capabilities: ['read-note'] } }] }],
+    [A, { nodes: [node(NODE, 'terminal', { program: 'claude', sessionId: 'old', role: { name: 'r' } }), node(NOTE, 'note', {})], edges: [{ id: 'e1', source: NODE, target: NOTE }] }],
     [B, { nodes: [node(OTHER, 'terminal', { program: 'pwsh', sessionId: 'b' })], edges: [] }],
   ])
   const writes: string[] = []
@@ -24,21 +24,21 @@ describe('card actions bound to their workspace', () => {
     // Meanwhile: the user is on B and adds a card there; A also gets a rename.
     rows.set(B, { ...rows.get(B)!, nodes: [...rows.get(B)!.nodes, node(NOTE, 'note', { title: 'B nota' })] })
     rows.set(A, { ...rows.get(A)!, nodes: rows.get(A)!.nodes.map(n => n.id === NODE ? { ...n, data: { ...n.data, title: 'Revisor' } } : n) })
-    pending.resolve({ session: { id: 'new', generation: 1 }, program: 'claude', granted: {}, startup: { prefilled: false, submitted: false, reason: 'empty' } })
+    pending.resolve({ session: { id: 'new', generation: 1 }, program: 'claude', startup: { prefilled: false, submitted: false, reason: 'empty' } })
     await reopening
     expect(writes).toEqual([A])
     expect(rows.get(A)!.nodes[0].data).toEqual({ title: 'Revisor', program: 'claude', sessionId: 'new' })
     expect(rows.get(A)!.nodes).toHaveLength(2)
     expect(rows.get(B)!.nodes.map(n => n.id)).toEqual([OTHER, NOTE])
   })
-  it('remove revokes and deletes in its own workspace while another one is on screen', async () => {
-    const { rows, writes, layouts } = workspaces(), pending = deferred<void>(), revoked: string[][] = []
-    const removing = removeCard({ revokeEdge: async (workspace, edge) => { revoked.push([workspace, edge]); return pending.promise } }, layouts, A, NODE)
+  it('remove deletes the card and its connections in its own workspace while another one is on screen', async () => {
+    const { rows, writes, layouts } = workspaces(), pending = deferred<void>()
+    layouts.settled = () => pending.promise
+    const removing = removeCard(layouts, A, NODE)
     await Promise.resolve()
     rows.set(B, { ...rows.get(B)!, edges: [] })
     pending.resolve()
     await removing
-    expect(revoked).toEqual([[A, 'e1']])
     expect(writes).toEqual([A])
     expect(rows.get(A)).toEqual({ nodes: [node(NOTE, 'note', {})], edges: [] })
     expect(rows.get(B)!.nodes.map(n => n.id)).toEqual([OTHER])
@@ -50,7 +50,7 @@ describe('card actions bound to their workspace', () => {
   })
   it('main ran the startup; says why when it did not run or the resume was left out (§6.1 §4)', async () => {
     const { rows, layouts } = workspaces()
-    const result = (startup: ReopenResult['startup'], resume?: ReopenResult['resume']): ReopenResult => ({ session: { id: 'new', generation: 1 }, program: 'pwsh', granted: {}, startup, ...(resume ? { resume } : {}) })
+    const result = (startup: ReopenResult['startup'], resume?: ReopenResult['resume']): ReopenResult => ({ session: { id: 'new', generation: 1 }, program: 'pwsh', startup, ...(resume ? { resume } : {}) })
     expect(await reopenCard({ reopen: async () => result({ prefilled: true, submitted: true, seq: 3 }, { resume: 'exact' }) }, layouts, A, NODE, true)).toBe(null)
     expect(rows.get(A)!.nodes[0].data).toEqual({ title: 'x', program: 'pwsh', sessionId: 'new' })
     expect(await reopenCard({ reopen: async () => result({ prefilled: true, submitted: true, seq: 3 }, { resume: 'indeterminate', reason: 'indeterminate', detailCode: 'compound_command' }) }, layouts, A, NODE, true)).toBe('Retomada indeterminada (linha composta): rodou só o comando de inicialização.')
@@ -63,62 +63,38 @@ describe('card actions bound to their workspace', () => {
   })
 })
 
-describe('connecting is permitting (L4.2)', () => {
+describe('a connection is the whole permission (5.34)', () => {
   const CLAUDE = '00000000-0000-4000-8000-00000000000a', CODEX = '00000000-0000-4000-8000-00000000000b', SHELL = '00000000-0000-4000-8000-00000000000c', PAD = '00000000-0000-4000-8000-00000000000d', LEGACY = '00000000-0000-4000-8000-00000000000e'
   const canvas = (): Layout => ({ nodes: [node(CLAUDE, 'terminal', { program: 'claude', sessionId: 's1' }), node(CODEX, 'terminal', { program: 'codex', sessionId: 's2' }), node(SHELL, 'terminal', { program: 'pwsh', sessionId: 's3' }), node(PAD, 'note', {}), node(LEGACY, 'terminal', { title: 'pwsh', sessionId: 's4' })], edges: [] })
-  const pairs = (planned: ReturnType<typeof plannedEdges>) => 'error' in planned ? planned : planned.map(edge => `${edge.source.slice(-1)}>${edge.target.slice(-1)}:${edge.capabilities.join('+')}`)
-  it('grants every capability that applies, in each direction that has one', () => {
-    expect(pairs(plannedEdges(canvas(), CLAUDE, CODEX))).toEqual(['a>b:ask', 'b>a:ask'])
-    expect(pairs(plannedEdges(canvas(), CLAUDE, PAD))).toEqual(['a>d:read-note+edit-note'])
-    // Dragged from the note: the terminal's edge to it.
-    expect(pairs(plannedEdges(canvas(), PAD, CODEX))).toEqual(['b>d:read-note+edit-note'])
-    // An agent runs in a Terminal (L4.4): ask is remembered both ways, also toward a shell (main grants it only while an
-    // agent holds it) and a legacy card named only by its title.
-    expect(pairs(plannedEdges(canvas(), CLAUDE, SHELL))).toEqual(['a>c:ask', 'c>a:ask'])
-    expect(pairs(plannedEdges(canvas(), SHELL, CODEX))).toEqual(['c>b:ask', 'b>c:ask'])
-    expect(pairs(plannedEdges(canvas(), SHELL, LEGACY))).toEqual(['c>e:ask', 'e>c:ask'])
+  it('plans one edge between any two different cards, whatever their types, and none for a pair already linked either way', () => {
+    expect(plannedEdge(canvas(), CLAUDE, CODEX)).toEqual({ source: CLAUDE, target: CODEX })
+    expect(plannedEdge(canvas(), PAD, CODEX)).toEqual({ source: PAD, target: CODEX })
+    expect(plannedEdge(canvas(), SHELL, LEGACY)).toEqual({ source: SHELL, target: LEGACY })
+    expect(plannedEdge(canvas(), CLAUDE, CLAUDE)).toHaveProperty('error')
+    expect(plannedEdge(canvas(), CLAUDE, '00000000-0000-4000-8000-0000000000ff')).toHaveProperty('error')
+    const layout = { ...canvas(), edges: [{ id: 'e', source: CODEX, target: CLAUDE }] }
+    expect(plannedEdge(layout, CLAUDE, CODEX)).toBeNull()
+    expect(plannedEdge(layout, CODEX, CLAUDE)).toBeNull()
   })
-  it('refuses pairs with nothing to grant and skips directions that already have an edge', () => {
-    expect(plannedEdges(canvas(), CLAUDE, CLAUDE)).toHaveProperty('error')
-    expect(plannedEdges(canvas(), PAD, PAD)).toHaveProperty('error')
-    const layout = { ...canvas(), edges: [{ id: 'e', source: CODEX, target: CLAUDE, data: { capabilities: [] } }] }
-    expect(pairs(plannedEdges(layout, CLAUDE, CODEX))).toEqual(['a>b:ask'])
-    expect(plannedEdges({ ...layout, edges: [...layout.edges, { id: 'f', source: CLAUDE, target: CODEX }] }, CODEX, CLAUDE)).toEqual([])
-  })
-  it('saves the edges with the set remembered before authorizing them, and keeps it when an end is not live', async () => {
+  it('saves the single edge in the layout, waiting for the queue before and after', async () => {
     let saved = canvas()
-    const settled: string[] = [], calls: string[] = []
+    const settled: string[] = []
     const layouts: Layouts = { get: () => saved, set: (_, layout) => { settled.push('set'); saved = layout }, settled: async () => { settled.push('settled') } }
-    await connectCards({ authorizeEdge: async (workspace, edgeId, capabilities) => {
-      calls.push(`${workspace}:${saved.edges.some(edge => edge.id === edgeId)}:${capabilities.join('+')}`)
-      if (calls.length === 2) throw new Error('Sessão de destino encerrada')
-      return capabilities
-    } }, layouts, A, CODEX, CLAUDE)
+    await connectCards(layouts, A, CODEX, CLAUDE)
     expect(settled).toEqual(['settled', 'set', 'settled'])
-    expect(calls).toEqual([`${A}:true:ask`, `${A}:true:ask`])
-    expect(saved.edges.map(edge => `${edge.source.slice(-1)}>${edge.target.slice(-1)}:${edge.data?.capabilities.join('+')}`)).toEqual(['b>a:ask', 'a>b:ask'])
+    expect(saved.edges.map(edge => `${edge.source.slice(-1)}>${edge.target.slice(-1)}`)).toEqual(['b>a'])
+    expect(saved.edges[0].data).toBeUndefined()
   })
   it('throws the refusal without touching the layout', async () => {
     const { writes, layouts } = workspaces()
-    await expect(connectCards({ authorizeEdge: async () => [] }, layouts, B, OTHER, OTHER)).rejects.toThrow('si mesmo')
-    // e1 already links the terminal to the note, the only direction with something to grant.
-    await expect(connectCards({ authorizeEdge: async () => [] }, layouts, A, NOTE, NODE)).rejects.toThrow('já estão conectados')
+    await expect(connectCards(layouts, B, OTHER, OTHER)).rejects.toThrow('si mesmo')
+    // e1 already links the terminal to the note.
+    await expect(connectCards(layouts, A, NOTE, NODE)).rejects.toThrow('já estão conectados')
     expect(writes).toEqual([])
   })
-  it('lists every other card for "Ligar a…", saying why one adds nothing (L4.3)', () => {
-    const layout = { ...canvas(), edges: [{ id: 'e', source: SHELL, target: PAD, data: { capabilities: ['read-note', 'edit-note'] as Capability[] } }] }
+  it('lists every other card for "Ligar a…", saying which one is already linked (L4.3)', () => {
+    const layout = { ...canvas(), edges: [{ id: 'e', source: SHELL, target: PAD }] }
     expect(linkTargets(layout, SHELL).map(target => `${target.id.slice(-1)}:${target.hint ?? ''}`)).toEqual(['a:', 'b:', 'd:já ligado', 'e:'])
-    expect(linkTargets({ ...layout, nodes: [...layout.nodes, node('00000000-0000-4000-8000-00000000000f', 'note', {})] }, PAD).at(-1)?.hint).toBe('nada a conceder')
     expect(linkTargets(layout, PAD).map(target => `${target.id.slice(-1)}:${target.hint ?? ''}`)).toEqual(['a:', 'b:', 'c:já ligado', 'e:'])
-  })
-  it('reports an authorization refused for a reason other than a closed end or an idle Terminal, keeping the edge as remembered', async () => {
-    let saved = canvas()
-    const layouts: Layouts = { get: () => saved, set: (_, layout) => { saved = layout }, settled: async () => {} }
-    await expect(connectCards({ authorizeEdge: async () => { throw new Error("Error invoking remote method 'edge:authorize': Error: Conexão inexistente") } }, layouts, A, PAD, SHELL))
-      .rejects.toThrow('Conexão criada sem permissões: Conexão inexistente')
-    expect(saved.edges.map(edge => edge.data?.capabilities)).toEqual([['read-note', 'edit-note']])
-    // A Terminal with no agent keeps the ask remembered, quietly: main grants it once an agent runs there.
-    await connectCards({ authorizeEdge: async () => { throw new Error("Error invoking remote method 'edge:authorize': Error: Capability ask não se aplica a este destino") } }, layouts, A, SHELL, CLAUDE)
-    expect(saved.edges.map(edge => edge.data?.capabilities)).toEqual([['read-note', 'edit-note'], ['ask'], ['ask']])
   })
 })

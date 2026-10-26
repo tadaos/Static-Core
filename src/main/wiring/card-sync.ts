@@ -1,15 +1,13 @@
 import type { Layout } from '../../../packages/protocol'
 import type { ManagedSession } from '../session-registry'
 import { withMainData } from '../card-data'
-import { regrantCard } from '../edge-regrant'
 import { onConfirmedStart } from '../invocation-started'
 import type { Core } from './core'
 import type { Launches } from './launches'
-import type { Edges } from './portal'
 
-// Card data owned by main (card-data.ts) and the remembered edges granted again, kept in step with the registry.
-export function wireCardSync(core: Core, launches: Launches, { capabilities }: Edges) {
-  const { store, state, links, registry, agentCommands, launchedProviders } = core
+// Card data owned by main (card-data.ts), kept in step with the registry.
+export function wireCardSync(core: Core, launches: Launches) {
+  const { store, links, registry, agentCommands, launchedProviders } = core
   const { invocations } = launches
   // Card data owned by main (card-data.ts): the session ids main set, the registry's association for each card's
   // conversation (§6.5 §1) and the Terminals' last agent commands, else what is saved for the node.
@@ -30,16 +28,6 @@ export function wireCardSync(core: Core, launches: Launches, { capabilities }: E
   }
   links.persistCardData = persistCardData
   const rememberProvider = (session: ManagedSession) => persistCardData(session.workspaceId)
-  // The remembered edge selection of a card, granted again to whoever holds it now (edge-regrant.ts).
-  const regrant = (cardId: string) => {
-    try { const { workspaceId } = registry.get(cardId); regrantCard(store.workspace(workspaceId).layout, cardId, (edgeId, selection) => capabilities.authorize(workspaceId, edgeId, selection)) } catch {}
-  }
-  links.regrant = regrant
-  // An invocation that ended leaves its shell as the card's end again (never from a registry/socket callback's throw).
-  registry.onRevoke(id => {
-    if (state.shuttingDown) return
-    try { const { shellId } = registry.get(id); if (shellId && registry.get(shellId).active) regrant(shellId) } catch {}
-  })
   // A SessionStart that came before `invocation.started`: the card's conversation is persisted once it started.
   onConfirmedStart(invocations, registry, shell => persistCardData(shell.workspaceId))
   // §6.5 §1: a confirmed or invalidated conversation is written at once, before anything else reads the card.
@@ -52,10 +40,10 @@ export function wireCardSync(core: Core, launches: Launches, { capabilities }: E
     const connection = lifecycleOf()
     return { ...connection, rpc: async (shell, method, input) => {
       const result = await connection.rpc(shell, method, input)
-      if (method === 'invocation.started') { const agent = registry.activeInvocation(shell.id); if (agent?.invocationState === 'running') { launches.launchedIn(shell.id, agent.provider); regrant(shell.id) } }
+      if (method === 'invocation.started') { const agent = registry.activeInvocation(shell.id); if (agent?.invocationState === 'running') launches.launchedIn(shell.id, agent.provider) }
       return result
     } }
   }
-  return { withProviderIds, rememberProvider, regrant }
+  return { withProviderIds, rememberProvider }
 }
 export type CardSync = ReturnType<typeof wireCardSync>

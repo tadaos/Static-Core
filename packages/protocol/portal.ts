@@ -50,8 +50,6 @@ export const PortalNavigateInput = PortalNode.extend({ url: PortalUrl }).strict(
 export const PortalHistoryInput = PortalNode.extend({ action: z.enum(['back', 'forward', 'reload', 'stop']) }).strict()
 export const PortalStateInput = PortalNode
 export const PortalInterruptInput = PortalNode
-export const PortalGrantConfirmation = z.object({ portalConfirmed: z.literal(true), originId: z.string().uuid(), originGeneration: z.number().int().positive(), binding: PortalBinding }).strict()
-export type PortalGrantConfirmation = z.infer<typeof PortalGrantConfirmation>
 
 const Selector = z.string().min(1).max(1024).regex(/^[^\p{Cc}\p{Cf}]*$/u)
 export const PortalOperation = z.discriminatedUnion('command', [

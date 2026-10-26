@@ -100,7 +100,7 @@ export class DeliveryRecords {
         if (!currentTarget) throw new Error('target_unavailable')
         if (!sameBinding(currentTarget,input.expectedTarget)) throw new Error('agent_changed')
         if(input.expectedTarget.workspaceId!==authority.workspaceId)throw new Error('request_forbidden')
-        if(!this.requests.permits(row.origin,input.expectedTarget.agentId,'ask'))throw new Error('permission_denied')
+        if(!this.requests.connected(row.origin,input.expectedTarget.agentId))throw new Error('permission_denied')
         if(this.db.prepare('SELECT 1 FROM agent_requests WHERE id=?').get(input.newRequestId))throw new Error('request_id_conflict')
         this.requests.send(row.origin,input.expectedTarget.agentId,row.body,input.newRequestId)
         this.bind(input.newRequestId,input.expectedTarget)

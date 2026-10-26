@@ -21,7 +21,7 @@ function setup(over: Setup) {
       calls.reopen.push([nodeId, { resume, enter }])
       if (over.reopen) return over.reopen(nodeId, { resume, enter, signal })
       const n = Object.keys(over.cards).indexOf(nodeId) + 1
-      return { session: { id: session(n), generation: 1 }, program: 'pwsh', granted: {}, startup: enter ? entered : over.cards[nodeId].startup ? { prefilled: true, submitted: false, reason: over.noAutorun ? 'no_autorun' : 'opt_out' } : { prefilled: false, submitted: false, reason: 'empty' }, ...(resume ? { resume: over.cards[nodeId].agent ? { resume: 'exact' } : { resume: 'indeterminate', reason: 'indeterminate', detailCode: 'no_saved_agent' } } : {}) } as ReopenResult
+      return { session: { id: session(n), generation: 1 }, program: 'pwsh', startup: enter ? entered : over.cards[nodeId].startup ? { prefilled: true, submitted: false, reason: over.noAutorun ? 'no_autorun' : 'opt_out' } : { prefilled: false, submitted: false, reason: 'empty' }, ...(resume ? { resume: over.cards[nodeId].agent ? { resume: 'exact' } : { resume: 'indeterminate', reason: 'indeterminate', detailCode: 'no_saved_agent' } } : {}) } as ReopenResult
     },
     waitBinding: async (workspaceId, nodeId, cardId) => ({ workspaceId, nodeId, cardId, agentId: `${cardId}-agent`, generation: 1 }),
     observeReady: (binding, signal, onReadiness) => { calls.ready.push(binding.nodeId); return over.ready ? over.ready(binding, signal, onReadiness) : Promise.resolve({ ready: true, reason: null, detailCode: null }) },
@@ -97,7 +97,7 @@ describe('the boot auto-resume (§6.5 §3)', () => {
     const { resume, states, last } = setup({ cards: list, reopen: nodeId => {
       if (nodeId === node(1)) throw new Error('Limite de terminais por instância atingido')
       if (nodeId === node(4)) throw new Error('O terminal deste card ainda está ativo')
-      return { session: { id: session(2), generation: 1 }, program: 'pwsh', granted: {}, startup: nodeId === node(2) ? { prefilled: true, submitted: false, reason: 'human_typed' } : { prefilled: true, submitted: 'unknown', reason: 'write_failed' } }
+      return { session: { id: session(2), generation: 1 }, program: 'pwsh', startup: nodeId === node(2) ? { prefilled: true, submitted: false, reason: 'human_typed' } : { prefilled: true, submitted: 'unknown', reason: 'write_failed' } }
     } })
     await resume.start(all(list))
     expect(last(node(1))).toMatchObject({ state: 'waiting_user', reason: 'launch_failed', detailCode: 'pty_limit' })
@@ -134,7 +134,7 @@ describe('the boot auto-resume (§6.5 §3)', () => {
     const inLaunch = new Promise<void>(done => { launching = done })
     const run = setup({ cards: list, reopen: (nodeId, { signal }) => {
       signals.push(signal)
-      const result = (startup: StartupResult): ReopenResult => ({ session: { id: session(1), generation: 1 }, program: 'pwsh', granted: {}, startup })
+      const result = (startup: StartupResult): ReopenResult => ({ session: { id: session(1), generation: 1 }, program: 'pwsh', startup })
       // Card 1: cancelled by the user while its launch waits for the echo; card 2: its deadline runs out meanwhile.
       if (nodeId !== node(3)) { if (nodeId === node(1)) launching(); return new Promise(done => signal.addEventListener('abort', () => done(result({ prefilled: true, submitted: false, reason: 'cancelled' })))) }
       return result({ prefilled: true, submitted: false, reason: 'config_changed' })
@@ -153,7 +153,7 @@ describe('the boot auto-resume (§6.5 §3)', () => {
   })
   it('a ready agent whose SessionStart confirmed shows the confirmed association; an invalid saved id shows invalidated', async () => {
     const list = cards(claude, { ...claude, agent: true })
-    const run = setup({ cards: list, association: cardId => cardId === session(1) ? 'confirmed' : 'unchanged', reopen: nodeId => ({ session: { id: nodeId === node(1) ? session(1) : session(2), generation: 1 }, program: 'pwsh', granted: {}, startup: entered, resume: nodeId === node(1) ? { resume: 'exact' } : { resume: 'indeterminate', reason: 'invalid_id' } }) })
+    const run = setup({ cards: list, association: cardId => cardId === session(1) ? 'confirmed' : 'unchanged', reopen: nodeId => ({ session: { id: nodeId === node(1) ? session(1) : session(2), generation: 1 }, program: 'pwsh', startup: entered, resume: nodeId === node(1) ? { resume: 'exact' } : { resume: 'indeterminate', reason: 'invalid_id' } }) })
     await run.resume.start(all(list))
     expect(run.last(node(1))).toMatchObject({ state: 'ready', association: 'confirmed' })
     expect(run.last(node(2))).toMatchObject({ state: 'ready', association: 'invalidated', warnings: ['invalid_id'] })
@@ -164,7 +164,7 @@ describe('the auto-resume ceiling and readiness (5.7)', () => {
   const settle = () => new Promise(resolve => setTimeout(resolve, 0))
   it('a hung reopen ends at its own deadline as waiting_user/timeout; another card runs independently and late results publish nothing', async () => {
     let late!: (result: ReopenResult) => void
-    const run = setup({ cards: cards(claude, codex), reopen: nodeId => nodeId === node(1) ? new Promise(resolve => { late = resolve }) : { session: { id: session(2), generation: 1 }, program: 'pwsh', granted: {}, startup: entered } })
+    const run = setup({ cards: cards(claude, codex), reopen: nodeId => nodeId === node(1) ? new Promise(resolve => { late = resolve }) : { session: { id: session(2), generation: 1 }, program: 'pwsh', startup: entered } })
     const done = run.resume.start(all(cards(claude, codex)))
     await settle()
     run.expire()
@@ -175,7 +175,7 @@ describe('the auto-resume ceiling and readiness (5.7)', () => {
     await done
     expect(run.calls.reopen.map(([id]) => id)).toEqual([node(1), node(2)])
     const before = run.states(node(1))
-    late({ session: { id: session(1), generation: 1 }, program: 'pwsh', granted: {}, startup: entered })
+    late({ session: { id: session(1), generation: 1 }, program: 'pwsh', startup: entered })
     await settle()
     expect(run.states(node(1))).toEqual(before)
     expect(run.calls.ready).not.toContain(node(1))

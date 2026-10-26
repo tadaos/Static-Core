@@ -83,7 +83,6 @@ it.each(['invocation', 'legacy'] as const)('keeps a hookless fake %s queued and 
   const server = await startPipe({ pipe, registry, applyAcl: async () => {}, handler: (session, method, input) => dispatcher.rpc(session, method, input) })
   const queue = () => dispatcher.queueState({ workspaceId, nodeId })
   try {
-    dispatcher.requests.grant(origin.id, agent.id, 'ask')
     await rpcCall(registry.credentials(origin.id), 'send', { target: 'Legado', body: 'SMOKE_SEND', requestId: randomUUID() })
     await dispatcher.pump(agent.id)
     expect(queue()).toMatchObject({ agent: { state: 'active' }, requests: [{ deliveryState: 'queued', outcome: 'pending' }],

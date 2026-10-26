@@ -14,7 +14,7 @@ describe('workspaces (A4)', () => {
     expect(store.workspace(a.id).closed).toBe(false)
     for (const change of [() => store.rename('x', 'n'), () => store.setCwd('x', 'C:/'), () => store.setClosed('x', true)]) expect(change).toThrow('Workspace inexistente')
   })
-  it('removes only a closed workspace, with its notes, requests, grants and role preferences; others stay', () => {
+  it('removes only a closed workspace, with its notes, requests and role preferences; others stay', () => {
     const store = open(), a = store.create('A', 'C:/A'), b = store.create('B', 'C:/B')
     const node = randomUUID(), session = randomUUID(), other = randomUUID(), note = randomUUID()
     store.saveLayout(a.id, { nodes: [{ id: node, type: 'terminal', schemaVersion: 1, position: { x: 0, y: 0 }, data: { title: 't', sessionId: session } }], edges: [] })
@@ -24,25 +24,23 @@ describe('workspaces (A4)', () => {
     request('r-legacy-a', session, null)
     request('r-b', other, JSON.stringify({ workspaceId: b.id, nodeId: randomUUID() }))
     store.db.prepare("INSERT INTO delivery_resolutions VALUES('res','r-bound-a','{}','desktop','{}')").run()
-    store.db.prepare("INSERT INTO capabilities VALUES(?,?,'ask')").run(session, other)
-    store.db.prepare("INSERT INTO capabilities VALUES(?,?,'ask')").run(other, randomUUID())
     store.db.prepare("INSERT INTO role_preferences VALUES(?,'claude','r')").run(a.id)
     store.db.prepare("INSERT INTO role_preferences VALUES(?,'claude','r')").run(b.id)
     expect(() => store.remove(a.id)).toThrow('Feche o projeto')
     store.setClosed(a.id, true); store.remove(a.id)
     expect(() => store.workspace(a.id)).toThrow('Workspace inexistente')
     const count = (sql: string) => (store.db.prepare(sql).get() as { n: number }).n
-    expect([count('SELECT count(*) n FROM notes'), count('SELECT count(*) n FROM agent_requests'), count('SELECT count(*) n FROM delivery_resolutions'), count('SELECT count(*) n FROM capabilities'), count('SELECT count(*) n FROM role_preferences')]).toEqual([1, 1, 0, 1, 1])
+    expect([count('SELECT count(*) n FROM notes'), count('SELECT count(*) n FROM agent_requests'), count('SELECT count(*) n FROM delivery_resolutions'), count('SELECT count(*) n FROM role_preferences')]).toEqual([1, 1, 0, 1])
     expect(store.workspace(b.id).layout.nodes).toEqual([])
   })
-  it('a card id both layouts have (a copied layout) keeps the other workspace’s grants and requests', () => {
+  it('a card id both layouts have (a copied layout) keeps the other workspace’s requests', () => {
     const store = open(), a = store.create('A', 'C:/A'), b = store.create('B', 'C:/B')
     const note = randomUUID(), sessionA = randomUUID(), sessionB = randomUUID()
     const layout = (session: string) => ({ nodes: [{ id: randomUUID(), type: 'terminal', schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title: 't', sessionId: session } }, { id: note, type: 'note', schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title: 'n' } }], edges: [] })
     store.saveLayout(a.id, layout(sessionA)); store.saveLayout(b.id, layout(sessionB))
-    for (const session of [sessionA, sessionB]) store.db.prepare("INSERT INTO capabilities VALUES(?,?,'read-note')").run(session, note)
+    for (const session of [sessionA, sessionB]) store.db.prepare("INSERT INTO agent_requests(id,origin,target,body,body_hash,created_at) VALUES(?,?,?,'x','x',1)").run(`r-${session}`, session, note)
     store.setClosed(a.id, true); store.remove(a.id)
-    expect(store.db.prepare('SELECT origin FROM capabilities').all()).toEqual([{ origin: sessionB }])
+    expect(store.db.prepare('SELECT origin FROM agent_requests').all()).toEqual([{ origin: sessionB }])
   })
 })
 describe('workspace persistence', () => {

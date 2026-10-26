@@ -195,37 +195,36 @@ try {
     await page.getByRole('button', { name: `Renomear ${to}`, exact: true }).waitFor()
   }
   await until('nomes salvos no layout', () => page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.map(node => `${node.data.title}:${node.data.program ?? ''}`).sort().join()).then(names => names === 'Plano do dia:,Servidor:pwsh'))
-  // Capabilities: a connection alone grants nothing; only the explicit authorization lets the shell read the note.
+  // 5.34: the connection is the whole permission. Without an edge the shell cannot read the note; with the edge saved
+  // in the layout it can, at once; removing the edge refuses again, at once.
   const edge = await page.evaluate(async () => {
     const workspace = (await window.stcore.workspaces())[0], terminal = workspace.layout.nodes.find(node => node.type === 'terminal'), note = workspace.layout.nodes.find(node => node.type === 'note')
-    const edge = { id: crypto.randomUUID(), source: terminal.id, target: note.id, data: { capabilities: ['read-note'] } }
-    await window.stcore.saveLayout(workspace.id, { ...workspace.layout, edges: [edge] })
-    return { workspace: workspace.id, id: edge.id, note: note.id, status: (await window.stcore.edgeStatus(workspace.id))[edge.id] }
+    return { workspace: workspace.id, id: crypto.randomUUID(), terminal: terminal.id, note: note.id }
   })
-  if (edge.status.granted.length || edge.status.allowed.join() !== 'read-note,edit-note') throw new Error('Conexão concedeu sem autorização: ' + JSON.stringify(edge.status))
+  const setEdges = edges => page.evaluate(async ({ workspace, edges }) => { const saved = (await window.stcore.workspaces()).find(w => w.id === workspace); await window.stcore.saveLayout(workspace, { ...saved.layout, edges }) }, { workspace: edge.workspace, edges })
   const readNote = async marker => { await page.evaluate(async ({ id, note, marker }) => { await window.stcore.input(id, `$r = stcore note read ${note} 2>&1; '${marker}_' + ([string]$r -match 'persistida')\r`) }, { id, note: edge.note, marker }) }
   await readNote('BEFORE')
-  await until('nota recusada sem capability', async () => (await screen()).includes('BEFORE_False'), 20000)
-  if (JSON.stringify(await page.evaluate(({ workspace, id }) => window.stcore.authorizeEdge(workspace, id, ['read-note']), { workspace: edge.workspace, id: edge.id })) !== '["read-note"]') throw new Error('Autorização não aplicada')
+  await until('nota recusada sem conexão', async () => (await screen()).includes('BEFORE_False'), 20000)
+  await setEdges([{ id: edge.id, source: edge.terminal, target: edge.note }])
   await readNote('AFTER')
-  await until('nota lida com read-note', async () => (await screen()).includes('AFTER_True'), 20000)
+  await until('nota lida pela conexão', async () => (await screen()).includes('AFTER_True'), 20000)
   // Card names (L1.2): the cards were renamed above; both are reachable by name.
   await page.evaluate(async id => { await window.stcore.input(id, "$r = stcore note read 'Plano do dia' 2>&1; $n = (stcore list --json | ConvertFrom-Json | Where-Object title -eq 'Servidor').Count; 'NAMED_' + ([string]$r -match 'persistida') + '_' + $n\r") }, id)
   await until('nota e terminal pelo nome', async () => (await screen()).includes('NAMED_True_1'), 20000)
-  await page.evaluate(({ workspace, id }) => window.stcore.revokeEdge(workspace, id), { workspace: edge.workspace, id: edge.id })
+  await setEdges([])
   await readNote('REVOKED')
-  await until('nota recusada após revogar', async () => (await screen()).includes('REVOKED_False'), 20000)
-  // The saved connection renders with its remembered selection and opens its permission panel.
+  await until('nota recusada após remover a conexão', async () => (await screen()).includes('REVOKED_False'), 20000)
+  await setEdges([{ id: edge.id, source: edge.terminal, target: edge.note }])
+  // The saved connection renders with its label and opens its panel (Remover conexão only).
   await page.reload()
   await page.getByText('Ativo', { exact: true }).waitFor()
-  // The label needs the reloaded layout and the first edge status; when it never shows, say what main has.
-  const relabeled = page.getByRole('button', { name: 'Requer nova autorização' })
+  const relabeled = page.getByRole('button', { name: 'Conectados' })
   await relabeled.waitFor({ timeout: 45000 }).catch(async error => {
-    const saved = await page.evaluate(async workspace => ({ edges: (await window.stcore.workspaces()).find(w => w.id === workspace)?.layout.edges, status: await window.stcore.edgeStatus(workspace), labels: [...document.querySelectorAll('.react-flow__edgelabel-renderer button')].map(button => button.textContent) }), edge.workspace)
+    const saved = await page.evaluate(async workspace => ({ edges: (await window.stcore.workspaces()).find(w => w.id === workspace)?.layout.edges, labels: [...document.querySelectorAll('.react-flow__edgelabel-renderer button')].map(button => button.textContent) }), edge.workspace)
     throw new Error(`${error.message}: ${JSON.stringify(saved)}`)
   })
   await relabeled.click()
-  await page.getByRole('group', { name: 'Permissões da conexão' }).waitFor()
+  await page.getByRole('group', { name: 'Conexão' }).waitFor()
   await page.screenshot({ path: resolve(directory, 'edge.png') })
   await page.getByRole('button', { name: 'Projeto B', exact: true }).click()
   await page.getByRole('button', { name: 'Projeto A', exact: true }).click()
@@ -247,8 +246,7 @@ try {
   await actions('Servidor').getByRole('button', { name: 'Fechar', exact: true }).click()
   await page.getByText(/^Encerrado/).waitFor()
   // §6.5 (A3): after an app restart the boot reopens every Terminal card through Reabrir's path; a Shell is back at its
-  // prompt with nothing typed (skipped). The new session takes over the card, and the read-note the user last chose on
-  // its edge is granted again.
+  // prompt with nothing typed (skipped). The new session takes over the card; its edge stays as it was.
   await application.close()
   application = await start(); page = await application.firstWindow(); page.on('pageerror', error => errors.push(String(error)))
   const boot = () => page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0]; return (await window.stcore.autoResumeState(workspace.id)).items })
@@ -258,8 +256,8 @@ try {
     const saved = await page.evaluate(async () => { const node = (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal'); return { data: node.data, screen: await window.stcore.snapshot(node.data.sessionId).then(snapshot => ({ exited: snapshot.exited, tail: snapshot.data.slice(-300) }), String) } })
     throw new Error(`${error.message}: ${JSON.stringify({ alert: await page.locator('[role=alert]').allInnerTexts(), state: await page.locator('.card.terminal header small').allInnerTexts(), saved })}`)
   })
-  const reopened = await page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0], node = workspace.layout.nodes.find(node => node.type === 'terminal'); return { workspace: workspace.id, sessionId: node.data.sessionId, title: node.data.title, status: Object.values(await window.stcore.edgeStatus(workspace.id)) } })
-  if (reopened.sessionId === id || reopened.title !== 'Servidor' || JSON.stringify(reopened.status.map(edge => edge.granted)) !== '[["read-note"]]') throw new Error('Reabrir inconsistente: ' + JSON.stringify(reopened))
+  const reopened = await page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0], node = workspace.layout.nodes.find(node => node.type === 'terminal'); return { workspace: workspace.id, sessionId: node.data.sessionId, title: node.data.title, edges: workspace.layout.edges.map(edge => edge.id) } })
+  if (reopened.sessionId === id || reopened.title !== 'Servidor' || JSON.stringify(reopened.edges) !== JSON.stringify([edge.id])) throw new Error('Reabrir inconsistente: ' + JSON.stringify(reopened))
   // data.providerId is written only by main (SessionStart); a layout save from the renderer cannot plant one.
   const planted = await page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0]; await window.stcore.saveLayout(workspace.id, { ...workspace.layout, nodes: workspace.layout.nodes.map(node => node.type === 'terminal' ? { ...node, data: { ...node.data, providerId: crypto.randomUUID() } } : node) }); return (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal').data.providerId })
   if (planted !== undefined) throw new Error('providerId aceito do renderer')
@@ -307,10 +305,10 @@ try {
     await until(`linha de ${agent} limpa`, async () => /^PS[^>]*>$/.test(await typedLine()))
   }
   if (await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal').data.title) !== 'Terminal') throw new Error('Título padrão do card não é Terminal')
-  // L4.3 + L4.2: connecting without the small handles grants what applies to the pair. First a real drag from the
+  // L4.3 + 5.34: connecting without the small handles saves one edge for the pair. First a real drag from the
   // shell's handle dropped on the note's header (off its handles), then Conectar in the note's menu, which by then
   // shows the pair as already linked.
-  const edges = () => page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0], status = await window.stcore.edgeStatus(workspace.id); return workspace.layout.edges.map(edge => ({ ...edge, granted: status[edge.id]?.granted ?? [] })) })
+  const edges = () => page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0]; return workspace.layout.edges })
   const shellCard = card('Terminal'), noteCard = card('Plano do dia')
   // The drag starts only once the handle stopped moving (the card may still be settling), and is tried once more when
   // it created nothing.
@@ -324,11 +322,12 @@ try {
     await page.mouse.up()
   }
   await dragToNote()
-  const linked = JSON.stringify([{ capabilities: ['read-note', 'edit-note'], granted: ['read-note', 'edit-note'] }])
-  const summary = async () => JSON.stringify((await edges()).map(edge => ({ capabilities: edge.data?.capabilities, granted: edge.granted })))
-  await until('arrastar até o corpo do card liga e concede', async () => await summary() === linked, 5000).catch(async () => {
+  const pair = await page.evaluate(async () => { const { layout } = (await window.stcore.workspaces())[0]; return [layout.nodes.find(node => node.data.title === 'Terminal').id, layout.nodes.find(node => node.data.title === 'Plano do dia').id].sort().join('|') })
+  const linked = JSON.stringify([pair])
+  const summary = async () => JSON.stringify((await edges()).map(edge => [edge.source, edge.target].sort().join('|')))
+  await until('arrastar até o corpo do card liga', async () => await summary() === linked, 5000).catch(async () => {
     if (await summary() === '[]') await dragToNote()
-    await until('arrastar até o corpo do card liga e concede', async () => await summary() === linked)
+    await until('arrastar até o corpo do card liga', async () => await summary() === linked)
   })
   // A2b: Conectar in the active card's menu lists the other cards. The menu's keys are its own: arrows do not move the
   // card and Escape closes the menu, the card staying active.
@@ -341,12 +340,12 @@ try {
   await page.keyboard.press('Escape')
   await page.waitForTimeout(300)
   if (await actions('Plano do dia').getByRole('menu').count() || JSON.stringify(await placed()) !== JSON.stringify(before) || before.length !== 1) throw new Error('Teclas no menu Conectar mexeram ou desativaram o card: ' + JSON.stringify({ before, after: await placed() }))
-  await page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0]; for (const edge of workspace.layout.edges) await window.stcore.revokeEdge(workspace.id, edge.id); await window.stcore.saveLayout(workspace.id, { ...workspace.layout, edges: [] }) })
+  await page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0]; await window.stcore.saveLayout(workspace.id, { ...workspace.layout, edges: [] }) })
   await page.reload()
   await page.getByText('Ativo', { exact: true }).waitFor()
   await connectMenu()
   await actions('Plano do dia').getByRole('menuitem', { name: /^Terminal/ }).click()
-  await until('Conectar liga e concede sem arrastar', async () => await summary() === linked)
+  await until('Conectar liga sem arrastar', async () => await summary() === linked)
   await page.evaluate(async id => { await window.stcore.input(id, "'PID_' + $PID; Start-Process -WindowStyle Hidden ping.exe '-t 127.0.0.1'; ping.exe -t 127.0.0.1\r") }, last)
   await until('pid do pwsh final', async () => /PID_\d+/.test(await lastScreen()))
   const shell = Number(/PID_(\d+)/.exec(await lastScreen())[1])
@@ -529,12 +528,11 @@ try {
   const delivery = () => page.evaluate(({ workspace, target }) => window.stcore.queue(workspace, target.id), ends)
   await until('Codex falso rodando no Legado', async () => (await delivery()).agent?.preset === 'codex', 20000)
     .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await delivery())} ${await page.evaluate(id => window.stcore.snapshot(id), ends.target.data.sessionId).then(snapshot => snapshot.data.slice(-400))}`) })
-  const askEdge = await page.evaluate(async ({ workspace, origin, target }) => {
-    const layout = (await window.stcore.workspaces()).find(w => w.id === workspace).layout, edge = { id: crypto.randomUUID(), source: origin.id, target: target.id, data: { capabilities: ['ask'] } }
+  // The edge between the two cards is all the fake Codex needs to be asked (5.34).
+  await page.evaluate(async ({ workspace, origin, target }) => {
+    const layout = (await window.stcore.workspaces()).find(w => w.id === workspace).layout, edge = { id: crypto.randomUUID(), source: origin.id, target: target.id }
     await window.stcore.saveLayout(workspace, { ...layout, edges: [...layout.edges, edge] })
-    return window.stcore.authorizeEdge(workspace, edge.id, ['ask'])
   }, ends)
-  if (askEdge.join() !== 'ask') throw new Error('Ask não concedido ao Codex falso: ' + JSON.stringify(askEdge))
   await page.evaluate(async id => { await window.stcore.input(id, "$s = stcore send Legado 'SMOKE_SEND' | ConvertFrom-Json; 'SENT_' + $s.outcome\r") }, ends.origin.data.sessionId)
   await until('pedido na fila do host', async () => { const queue = await delivery(); return queue.requests.length === 1 && queue.requests[0].deliveryState === 'queued' && queue.requests[0].outcome === 'pending' && queue.agent?.preset === 'codex' }, 20000)
     .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ queue: await delivery(), screen: await page.evaluate(id => window.stcore.snapshot(id), ends.origin.data.sessionId).then(snapshot => snapshot.data.slice(-400)) })}`) })
@@ -658,7 +656,7 @@ try {
   await page.screenshot({ path: resolve(directory, 'grid.png') })
   await activateB('Terminal')
   await actionsB('Terminal').getByRole('button', { name: 'Conexões', exact: true }).click()
-  await page.getByRole('menuitem', { name: /^→ Rascunho B/ }).waitFor()
+  await page.getByRole('menuitem', { name: /^↔ Rascunho B/ }).waitFor()
   await page.screenshot({ path: resolve(directory, 'grid-menu.png') })
   await page.keyboard.press('Escape')
   await modes.getByRole('button', { name: 'Grade 1+2', exact: true }).click()
@@ -674,9 +672,10 @@ try {
   const back = { positions: Object.fromEntries((await layoutB()).nodes.map(node => [node.id, node.position])), viewport: await shown('.react-flow__viewport').evaluate(element => element.style.transform), portal: (await portal()).progress }
   if (JSON.stringify(back.positions) !== JSON.stringify(canvasB.positions) || back.viewport !== canvasB.viewport) throw new Error('Voltar ao canvas não restaurou as posições: ' + JSON.stringify({ canvasB, back }))
   if (hits['/b'] !== canvasB.loads || back.portal.binding.instance !== canvasB.portal.binding.instance || back.portal.epoch !== canvasB.portal.epoch || !back.portal.attached) throw new Error('A grade recarregou o Portal: ' + JSON.stringify({ before: canvasB.portal, after: back.portal }))
-  // B3.3b: a (fake) agent in B's terminal drives the Portal. `stcore portal list` shows its binding; with no edge a
-  // command is refused; Conectar grants it with no dialog, then navigate/read/type/click act on a local page and the
-  // card shows the band; Interromper revokes; granted again by the label, a new agent in the same card inherits it.
+  // B3.3b + 5.34: a (fake) agent in B's terminal drives the Portal. `stcore portal list` shows its binding; with no
+  // edge a command is refused; Conectar is all it takes (no dialog), then navigate/read/type/click act on a local page
+  // and the card shows the band; Interromper stops the agent's commands but keeps the connection; a new agent in the
+  // same card has it too.
   const terminalB = (await layoutB()).nodes.find(node => node.type === 'terminal'), portalNodeB = (await layoutB()).nodes.find(node => node.type === 'portal')
   const agentB = () => page.evaluate(({ workspace, node }) => window.stcore.queue(workspace, node), { workspace: projectB.id, node: terminalB.id })
   const startAgentB = async () => {
@@ -709,9 +708,9 @@ try {
   await activateB('Terminal')
   await actionsB('Terminal').getByRole('button', { name: 'Conectar', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Portal', exact: true }).click()
-  const portalEdge = async () => page.evaluate(async ({ workspace, portal }) => { const layout = (await window.stcore.workspaces()).find(w => w.id === workspace).layout, edge = layout.edges.find(edge => edge.target === portal); return edge ? { edge, status: (await window.stcore.edgeStatus(workspace))[edge.id] } : null }, { workspace: projectB.id, portal: portalNodeB.id })
-  // D24: no dialog; connecting grants it.
-  await until('Portal concedido ao conectar', async () => (await portalEdge())?.status?.granted?.includes('portal'))
+  const portalEdge = async () => page.evaluate(async ({ workspace, portal }) => { const layout = (await window.stcore.workspaces()).find(w => w.id === workspace).layout; return layout.edges.find(edge => edge.target === portal || edge.source === portal) ?? null }, { workspace: projectB.id, portal: portalNodeB.id })
+  // D24/5.34: no dialog; the connection is the permission.
+  await until('Portal conectado pelo menu', async () => !!(await portalEdge()))
   const navigated = await portalCommand('navigate', '--url', `http://localhost:${fixturePort}/form`)
   if (navigated.status !== 0 || navigated.json?.ok !== true) throw new Error('stcore portal navigate falhou: ' + JSON.stringify(navigated))
   await portalUntil('agente abriu o formulário', progress => progress?.title === 'Fixture Form')
@@ -728,19 +727,26 @@ try {
   await band.filter({ hasText: /^Agente dirigindo: Terminal · localhost/ }).waitFor()
   await page.screenshot({ path: resolve(directory, 'portal-agent.png') })
   await band.getByRole('button', { name: 'Interromper', exact: true }).click()
-  await until('Interromper revogou o Portal', async () => !(await portalEdge())?.status?.granted?.includes('portal'))
-  if (!refused(await portalCommand('read'))) throw new Error('Comando depois de Interromper não foi recusado')
-  // Granted again from the edge's label (no dialog), then a new agent in the card starts without it.
-  await shown('.react-flow__edgelabel-renderer button').filter({ hasText: 'Requer confirmação' }).click()
-  await shown('.edge-panel').getByRole('checkbox', { name: 'Dirigir o Portal' }).check()
-  await shown('.edge-panel').getByRole('button', { name: 'Aplicar', exact: true }).click()
-  await until('Portal concedido de novo pelo rótulo', async () => (await portalEdge())?.status?.granted?.includes('portal'))
+  await until('Interromper tirou o agente da faixa', async () => !await band.count())
+  // The connection stays: the agent may command again, and removing the edge is what refuses it.
+  const again = await portalCommand('read', '--selector', '#msg')
+  if (again.status !== 0 || again.json?.ok !== true) throw new Error('Comando depois de Interromper foi recusado com a conexão mantida: ' + JSON.stringify(again))
+  // Removed in the saved layout; the page is reloaded so the canvas state follows (the fake agent's PTY survives).
+  await page.evaluate(async ({ workspace, portal }) => { const saved = (await window.stcore.workspaces()).find(w => w.id === workspace); await window.stcore.saveLayout(workspace, { ...saved.layout, edges: saved.layout.edges.filter(edge => edge.target !== portal && edge.source !== portal) }) }, { workspace: projectB.id, portal: portalNodeB.id })
+  await until('conexão com o Portal removida', async () => !(await portalEdge()))
+  await page.reload()
+  await inB('Terminal').waitFor()
+  await until('Portal de B reaberto após recarregar', async () => (await agentB()).agent?.preset === 'codex', 20000)
+  if (!refused(await portalCommand('read'))) throw new Error('Comando depois de remover a conexão não foi recusado')
+  await activateB('Terminal')
+  await actionsB('Terminal').getByRole('button', { name: 'Conectar', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Portal', exact: true }).click()
+  await until('Portal conectado de novo', async () => !!(await portalEdge()))
   await page.evaluate(id => window.stcore.input(id, '\x03'), projectB.session)
   await until('agente falso encerrado', async () => !(await agentB()).agent, 20000)
   const secondAgent = await startAgentB()
   if (secondAgent === firstAgent) throw new Error('O novo agente reaproveitou a invocação anterior')
-  // 5.30b (connections always allowed): main grants the Portal again to the card's new agent, no confirmation.
-  await until('novo agente herdou o Portal', async () => (await portalEdge())?.status?.granted?.includes('portal'))
+  // The card's connection serves whoever runs in it: the new agent needs nothing more.
   const inherited = await portalCommand('read')
   if (inherited.status !== 0 || inherited.json?.ok !== true) throw new Error('Um novo agente no mesmo card não herdou o Portal: ' + JSON.stringify(inherited))
   await until('terminal de B de volta ao tamanho do canvas', async () => (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).cols === canvasB.cols)

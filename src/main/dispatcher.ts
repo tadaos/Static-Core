@@ -117,7 +117,7 @@ export class Dispatcher {
     return this.names?.(session.workspaceId).find(n=>n.nodeId===target || n.sessionId===target)?.title ?? target
   }
   private missingAsk(session: ManagedSession, target: string) {
-    return new Error(`Sem permissão ask de ${this.cardName(session,session.id)} para ${this.cardName(session,target)}. Peça ao usuário para ligar os dois cards no canvas e marcar Enviar pedidos (ask).`)
+    return new Error(`${this.cardName(session,session.id)} não está conectado a ${this.cardName(session,target)}. Peça ao usuário para ligar os dois cards no canvas.`)
   }
   private binding(targetId:string): DeliveryBinding | undefined {
     const agent = this.registry.get(targetId)
@@ -174,26 +174,25 @@ export class Dispatcher {
   private listing(session: ManagedSession) {
     const nodes = this.names?.(session.workspaceId) ?? []
     const sessions = this.registry.list(session.workspaceId)
+    // Only the cards connected to the caller's (5.34), plus itself: a connection is the whole permission.
     return [
-      ...sessions.filter(s=>!s.shellId).map(s => {
+      ...sessions.filter(s=>!s.shellId).flatMap(s => {
         const invocation = this.registry.activeInvocation(s.id), effective = invocation ?? s
+        const self = effective.id===session.id || s.id===session.id
+        if (!self && !this.requests.connected(session.id, s.id)) return []
         const agent = invocation ? { provider: invocation.rawPreset ?? invocation.provider, invocationId: invocation.id, state: this.registry.invocationEligible(invocation.id) ? 'active' : 'starting' } : null
-        return { id: s.id, ...(effective.id===session.id || s.id===session.id ? {self:true} : {}), ...(s.provider==='pwsh'?{ program:'pwsh', agent }:{}), title: nodes.find(n=>n.type==='terminal' && n.sessionId===s.id)?.title ?? s.id, type: 'terminal',
-          state: !s.active?'exited':s.paused||effective.paused?'paused':this.registry.invocationEligible(effective.id)?'ready':'starting',
-          capabilities: (effective.provider!=='pwsh'||effective.rawPreset)&&effective.active&&this.requests.permits(session.id,effective.id,'ask')?['ask']:[] }
+        return [{ id: s.id, ...(self ? {self:true} : {}), ...(s.provider==='pwsh'?{ program:'pwsh', agent }:{}), title: nodes.find(n=>n.type==='terminal' && n.sessionId===s.id)?.title ?? s.id, type: 'terminal',
+          state: !s.active?'exited':s.paused||effective.paused?'paused':this.registry.invocationEligible(effective.id)?'ready':'starting' }]
       }),
       ...nodes.filter(n=>n.type==='portal').flatMap(n=>{
         try {
           const snapshot = this.portal?.lifecycle.snapshot({workspaceId:session.workspaceId,portalId:n.nodeId})
           if (!snapshot || snapshot.destroyed) return []
           const permitted = this.portal?.broker.permits({workspaceId:session.workspaceId,agentId:session.id,generation:session.generation,name:''},snapshot.binding) === true
-          return permitted ? [{id:n.nodeId,nodeId:n.nodeId,title:n.title,type:'portal',state:'available',capabilities:['portal'],binding:snapshot.binding}] : []
+          return permitted ? [{id:n.nodeId,nodeId:n.nodeId,title:n.title,type:'portal',state:'available',binding:snapshot.binding}] : []
         } catch { return [] }
       }),
-      ...nodes.filter(n=>n.type==='note').flatMap(n=>{
-        const capabilities = ['read-note','edit-note'].filter(c=>this.requests.permits(session.id,n.nodeId,c as 'read-note'|'edit-note'))
-        return capabilities.length ? [{id:n.nodeId,nodeId:n.nodeId,title:n.title,type:'note',state:'available',capabilities}] : []
-      })
+      ...nodes.filter(n=>n.type==='note' && this.requests.connected(session.id,n.nodeId)).map(n=>({id:n.nodeId,nodeId:n.nodeId,title:n.title,type:'note',state:'available'}))
     ]
   }
   start() { if (!this.timer) { this.timer = setInterval(() => { for (const s of this.registry.list()) if (s.active) void this.pump(s.id) }, 500); this.timer.unref() } }
@@ -213,7 +212,7 @@ export class Dispatcher {
     for (const row of this.requests.pendingTarget(id)) {
       if (row.delivery_phase !== 'confirmed' || row.outcome !== 'pending') continue
       if (!s.active || s.providerChanged || !this.registry.invocationEligible(id)) this.requests.stopScreenReply(row.id, 'target_exited')
-      else if (!this.requests.permits(row.origin, id, 'ask')) this.requests.stopScreenReply(row.id, 'edge_revoked')
+      else if (!this.requests.connected(row.origin, id)) this.requests.stopScreenReply(row.id, 'edge_revoked')
     }
     if (this.busy.has(id)) return
     if (!s.active || s.paused || (s.provider === 'pwsh' && !s.rawPreset)) return
@@ -239,7 +238,7 @@ export class Dispatcher {
           stopped: reason => this.requests.stopScreenReply(confirmed.id, reason),
           eligible: () => {
             if (!s.active || s.providerChanged || s.generation !== generation || !this.registry.invocationEligible(id) || !sameBinding(this.binding(id) ?? null, binding)) this.requests.stopScreenReply(confirmed.id, 'target_exited')
-            else if (!this.requests.permits(confirmed.origin, id, 'ask')) this.requests.stopScreenReply(confirmed.id, 'edge_revoked')
+            else if (!this.requests.connected(confirmed.origin, id)) this.requests.stopScreenReply(confirmed.id, 'edge_revoked')
             return !s.paused && this.requests.get(confirmed.id).outcome === 'pending'
           }
         })
@@ -273,7 +272,7 @@ export class Dispatcher {
         const eligible = () => {
           if (!s.active || s.generation !== generation || !this.registry.invocationEligible(id) || s.providerChanged) return 'agent_changed'
           if (s.paused) return 'paused'
-          if (!this.requests.permits(row.origin, id, 'ask')) return 'permission_revoked'
+          if (!this.requests.connected(row.origin, id)) return 'permission_revoked'
           const live = this.binding(id)
           if (!live || live.cardId !== binding.cardId || live.nodeId !== binding.nodeId || live.workspaceId !== binding.workspaceId || live.generation !== binding.generation) return 'binding_changed'
           const current = this.requests.get(row.id)
@@ -311,7 +310,7 @@ export class Dispatcher {
       const result = await deliver!({ sessionId: id, generation: s.generation, envelope: renderEnvelope(row, this.cardName(s, row.origin)), signal: this.abort.signal, onAttempt: () => {
         const current = this.requests.get(row.id)
         if (!s.active || s.generation!==generation || !this.registry.invocationEligible(id) || s.paused || s.providerChanged || this.abort.signal.aborted || current.outcome !== 'pending' || current.delivery_phase !== 'queued') throw new Error('Delivery no longer eligible')
-        if(binding && !this.requests.permits(row.origin,id,'ask'))throw new Error('Delivery no longer eligible')
+        if(binding && !this.requests.connected(row.origin,id))throw new Error('Delivery no longer eligible')
         this.requests.attempted(row.id); attempted = true
       } })
       if(!s.active || s.generation!==generation || !this.registry.invocationEligible(id))return
@@ -404,11 +403,11 @@ export class Dispatcher {
       p.target = this.resolve(session,p.target,'terminal')
       const target = this.registry.get(p.target)
       if (!target.active || (target.provider==='pwsh' && !target.rawPreset) || target.workspaceId !== session.workspaceId) throw new Error('Target unavailable')
-      if (!this.requests.permits(session.id, p.target, 'ask')) throw this.missingAsk(session, p.target)
+      if (!this.requests.connected(session.id, p.target)) throw this.missingAsk(session, p.target)
       const binding=this.binding(p.target)
       let row
       try { row = binding?this.requests.delivery.send(session.id,binding,p.body,p.requestId,p.askBack):this.requests.send(session.id, p.target, p.body, p.requestId,p.askBack) }
-      catch(error) { if(error instanceof Error && error.message==='Edge não concede ask') throw this.missingAsk(session,p.target); throw error }
+      catch(error) { if(error instanceof Error && error.message==='Cards não conectados') throw this.missingAsk(session,p.target); throw error }
       void this.pump(p.target); return this.requests.get(row.id)
     }
     if (method === 'status') {
@@ -417,7 +416,7 @@ export class Dispatcher {
     if(method==='check') {
       const p=z.object({target:z.string().min(1).max(200)}).parse(input),target=this.resolve(session,p.target,'terminal'),peer=this.registry.get(target)
       if(peer.workspaceId!==session.workspaceId)throw new Error('Target unavailable')
-      if(peer.id!==session.id && !this.requests.permits(session.id,target,'ask'))throw this.missingAsk(session,target)
+      if(peer.id!==session.id && !this.requests.connected(session.id,target))throw this.missingAsk(session,target)
       if(!this.services) throw new Error('Terminal diagnostics unavailable')
       return this.services(session,method,{target})
     }

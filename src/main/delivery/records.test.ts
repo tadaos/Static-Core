@@ -25,7 +25,6 @@ function fixture(){
   const names=[{nodeId,title:'Target',type:'terminal' as const,sessionId:shell.id}]
   const dispatcher=new Dispatcher(registry,requests,{},undefined,()=>names)
   const binding={workspaceId,nodeId,cardId:shell.id,agentId:agent.id,generation:agent.generation}
-  requests.grant(origin.id,agent.id,'ask')
   const row=requests.send(origin.id,agent.id,'body');requests.delivery.bind(row.id,binding)
   const prepare=()=>{requests.delivery.transition(row.id,'prepare');requests.delivery.transition(row.id,'write');requests.delivery.transition(row.id,'ambiguous','test_unknown')}
   const input={requestId:row.id,binding,resolutionId:randomUUID(),action:'mark_delivered' as const}
@@ -63,11 +62,11 @@ it('refuses foreign origin/workspace/binding and resolution id reuse without mut
 it('resends atomically to a captured live target with new ID; replays once even after that target ends',async()=>{
   const f=fixture();f.prepare()
   const input={...f.input,action:'resend',acknowledgeDuplicateRisk:true,newRequestId:randomUUID(),expectedTarget:f.binding}
-  f.requests.revoke(f.origin.id,f.agent.id)
+  f.requests.connections=()=>false
   await expect(f.dispatcher.rpc(f.origin,'delivery.resolve',input)).rejects.toThrow('permission_denied')
   expect(f.requests.get(f.row.id).resolution).toBeNull()
   expect(()=>f.requests.get(input.newRequestId)).toThrow()
-  f.requests.grant(f.origin.id,f.agent.id,'ask')
+  f.requests.connections=()=>true
   const result=await f.dispatcher.rpc(f.origin,'delivery.resolve',input)
   expect(f.requests.get(input.newRequestId)).toMatchObject({delivery_phase:'queued',replacement_of:f.row.id,body:'body'})
   f.registry.revoke(f.agent.id)
@@ -113,7 +112,6 @@ it('blocks replacement execution at the same node, including after a new PTY',as
   agent.invocationState='running';agent.providerConfirmed=true
   let writes=0
   const dispatcher=new Dispatcher(f.registry,f.requests,{claude:async input=>{input.onAttempt();writes++;return{state:'attempted'}}},undefined,()=>[{nodeId:f.nodeId,title:'same card',type:'terminal',sessionId:shell.id}])
-  f.requests.grant(f.origin.id,agent.id,'ask')
   await dispatcher.rpc(f.origin,'send',{target:f.nodeId,body:'new',requestId:randomUUID()})
   await dispatcher.pump(agent.id)
   expect(writes).toBe(1)
@@ -200,7 +198,6 @@ it('shows and resolves a previous execution blocker in the current v4 Fila of a 
   const row=queue.row(replacement.id,replacement.id,f.row.id)
   f.requests.resolveUnknown(row.id)
   expect(queue.snapshot(replacement.id)).toMatchObject({requests:[],delivery:{enabled:true}})
-  f.requests.grant(f.origin.id,replacement.id,'ask')
   const pending=f.requests.send(f.origin.id,replacement.id,'next')
   let attempts=0
   const dispatcher=new Dispatcher(f.registry,f.requests,{claude:async input=>{input.onAttempt();attempts++;return{state:'attempted'}}},undefined,

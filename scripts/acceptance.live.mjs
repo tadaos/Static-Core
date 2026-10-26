@@ -1,6 +1,6 @@
 // M1 integrated acceptance with REAL, paid Claude and Codex sessions launched by the app. Run only with the user's
 // explicit OK; the user watches the window and makes every trust decision (folder trust, Codex hook review).
-// Flow: Claude A and Codex B, edges A→B and B→A with `ask`; the opt-in for the installed Claude through the same IPC
+// Flow: Claude A and Codex B, one edge A↔B (the connection is the permission, 5.34); the opt-in for the installed Claude through the same IPC
 // as the queue panel button; then A asks B (codex queue delivery) and B asks A (PTY delivery into Claude).
 // Evidence (no tokens) goes to progress/m1/evidence/acceptance-*.json. Stop: create <data dir>/stop.
 import { _electron as electron } from '@playwright/test'
@@ -52,11 +52,9 @@ try {
   step('launched', { claude: a, codex: b })
   const edges = await page.evaluate(async ({ workspaceId, A, B }) => {
     const workspace = (await window.stcore.workspaces()).find(w => w.id === workspaceId)
-    const ab = { id: crypto.randomUUID(), source: A, target: B }, ba = { id: crypto.randomUUID(), source: B, target: A }
-    await window.stcore.saveLayout(workspaceId, { ...workspace.layout, edges: [ab, ba] })
-    const before = await window.stcore.edgeStatus(workspaceId)
-    await window.stcore.authorizeEdge(workspaceId, ab.id, ['ask']); await window.stcore.authorizeEdge(workspaceId, ba.id, ['ask'])
-    return { before: [before[ab.id], before[ba.id]], after: Object.values(await window.stcore.edgeStatus(workspaceId)) }
+    const ab = { id: crypto.randomUUID(), source: A, target: B }
+    await window.stcore.saveLayout(workspaceId, { ...workspace.layout, edges: [ab] })
+    return { edges: (await window.stcore.workspaces()).find(w => w.id === workspaceId).layout.edges }
   }, { workspaceId, A: A.id, B: B.id })
   step('edges', edges)
   console.log('USER: aceite o trust da pasta no card do Claude e, no card do Codex, o trust do diretório e a revisão dos hooks (/hooks). Depois faça um turno humano curto no Codex (ex.: "responda apenas OK").')

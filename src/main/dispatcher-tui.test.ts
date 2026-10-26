@@ -56,7 +56,6 @@ for (const provider of ['claude','codex'] as const) {
         }
       }
     })
-    requests.grant(origin.id,target.id,'ask')
     const row = await dispatcher.rpc(origin,'send',{target:nodeId,body:'first request',requestId:randomUUID()}) as Request
     try {
       dispatcher.hook(target,{event:'SessionStart',payload:{session_id:providerId}})
@@ -105,7 +104,6 @@ it.each(['modal','truncated'] as const)('keeps %s safe without blind Enter or re
     }
   })
   registry.bind(target.id,randomUUID())
-  requests.grant(origin.id,target.id,'ask')
   const row = requests.send(origin.id,target.id,'request')
   try {
     await dispatcher.pump(target.id)

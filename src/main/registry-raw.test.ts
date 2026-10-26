@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { SessionRegistry } from './session-registry'
 import { Requests } from './requests'
 import { Store } from './store'
-import { edgeCapabilities } from './capabilities'
+import { edgeConnections } from './connections'
 import { Dispatcher } from './dispatcher'
 
 function fixture() {
@@ -20,14 +20,15 @@ function fixture() {
       {id:originNode,type:'terminal',schemaVersion:1,position:{x:0,y:0},data:{title:'origin',sessionId:origin.id}}],
     edges:[{id:'edge',source:originNode,target:nodeId}]
   })
-  const caps = edgeCapabilities(store,registry,requests)
+  // The edge between the two cards is the permission (5.34), for the shell and for every invocation run in it.
+  requests.connections = edgeConnections(store,registry).connected
   const lifecycle = registry.startupLifecycle(id=>requests.targetExited(id),()=>({promptRevision:1,promptSeq:2}))
   const card = {workspaceId:workspace.id,nodeId,sessionId:shell.id,preset:'opencode'}
   const ticket = {generation:shell.generation,humanInputRevision:0,promptRevision:1,seq:5}
-  return {store,registry,requests,shell,origin,caps,lifecycle,card,ticket}
+  return {store,registry,requests,shell,origin,lifecycle,card,ticket}
 }
 
-it('reserves before Enter; only submitted launches run, grants bind a fresh execution and revoke at the shell prompt', () => {
+it('reserves before Enter; only submitted launches run, requests bind a fresh execution and fail at the shell prompt', () => {
   const f = fixture()
   try {
     expect(f.registry.agentForCard(f.shell.id)).toBeUndefined()
@@ -39,18 +40,16 @@ it('reserves before Enter; only submitted launches run, grants bind a fresh exec
     f.lifecycle.submitted(first,{seq:6})
     expect(f.registry.invocationEligible(agent.id)).toBe(true)
     expect(agent.launchBaseline).toEqual({promptRevision:1,promptSeq:2})
-    f.caps.authorize(f.card.workspaceId,'edge',['ask'])
     const row=f.requests.delivery.send(f.origin.id,first.binding,'request',randomUUID())
-    expect(f.requests.permits(f.origin.id,agent.id,'ask')).toBe(true)
+    expect(f.requests.connected(f.origin.id,agent.id)).toBe(true)
     f.registry.shellPrompt({sessionId:f.shell.id,generation:f.shell.generation+1,seq:7,promptRevision:2})
     expect(agent.active).toBe(true)
     f.registry.shellPrompt({sessionId:f.shell.id,generation:f.shell.generation,seq:7,promptRevision:2})
     expect(agent.active).toBe(false)
     expect(f.requests.get(row.id).outcome).toBe('failed')
-    expect(f.requests.permits(f.origin.id,agent.id,'ask')).toBe(false)
     const next=f.lifecycle.reserve(f.card,f.ticket)
     expect(next.binding.agentId).not.toBe(agent.id)
-    expect(f.requests.permits(f.origin.id,next.binding.agentId,'ask')).toBe(false)
+    expect(f.requests.connected(f.origin.id,next.binding.agentId)).toBe(true)
     f.lifecycle.cancelled(next,{reason:'changed',mayHaveBeenSent:false})
     expect(f.registry.activeInvocation(f.shell.id)).toBeUndefined()
     expect(f.registry.lastAgent(f.shell.id)).toBeUndefined()
@@ -96,7 +95,7 @@ it('rejects stale tickets, unknown presets, mismatched workspace and changed she
   }
 })
 
-it('derives raw RPC identity from shell credentials; ended generations and grants never transfer', async () => {
+it('derives raw RPC identity from shell credentials; the card\'s connection serves the raw agent in both directions', async () => {
   const f = fixture()
   const dispatcher = new Dispatcher(f.registry,f.requests,{},undefined,()=>[
     {nodeId:f.card.nodeId,title:'raw',type:'terminal',sessionId:f.shell.id},
@@ -109,17 +108,16 @@ it('derives raw RPC identity from shell credentials; ended generations and grant
     const shellCredentials = f.registry.credentials(f.shell.id)
     expect(f.registry.authenticate(shellCredentials)).toBe(f.shell)
     expect(()=>f.registry.authenticate(f.registry.credentials(agent.id))).toThrow('Unauthorized')
-    await expect(dispatcher.rpc(f.shell,'send',{target:f.origin.id,body:'raw asks',requestId:randomUUID()})).rejects.toThrow('Sem permissão')
-    f.requests.grant(agent.id,f.origin.id,'ask')
     const sent = await dispatcher.rpc(f.shell,'send',{target:f.origin.id,body:'raw asks',requestId:randomUUID()}) as {origin:string}
     expect(sent.origin).toBe(agent.id)
-    f.caps.authorize(f.card.workspaceId,'edge',['ask'])
     const incoming = f.requests.delivery.send(f.origin.id,reservation.binding,'question',randomUUID())
     const reply = await dispatcher.rpc(f.shell,'reply',{requestId:incoming.id,result:'answer'}) as {outcome:string}
     expect(reply.outcome).toBe('replied')
     f.registry.childExited(agent.id)
     await expect(dispatcher.rpc(f.shell,'reply',{requestId:incoming.id,result:'other'})).rejects.toThrow('Somente o alvo')
-    expect(f.requests.permits(agent.id,f.origin.id,'ask')).toBe(false)
+    // Without the edge, the shell (and any agent in it) reaches nobody.
+    f.store.saveLayout(f.card.workspaceId,{...f.store.workspace(f.card.workspaceId).layout,edges:[]})
+    await expect(dispatcher.rpc(f.shell,'send',{target:f.origin.id,body:'raw asks',requestId:randomUUID()})).rejects.toThrow('não está conectado')
   } finally {
     await dispatcher.close()
     f.registry.close()

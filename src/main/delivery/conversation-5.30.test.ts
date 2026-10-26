@@ -40,7 +40,6 @@ function captured(preset: 'claude'|'codex', version: string): Inspection {
 for(const sample of cases) {
   it.each(['wrapped','prefix','human','modal','exit','shell'] as const)(`${sample.id.slice(0,8)} ${sample.preset} ${sample.version}: %s`, async mode=>{
     const db=new DatabaseSync(':memory:'), requests=new Requests(db)
-    requests.grant('origin',binding.agentId,'ask')
     const row=requests.send('origin',binding.agentId,sample.body,sample.id), envelope=renderEnvelope(row)
     expect(envelope).toBe(sample.body)
     let clock=100000,stage:'empty'|'pasted'|'entered'='empty',prefixAt:number|undefined

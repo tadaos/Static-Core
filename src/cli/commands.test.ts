@@ -84,9 +84,9 @@ it('ask expires without reexecuting send; preserves explicit request id and stdi
   expect(calls.at(-1)?.method).toBe('expire')
 })
 it('prints a readable list with own title first, separate sections and one line per connected card',()=>{
-  const rows=[{title:'Other',type:'terminal',state:'ready',capabilities:['ask']},{title:'Codex #2',type:'terminal',self:true},
-    {title:'Plan',type:'note',state:'available',capabilities:['read-note','edit-note']},{title:'Browser',type:'portal',state:'available',capabilities:['portal']}]
-  expect(commandOutput('list',rows)).toBe('You: "Codex #2"\n\nConnected agents:\n  - name: "Other"; state: "ready"; permissions: ask\n\nConnected notes:\n  - name: "Plan"; state: "available"; permissions: read-note, edit-note\n\nConnected portals:\n  - name: "Browser"; state: "available"; permissions: portal\n')
+  const rows=[{title:'Other',type:'terminal',state:'ready'},{title:'Codex #2',type:'terminal',self:true},
+    {title:'Plan',type:'note',state:'available'},{title:'Browser',type:'portal',state:'available'}]
+  expect(commandOutput('list',rows)).toBe('You: "Codex #2"\n\nConnected agents:\n  - name: "Other"; state: "ready"\n\nConnected notes:\n  - name: "Plan"; state: "available"\n\nConnected portals:\n  - name: "Browser"; state: "available"\n')
   expect(JSON.parse(commandOutput('list',rows,['--json']))).toEqual(rows)
   expect(commandOutput('list',rows,['--json'])).toBe(JSON.stringify(rows)+'\n')
   expect(commandOutput('ask',{outcome:'replied',result:'first\nsecond'})).toBe('first\nsecond\n')

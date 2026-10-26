@@ -15,7 +15,6 @@ function fixture() {
   const dispatcher=new Dispatcher(registry,requests)
   const call:RpcCall=async<T>(credentials:Credentials,method:string,params:unknown)=>dispatcher.rpc(registry.authenticate(credentials),method,params) as Promise<T>
   const run=(argv:string[], actor=shell)=>runCommand(argv,registry.credentials(actor.id),call,{readStdin:async()=>''})
-  requests.grant(origin.id,agent.id,'ask')
   const row=requests.send(origin.id,agent.id,'body',randomUUID())
   return {registry,requests,shell,origin,agent,dispatcher,row,run,close:async()=>{await dispatcher.close();db.close()}}
 }
@@ -51,7 +50,6 @@ it('cancel checks both the current binding and the request target before mutatio
     // Even the new current id must not authorize cancellation of an old invocation's row.
     for(const expected of [f.agent.id,next.id]) await expect(f.run(['cancel',f.row.id,'--expected-agent-id',expected],f.origin)).rejects.toThrow('agent_changed')
     expect(f.requests.get(f.row.id).outcome).toBe('pending')
-    f.requests.grant(f.origin.id,next.id,'ask')
     const row=f.requests.send(f.origin.id,next.id,'new',randomUUID())
     expect(await f.run(['cancel',row.id,'--expected-agent-id',next.id],f.origin)).toMatchObject({outcome:'cancelled'})
   } finally { await f.close() }
@@ -72,7 +70,6 @@ it('direct legacy agents retain pause/resume/cancel and validate an explicit exp
     await f.run(['pause'],target); expect(target.paused).toBe(true)
     await f.run(['resume'],target); expect(target.paused).toBe(false)
     await expect(f.run(['pause','--expected-agent-id',f.agent.id],target)).rejects.toThrow('agent_changed')
-    f.requests.grant(f.origin.id,target.id,'ask')
     const row=f.requests.send(f.origin.id,target.id,'legacy',randomUUID())
     expect(await f.run(['cancel',row.id],f.origin)).toMatchObject({outcome:'cancelled'})
   } finally { await f.close() }

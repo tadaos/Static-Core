@@ -11,7 +11,6 @@ it('forwards committed CLI and desktop CAS writes; conflicts/closed windows neve
   const store=new Store(':memory:'), requests=new Requests(store.db), registry=new SessionRegistry('pipe')
   const workspace=store.create('P',process.cwd()), nodeId=randomUUID(), session=registry.create(workspace.id,'claude')
   store.saveLayout(workspace.id,{nodes:[{id:nodeId,type:'note',schemaVersion:1,position:{x:0,y:0},data:{title:'Note'}}],edges:[]})
-  requests.grant(session.id,nodeId,'edit-note')
   let closed=false,closeListener=()=>{}
   const send=vi.fn()
   forwardNoteChanges(store,{isDestroyed:()=>closed,webContents:{send},once:(_event,cb)=>{closeListener=cb}})

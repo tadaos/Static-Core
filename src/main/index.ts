@@ -19,8 +19,8 @@ import { registerComponentScheme, wireComponents } from './wiring/components'
 //    their shell-prompt listener, before any launch;
 // 2. the startup launcher, the invocations and every launch;
 // 3. the dispatcher and its TUI delivery host;
-// 4. PortalViews, then the edges' capabilities (a portal grant binds the Portal's instance), then the CDP broker;
-// 5. the card data main writes and the remembered edges, kept in step with the registry;
+// 4. PortalViews, then the CDP broker (a Portal command needs its card connected to the agent's);
+// 5. the card data main writes, kept in step with the registry;
 // 6. the CLI's pipe, which starts the dispatcher and then the boot's auto-resume;
 // 7. the renderer's IPC (workspaces, terminals, the boot, delivery, custom components; their scheme is registered
 //    before the app is ready), and last the ordered shutdown and the load.
@@ -33,12 +33,12 @@ else void app.whenReady().then(() => {
   const launches = createLaunches(core)
   const services = createDispatcher(core, launches)
   const edges = wirePortalAndEdges(core, launches, services)
-  const cards = wireCardSync(core, launches, edges)
+  const cards = wireCardSync(core, launches)
   let autoResume: AutoResume | undefined
   const boot = () => autoResume!
   const pipe = startPipeServer(core, launches, services, cards, boot)
   const { creating } = wireWorkspaces(core, launches, edges, cards, boot)
-  const { reopen } = wireTerminals(core, launches, edges, cards, creating, boot)
+  const { reopen } = wireTerminals(core, launches, cards, creating, boot)
   autoResume = wireBoot(core, launches, services, reopen)
   wireDelivery(core, services, pipe)
   const components = wireComponents(core)

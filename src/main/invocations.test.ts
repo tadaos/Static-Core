@@ -90,7 +90,6 @@ it('classifies old requests by invocationId and never inherits them into the nex
   const service = new Invocations(registry, requests, () => ({ launch, release() {} })), owner = service.connection()
   try {
     const first = InvocationReserveResultSchema.parse(await owner.rpc(shell, 'invocation.reserve', input))
-    requests.grant('origin', first.invocationId, 'ask')
     const queued = requests.send('origin', first.invocationId, 'one'), attempted = requests.send('origin', first.invocationId, 'two')
     requests.attempted(attempted.id); owner.close()
     expect(requests.get(queued.id)).toMatchObject({ outcome: 'failed', reason: 'target_exited' })

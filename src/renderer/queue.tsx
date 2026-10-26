@@ -31,7 +31,7 @@ const REASONS: Record<string, string> = {
   paste_only: 'o texto foi colado sem Enter: confira a caixa do agente',
   screen_reply: 'o alvo ficou ocioso; a resposta é a última tela dele',
   screen_reply_timeout: 'Sem resposta pela tela em 15 min',
-  edge_revoked: 'Conexão revogada',
+  edge_revoked: 'Conexão removida',
   human_input: 'Você digitou no alvo; pedido liberado',
 }
 const SOURCES = { hook: 'pelo hook do agente', screen: 'pela tela do agente' }

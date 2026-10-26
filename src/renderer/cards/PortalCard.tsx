@@ -24,7 +24,7 @@ const ERRORS: Partial<Record<PortalErrorCode, string>> = {
   portal_transport_failed: 'A página não carregou.',
   portal_not_ready: 'O Portal ainda está abrindo.',
   portal_shutdown: 'O app está encerrando.',
-  portal_forbidden: 'Comando de agente recusado: sem permissão para este Portal.',
+  portal_forbidden: 'Comando de agente recusado: o terminal não está conectado a este Portal.',
   portal_cancelled: 'Automação interrompida.',
   portal_generation_changed: 'A página mudou durante o comando do agente; ele foi cancelado.',
   portal_timeout: 'O comando do agente excedeu o tempo e foi cancelado.',
@@ -147,7 +147,7 @@ export function PortalBody({ id, data, dropTarget, ports, active = true, moved =
       <input aria-label="Endereço do Portal" placeholder="Endereço (http://localhost:3000, exemplo.com)" spellCheck={false} value={address ?? progress?.url ?? ''} onChange={event => setAddress(event.target.value)} onBlur={() => setAddress(null)}/>
     </form>
     {progress?.driver && <p className={`portal-driver${progress.driving ? ' driving' : ''}`} role="status">Agente dirigindo: {progress.driver.name}{progress.driver.domain && ` · ${progress.driver.domain}`}
-      <button className="nodrag" title="Revoga a permissão deste Portal e cancela os comandos do agente" onClick={interrupt}>Interromper</button></p>}
+      <button className="nodrag" title="Cancela os comandos do agente neste Portal" onClick={interrupt}>Interromper</button></p>}
     {stalled && <p className="card-hint" role="status">O Portal não abriu.<button className="nodrag" onClick={() => setAttempt(value => value + 1)}>Tentar de novo</button></p>}
     {problem && <p className="card-hint" role="status">{problem}{progress?.error?.code === 'portal_debugger_detached' && <button className="nodrag" onClick={recover}>Retomar automação</button>}</p>}
     {ports}<div className="card-body nodrag nowheel" ref={frame}>{attach && <webview ref={view} className="portal-view" src={attach.src} partition={attach.partition}/>}<Shield active={active}/></div>

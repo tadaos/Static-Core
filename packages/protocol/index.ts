@@ -2,7 +2,6 @@ import { z } from 'zod'
 import type { AutoResumeCancelResult, AutoResumeDetailCode, AutoResumeProgress, AutoResumeReason, AutoResumeSnapshot } from './auto-resume'
 import type { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, DeliveryCaptureSaveResult } from './delivery-capture'
 import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } from './delivery'
-import type { PortalBinding, PortalGrantConfirmation } from './portal'
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
 import type { ComponentBinding, ComponentChanged, ComponentHandshake, ComponentThemeInput } from './components'
 import type { HookDiagnostics } from './hook-diagnostics'
@@ -24,15 +23,15 @@ export const NodeSchema = z.object({
   width: z.number().finite().min(1).max(20000).optional(), height: z.number().finite().min(1).max(20000).optional(),
   data: z.object({ title: z.string().max(200), content: z.string().max(65536).optional(), revision: z.number().int().nonnegative().optional(), sessionId: z.string().uuid().optional() }).passthrough()
 })
-export const CapabilitySchema = z.enum(['ask', 'read-note', 'edit-note', 'portal'])
-// data.capabilities remembers the user's selection; main rebinds it to new live identities (5.30b).
 // Grid mode (B1, plano §4.6): the workspace's view, saved with its layout (absent = the canvas). A card's place in the
 // grid is its data.grid (GridDataSchema), next to its position on the canvas, which the grid never changes.
 export const GridSplitSchema = z.enum(['2x2', '3x3', '1+2', '2+1'])
 export const LayoutViewSchema = z.object({ mode: z.enum(['canvas', 'grid']), split: GridSplitSchema })
 // out: taken off the grid by the user; slot stays its preferred place.
 export const GridDataSchema = z.object({ slot: z.number().int().nonnegative().max(8), out: z.literal(true).optional() })
-export const LayoutSchema = z.object({ nodes: z.array(NodeSchema).max(100), edges: z.array(z.object({ id: z.string().max(200), source: z.string().uuid(), target: z.string().uuid(), data: z.object({ capabilities: z.array(CapabilitySchema).max(4) }).optional() })).max(500), view: LayoutViewSchema.optional() })
+// An edge is the whole permission (5.34): two connected cards interact freely, in both directions. It carries no
+// capability selection any more; a `data` left by earlier versions is ignored.
+export const LayoutSchema = z.object({ nodes: z.array(NodeSchema).max(100), edges: z.array(z.object({ id: z.string().max(200), source: z.string().uuid(), target: z.string().uuid(), data: z.record(z.string(), z.unknown()).optional() })).max(500), view: LayoutViewSchema.optional() })
 export type GridSplit = z.infer<typeof GridSplitSchema>
 export type LayoutView = z.infer<typeof LayoutViewSchema>
 export const LaunchSchema = z.object({ workspaceId: z.string().uuid(), program: z.enum(['pwsh', 'claude', 'codex']), role: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).nullable().optional() })
@@ -84,9 +83,6 @@ export type QueueRequest = { id: string; origin: string; target: string; deliver
 export type QueueAgent = { invocationId: string; generation: number; provider: 'claude' | 'codex'; state: 'starting' | 'active'; version: string | null }
 // agent null: no agent in the card (an idle shell, its normal state), with no requests and delivery off.
 export type QueueSnapshot = { agent: QueueAgent | null; paused: boolean; requests: QueueRequest[]; delivery: { enabled: boolean; reason: string | null; hooks?: HookDiagnostics } }
-export type Capability = z.infer<typeof CapabilitySchema>
-// binding: the concrete ends the grants are bound to (a note's node id, an agent's invocation id), null while none is.
-export type EdgeStatus = { granted: Capability[]; allowed: Capability[]; problem: string | null; binding: { originId: string; targetId: string } | null; portal?: { originId: string; originGeneration: number; binding: PortalBinding } }
 // The card's startup command typed with Enter (§6.1 §4); submitted false/unknown carries why, shown on the card.
 // no_autorun: STCORE_NO_AUTORUN=1, the command was typed without Enter. opt_out: typed without Enter on purpose (a card
 // with autoResume off, restored at boot, §6.5 §3). cancelled: the boot item was cancelled or ran out of time;
@@ -98,9 +94,9 @@ export type StartupResult =
   | { prefilled: false; submitted: false; reason: 'empty' | 'busy' | 'timeout' | 'exited' | 'rejected' | 'human_typed' | 'cancelled' | 'config_changed' }
 // How Continuar composed its line (§6.1 §3); indeterminate ran the startup alone, for `reason` (closed codes, §6.5 §5).
 export type ResumeInfo = { resume: 'exact' | 'none' | 'indeterminate'; reason?: AutoResumeReason; detailCode?: AutoResumeDetailCode }
-// Result of "Reabrir"/"Continuar conversa": the new session, the remembered edge capabilities granted again, and the
-// card's startup (Continuar: with the resume) run in it.
-export type ReopenResult = { session: { id: string; generation: number; version?: string | null; role?: RoleInfo }; program: 'pwsh' | 'claude' | 'codex'; granted: Record<string, Capability[]>; startup: StartupResult; resume?: ResumeInfo }
+// Result of "Reabrir"/"Continuar conversa": the new session and the card's startup (Continuar: with the resume) run
+// in it. The card keeps its edges, which stay in effect for whoever runs in it.
+export type ReopenResult = { session: { id: string; generation: number; version?: string | null; role?: RoleInfo }; program: 'pwsh' | 'claude' | 'codex'; startup: StartupResult; resume?: ResumeInfo }
 export type CardArea = { x: number; y: number; width: number; height: number }
 // An installed component for the menu (§6.4): error when its package was refused (invalid manifest, duplicate id).
 export type ComponentListing = { id: string; name: string; icon: string; error?: string }
@@ -156,9 +152,6 @@ export interface DesktopApi {
   cancelRequest(card: string, expectedAgentId: string, requestId: string): Promise<void>
   // The three actions on an unknown request (6.2 §6): mark_delivered, resend (to the agent the user confirmed), cancel.
   resolveDelivery(input: ResolveDelivery): Promise<ResolveDeliveryResult>
-  edgeStatus(workspace: string): Promise<Record<string, EdgeStatus>>
-  authorizeEdge(workspace: string, edgeId: string, capabilities: Capability[], confirmation?: PortalGrantConfirmation): Promise<Capability[]>
-  revokeEdge(workspace: string, edgeId: string): Promise<void>
   onTerminal(callback: (event: TerminalEvent) => void): () => void
   // The boot's auto-resume (§6.5 §5): the last state of each card of the workspace, its events (subscribe first, then
   // read the snapshot) and the cancel of a card's item (it waits for the item; a launched process stays).
@@ -176,8 +169,8 @@ export interface DesktopApi {
   portalHistory(input: z.infer<typeof PortalHistoryInput>): Promise<void>
   portalState(workspace: string, node: string): Promise<PortalProgress | null>
   portalDestroy(workspace: string, node: string): Promise<void>
-  // B3.3b, the human over an agent driving the page: Interromper (the node's portal grants revoked, its queue
-  // cancelled; no binding needed) and Retomar automação after DevTools closed (portal_debugger_detached).
+  // B3.3b, the human over an agent driving the page: Interromper (the node's queue cancelled; no binding needed) and
+  // Retomar automação after DevTools closed (portal_debugger_detached).
   portalInterrupt(node: PortalNode): Promise<void>
   portalRecover(node: PortalNode): Promise<void>
   // Custom components (§6.4, B2): the installed packages (error: a package refused, listed but not offered), a card's

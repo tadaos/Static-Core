@@ -71,10 +71,15 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
   const [tool, setTool] = useState<ToolKind | null>(null)
   const [active, setActive] = useState<string | null>(null)
   const cancel = useCallback(() => setTool(null), [])
-  // The pairs each terminal reports as busy, joined for the edges.
-  const [busy, setBusy] = useState<Record<string, readonly string[]>>({})
-  const report = useCallback((card: string, pairs: readonly string[]) => setBusy(current => (current[card] ?? []).join() === pairs.join() ? current : { ...current, [card]: pairs }), [])
-  const activity = useMemo(() => ({ live: new Set(Object.values(busy).flat()), report }), [busy, report])
+  // The pairs each terminal reports as busy (session ids), with its agent's invocation id, so every pair is read in
+  // card ids for the edges.
+  const [busy, setBusy] = useState<Record<string, { agent: string | null; pairs: readonly string[] }>>({})
+  const report = useCallback((card: string, agent: string | null, pairs: readonly string[]) => setBusy(current => current[card]?.agent === agent && (current[card]?.pairs ?? []).join() === pairs.join() ? current : { ...current, [card]: { agent, pairs } }), [])
+  const activity = useMemo(() => {
+    const cardOf = new Map(Object.entries(busy).flatMap(([card, { agent }]) => agent ? [[agent, card] as const] : []))
+    const normalize = (id: string) => cardOf.get(id) ?? id
+    return { live: new Set(Object.values(busy).flatMap(({ pairs }) => pairs.map(pair => pair.split('>').map(normalize).join('>')))), report }
+  }, [busy, report])
   useEffect(() => {
     const leave = (event: KeyboardEvent) => { if (event.key === 'Escape' && !(event.target instanceof Element && event.target.closest(OWNS_ESCAPE))) setActive(null) }
     window.addEventListener('keydown', leave)

@@ -47,7 +47,6 @@ it.each([['claude', true], ['codex', true], ['claude', false]] as const)('%s (do
       write: (_id, text) => { writes.push(text); seq++; if (text === '\r') { if (clears) content = undefined } else content = text.slice(6, -6) }
     }
   })
-  requests.grant(origin.id, target.id, 'ask')
   try {
     const first = requests.send(origin.id, target.id, 'first')
     await dispatcher.pump(target.id)

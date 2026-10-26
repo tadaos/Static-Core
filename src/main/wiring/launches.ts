@@ -53,11 +53,7 @@ export function createLaunches(core: Core) {
   const noAutorun = process.env.STCORE_NO_AUTORUN === '1'
   const codexHooks = () => loadPresets(app.getPath('userData')).presets.find(preset => preset.id === 'codex')?.hooks ?? false
   const startup = startupLauncher({ terminals, noAutorun, presets: () => loadPresets(app.getPath('userData')).presets, lifecycle })
-  const launchStartup: LaunchStartup = async (card, command, options) => {
-    const result = await startup(card, command, options)
-    if (result.submitted === true && registry.activeInvocation(card.sessionId)) links.regrant(card.sessionId)
-    return result
-  }
+  const launchStartup: LaunchStartup = (card, command, options) => startup(card, command, options)
   // The shell prompt each agent started from (§6.2), by agent id: TUI delivery's deliveryLaunchBaseline.
   const baselines = launchBaselines(terminals)
   registry.onRevoke(id => baselines.forget(id))

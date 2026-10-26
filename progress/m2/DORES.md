@@ -31,3 +31,4 @@ Uma linha por dor, com data, projeto e o que aconteceu. Só o que estiver aqui v
 | 2026-10-25 | staticCore (dev) | Ao reabrir, os terminais entram numa fila para o resume; no Maestri não há fila. Retomar todos em paralelo. | D24 → 5.32 |
 | 2026-10-25 | staticCore (dev) | O app deveria abrir no último workspace usado. | D25 → 5.31 |
 | 2026-10-25 | staticCore (dev) | Claude não identificou que havia um portal aberto e não pôde interagir com ele. | D26 → 5.32 |
+| 2026-10-26 | staticCore (dev) | As conexões ainda carregam um esquema de permissões (ask/read-note/edit-note/portal, rótulo com caixas, Revogar). Eliminar: se um componente está conectado a outro, interage como quiser. | D27 → 5.34 |

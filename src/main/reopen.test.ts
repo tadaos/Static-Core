@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Capability, Layout, ReopenResult } from '../../packages/protocol'
+import type { Layout, ReopenResult } from '../../packages/protocol'
 import { DEFAULT_PRESETS } from './presets'
 import { NO_STARTUP, cardReopener, type ReopenDeps } from './reopen'
 import type { StartupCard } from './startup-launch'
@@ -11,9 +11,9 @@ const terminal = (id: string, data: Record<string, unknown>) => ({ id, type: 'te
 function setup(over: { active?: boolean; launch?: ReopenDeps['launch']; directories?: string[] } = {}) {
   let saved: Layout = {
     nodes: [terminal(NODE, { title: 'Revisor', program: 'claude', sessionId: OLD, providerId: CONVERSATION, role: { name: 'revisor', hash: 'old' } }), terminal(PEER, { program: 'codex', sessionId: 'peer' }), { ...terminal(NOTE, {}), type: 'note' }],
-    edges: [{ id: 'e1', source: NODE, target: PEER, data: { capabilities: ['ask'] } }, { id: 'e2', source: NODE, target: NOTE, data: { capabilities: ['read-note'] } }, { id: 'e3', source: PEER, target: NOTE, data: { capabilities: ['read-note'] } }]
+    edges: [{ id: 'e1', source: NODE, target: PEER }, { id: 'e2', source: NODE, target: NOTE }, { id: 'e3', source: PEER, target: NOTE }]
   }
-  const calls = { launches: [] as unknown[][], stopped: [] as string[], authorized: [] as string[], startups: [] as [StartupCard, string][], enters: [] as (boolean | undefined)[] }
+  const calls = { launches: [] as unknown[][], stopped: [] as string[], startups: [] as [StartupCard, string][], enters: [] as (boolean | undefined)[] }
   let count = 0
   const deps: ReopenDeps = {
     layout: () => JSON.parse(JSON.stringify(saved)),
@@ -21,7 +21,6 @@ function setup(over: { active?: boolean; launch?: ReopenDeps['launch']; director
     sessions: () => [{ id: OLD, provider: 'claude', active: over.active ?? false }],
     launch: over.launch ?? (async (...args) => { calls.launches.push(args); return { id: `new-${++count}`, generation: 1 } }),
     stop: id => { calls.stopped.push(id) },
-    authorize: (_, edgeId, selection: Capability[]) => { if (edgeId === 'e1') throw new Error('Sessão de destino encerrada'); calls.authorized.push(edgeId); return selection },
     workspaceCwd: () => WORKSPACE,
     presets: () => DEFAULT_PRESETS,
     launchStartup: async (card, command, options) => { calls.startups.push([card, command]); calls.enters.push(options?.enter); return command ? { prefilled: true, submitted: true, seq: 1 } : { prefilled: false, submitted: false, reason: 'empty' } },
@@ -37,15 +36,15 @@ function deferred() {
 const card = (sessionId: string, preset: string) => ({ workspaceId: W, nodeId: NODE, sessionId, preset })
 
 describe('reopen a card (§6.1 §3-4)', () => {
-  it('a legacy agent card becomes a migrated Terminal that runs its startup with Enter; remembered edges granted again', async () => {
+  it('a legacy agent card becomes a migrated Terminal that runs its startup with Enter; its edges stay as they are', async () => {
     const { deps, calls, saved } = setup()
     const result = await cardReopener(deps)(W, NODE, { resume: false })
     expect(calls.launches).toEqual([[W, 'pwsh', null, WORKSPACE]])
     // The role is not the Terminal's; its conversation is the migrated data.agent, born in the workspace's cwd.
     expect(saved().nodes[0].data).toEqual({ title: 'Revisor', program: 'pwsh', sessionId: 'new-1', preset: 'claude', startup: 'claude', autoResume: true, agent: { provider: 'claude', providerId: CONVERSATION, cwd: WORKSPACE } })
     expect(calls.startups).toEqual([[card('new-1', 'claude'), 'claude']])
-    expect(result).toEqual({ session: { id: 'new-1', generation: 1 }, program: 'pwsh', granted: { e2: ['read-note'] }, startup: { prefilled: true, submitted: true, seq: 1 } })
-    expect(calls.authorized).toEqual(['e2'])
+    expect(result).toEqual({ session: { id: 'new-1', generation: 1 }, program: 'pwsh', startup: { prefilled: true, submitted: true, seq: 1 } })
+    expect(saved().edges.map(edge => edge.id)).toEqual(['e1', 'e2', 'e3'])
   })
   it('Continuar runs the startup with the exact resume, or the startup alone with the reason; a Shell refuses before launching', async () => {
     const { deps, calls, edit } = setup()
@@ -119,7 +118,6 @@ describe('reopen a card (§6.1 §3-4)', () => {
     await expect(reopening).rejects.toThrow(message)
     expect(calls.stopped).toEqual(['orphan'])
     expect(JSON.stringify(saved())).toBe(before)
-    expect(calls.authorized).toEqual([])
     expect(calls.startups).toEqual([])
   })
   it('the attempt is bound to the options it was composed from: a card:configure during the launch makes it stale; the signal goes to the launcher', async () => {

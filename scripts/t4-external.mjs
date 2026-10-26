@@ -24,8 +24,10 @@ try{
     const script=`[IO.File]::WriteAllText(${quote(file)},(@{pipe=$env:STCORE_PIPE;sessionId=$env:STCORE_SESSION;generation=[int]$env:STCORE_GENERATION;token=$env:STCORE_TOKEN;identity=[Security.Principal.WindowsIdentity]::GetCurrent().Name;sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value}|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))\r`
     await page.evaluate(({id,script})=>window.stcore.input(id,script),{id:terminal.id,script});await until(()=>existsSync(file));manifest[name]=terminal.id
   }
-  // Controlled SQL capability fixture: shells do not execute agent deliveries, so no LLM is launched.
-  const fixture=new DatabaseSync(dbPath);fixture.prepare('INSERT INTO capabilities VALUES(?,?,?)').run(manifest.a,manifest.b,'ask');fixture.close()
+  // Controlled fixture (5.34: the edge between the two cards is the permission): shells do not execute agent deliveries, so no LLM is launched.
+  const nodeOf=sessionId=>({id:randomUUID(),type:'terminal',schemaVersion:1,position:{x:0,y:0},data:{title:sessionId.slice(0,8),sessionId}})
+  const nodeA=nodeOf(manifest.a),nodeB=nodeOf(manifest.b)
+  await page.evaluate(({workspaceId,layout})=>window.stcore.saveLayout(workspaceId,layout),{workspaceId,layout:{nodes:[nodeA,nodeB],edges:[{id:randomUUID(),source:nodeA.id,target:nodeB.id}]}})
   const credentials=JSON.parse(readFileSync(join(directory,'a.json'),'utf8'))
   const cliEnv={...env,STCORE_PIPE:credentials.pipe,STCORE_SESSION:credentials.sessionId,STCORE_GENERATION:String(credentials.generation),STCORE_TOKEN:credentials.token}
   const hook=await new Promise((resolveHook,reject)=>{

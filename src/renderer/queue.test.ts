@@ -159,7 +159,7 @@ describe('reply read from the screen (5.27)', () => {
     expect(view.canResolve).toBeFalsy(); expect(view.canCancel).toBeFalsy()
   })
   it('names why main let a delivered request go (5.27c), as a warning that blocks nothing', () => {
-    const cases: [string, string][] = [['screen_reply_timeout', 'Sem resposta pela tela em 15 min'], ['edge_revoked', 'Conexão revogada'], ['target_exited', 'o alvo encerrou'], ['human_input', 'Você digitou no alvo; pedido liberado']]
+    const cases: [string, string][] = [['screen_reply_timeout', 'Sem resposta pela tela em 15 min'], ['edge_revoked', 'Conexão removida'], ['target_exited', 'o alvo encerrou'], ['human_input', 'Você digitou no alvo; pedido liberado']]
     for (const [reason, text] of cases) {
       const released = request({ deliveryState: 'confirmed', outcome: 'unknown', reason })
       const view = describeRequest(released)

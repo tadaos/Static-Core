@@ -1,15 +1,13 @@
 import { createContext, useContext, useState } from 'react'
 import { BaseEdge, EdgeLabelRenderer, getBezierPath, useInternalNode, type EdgeProps } from '@xyflow/react'
-import type { Capability, EdgeStatus } from '../../../packages/protocol'
-import { CAPABILITY_LABELS, edgeLabel } from '../edge-label'
 
-// A connection made in the UI grants what applies to its pair (connectCards); the label shows it and narrows or revokes
-// it. Only these renderer IPC paths authorize; a layout save never does.
-export type EdgeActions = { status: Record<string, EdgeStatus>; authorize(edgeId: string, selection: Capability[]): Promise<void>; remove(edgeId: string): Promise<void> }
-export const EdgeContext = createContext<EdgeActions>({ status: {}, async authorize() {}, async remove() {} })
-// Live pairs ('origin>target', session ids) with a pending request, as each terminal's Fila reports them: the
-// connection between them lights up (prototype §6). No new IPC: the cards' own queue snapshots.
-export type Activity = { live: ReadonlySet<string>; report(card: string, pairs: readonly string[]): void }
+// A connection is the whole permission (5.34): two linked cards interact freely, both ways. The edge only offers
+// Remover conexão; a layout save is what adds or removes it.
+export type EdgeActions = { remove(edgeId: string): Promise<void> }
+export const EdgeContext = createContext<EdgeActions>({ async remove() {} })
+// Live pairs ('origin>target', card ids) with a pending request, as each terminal's Fila reports them (its agent's
+// invocation id translated to its card): the connection between them lights up (prototype §6). No new IPC.
+export type Activity = { live: ReadonlySet<string>; report(card: string, agent: string | null, pairs: readonly string[]): void }
 export const ActivityContext = createContext<Activity>({ live: new Set(), report() {} })
 type Box = { x: number; y: number; w: number; h: number }
 type Anchor = { x: number; y: number; horizontal: boolean; sign: number }
@@ -31,31 +29,28 @@ function box(node: ReturnType<typeof useInternalNode>): Box | null {
   if (!node?.measured.width || !node.measured.height) return null
   return { x: node.internals.positionAbsolute.x, y: node.internals.positionAbsolute.y, w: node.measured.width, h: node.measured.height }
 }
-export function CapabilityEdge({ id, source, target, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data }: EdgeProps) {
-  const edges = useContext(EdgeContext), status = edges.status[id], { live } = useContext(ActivityContext)
-  const busy = Boolean(status?.binding && live.has(`${status.binding.originId}>${status.binding.targetId}`))
+export function CapabilityEdge({ id, source, target, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition }: EdgeProps) {
+  const edges = useContext(EdgeContext), { live } = useContext(ActivityContext)
+  const sourceNode = useInternalNode(source), targetNode = useInternalNode(target)
   // Until both cards are measured, React Flow's own handle positions.
-  const a = box(useInternalNode(source)), b = box(useInternalNode(target))
+  const a = box(sourceNode), b = box(targetNode)
+  const cardA = String(sourceNode?.data.sessionId ?? source), cardB = String(targetNode?.data.sessionId ?? target)
+  const busy = live.has(`${cardA}>${cardB}`) || live.has(`${cardB}>${cardA}`)
   const [fallback, fallbackX, fallbackY] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })
   const facing = a && b ? facingPath(a, b) : null
   const path = facing?.path ?? fallback, labelX = facing?.labelX ?? fallbackX, labelY = facing?.labelY ?? fallbackY
   const ends = facing ? [facing.p, facing.q] : [{ x: sourceX, y: sourceY }, { x: targetX, y: targetY }]
-  const [open, setOpen] = useState(false), [selection, setSelection] = useState<Capability[]>([]), [working, setWorking] = useState(false)
-  const remembered = (data as { capabilities?: Capability[] } | undefined)?.capabilities ?? []
-  const label = edgeLabel(status, remembered), granted = label.granted ? status!.granted : []
-  const act = async (action: () => Promise<void>) => { setWorking(true); try { await action(); setOpen(false) } finally { setWorking(false) } }
-  // At rest a discreet grey line, dashed while nothing is granted; lit (accent, flowing dash, glow) while a request
-  // travels on it. A dot at each end, no arrow (prototype §6).
-  const tone = `edge-line${busy ? ' on' : granted.length ? '' : ' ungranted'}`
-  return <><BaseEdge id={id} path={path} className={tone}/>
+  const [open, setOpen] = useState(false), [working, setWorking] = useState(false)
+  const remove = async () => { setWorking(true); try { await edges.remove(id); setOpen(false) } finally { setWorking(false) } }
+  // At rest a discreet grey line; lit (accent, flowing dash, glow) while a request travels on it. A dot at each end,
+  // no arrow (prototype §6).
+  return <><BaseEdge id={id} path={path} className={`edge-line${busy ? ' on' : ''}`}/>
     {ends.map((end, index) => <circle key={index} className={`edge-end${busy ? ' on' : ''}`} cx={end.x} cy={end.y} r={3.5}/>)}
     <EdgeLabelRenderer><div className="edge-label nodrag nopan" style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}>
-      <button aria-expanded={open} title={label.title} onClick={() => { setSelection(granted); setOpen(value => !value) }}>{label.text}</button>
-      {open && <div role="group" aria-label="Permissões da conexão" className="edge-panel">
-        <p>Ao conectar, a origem recebe tudo o que se aplica a este destino. Desmarque o que não quiser e aplique; vale para as sessões atuais e o Reabrir concede de novo.</p>
-        {status?.problem && <p role="alert">{status.problem}</p>}
-        {(status?.allowed ?? []).map(capability => <label key={capability}><input type="checkbox" checked={selection.includes(capability)} onChange={event => setSelection(current => event.target.checked ? [...current, capability] : current.filter(item => item !== capability))}/> {CAPABILITY_LABELS[capability]}</label>)}
-        <div><button disabled={working || !status?.allowed.length} onClick={() => void act(() => edges.authorize(id, selection))}>Aplicar</button><button disabled={working} onClick={() => void act(() => edges.remove(id))}>Remover conexão</button></div>
+      <button aria-expanded={open} title="Cards conectados interagem livremente, nos dois sentidos" onClick={() => setOpen(value => !value)}>Conectados</button>
+      {open && <div role="group" aria-label="Conexão" className="edge-panel">
+        <p>Os dois cards interagem livremente enquanto estiverem ligados. Remover a conexão corta isso na hora.</p>
+        <div><button disabled={working} onClick={() => void remove()}>Remover conexão</button></div>
       </div>}
     </div></EdgeLabelRenderer></>
 }

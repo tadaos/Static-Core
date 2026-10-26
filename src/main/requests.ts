@@ -39,13 +39,11 @@ export class Requests {
   get(id: string): Request { const row = this.db.prepare('SELECT * FROM agent_requests WHERE id=?').get(id) as Request | undefined; if (!row) throw new Error('Pedido inexistente'); return row }
   list(actor?: string): Request[] { return this.db.prepare(actor ? 'SELECT * FROM agent_requests WHERE origin=? OR target=? ORDER BY created_at DESC LIMIT 200' : 'SELECT * FROM agent_requests ORDER BY created_at DESC LIMIT 200').all(...(actor ? [actor, actor] : [])) as Request[] }
   pendingTarget(target: string): Request[] { return this.db.prepare("SELECT * FROM agent_requests WHERE target=? AND outcome IN ('pending','unknown') ORDER BY created_at,rowid").all(target) as Request[] }
-  grant(origin: string, target: string, capability: 'ask' | 'read-note' | 'edit-note' | 'portal') {
-    if (origin === target) throw new Error('Conexão para a própria sessão recusada')
-    this.db.prepare('INSERT OR IGNORE INTO capabilities VALUES(?,?,?)').run(origin, target, capability)
-  }
-  permits(origin: string, target: string, capability: string) { return !!this.db.prepare('SELECT 1 FROM capabilities WHERE origin=? AND target=? AND capability=?').get(origin, target, capability) }
-  revoke(origin: string, target: string) { this.db.prepare('DELETE FROM capabilities WHERE origin=? AND target=?').run(origin, target) }
-  revokeSession(id:string) { this.db.prepare('DELETE FROM capabilities WHERE origin=? OR target=?').run(id,id) }
+  // The only permission between cards is their connection (5.34): `connections` says whether a session's card and
+  // another card (a session id or a node id) are linked by an edge of the saved layout, in either direction. Main
+  // installs the layout-backed check (connections.ts); without one, everything is connected.
+  connections: (origin: string, target: string) => boolean = (origin, target) => origin !== target
+  connected(origin: string, target: string) { return origin !== target && this.connections(origin, target) }
   send(origin: string, target: string, body: string, id: string = randomUUID(), askBack = false) {
     if (typeof body !== 'string' || Buffer.byteLength(body) > 32768 || !/^[\w-]{8,80}$/.test(id)) throw new Error('Pedido inválido ou grande demais')
     const existing = this.db.prepare('SELECT * FROM agent_requests WHERE id=?').get(id) as Request | undefined
@@ -53,7 +51,7 @@ export class Requests {
       if (existing.origin !== origin || existing.target !== target || existing.body_hash !== digest(body)) throw new Error('Conflito de requestId')
       return existing
     }
-    if (!this.permits(origin, target, 'ask')) throw new Error('Edge não concede ask')
+    if (!this.connected(origin, target)) throw new Error('Cards não conectados')
     const queued = this.db.prepare("SELECT count(*) AS count FROM agent_requests WHERE target=? AND delivery_state='queued' AND outcome IN ('pending','unknown')").get(target) as { count: number }
     if (queued.count >= 32) throw new Error('Fila do alvo cheia')
     // Savepoint composes with DeliveryRecords.send's binding transaction. An idempotent replay above never

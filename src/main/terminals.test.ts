@@ -303,7 +303,6 @@ describe('terminal supervisor', () => {
     const terminals = new Terminals(() => {}, id => { requests.targetExited(id); exitObserved = true })
     try {
       const target = terminals.launch(randomUUID(), 'pwsh', process.cwd(), ISOLATED_SHELL).id
-      requests.grant('origin', target, 'ask')
       const queued = requests.send('origin', target, 'not delivered')
       const attempted = requests.send('origin', target, 'attempted')
       requests.attempted(attempted.id)

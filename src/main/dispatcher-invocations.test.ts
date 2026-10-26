@@ -5,7 +5,7 @@ import { Requests, renderEnvelope } from './requests'
 import { SessionRegistry } from './session-registry'
 import { Invocations } from './invocations'
 import { Dispatcher, type Deliver } from './dispatcher'
-import { edgeCapabilities } from './capabilities'
+import { edgeConnections } from './connections'
 import { InvocationReserveResultSchema } from '../../packages/protocol/invocations'
 
 async function fixture(deliver?: Deliver) {
@@ -24,7 +24,6 @@ async function fixture(deliver?: Deliver) {
 it('resolves names/card/shell to the active agent, lists only the card, and requires started AND SessionStart', async () => {
   const deliver = vi.fn<Deliver>(async input => { input.onAttempt(); return { state: 'attempted' } }), f = await fixture(deliver)
   try {
-    f.requests.grant(f.origin.id, f.invocation.id, 'ask')
     for (const target of [f.node, f.shell.id, 'User title']) {
       const row = await f.dispatcher.rpc(f.origin, 'send', { target, body: target, requestId: randomUUID() }) as { id: string; target: string }
       expect(row.target).toBe(f.invocation.id)
@@ -33,11 +32,11 @@ it('resolves names/card/shell to the active agent, lists only the card, and requ
     expect(deliver).not.toHaveBeenCalled()
     let list = await f.dispatcher.rpc(f.origin, 'list', {}) as Array<Record<string, any>>
     expect(list).toHaveLength(2)
-    for (const card of list) expect(Object.keys(card).sort()).toEqual((card.id === f.shell.id ? ['id', 'title', 'type', 'program', 'agent', 'state', 'capabilities'] : ['id', 'title', 'type', 'state', 'capabilities', 'self']).sort())
+    for (const card of list) expect(Object.keys(card).sort()).toEqual((card.id === f.shell.id ? ['id', 'title', 'type', 'program', 'agent', 'state'] : ['id', 'title', 'type', 'state', 'self']).sort())
     expect(list.find(s=>s.id===f.origin.id)).toMatchObject({self:true,title:'Origin'})
     const ownList=await f.dispatcher.rpc(f.invocation,'list',{}) as Array<Record<string,unknown>>
     expect(ownList.find(s=>s.self===true)).toMatchObject({id:f.shell.id,title:'User title'})
-    expect(list.find(s => s.id === f.shell.id)).toMatchObject({ title: 'User title', program: 'pwsh', agent: { provider: 'claude', invocationId: f.invocation.id, state: 'starting' }, state: 'starting', capabilities: ['ask'] })
+    expect(list.find(s => s.id === f.shell.id)).toMatchObject({ title: 'User title', program: 'pwsh', agent: { provider: 'claude', invocationId: f.invocation.id, state: 'starting' }, state: 'starting' })
     expect(JSON.stringify(list)).not.toContain(f.invocation.token)
     await f.owner.rpc(f.shell, 'invocation.started', { invocationId: f.invocation.id, pid: 42 })
     await f.dispatcher.pump(f.invocation.id)
@@ -50,18 +49,9 @@ it('resolves names/card/shell to the active agent, lists only the card, and requ
     expect(list.find(s => s.id === f.shell.id)).toMatchObject({ agent: { state: 'active' }, state: 'ready' })
     f.owner.close()
     list = await f.dispatcher.rpc(f.origin, 'list', {}) as Array<Record<string, any>>
-    expect(list).toHaveLength(2); expect(list.find(s => s.id === f.shell.id)).toMatchObject({ agent: null, capabilities: [] })
+    expect(list).toHaveLength(2); expect(list.find(s => s.id === f.shell.id)).toMatchObject({ agent: null })
     await expect(f.dispatcher.rpc(f.origin, 'send', { target: f.shell.id, body: 'no', requestId: randomUUID() })).rejects.toThrow('Target unavailable')
     await expect(f.dispatcher.rpc(f.origin, 'send', { target: f.invocation.id, body: 'old', requestId: randomUUID() })).rejects.toThrow('Target unavailable')
-  } finally { await f.close() }
-})
-it('never treats a grant to the shell as a grant to its invocation', async () => {
-  const f = await fixture()
-  try {
-    f.requests.grant(f.origin.id, f.shell.id, 'ask')
-    const list = await f.dispatcher.rpc(f.origin, 'list', {}) as Array<Record<string, any>>
-    expect(list.find(s => s.id === f.shell.id)?.capabilities).toEqual([])
-    await expect(f.dispatcher.rpc(f.origin, 'send', { target: 'User title', body: 'test', requestId: randomUUID() })).rejects.toThrow('User title')
   } finally { await f.close() }
 })
 it('rechecks the invocation after an await; a stale adapter cannot write into the surviving shell', async () => {
@@ -69,7 +59,6 @@ it('rechecks the invocation after an await; a stale adapter cannot write into th
   const ready = new Promise<void>(r => { entered = r }), resumed = new Promise<void>(r => { resume = r }), writes = vi.fn()
   const f = await fixture(async input => { entered(); await resumed; input.onAttempt(); writes(); return { state: 'attempted' } })
   try {
-    f.requests.grant(f.origin.id, f.invocation.id, 'ask')
     const row = f.requests.send(f.origin.id, f.invocation.id, 'test')
     await f.owner.rpc(f.shell, 'invocation.started', { invocationId: f.invocation.id, pid: 42 })
     f.hook('SessionStart'); await ready
@@ -84,27 +73,38 @@ it('preserves target_exited classification when a late adapter reports failure a
   const ready = new Promise<void>(r => { entered = r }), resumed = new Promise<void>(r => { resume = r })
   const f = await fixture(async input => { input.onAttempt(); entered(); await resumed; return { state: 'failed', reason: 'late_failure' } })
   try {
-    f.requests.grant(f.origin.id, f.invocation.id, 'ask'); const row = f.requests.send(f.origin.id, f.invocation.id, 'test')
+    const row = f.requests.send(f.origin.id, f.invocation.id, 'test')
     await f.owner.rpc(f.shell, 'invocation.started', { invocationId: f.invocation.id, pid: 42 })
     f.hook('SessionStart'); await ready; f.owner.close(); resume(); await f.dispatcher.close()
     expect(f.requests.get(row.id)).toMatchObject({ outcome: 'unknown', reason: 'target_exited' })
   } finally { resume(); await f.close() }
 })
-it('authorizes/revokes the concrete active pair and does not silently grant the next invocation', async () => {
+it('the edge between the cards is the permission: it covers the shell, its invocation and the next one, both ways, until it is removed', async () => {
   const f = await fixture()
   try {
-    f.store.saveLayout(f.workspace.id, { nodes: f.names.map(n => ({ id: n.nodeId, type: n.type, schemaVersion: 1, position: { x: 0, y: 0 }, data: { title: n.title, sessionId: n.sessionId } })), edges: [{ id: 'edge', source: f.from, target: f.node }] })
-    const caps = edgeCapabilities(f.store, f.registry, f.requests)
-    expect(caps.authorize(f.workspace.id, 'edge', ['ask'])).toEqual(['ask'])
-    expect(f.requests.permits(f.origin.id, f.invocation.id, 'ask')).toBe(true)
-    expect(f.requests.permits(f.origin.id, f.shell.id, 'ask')).toBe(false)
+    const layout = { nodes: f.names.map(n => ({ id: n.nodeId, type: n.type, schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title: n.title, sessionId: n.sessionId } })), edges: [{ id: 'edge', source: f.from, target: f.node }] }
+    f.store.saveLayout(f.workspace.id, layout)
+    const { connected } = edgeConnections(f.store, f.registry)
+    f.requests.connections = connected
+    expect(connected(f.origin.id, f.invocation.id)).toBe(true)
+    expect(connected(f.origin.id, f.shell.id)).toBe(true)
+    expect(connected(f.invocation.id, f.origin.id)).toBe(true)
+    expect(connected(f.shell.id, f.origin.id)).toBe(true)
+    expect(connected(f.origin.id, f.origin.id)).toBe(false)
+    expect(connected(f.origin.id, randomUUID())).toBe(false)
     f.owner.close()
     const next = InvocationReserveResultSchema.parse(await f.service.connection().rpc(f.shell, 'invocation.reserve', { provider: 'codex', argv: [], cwd: process.cwd() }))
-    expect(caps.status(f.workspace.id).edge).toMatchObject({ granted: [], allowed: ['ask'] })
-    caps.revoke(f.workspace.id, 'edge')
-    expect(f.requests.permits(f.origin.id, f.invocation.id, 'ask')).toBe(false)
-    expect(f.requests.permits(f.origin.id, next.invocationId, 'ask')).toBe(false)
-    caps.authorize(f.workspace.id, 'edge', ['ask'])
-    expect(f.requests.permits(f.origin.id, next.invocationId, 'ask')).toBe(true)
+    expect(connected(f.origin.id, next.invocationId)).toBe(true)
+    // Removing the edge takes effect at once, also for a session that is still live.
+    f.store.saveLayout(f.workspace.id, { ...layout, edges: [] })
+    expect(connected(f.origin.id, next.invocationId)).toBe(false)
+    expect(connected(f.origin.id, f.shell.id)).toBe(false)
+    await expect(f.dispatcher.rpc(f.origin, 'send', { target: 'User title', body: 'test', requestId: randomUUID() })).rejects.toThrow('não está conectado')
+    // The other direction of the same pair is the same connection.
+    f.store.saveLayout(f.workspace.id, { ...layout, edges: [{ id: 'edge', source: f.node, target: f.from }] })
+    expect(connected(f.origin.id, next.invocationId)).toBe(true)
+    // A closed workspace connects nothing.
+    f.store.setClosed(f.workspace.id, true)
+    expect(connected(f.origin.id, next.invocationId)).toBe(false)
   } finally { await f.close() }
 })

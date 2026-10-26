@@ -44,7 +44,8 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
   // Its pending requests light the connection they travel on (CapabilityEdge).
   const { report } = useContext(ActivityContext)
   const pairs = (queue.snapshot?.requests ?? []).filter(request => request.outcome === 'pending').map(request => `${request.origin}>${request.target}`).join()
-  useEffect(() => { report(sessionId, pairs ? pairs.split(',') : []); return () => report(sessionId, []) }, [report, sessionId, pairs])
+  const agentId = agent?.binding.agentId ?? null
+  useEffect(() => { report(sessionId, agentId, pairs ? pairs.split(',') : []); return () => report(sessionId, null, []) }, [report, sessionId, agentId, pairs])
   // The Fila also shows with no agent while the card has an unconfirmed request to resolve (6.2 §5).
   const blocked = unconfirmed(queue.snapshot?.requests ?? []) > 0
   // "Continuar conversa" needs a conversation main saved for the card (data.agent of a Terminal, data.providerId of a

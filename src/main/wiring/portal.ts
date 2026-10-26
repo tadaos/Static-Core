@@ -1,22 +1,22 @@
 import { session } from 'electron'
-import { z } from 'zod'
-import { CapabilitySchema, PortalNode } from '../../../packages/protocol'
-import { PortalGrantConfirmation, PortalInterruptInput } from '../../../packages/protocol/portal'
+import { PortalNode } from '../../../packages/protocol'
+import { PortalInterruptInput, type PortalBinding } from '../../../packages/protocol/portal'
 import { PortalViews } from '../portal/views'
 import { PortalBroker } from '../portal/broker'
 import { PortalNavigation } from '../portal/navigation'
-import { edgeCapabilities } from '../capabilities'
 import type { Core } from './core'
 import type { Launches } from './launches'
 import type { Services } from './dispatcher'
 
-// Portal cards (§6.3) and the edges' capabilities, which bind a portal grant to the Portal's current instance.
+const samePortal = (a: PortalBinding, b: PortalBinding) => a.workspaceId === b.workspaceId && a.portalId === b.portalId && a.instance === b.instance && a.generation === b.generation
+
+// Portal cards (§6.3). An agent drives a Portal while its card is connected to the Portal's (5.34): no grant, no
+// confirmation; the edge is the permission.
 export function wirePortalAndEdges(core: Core, launches: Launches, { dispatcher }: Services) {
-  const { store, requests, window, id, registry, handle } = core
+  const { store, requests, window, registry, handle } = core
   // Portal cards (§6.3, B3.3a): PortalViews owns each card's <webview> guest (attach token, partition per workspace,
   // navigation policy). Only a Portal node of an open workspace's saved layout gets one; data.url is main's, written
   // as each navigation commits. Local network: localhost yes, private addresses only by a workspace policy (none yet).
-  // Built before the capabilities: a portal grant binds the Portal's current instance and generation.
   const portalNode = (workspace: unknown, node: unknown) => PortalNode.parse({ workspaceId: workspace, portalId: node })
   const portals = new PortalViews({
     embedder: window.webContents,
@@ -35,17 +35,15 @@ export function wirePortalAndEdges(core: Core, launches: Launches, { dispatcher 
   portals.lifecycle.onProgress(progress => { if (!window.isDestroyed()) window.webContents.send('portal:progress', progress) })
   // The Portal's current binding: the canonical snapshot, while its instance is not destroyed.
   const currentPortal = (node: PortalNode) => { try { const state = portals.lifecycle.snapshot(node); return state.destroyed ? undefined : state } catch { return undefined } }
-  const capabilities = edgeCapabilities(store, registry, requests, {
-    binding: node => currentPortal(node)?.binding,
-    onInvalidate: listener => portals.lifecycle.onInvalidate(listener),
-    onChange: listener => portals.lifecycle.onProgress(progress => listener(progress.binding)),
-    grantChanged: (node, hasGrant) => { const state = currentPortal(node); if (state) portals.lifecycle.update(state.binding, { hasGrant }) }
-  })
   // The CDP broker (§6.3, B3.2): an agent's command runs while it is the live, current agent of its card (same
-  // workspace and generation; an invocation still its shell's active one), its workspace open, and its edge grants it.
+  // workspace and generation; an invocation still its shell's active one), its workspace open, the binding the
+  // Portal's current one, and its card connected to the Portal's.
   const portalBroker = new PortalBroker({
     views: portals,
-    permits: (actor, binding) => capabilities.permitsPortal(actor, binding),
+    permits: (actor, binding) => {
+      const current = currentPortal({ workspaceId: binding.workspaceId, portalId: binding.portalId })
+      return !!current && samePortal(current.binding, binding) && actor.workspaceId === binding.workspaceId && requests.connected(actor.agentId, binding.portalId)
+    },
     live: actor => {
       try {
         const agent = registry.get(actor.agentId), workspace = store.workspace(actor.workspaceId)
@@ -53,14 +51,13 @@ export function wirePortalAndEdges(core: Core, launches: Launches, { dispatcher 
         return agent.active && current && agent.workspaceId === actor.workspaceId && agent.generation === actor.generation && !workspace.closed && !launches.closing.has(actor.workspaceId)
       } catch { return false }
     },
-    revokeNode: node => capabilities.revokePortalNode(node)
+    // Nothing to revoke: Interromper cancels the queue; the connection stays and the agent may command again.
+    revokeNode: () => {}
   })
-  // A revoked grant cancels the Portal's queue, keeping the owner (the broker's own navigation is not its revocation).
-  capabilities.onPortalRevoke((node, owner) => portalBroker.permissionRevoked(node, owner))
   dispatcher.usePortal({ broker: portalBroker, lifecycle: portals.lifecycle })
-  // Interromper (the card's band) and Fechar/Remover of its workspace: the Portal's grants go and its queue stops.
+  // Interromper (the card's band) and Fechar/Remover of its workspace: the Portal's queue stops.
   const interruptPortals = (workspaceId: string) => {
-    for (const node of store.workspace(workspaceId).layout.nodes) if (node.type === 'portal') { try { portalBroker.interrupt(workspaceId, node.id) } catch { /* Nothing granted. */ } }
+    for (const node of store.workspace(workspaceId).layout.nodes) if (node.type === 'portal') { try { portalBroker.interrupt(workspaceId, node.id) } catch { /* Nothing running. */ } }
   }
   handle('portal:create', (workspace, node) => {
     const target = portalNode(workspace, node), saved = store.workspace(target.workspaceId).layout.nodes.find(each => each.id === target.portalId)
@@ -71,16 +68,10 @@ export function wirePortalAndEdges(core: Core, launches: Launches, { dispatcher 
   handle('portal:history', input => portals.history(input))
   handle('portal:state', (workspace, node) => { try { return portals.lifecycle.snapshot(portalNode(workspace, node)) } catch { return null } })
   handle('portal:destroy', (workspace, node) => { try { portals.destroy(portals.lifecycle.snapshot(portalNode(workspace, node)).binding) } catch { /* Already gone. */ } })
-  // The human's controls over an agent driving the page (B3.3b): Interromper needs no binding (it revokes the node's
-  // grants and cancels its queue); Retomar automação, after the user closed DevTools, gives the page a new generation.
+  // The human's controls over an agent driving the page (B3.3b): Interromper needs no binding (it cancels the node's
+  // queue); Retomar automação, after the user closed DevTools, gives the page a new generation.
   handle('portal:interrupt', input => { const node = PortalInterruptInput.parse(input); portalBroker.interrupt(node.workspaceId, node.portalId) })
   handle('portal:recover', input => { portalBroker.recover(PortalNode.parse(input)) })
-  handle('edge:status', workspace => capabilities.status(id.parse(workspace)))
-  // Optional legacy identity proof: stale proofs are refused, but remembered
-  // connections rebind without a dialogue or portalConfirmed requirement.
-  handle('edge:authorize', (workspace, edgeId, selection, confirmation) => capabilities.authorize(id.parse(workspace), z.string().max(200).parse(edgeId), z.array(CapabilitySchema).max(4).parse(selection),
-    confirmation === undefined ? undefined : PortalGrantConfirmation.parse(confirmation)))
-  handle('edge:revoke', (workspace, edgeId) => capabilities.revoke(id.parse(workspace), z.string().max(200).parse(edgeId)))
-  return { capabilities, interruptPortals }
+  return { interruptPortals }
 }
 export type Edges = ReturnType<typeof wirePortalAndEdges>

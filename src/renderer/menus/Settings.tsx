@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import type { EdgeStatus, Workspace } from '../../../packages/protocol'
+import { useRef, useState, type KeyboardEvent } from 'react'
+import type { Workspace } from '../../../packages/protocol'
 import { api } from '../api'
-import { CAPABILITY_LABELS } from '../edge-label'
 import { PRESETS, applyTheme, loadTheme } from '../theme'
 import { Modal } from './Modal'
 
@@ -9,7 +8,7 @@ import { Modal } from './Modal'
 // editor open their own dialogs from here.
 const TABS = [['themes', 'Temas'], ['connections', 'Conexões']] as const
 type Tab = typeof TABS[number][0]
-export function Settings({ workspace, onClose, onThemeEditor, onCredentials }: { workspace?: Workspace; onClose(): void; onThemeEditor(): void; onCredentials(): void }) {
+export function Settings({ workspace, onClose, onThemeEditor, onCredentials, onConnectionsChanged }: { workspace?: Workspace; onClose(): void; onThemeEditor(): void; onCredentials(): void; onConnectionsChanged(workspaceId: string, layout: Workspace['layout']): void }) {
   const [tab, setTab] = useState<Tab>('themes')
   const [theme, setTheme] = useState(loadTheme)
   const tabs = useRef<(HTMLButtonElement | null)[]>([])
@@ -35,26 +34,26 @@ export function Settings({ workspace, onClose, onThemeEditor, onCredentials }: {
     </div>}
     {tab === 'connections' && <div role="tabpanel" id="settings-panel-connections" aria-labelledby="settings-tab-connections" className="settings-panel">
       <h3 className="settings-title">Conexões</h3>
-      <Connections workspace={workspace}/>
+      <Connections workspace={workspace} onChanged={onConnectionsChanged}/>
     </div>}
     <div className="modal-actions"><button type="submit">Fechar</button></div>
   </Modal>
 }
 
-// The current workspace's connections: origin → target, what was granted, and Revogar (the edge stays; its grants go).
-function Connections({ workspace }: { workspace?: Workspace }) {
-  const [status, setStatus] = useState<Record<string, EdgeStatus> | null>(null), [error, setError] = useState('')
-  const read = () => { if (workspace) void api.edgeStatus(workspace.id).then(setStatus, failure => setError(String(failure))) }
-  useEffect(read, [workspace?.id])
+// The current workspace's connections (5.34: each one is the whole permission between its two cards) and Remover,
+// which takes the edge out of the saved layout; onChanged carries the new layout back to the app's state.
+function Connections({ workspace, onChanged }: { workspace?: Workspace; onChanged(workspaceId: string, layout: Workspace['layout']): void }) {
+  const [error, setError] = useState('')
   if (!workspace) return <p>Abra um projeto para ver suas conexões.</p>
   const title = (id: string) => String(workspace.layout.nodes.find(node => node.id === id)?.data.title ?? id)
   const edges = workspace.layout.edges
-  if (!edges.length) return <p>Nenhuma conexão neste projeto. No canvas, arraste da alça de um card até outro card (ou use Conectar no menu do card) para ligar os dois e conceder as permissões do par.</p>
+  if (!edges.length) return <p>Nenhuma conexão neste projeto. No canvas, arraste da alça de um card até outro card (ou use Conectar no menu do card) para ligar os dois; cards ligados interagem livremente.</p>
+  const remove = (edgeId: string) => {
+    const layout = { ...workspace.layout, edges: workspace.layout.edges.filter(edge => edge.id !== edgeId) }
+    void api.saveLayout(workspace.id, layout).then(() => onChanged(workspace.id, layout), failure => setError(String(failure)))
+  }
   return <>{error && <p className="modal-error" role="alert">{error}</p>}
-    <ul className="settings-connections">{edges.map(edge => {
-      const granted = status?.[edge.id]?.granted ?? []
-      return <li key={edge.id}><b>{title(edge.source)} → {title(edge.target)}</b>
-        <small>{status === null ? 'Lendo…' : granted.length ? granted.map(capability => CAPABILITY_LABELS[capability]).join(' · ') : 'Nada concedido'}</small>
-        <button type="button" disabled={!granted.length} aria-label={`Revogar ${title(edge.source)} → ${title(edge.target)}`} onClick={() => void api.revokeEdge(workspace.id, edge.id).then(read, failure => setError(String(failure)))}>Revogar</button></li>
-    })}</ul></>
+    <ul className="settings-connections">{edges.map(edge => <li key={edge.id}><b>{title(edge.source)} ↔ {title(edge.target)}</b>
+      <small>Conectados: interagem livremente</small>
+      <button type="button" aria-label={`Remover ${title(edge.source)} ↔ ${title(edge.target)}`} onClick={() => remove(edge.id)}>Remover</button></li>)}</ul></>
 }
