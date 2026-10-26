@@ -6,7 +6,6 @@ import { normalizeTitle, renamedData, type CardMenuItem } from './card-title'
 import { connectCards, linkTargets, reopenCard, removeCard, type Layouts } from './card-actions'
 import { Context, type CardContext } from './cards/context'
 import { Canvas } from './canvas/Canvas'
-import { EdgeContext } from './canvas/CapabilityEdge'
 import type { Area } from './canvas/DrawLayer'
 import { CardOptions, type OptionsTarget } from './menus/CardOptions'
 import { Toolbar } from './menus/Toolbar'
@@ -107,13 +106,13 @@ function App() {
       const layout = layouts.get(workspaceId)
       return layout ? linkTargets(layout, nodeId).map(target => ({ label: target.title, hint: target.hint, disabled: Boolean(target.hint), onSelect: () => connect(nodeId, target.id) })) : []
     }
-    // The grid draws no edges (B1): the card's menu lists its connections, each with Remover conexão.
+    // The card's menu lists its connections, each with Remover conexão (the edges carry no label; the grid draws none).
     const connections = (nodeId: string): CardMenuItem[] => {
       const layout = layouts.get(workspaceId)
       if (!layout) return []
       const title = (id: string) => String(layout.nodes.find(node => node.id === id)?.data.title ?? '')
       return layout.edges.filter(edge => edge.source === nodeId || edge.target === nodeId).map(edge => ({
-        label: `↔ ${title(edge.source === nodeId ? edge.target : edge.source)}`, hint: 'Conectados', children: () => [{ label: 'Remover conexão', onSelect: () => void edges.remove(edge.id) }]
+        label: `↔ ${title(edge.source === nodeId ? edge.target : edge.source)}`, children: () => [{ label: 'Remover conexão', onSelect: () => void edges.remove(edge.id) }]
       }))
     }
     // A drawn area (A1a) places and sizes the card, and its options open next. A Terminal is created by main from its
@@ -182,7 +181,7 @@ function App() {
       if (tool.startsWith('component:')) return void addComponent(tool.slice('component:'.length), area)
       return tool === 'note' ? addNote(area) : tool === 'portal' ? addPortal(area) : setOptions({ workspaceId, area })
     }
-    return { context, edges, connect, create }
+    return { context, connect, create }
   }
   // A4: the folder's project (a closed one opens again), its modal, Fechar (it leaves the sidebar, nothing is deleted),
   // the closed ones opened again or removed.
@@ -206,12 +205,12 @@ function App() {
     <main><Toolbar collapsed={collapsed} onSidebar={toggleSidebar} workspace={current?.id} name={current?.name} cwd={current?.cwd} onOptions={current ? () => setWorkspaceModal({ kind: 'options', id: current.id }) : undefined}/>
     {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Fechar</button></div>}
     {open.length ? open.map(workspace => {
-      const { context, edges, connect, create } = scoped(workspace.id)
+      const { context, connect, create } = scoped(workspace.id)
       return <div key={workspace.id} className="workspace-canvas" hidden={workspace.id !== active}>
         <Context.Provider value={context}>
-          <EdgeContext.Provider value={edges}><Canvas layout={workspace.layout} onChange={layout => updateIn(workspace.id, layout)} connect={connect} create={create}/></EdgeContext.Provider>
+          <Canvas layout={workspace.layout} onChange={layout => updateIn(workspace.id, layout)} connect={connect} create={create}/>
           {options?.workspaceId === workspace.id && workspace.id === active && <CardOptions target={options} workspaceCwd={workspace.cwd} layouts={layouts} warn={setError} onClose={() => setOptions(null)}/>}
-          <div className="canvas-hint">Cards conectados interagem livremente; remova a conexão no rótulo ou no menu do card</div>
+          <div className="canvas-hint">Cards conectados interagem livremente; remova a conexão em Conexões, no menu do card</div>
         </Context.Provider>
       </div>
     }) : <div className="empty"><h2>Um canvas para cada projeto</h2><p>Abra uma pasta e adicione terminais ou notas.</p></div>}

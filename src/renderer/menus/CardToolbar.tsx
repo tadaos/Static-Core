@@ -14,8 +14,8 @@ export function CardToolbar({ id, title, active, end, onRename, dev = [], action
   const context = useContext(Context)
   const [confirming, setConfirming] = useState(false)
   const links = active ? context.links(id) : []
-  // In the grid (B1) the edges are not drawn: Conexões lists the card's, each with its permissions and Remover.
-  const connections = active && context.grid ? context.connections?.(id) ?? [] : null
+  // The edges carry no label (5.34): Conexões lists the card's connections, each with Remover conexão, in both views.
+  const connections = active ? context.connections?.(id) ?? [] : null
   return <NodeToolbar isVisible={active} position={Position.Top} align="start" offset={8}>
     <div className="card-toolbar nodrag nokey" role="toolbar" aria-label={`Ações de ${title}`}
       onKeyDown={event => { if (event.key === 'Escape' && !(event.target as Element).closest('[role=menu]')) document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`)?.focus() }}>
