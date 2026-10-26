@@ -52,7 +52,7 @@ export function wireCardSync(core: Core, launches: Launches, { capabilities }: E
     const connection = lifecycleOf()
     return { ...connection, rpc: async (shell, method, input) => {
       const result = await connection.rpc(shell, method, input)
-      if (method === 'invocation.started') { const agent = registry.activeInvocation(shell.id); if (agent?.invocationState === 'running') launches.launchedIn(shell.id, agent.provider) }
+      if (method === 'invocation.started') { const agent = registry.activeInvocation(shell.id); if (agent?.invocationState === 'running') { launches.launchedIn(shell.id, agent.provider); regrant(shell.id) } }
       return result
     } }
   }

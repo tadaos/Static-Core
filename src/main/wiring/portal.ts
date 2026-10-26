@@ -38,6 +38,7 @@ export function wirePortalAndEdges(core: Core, launches: Launches, { dispatcher 
   const capabilities = edgeCapabilities(store, registry, requests, {
     binding: node => currentPortal(node)?.binding,
     onInvalidate: listener => portals.lifecycle.onInvalidate(listener),
+    onChange: listener => portals.lifecycle.onProgress(progress => listener(progress.binding)),
     grantChanged: (node, hasGrant) => { const state = currentPortal(node); if (state) portals.lifecycle.update(state.binding, { hasGrant }) }
   })
   // The CDP broker (§6.3, B3.2): an agent's command runs while it is the live, current agent of its card (same
@@ -75,8 +76,8 @@ export function wirePortalAndEdges(core: Core, launches: Launches, { dispatcher 
   handle('portal:interrupt', input => { const node = PortalInterruptInput.parse(input); portalBroker.interrupt(node.workspaceId, node.portalId) })
   handle('portal:recover', input => { portalBroker.recover(PortalNode.parse(input)) })
   handle('edge:status', workspace => capabilities.status(id.parse(workspace)))
-  // confirmation: the proof the renderer froze from the edge status before its identity dialog (portal only); an old
-  // one is refused by authorize (agent_changed / portal_generation_changed), never taken as the current identity.
+  // Optional legacy identity proof: stale proofs are refused, but remembered
+  // connections rebind without a dialogue or portalConfirmed requirement.
   handle('edge:authorize', (workspace, edgeId, selection, confirmation) => capabilities.authorize(id.parse(workspace), z.string().max(200).parse(edgeId), z.array(CapabilitySchema).max(4).parse(selection),
     confirmation === undefined ? undefined : PortalGrantConfirmation.parse(confirmation)))
   handle('edge:revoke', (workspace, edgeId) => capabilities.revoke(id.parse(workspace), z.string().max(200).parse(edgeId)))

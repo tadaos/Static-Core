@@ -1,11 +1,16 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
-import { LayoutSchema, type Layout, type Workspace } from '../../packages/protocol'
+import { LayoutSchema, type Layout, type NoteChanged, type Workspace } from '../../packages/protocol'
 import { migrate } from './database'
 
 type Row = { id: string; name: string; cwd: string; layout: string; closed: number }
 
 export class Store {
+  private noteListeners = new Set<(change: NoteChanged) => void>()
+  onNoteChanged(listener: (change: NoteChanged) => void) {
+    this.noteListeners.add(listener)
+    return () => { this.noteListeners.delete(listener) }
+  }
   readonly db: DatabaseSync
   constructor(filename: string) {
     this.db = new DatabaseSync(filename)
@@ -76,7 +81,10 @@ export class Store {
     this.db.prepare('INSERT OR IGNORE INTO notes VALUES(?,?,?,0)').run(id, workspace, '')
     const result = this.db.prepare('UPDATE notes SET content=?,revision=revision+1 WHERE workspace_id=? AND id=? AND revision=?').run(content, workspace, id, revision)
     if (!result.changes) throw new Error('Conflito de revisão: releia a nota antes de salvar')
+    for (const listener of this.noteListeners) {
+      try { listener({workspaceId:workspace,nodeId:id,content,revision:revision+1}) } catch { /* A committed CAS must not appear to fail because a view closed. */ }
+    }
     return { revision: revision + 1 }
   }
-  close() { this.db.close() }
+  close() { this.noteListeners.clear(); this.db.close() }
 }

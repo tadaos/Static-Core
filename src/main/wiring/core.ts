@@ -14,6 +14,7 @@ import { migrateLayout } from '../card-data'
 import type { AgentCommand } from '../agent-invocation'
 import type { LaunchBaseline } from '../delivery/host'
 import type { Environment } from './environment'
+import { forwardNoteChanges } from './note-events'
 
 // What the wiring modules share. links: functions a later module provides (the live count, the card data written by
 // main, the remembered edges granted again, a change custom components subscribe to), called only at run time, once
@@ -40,6 +41,7 @@ export function createCore(env: Environment) {
   // A closed workspace (A4) is not restored.
   const bootCards = store.list().filter(workspace => !workspace.closed).flatMap(workspace => workspace.layout.nodes.filter(node => node.type === 'terminal').map(node => ({ workspaceId: workspace.id, nodeId: node.id })))
   const window = new BrowserWindow({ width: 1450, height: 950, backgroundColor: '#090c10', icon: app.isPackaged ? join(process.resourcesPath, 'icon.ico') : join(app.getAppPath(), 'assets/icon.ico'), title: `staticCore · ${env.instance}`, webPreferences: { preload: join(__dirname, '../preload/index.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: true } })
+  forwardNoteChanges(store, window)
   const state = { shuttingDown: false, closed: false }
   const links: Links = { publishLive() {}, persistCardData() {}, regrant() {}, componentEvent() {}, componentCards() {}, componentHook() {} }
   const id = z.string().uuid()

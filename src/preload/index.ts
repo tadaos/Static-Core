@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AutoResumeProgress, DesktopApi, PortalNode, PortalProgress, TerminalEvent } from '../../packages/protocol'
+import type { AutoResumeProgress, DesktopApi, NoteChanged, PortalNode, PortalProgress, TerminalEvent } from '../../packages/protocol'
 const api: DesktopApi = {
   workspaces: () => ipcRenderer.invoke('workspace:list'),
   createWorkspace: () => ipcRenderer.invoke('workspace:create'),
@@ -12,6 +12,7 @@ const api: DesktopApi = {
   onLiveTerminals: callback => { const listener = (_event: unknown, live: Record<string, number>) => callback(live); ipcRenderer.on('workspace:live', listener); return () => ipcRenderer.removeListener('workspace:live', listener) },
   saveLayout: (id, layout) => ipcRenderer.invoke('layout:save', id, layout),
   saveNote: (workspace, id, content, revision) => ipcRenderer.invoke('note:save', workspace, id, content, revision),
+  onNoteChanged: callback => { const listener = (_event: unknown, change: NoteChanged) => callback(change); ipcRenderer.on('note:changed', listener); return () => ipcRenderer.removeListener('note:changed', listener) },
   launch: input => ipcRenderer.invoke('terminal:launch', input),
   roles: workspace => ipcRenderer.invoke('role:list', workspace),
   snapshot: id => ipcRenderer.invoke('terminal:snapshot', id),

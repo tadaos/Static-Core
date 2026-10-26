@@ -13,6 +13,10 @@ export * from './delivery-capture'
 export * from './hook-diagnostics'
 export * from './portal'
 export const PROTOCOL_VERSION = 1
+export const NoteChanged = z.object({
+  workspaceId: z.string().uuid(), nodeId: z.string().uuid(), content: z.string().max(65536), revision: z.number().int().positive()
+}).strict()
+export type NoteChanged = z.infer<typeof NoteChanged>
 export const NodeSchema = z.object({
   id: z.string().uuid(), type: z.string().min(1).max(64), schemaVersion: z.literal(1),
   position: z.object({ x: z.number().finite(), y: z.number().finite() }),
@@ -21,7 +25,7 @@ export const NodeSchema = z.object({
   data: z.object({ title: z.string().max(200), content: z.string().max(65536).optional(), revision: z.number().int().nonnegative().optional(), sessionId: z.string().uuid().optional() }).passthrough()
 })
 export const CapabilitySchema = z.enum(['ask', 'read-note', 'edit-note', 'portal'])
-// data.capabilities is the user's last explicit selection for display; it never grants anything by itself.
+// data.capabilities remembers the user's selection; main rebinds it to new live identities (5.30b).
 // Grid mode (B1, plano §4.6): the workspace's view, saved with its layout (absent = the canvas). A card's place in the
 // grid is its data.grid (GridDataSchema), next to its position on the canvas, which the grid never changes.
 export const GridSplitSchema = z.enum(['2x2', '3x3', '1+2', '2+1'])
@@ -126,6 +130,7 @@ export interface DesktopApi {
   onLiveTerminals(callback: (live: Record<string, number>) => void): () => void
   saveLayout(id: string, layout: Layout): Promise<void>
   saveNote(workspace: string, id: string, content: string, revision: number): Promise<{ revision: number }>
+  onNoteChanged(callback: (change: NoteChanged) => void): () => void
   roles(workspace: string): Promise<RoleInfo[]>
   launch(input: z.infer<typeof LaunchSchema>): Promise<{ id: string; generation: number; version?: string | null; role?: RoleInfo }>
   snapshot(id: string): Promise<Snapshot>

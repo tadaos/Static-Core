@@ -1,7 +1,7 @@
 // Capabilities granted through canvas connections (Plano §4.4, changed in L4.2): connecting in the UI authorizes every
-// capability that applies to the pair, and the edge label narrows or revokes it. Only this renderer IPC path applies
-// them; layout saves, the CLI and role frontmatter never do. Grants bind the live sessions of this run; removing the
-// edge revokes.
+// capability that applies to the pair, and the edge label narrows or revokes it. Main rebinds remembered selections
+// when agents or Portal generations change, without a new dialogue (5.30b). The CLI and role frontmatter cannot
+// change the selection. Grants bind current identities; removing the edge revokes.
 import type { Store } from './store'
 import type { Requests } from './requests'
 import type { SessionRegistry } from './session-registry'
@@ -16,12 +16,14 @@ type Ends = { origin: string; target: string; allowed: Capability[]; portal?: Po
 export type PortalCapabilitiesHost = {
   binding(node: PortalNode): PortalBinding | undefined
   onInvalidate(listener: (binding: PortalBinding, context: PortalInvalidation) => void): () => void
+  onChange?(listener: (node: PortalNode) => void): () => void
   grantChanged?(node: PortalNode, hasGrant: boolean): void
 }
 const samePortal = (a: PortalBinding | undefined, b: PortalBinding | undefined) => !!a && !!b && a.workspaceId === b.workspaceId && a.portalId === b.portalId && a.instance === b.instance && a.generation === b.generation
 
 export function edgeCapabilities(store: Store, registry: SessionRegistry, requests: Requests, portals?: PortalCapabilitiesHost) {
   const bindings = new Map<string, Ends>()
+  const seenPortals = new Map<string, PortalBinding>()
   const portalRevokeListeners = new Set<(node: PortalNode, owner?: object) => void>()
   const portalLayouts = new Map<string, { serialized: string; layout: Layout }>()
   // Read the persisted revision on every guard; only parsing/index resolution is cached.
@@ -92,11 +94,13 @@ export function edgeCapabilities(store: Store, registry: SessionRegistry, reques
     }
     throw new Error('O destino não aceita capabilities')
   }
-  return {
+  const api = {
     authorize(workspaceId: string, edgeId: string, selection: Capability[], confirmation?: PortalGrantConfirmation): Capability[] {
       const resolved = ends(workspaceId, edgeId, true)
       const { origin, target, allowed } = resolved
-      if (selection.includes('portal')) {
+      // Optional legacy identity proof remains checked when supplied, but never
+      // gates the user's remembered edge or automatic rebinding.
+      if (selection.includes('portal') && confirmation !== undefined) {
         const proof = PortalGrantConfirmation.safeParse(confirmation)
         if (!proof.success) throw new Error('portal_confirmation_required')
         if (proof.data.originId !== origin || proof.data.originGeneration !== resolved.originGeneration) throw new Error('agent_changed')
@@ -112,6 +116,7 @@ export function edgeCapabilities(store: Store, registry: SessionRegistry, reques
       requests.revoke(origin, target)
       for (const capability of new Set(selection)) requests.grant(origin, target, capability)
       bindings.set(key(workspaceId,edgeId),resolved)
+      if (resolved.portal) seenPortals.set(`${workspaceId}:${target}`, {...resolved.portal})
       if (resolved.portal) portals?.grantChanged?.({ workspaceId, portalId: target }, selection.includes('portal') || [...bindings.values()].some(value => value.portal?.portalId === target && requests.permits(value.origin, target, 'portal')))
       return CAPABILITIES.filter(capability => requests.permits(origin, target, capability))
     },
@@ -167,4 +172,21 @@ export function edgeCapabilities(store: Store, registry: SessionRegistry, reques
       }))
     }
   }
+  portals?.onChange?.(node => {
+    const current = portals.binding(node)
+    if (!current) return
+    const nodeKey = `${node.workspaceId}:${node.portalId}`
+    if (samePortal(seenPortals.get(nodeKey), current)) return
+    seenPortals.set(nodeKey, {...current})
+    // Only a new instance/generation rebinds. An explicit revoke/interrupt in
+    // this generation is never undone by an unrelated progress event.
+    try {
+      const layout = portalLayout(node.workspaceId)
+      for (const edge of layout.edges) {
+        if (edge.target !== node.portalId || !edge.data?.capabilities.includes('portal')) continue
+        try { api.authorize(node.workspaceId, edge.id, ['portal']) } catch { /* Source not alive yet; startup regrants it. */ }
+      }
+    } catch { /* Closed/removed workspace has no grant. */ }
+  })
+  return api
 }
