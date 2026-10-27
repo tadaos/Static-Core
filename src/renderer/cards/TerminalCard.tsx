@@ -2,7 +2,8 @@ import { useContext, useEffect, useState } from 'react'
 import type { NodeProps } from '@xyflow/react'
 import type { RoleInfo } from '../../../packages/protocol'
 import { api } from '../api'
-import { AgentStatus, DeliveryBadge, agentLabel, cardStatus, unconfirmed } from '../queue'
+import { AgentStatus, agentLabel, cardStatus, deliveryNotice, unconfirmed } from '../queue'
+import { Notices, type Notice } from './Notices'
 import { CardTitle } from '../card-title'
 import { AgentChips, prefillAgent, type Agent } from '../agent-chips'
 import { autoResumeStatus } from '../auto-resume'
@@ -80,6 +81,13 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
     : <>{!agent && program === 'pwsh' && <AgentChips onPick={pick}/>}
       {agent && <small className="agent-badge" title={`Agente ativo neste terminal\nInvocação ${agent.binding.agentId}`}>{agentLabel(agent)}</small>}
       {agent && <AgentStatus status={cardStatus(agent, queue.snapshot!.delivery, queue.snapshot!.requests)}/>}</>
+  // D33: what the card has to say once it settled goes to its Avisos button; a running auto-resume keeps its strip (it
+  // has Parar and ends by itself).
+  const delivery = agent && !ended ? deliveryNotice(queue.snapshot!.requests) : null
+  const notices: Notice[] = [
+    ...(resumeStatus && !resumeStatus.running ? [{ key: 'resume', text: resumeStatus.text, tone: resumeStatus.alert ? 'warn' as const : 'info' as const }] : []),
+    ...(delivery ? [{ key: 'delivery', text: delivery, tone: 'warn' as const, action: { label: 'Abrir Fila', run: () => setShowQueue(true) } }] : [])
+  ]
   const fila = (agent || blocked) && <button className="nodrag" aria-expanded={showQueue} onClick={() => setShowQueue(open => !open)}>Fila</button>
   // A running terminal closes (its session ends, the card stays); an ended one is removed with its connections.
   // The header's dot (prototype §4): the agent's status while one holds the card, else the process (exit 0 is neutral).
@@ -98,10 +106,9 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
     {capturing && agent && <CaptureDialog binding={agent.binding} diagnostic={capturing === 'diagnostic'} onClose={() => setCapturing(false)}/>}
     <header><span className="card-icon" aria-hidden>{preset === 'shell' ? '$_' : '>_'}</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
       {role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}
-      <small className="card-state"><i className={`state-dot tone-${stateTone}`} aria-hidden/>{state}</small>{actions}{fila}</header>
+      <small className="card-state"><i className={`state-dot tone-${stateTone}`} aria-hidden/>{state}</small>{actions}<Notices notices={notices}/>{fila}</header>
     {hint && !ended && !agent && <p className="card-hint" role="status">{hint}</p>}
-    {resumeStatus && <p className="card-hint auto-resume" role="status">{resumeStatus.text}{resumeStatus.running && <button className="nodrag" onClick={() => void context.cancelAutoResume(id)}>Parar</button>}</p>}
-    {agent && !ended && <DeliveryBadge requests={queue.snapshot!.requests}/>}
+    {resumeStatus?.running && <p className="card-hint auto-resume" role="status">{resumeStatus.text}<button className="nodrag" onClick={() => void context.cancelAutoResume(id)}>Parar</button></p>}
     {ports}<div className="card-body"><div className="terminal-body nodrag nowheel" ref={container}/><Shield active={active}/></div>
     {showQueue && (agent || blocked) && <QueueContainer key={agent?.binding.agentId ?? 'no-agent'} cardId={sessionId} snapshot={queue.snapshot!} error={queue.error} refresh={queue.refresh}/>}
     <footer className="card-foot" title={cwd ?? 'Pasta do workspace'}><span>⌂ {cwd ?? 'pasta do workspace'}</span><span>{agent ? agentLabel(agent) : preset}</span></footer>

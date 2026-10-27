@@ -171,14 +171,11 @@ export function cardStatus(agent: Pick<QueueAgent, 'state'>, delivery: BadgeDeli
 export function AgentStatus({ status }: { status: CardStatus }) {
   return <small className={`queue-badge agent-status tone-${status.tone}`} role="status" title={status.why ?? undefined}>{status.label}</small>
 }
-// The yellow strip under the card's header: only for an unconfirmed request. A warning only: the Fila keeps
+// The card's notice (D33: in its Avisos button) only for an unconfirmed request. A warning only: the Fila keeps
 // delivering; the resolution buttons are in the Fila.
-export function DeliveryBadge({ requests = [] }: { requests?: readonly QueueRequest[] }) {
+export function deliveryNotice(requests: readonly QueueRequest[] = []): string | null {
   const open = unconfirmed(requests)
-  if (!open) return null
-  return <div className="delivery-off nodrag" role="status" aria-label="Aviso de entrega">
-    <p>{open === 1 ? 'Um pedido não foi confirmado' : `${open} pedidos não foram confirmados`}: confira o terminal e resolva na Fila.</p>
-  </div>
+  return open ? `${open === 1 ? 'Um pedido não foi confirmado' : `${open} pedidos não foram confirmados`}: confira o terminal e resolva na Fila.` : null
 }
 
 export function QueuePanel({ name, state, onPause, onCancel, onRefresh, onResolve }: QueuePanelProps) {

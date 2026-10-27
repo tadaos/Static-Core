@@ -2,12 +2,13 @@ import type { Layout } from '../../../packages/protocol'
 import type { ManagedSession } from '../session-registry'
 import { withMainData } from '../card-data'
 import { onConfirmedStart } from '../invocation-started'
+import { harvestCodexResume } from '../resume/harvest'
 import type { Core } from './core'
 import type { Launches } from './launches'
 
 // Card data owned by main (card-data.ts), kept in step with the registry.
 export function wireCardSync(core: Core, launches: Launches) {
-  const { store, links, registry, agentCommands, launchedProviders } = core
+  const { store, links, registry, terminals, agentCommands, launchedProviders } = core
   const { invocations } = launches
   // Card data owned by main (card-data.ts): the session ids main set, the registry's association for each card's
   // conversation (§6.5 §1) and the Terminals' last agent commands, else what is saved for the node.
@@ -39,6 +40,19 @@ export function wireCardSync(core: Core, launches: Launches) {
   invocations.connection = () => {
     const connection = lifecycleOf()
     return { ...connection, rpc: async (shell, method, input) => {
+      // D32: a Codex that exits prints its resume id; read it from the card's screen while the agent is still current.
+      if (method === 'invocation.ended') {
+        const agent = registry.activeInvocation(shell.id)
+        if (agent?.provider === 'codex' && !agent.providerConfirmed) {
+          // ConPTY may hand over the last output a little after the wrapper reports the exit.
+          let id: string | null = null
+          for (let attempt = 0; attempt < 4 && !id; attempt++) {
+            if (attempt) await new Promise(resolve => setTimeout(resolve, 250))
+            id = await terminals.inspect(shell.id).then(screen => harvestCodexResume(screen.lines), () => null)
+          }
+          if (id && registry.activeInvocation(shell.id) === agent) registry.harvested(agent.id, id)
+        }
+      }
       const result = await connection.rpc(shell, method, input)
       if (method === 'invocation.started') { const agent = registry.activeInvocation(shell.id); if (agent?.invocationState === 'running') launches.launchedIn(shell.id, agent.provider) }
       return result

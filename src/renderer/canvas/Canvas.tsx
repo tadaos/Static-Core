@@ -38,7 +38,7 @@ const ARIA = { 'controls.ariaLabel': 'Zoom', 'controls.zoomIn.ariaLabel': 'Aumen
 const OWNS_ESCAPE = '.xterm, input, textarea, select, [role=menu], [role=dialog], .card-menu'
 // The grid's area (B1): below the component panel and the band where the active card of the first row shows its menu,
 // left of the off-grid list when there is one.
-const GRID_TOP = 100, OFF_WIDTH = 216
+const GRID_TOP = 100, OFF_WIDTH = 216, MINIMAP = 'stcore.minimap'
 
 // The infinite canvas of one workspace: its cards and their connections, mounted while the workspace is open (A4). A
 // card with a drawn area fills it ('sized'). A2a: the active card is React Flow's selection, one at a time and never
@@ -56,12 +56,14 @@ function Minimap() {
     maskColor="color-mix(in srgb, var(--sc-bg) 45%, transparent)" maskStrokeColor="var(--sc-text)" maskStrokeWidth={1.2}
     onClick={(_event, position) => void flow.setCenter(position.x, position.y, { zoom: flow.getZoom() })}/>
 }
-// Zoom (prototype §6): −, 100%, +, ajustar, left of the minimap. React Flow's Controls keep their buttons (and classes).
-function Zoom() {
+// Zoom (prototype §6): −, 100%, +, ajustar, and the minimap's toggle (D33: hidden unless asked, it covered cards).
+// React Flow's Controls keep their buttons (and classes).
+function Zoom({ minimap, onMinimap }: { minimap: boolean; onMinimap(shown: boolean): void }) {
   const flow = useReactFlow(), zoom = useStore(state => state.transform[2])
   return <Controls className="zoom-bar" position="bottom-right" orientation="horizontal" showFitView={false} showInteractive={false}>
     <ControlButton className="zoom-reset" title="Voltar a 100%" onClick={() => void flow.zoomTo(1)}>{Math.round(zoom * 100)}%</ControlButton>
     <ControlButton className="zoom-fit" title="Ajustar ao conteúdo" onClick={() => void flow.fitView()}>ajustar</ControlButton>
+    <ControlButton className="zoom-map" title={minimap ? 'Ocultar minimapa' : 'Mostrar minimapa'} aria-pressed={minimap} onClick={() => onMinimap(!minimap)}>mapa</ControlButton>
   </Controls>
 }
 export function Canvas(props: { layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area): void }) {
@@ -70,6 +72,9 @@ export function Canvas(props: { layout: Layout; onChange(layout: Layout): void; 
 function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area): void }) {
   const [tool, setTool] = useState<ToolKind | null>(null)
   const [active, setActive] = useState<string | null>(null)
+  // Remembered in this renderer's localStorage, like the sidebar.
+  const [minimap, setMinimap] = useState(() => { try { return localStorage.getItem(MINIMAP) === '1' } catch { return false } })
+  const showMinimap = (shown: boolean) => { setMinimap(shown); try { localStorage.setItem(MINIMAP, shown ? '1' : '0') } catch { /* kept for this run */ } }
   const cancel = useCallback(() => setTool(null), [])
   // The pairs each terminal reports as busy (session ids), with its agent's invocation id, so every pair is read in
   // card ids for the edges.
@@ -164,7 +169,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
       if (nodeId && nodeId !== connection.fromNode.id) connect(connection.fromNode.id, nodeId)
     }}>
     <GridViewport grid={grid}/>
-    {!grid && <><Background gap={24} size={2} color="var(--sc-dot)"/><Zoom/><Minimap/></>}
+    {!grid && <><Background gap={24} size={2} color="var(--sc-dot)"/><Zoom minimap={minimap} onMinimap={showMinimap}/>{minimap && <Minimap/>}</>}
     <Panel position="top-center" className="component-panel"><ComponentMenu tool={tool} disabled={false} choose={choose}/></Panel>
     {slot && createPortal(<ViewSwitch grid={grid} split={split} onView={view}/>, slot)}
     {grid && placement.off.length > 0 && <Panel position="top-right" className="off-grid-list">

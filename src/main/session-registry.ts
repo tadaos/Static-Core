@@ -140,6 +140,20 @@ export class SessionRegistry {
     this.publishAssociation(agent.shellId, association)
     return true
   }
+  // D32: the id a typed Codex printed when it exited (resume/harvest.ts), read before its end is recorded. A conversation
+  // confirmed by a hook, or already held by another live agent, is never replaced.
+  harvested(id: string, providerId: string): boolean {
+    const s = this.get(id)
+    if (!s.active || !s.shellId || s.provider !== 'codex' || s.providerConfirmed || s.providerChanged || !s.cwd || !z.string().uuid().safeParse(providerId).success || [...this.sessions.values()].some(other => other.id !== id && other.active && other.providerId === providerId)) return false
+    s.providerId = providerId
+    this.discovered.add(id)
+    this.discovery.get(id)?.abort()
+    this.lastInvocations.set(s.shellId, id)
+    this.rememberAssociation(s)
+    return true
+  }
+  // The agents typed in a card that are running now, by provider (the shutdown asks them to exit first).
+  runningAgents(provider: ManagedSession['provider']) { return [...this.sessions.values()].filter(s => s.active && s.shellId && s.invocationState === 'running' && s.provider === provider) }
   private lastInvocations = new Map<string, string>()
   // A card is a shell or a direct legacy agent; an invocation only belongs to its shell's card.
   private card(cardId:string) { const card=this.get(cardId); if(card.shellId)throw new Error('Session is not a card'); return card }

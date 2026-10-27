@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { agentChanged, agentLabel, cardStatus, DeliveryBadge, describeRequest, hookLines, QueuePanel, unconfirmed, type QueueAgent, type QueueRequest, type QueueState } from './queue'
+import { agentChanged, agentLabel, cardStatus, deliveryNotice, describeRequest, hookLines, QueuePanel, unconfirmed, type QueueAgent, type QueueRequest, type QueueState } from './queue'
 
 const SESSION = '7d1c5a52-3f0e-4a8e-9a0c-2b3c4d5e6f70', NODE = '00000000-0000-4000-8000-000000000001', W = '00000000-0000-4000-8000-00000000000a'
 const binding = (agentId = SESSION, generation = 1) => ({ workspaceId: W, nodeId: NODE, cardId: '00000000-0000-4000-8000-0000000000c1', agentId, generation })
@@ -93,9 +93,9 @@ describe('no version trust (5.12)', () => {
   })
 })
 
-describe('delivery badge on the card (L4.1, 5.10, 5.12)', () => {
-  const badge = (requests: QueueRequest[] = []) => renderToStaticMarkup(createElement(DeliveryBadge, { requests }))
-  it('only an unconfirmed request shows the strip, as a warning, not a block', () => {
+describe('delivery notice on the card (L4.1, 5.10, 5.12, D33)', () => {
+  const badge = (requests: QueueRequest[] = []) => deliveryNotice(requests) ?? ''
+  it('only an unconfirmed request gives a notice, as a warning, not a block', () => {
     expect(badge()).toBe('')
     expect(badge([request({ deliveryState: 'attempted', outcome: 'pending' })])).toBe('')
     expect(badge([unknown({ resolution: resolution('mark_delivered') })])).toBe('')
