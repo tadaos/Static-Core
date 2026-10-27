@@ -12,8 +12,10 @@ function composer(screen: DeliveryScreen, pasted: boolean, previous?: DeliverySc
   if (screen.styled.length !== screen.rows) return { reason: 'styles_unavailable', box: verdict.box }
   if (screen.styled.some(row => row.cells.some(run => run.inverse))) return { reason: 'selection_or_popup', box: verdict.box }
   // A non-default background can be a modal or a selected completion even without inverse video.
-  // Themes with colored panels need their own captured fixture before this rule can be relaxed.
-  if (screen.styled.some(row => row.cells.some(run => run.text.trim() && run.bg !== -1))) {
+  // Themes with colored panels need their own captured fixture before this rule can be relaxed. Only the box and what
+  // draws below it count: Claude 2.1.312 paints the user's own prompts in the transcript above with a background
+  // (live test 2026-10-27, a request waited 89 s for one to scroll away).
+  if (screen.styled.some(row => row.row >= verdict.box!.top && row.cells.some(run => run.text.trim() && run.bg !== -1))) {
     return { reason: 'overlay_style_unrecognized', box: verdict.box }
   }
   // Slash/@ menus and permission dialogs can draw above the composer without moving its cursor.
@@ -42,7 +44,7 @@ export function createClaudeAdapter(): DeliveryAdapter {
       if (!same) previous = structuredClone(screen)
       if (found.reason || !found.box) return { ready: false, reason: found.reason }
       const row = found.box.top + 1
-      const content = (screen.lines[row] ?? '').slice(2)
+      const content = (screen.lines[row] ?? '').slice(2).trimEnd()
       if (content) {
         // Cursor alone cannot distinguish a user's draft from an unstyled prediction.
         // Require an explicitly styled prediction; unknown themes stay queued.

@@ -26,9 +26,14 @@ describe('Claude v5 positive styled recognition', () => {
     const inverse = inspection()
     inverse.styled![0].runs[0].inverse = true
     expect(adapter.ready(screen(inverse)).reason).toBe('selection_or_popup')
-    const colored = inspection()
-    colored.styled![0].runs[0] = { text: 'selected completion', fg: 15, bg: 4, dim: false, italic: false, inverse: false }
+    const colored = inspection(), below = colored.rows - 1
+    colored.styled![below].runs[0] = { text: 'selected completion', fg: 15, bg: 4, dim: false, italic: false, inverse: false }
     expect(adapter.ready(screen(colored)).reason).toBe('overlay_style_unrecognized')
+    // Claude 2.1.312 paints the user's own prompts in the transcript with a background: not an overlay.
+    const transcript = inspection()
+    transcript.lines[0] = '❯ Troquei o modelo do Codex.'
+    transcript.styled![0].runs[0] = { text: transcript.lines[0], fg: -1, bg: 3618615, dim: false, italic: false, inverse: false }
+    expect(adapter.ready(screen(transcript))).toEqual({ ready: true, reason: null })
     expect(adapter.ready(screen(pasted('human draft'))).ready).toBe(false)
     const modal = inspection()
     modal.lines[0] = '❯ 1. Yes'

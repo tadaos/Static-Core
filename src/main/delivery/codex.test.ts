@@ -29,7 +29,8 @@ it.each([realEnvelope, collapsed])('recognizes synthetic Codex 0.164.0 wrapped/c
 it('rejects truncated endpoints, altered spaces and guessed collapsed markers on 0.164.0', () => {
   const adapter = createCodexAdapter(), ctx = context()
   ctx.envelope = realEnvelope; ctx.baseline = deliveryScreen(codex164Inspection(), 0, null)
-  for (const text of [realEnvelope.slice(0, -1), realEnvelope.replace('  dois', ' dois'), collapsed + 'extra', 'wrong' + collapsed, '[Pasted Content 1000 chars]', realEnvelope.slice(0, 20) + '…' + realEnvelope.slice(-20)]) {
+  // The envelope ends in a space no screen shows; truncation drops its last visible character.
+  for (const text of [realEnvelope.trimEnd().slice(0, -1), realEnvelope.replace('  dois', ' dois'), collapsed + 'extra', 'wrong' + collapsed, '[Pasted Content 1000 chars]', realEnvelope.slice(0, 20) + '…' + realEnvelope.slice(-20)]) {
     expect(adapter.verify(deliveryScreen(codex164Inspection(text), 150, null), ctx).ok).toBe(false)
   }
 })

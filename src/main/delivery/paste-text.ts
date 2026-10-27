@@ -7,8 +7,11 @@ const pattern = (value: string) => value.split('\n').map(row => row.replace(/[.*
 const SYMBOL = /\p{S}/u
 const withoutSymbols = (value: string) => value.replace(/\p{S}/gu, '')
 const sameText = (rendered: string, envelope: string) => rendered === envelope || rendered.replace(/\n/g, '') === envelope.replace(/\n/g, '') || new RegExp('^' + pattern(rendered) + '$').test(envelope)
-export function pasteProof(rows: string[], envelope: string): PasteEvidence['proof'] {
-  const lines = [...rows]
+// A full-screen TUI paints every cell: a real row comes padded with spaces to the terminal's width (Codex 0.164 and
+// Claude 2.1 captures). The padding is not part of the paste, and the envelope's own trailing spaces cannot be seen.
+const visibleRows = (rows: string[]) => rows.map(row => row.trimEnd())
+export function pasteProof(rows: string[], whole: string): PasteEvidence['proof'] {
+  const lines = visibleRows(rows), envelope = whole.trimEnd()
   while (lines.length && !lines.at(-1)!.trim()) lines.pop()
   if (sameText(lines.join('\n'), envelope)) return 'full-text'
   const rendered = lines.join('\n')
@@ -25,10 +28,10 @@ export function pasteProof(rows: string[], envelope: string): PasteEvidence['pro
 // We already observed an empty composer and performed our single paste. After
 // three seconds, a visible request-specific prefix is sufficient product evidence.
 export function pastePrefix(rows: string[], envelope: string): boolean {
-  const lines = [...rows]
+  const lines = visibleRows(rows)
   while (lines.length && !lines.at(-1)!.trim()) lines.pop()
   const visible = lines.join('\n')
-  if (visible.replace(/\n/g, '').length < Math.min(64, envelope.replace(/\n/g, '').length)) return false
-  if (new RegExp('^' + pattern(visible)).test(envelope)) return true
-  return SYMBOL.test(envelope) && new RegExp('^' + pattern(withoutSymbols(visible))).test(withoutSymbols(envelope))
+  const long = (text: string, whole: string) => text.replace(/\n/g, '').length >= Math.min(64, whole.replace(/\n/g, '').length)
+  if (long(visible, envelope) && new RegExp('^' + pattern(visible)).test(envelope)) return true
+  return SYMBOL.test(envelope) && long(visible, withoutSymbols(envelope)) && new RegExp('^' + pattern(withoutSymbols(visible))).test(withoutSymbols(envelope))
 }

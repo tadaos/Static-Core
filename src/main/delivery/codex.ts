@@ -35,7 +35,7 @@ export function createCodexAdapter(): DeliveryAdapter {
       const found = composer(screen)
       if (found.reason) return { ready: false, reason: found.reason }
       if (screen.cursor.y !== found.row || screen.cursor.x !== 2) return { ready: false, reason: 'cursor_not_at_start' }
-      const text = screen.lines[found.row].slice(2)
+      const text = screen.lines[found.row].slice(2).trimEnd()
       if (text) {
         const runs = screen.styled.find(row => row.row === found.row)?.cells.filter(run => run.text.trim() && !/^›\s*$/.test(run.text))
         if (text !== 'Ask Codex to do anything' && (!runs?.length || !runs.every(run => run.dim || run.italic))) return { ready: false, reason: 'human_draft' }

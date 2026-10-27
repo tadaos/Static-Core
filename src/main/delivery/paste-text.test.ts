@@ -14,6 +14,16 @@ describe('paste proof (5.35: symbols a TUI drops)', () => {
     expect(pasteProof(['a b'], 'a  b')).toBeNull()
     expect(pasteProof([''], '→')).toBeNull()
   })
+  it('ignores the padding a full-screen TUI paints after the text (live test 2026-10-27, Codex 0.164)', () => {
+    const short = 'Quanto é 17*23? Responda só o número → sem explicação.', pad = (row: string) => row + ' '.repeat(74 - row.length)
+    expect(pasteProof([pad('Quanto é 17*23? Responda só o número.')], 'Quanto é 17*23? Responda só o número.')).toBe('full-text')
+    expect(pasteProof([pad(short.replace('→', ''))], short)).toBe('symbols-dropped')
+    expect(pasteProof([pad(envelope.slice(0, 70)), pad(envelope.slice(70))], envelope)).toBe('full-text')
+    expect(pasteProof([pad('Quanto é 17*23?')], 'Quanto é 17*23? Responda só o número.')).toBeNull()
+    // A short envelope whose symbol was dropped is a whole prefix of itself.
+    expect(pastePrefix([pad(short.replace('→', ''))], short)).toBe(true)
+    expect(pastePrefix([pad('Quanto é 17*23?')], short)).toBe(false)
+  })
   it('accepts a prefix without the dropped symbol', () => {
     const visible = envelope.replace('→', '').slice(0, 90)
     expect(pastePrefix([visible], envelope)).toBe(true)
