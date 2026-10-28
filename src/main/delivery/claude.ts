@@ -71,10 +71,12 @@ export function createClaudeAdapter(): DeliveryAdapter {
       const proof = pasteProof(input, context.envelope)
       if (proof) return { ok: true, proof, reason: null, seq: screen.seq }
       const extraLines = context.envelope.split('\n').length - 1
-      const match = input.length === 1 ? /^\[Pasted text #(\d+) \+(\d+) lines?\]$/.exec(input[0]) : null
+      const match = input.length === 1 ? /^\[Pasted text #(\d+)(?: \+(\d+) lines?)?\]$/.exec(input[0]) : null
       const old = context.baseline.lines.join('\n')
-      // The M0 Claude capture defines K as extra LF, not total lines. Never accept an old marker.
-      if (extraLines > 0 && match && Number(match[2]) === extraLines && !old.includes(input[0])) {
+      // The M0 Claude capture defines K as extra LF, not total lines. A long single-line paste collapses with no line
+      // count (D45, delivery capture 2026-10-28: 882 characters, "[Pasted text #1]"). Never accept an old marker.
+      const counted = match?.[2] === undefined ? extraLines === 0 && context.envelope.length >= 200 : extraLines > 0 && Number(match[2]) === extraLines
+      if (match && counted && !old.includes(input[0])) {
         return { ok: true, proof: 'collapsed-marker', reason: null, seq: screen.seq }
       }
       return no('paste_mismatch')

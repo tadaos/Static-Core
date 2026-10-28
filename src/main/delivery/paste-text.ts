@@ -1,11 +1,12 @@
 import type { PasteEvidence } from './adapter'
 
 const pattern = (value: string) => value.split('\n').map(row => row.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[ \\n]*')
-// Some TUIs drop symbol characters from a paste (an arrow, an emoji: 5.35, seen with '→' in Codex) while letters,
-// digits, punctuation and spacing survive. Only an envelope that has symbols gets this second, symbol-less comparison,
+// Some TUIs drop characters from a paste (5.35: '→' in Codex; D46, delivery capture 2026-10-28: the dash '—') while
+// letters (accents included), digits, ASCII punctuation and spacing survive. Only an envelope that has such characters
+// (anything outside letters, marks, digits, whitespace and printable ASCII) gets this second comparison without them,
 // as strict as the first about everything else.
-const SYMBOL = /\p{S}/u
-const withoutSymbols = (value: string) => value.replace(/\p{S}/gu, '')
+const SYMBOL = /[^\p{L}\p{M}\p{N}\s\x21-\x7e]/u
+const withoutSymbols = (value: string) => value.replace(/[^\p{L}\p{M}\p{N}\s\x21-\x7e]/gu, '')
 const sameText = (rendered: string, envelope: string) => rendered === envelope || rendered.replace(/\n/g, '') === envelope.replace(/\n/g, '') || new RegExp('^' + pattern(rendered) + '$').test(envelope)
 // A full-screen TUI paints every cell: a real row comes padded with spaces to the terminal's width (Codex 0.164 and
 // Claude 2.1 captures). The padding is not part of the paste, and the envelope's own trailing spaces cannot be seen.

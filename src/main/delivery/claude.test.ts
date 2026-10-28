@@ -69,6 +69,15 @@ describe('Claude v5 positive styled recognition', () => {
     const long = Array.from({ length: 13 }, (_, i) => `Linha ${i + 1} da delegação: implemente a tarefa e mande ao GPT-Sol.`).join('\n')
     expect(adapter.verify(screen(pasted(long)), { ...context(), envelope: long }).proof).toBe('full-text')
   })
+  it('accepts the line-count-free marker Claude shows for a long single-line paste, and only for one (D45)', () => {
+    const long = 'Aqui é o GPT-Sol. Tarefa 10: ajustes bloqueantes; '.repeat(18).trim()
+    expect(adapter.verify(screen(pasted('[Pasted text #1]')), { ...context(), envelope: long }).proof).toBe('collapsed-marker')
+    expect(adapter.verify(screen(pasted('[Pasted text #1]')), { ...context(), envelope: 'curta' }).ok).toBe(false)
+    expect(adapter.verify(screen(pasted('[Pasted text #1]')), context()).ok).toBe(false)
+    const ctx = { ...context(), envelope: long }
+    ctx.baseline = { ...ctx.baseline, lines: ['[Pasted text #1]', ...ctx.baseline.lines.slice(1)] }
+    expect(adapter.verify(screen(pasted('[Pasted text #1]')), ctx).ok).toBe(false)
+  })
   it('accepts only a new compatible collapsed marker with or without hooks', () => {
     const collapsed = screen(pasted('[Pasted text #2 +1 lines]'))
     expect(adapter.verify(collapsed, context()).proof).toBe('collapsed-marker')

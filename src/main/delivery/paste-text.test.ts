@@ -31,6 +31,14 @@ describe('paste proof (5.35: symbols a TUI drops)', () => {
     expect(pastePrefix([long.slice(-150, -76), long.slice(-75)], long)).toBe(false)
     expect(pastePrefix(['em português.'], long)).toBe(false)
   })
+  it('also proves a paste whose dash Codex dropped, never one with a changed letter (D46)', () => {
+    const sent = 'Aqui é o Sonnet. Tarefa 5 corrigida. Arquivo: public/views/lancamentos.js — reload() usa token incremental; “aspas” e reticências…'
+    const shown = 'Aqui é o Sonnet. Tarefa 5 corrigida. Arquivo: public/views/lancamentos.js  reload() usa token incremental; aspas e reticências'
+    expect(pasteProof([shown], sent)).toBe('symbols-dropped')
+    expect(pasteProof([shown.replace('reticências', 'reticencias')], sent)).toBeNull()
+    expect(pasteProof([shown.replace('5', '6')], sent)).toBeNull()
+    expect(pasteProof([shown.replace('reload()', 'reload')], sent)).toBeNull()
+  })
   it('accepts a prefix without the dropped symbol', () => {
     const visible = envelope.replace('→', '').slice(0, 90)
     expect(pastePrefix([visible], envelope)).toBe(true)

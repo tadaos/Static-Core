@@ -267,3 +267,17 @@ it('broker navigation finishes at DOM readiness and preserves a cancellation cod
   expect(guest.stop).toHaveBeenCalledOnce()
   h.views.close()
 })
+it('a navigation that changes only the hash finishes in the same document, with no dom-ready (D48)', async () => {
+  const h = setup()
+  const { guest } = h.attach()
+  let finished = false
+  const pending = h.views.navigate({ ...h.node, url: 'http://localhost:3000/#/orcamentos' }, { domReady: true }).then(() => { finished = true })
+  await new Promise(resolve => setImmediate(resolve))
+  guest.emit('did-navigate-in-page', {}, 'http://localhost:3000/#/x', false)
+  await new Promise(resolve => setImmediate(resolve))
+  expect(finished).toBe(false)
+  guest.emit('did-navigate-in-page', {}, 'http://localhost:3000/#/orcamentos', true)
+  await pending
+  expect(guest.listenerCount('dom-ready')).toBe(0)
+  h.views.close()
+})

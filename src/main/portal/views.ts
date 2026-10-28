@@ -270,18 +270,23 @@ export class PortalViews {
           const guest = entry.guest!
           const cleanup = () => {
             guest.removeListener('dom-ready', ready)
+            guest.removeListener('did-navigate-in-page', inPage)
             options.signal?.removeEventListener('abort', abort)
           }
           const ready = () => {
             cleanup()
             resolve()
           }
+          // A URL that changes only after # stays in the same document: no dom-ready comes, and the command hung until
+          // its timeout (D48, live test 2026-10-28: a SPA's hash routes).
+          const inPage = (_event: unknown, _url: string, mainFrame: boolean) => { if (mainFrame) ready() }
           const abort = () => {
             cleanup()
             guest.stop()
             reject(new Error('portal_cancelled'))
           }
           guest.once('dom-ready', ready)
+          guest.on('did-navigate-in-page', inPage)
           options.signal?.addEventListener('abort', abort, { once: true })
           if (options.signal?.aborted) {
             abort()
