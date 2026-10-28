@@ -13,6 +13,18 @@ function composer(screen: DeliveryScreen, confirming = false) {
   if (title >= 0 && choice >= 0 && controls > choice && composerRow < 0 && screen.cursor.y > title && screen.cursor.y <= title + 1 + controls) {
     return { row: -1, reason: 'hooks_review' }
   }
+  // D52 (live test 7, Codex 0.164): a menu that waits for the user's choice, e.g. "Update available" with "› 1. Update
+  // now / 2. Skip / 3. Skip until next version". Its own reason, so the card and the senders tell the user; never
+  // answered here (no Esc, no Skip).
+  // A prompt of the user's own that began "1." echoes in the history the same way: only the last such row counts, with
+  // another numbered option next to it, the menu's controls below it and no composer after it.
+  const selected = screen.lines.findLastIndex(line => /^\s*› \d+\.\s+\S/.test(line))
+  const below = selected < 0 ? [] : screen.lines.slice(selected + 1)
+  if (selected >= 0 && screen.lines.some((line, index) => Math.abs(index - selected) <= 3 && index !== selected && /^\s+\d+\.\s+\S/.test(line)) &&
+      below.some(line => /\benter\b.*\b(?:continue|confirm|select)\b|\besc\b.*\bskip\b/i.test(line)) && !below.some(line => /^› (?!\d+\.)/.test(line))) {
+    const update = screen.lines.some(line => /^\s*(?:[✨•]\s*)?Update available\b/i.test(line)) && screen.lines.some(line => /\bUpdate now\b/i.test(line))
+    return { row: -1, reason: update ? 'update_choice' : 'numbered_choice' }
+  }
   if (screen.styled.length !== screen.rows) return { row: -1, reason: 'styles_unavailable' }
   if (screen.styled.some(row => row.cells.some(run => run.inverse || (run.bg !== -1 && run.text.trim())))) {
     return { row: -1, reason: 'selection_or_overlay' }

@@ -111,6 +111,11 @@ describe('delivery notice on the card (L4.1, 5.10, 5.12, D33)', () => {
     expect(cardStatus(active, { enabled: false, reason: 'Tela ocupada' })).toMatchObject({ label: 'ocupado', why: 'Tela ocupada' })
     expect(cardStatus(active, { enabled: true, reason: null }, [request({ deliveryState: 'attempted', outcome: 'pending' })]).label).toBe('ocupado')
     expect(cardStatus(active, { enabled: true, reason: null }, [request({ deliveryState: 'unknown', outcome: 'unknown' })])).toMatchObject({ label: 'aguardando você', tone: 'warn' })
+    // D52: a menu in the agent's terminal holds the queue; the card asks the user, in its status and its Avisos.
+    const choice = { enabled: true, reason: null, awaitingChoice: true }
+    expect(cardStatus(active, choice, [request({ deliveryState: 'queued', outcome: 'pending' })])).toMatchObject({ label: 'aguardando você', tone: 'warn', why: expect.stringContaining('Esperando uma escolha no terminal') })
+    expect(deliveryNotice([request({ deliveryState: 'queued', outcome: 'pending' })], choice)).toContain('Esperando uma escolha no terminal')
+    expect(deliveryNotice([request({ deliveryState: 'queued', outcome: 'pending' })], { awaitingChoice: false })).toBeNull()
   })
 })
 

@@ -82,7 +82,7 @@ export type QueueRequest = { id: string; origin: string; target: string; deliver
 // An agent that ended is no longer the card's: the snapshot then has agent null.
 export type QueueAgent = { invocationId: string; generation: number; provider: 'claude' | 'codex'; state: 'starting' | 'active'; version: string | null }
 // agent null: no agent in the card (an idle shell, its normal state), with no requests and delivery off.
-export type QueueSnapshot = { agent: QueueAgent | null; paused: boolean; requests: QueueRequest[]; delivery: { enabled: boolean; reason: string | null; hooks?: HookDiagnostics } }
+export type QueueSnapshot = { agent: QueueAgent | null; paused: boolean; requests: QueueRequest[]; delivery: { enabled: boolean; reason: string | null; hooks?: HookDiagnostics; awaitingChoice?: boolean } }
 // The card's startup command typed with Enter (§6.1 §4); submitted false/unknown carries why, shown on the card.
 // no_autorun: STCORE_NO_AUTORUN=1, the command was typed without Enter. opt_out: typed without Enter on purpose (a card
 // with autoResume off, restored at boot, §6.5 §3). cancelled: the boot item was cancelled or ran out of time;

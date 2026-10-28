@@ -1,7 +1,7 @@
 import { z } from 'zod'
-import { renderEnvelope, type Requests } from './requests'
+import { renderEnvelope, type Request, type Requests } from './requests'
 import type { ManagedSession, SessionRegistry } from './session-registry'
-import { DeliveryBinding, QueueStateInput, ResolveDelivery } from '../../packages/protocol/delivery'
+import { DeliveryBinding, QueueStateInput, ResolveDelivery, awaitingUserChoice } from '../../packages/protocol/delivery'
 import { deliveryQueueState } from './agent-queue'
 import { DeliveryHost, type HostDependencies, type LaunchBaseline } from './delivery/host'
 import { createClaudeAdapter } from './delivery/claude'
@@ -81,10 +81,22 @@ export class Dispatcher {
     if (!this.host) return Promise.resolve({ ready: false, reason: 'detector_unavailable', detailCode: 'adapter_absent' })
     return this.host.observeResumeReady(binding, AbortSignal.any([signal, this.abort.signal]), onReadiness)
   }
-  deliveryStatus(agentId:string): {enabled:boolean;reason:string|null;hooks?:HookDiagnostics} {
-    const status = this.deliveryEligibility(agentId)
+  deliveryStatus(agentId:string): {enabled:boolean;reason:string|null;hooks?:HookDiagnostics;awaitingChoice?:boolean} {
+    const status = { ...this.deliveryEligibility(agentId), ...(this.awaitingChoice(agentId) ? { awaitingChoice: true } : {}) }
     const agent = this.registry.get(agentId)
     return agent.provider === 'pwsh' ? status : { ...status, hooks: this.registry.hookDiagnostics(agentId) }
+  }
+  // D52 (live test 7): the agent's last delivery attempt found a menu or choice only the user answers, and a request
+  // still waits for it. The pump never answers it; the card and the senders tell the user.
+  awaitingChoice(agentId:string): boolean {
+    let agent
+    try { agent = this.registry.get(agentId) } catch { return false }
+    return agent.active && awaitingUserChoice(agent.deliveryReason) &&
+      this.requests.pendingTarget(agentId).some(row => row.outcome === 'pending' && (row.delivery_phase ?? 'queued') === 'queued')
+  }
+  // A sender's queued request to such an agent says so (send, ask, status): tell the user, do not resend.
+  private waitingRow<T extends Request>(row: T): T & { waiting?: 'user_choice' } {
+    return row.outcome === 'pending' && (row.delivery_phase ?? 'queued') === 'queued' && this.awaitingChoice(row.target) ? { ...row, waiting: 'user_choice' } : row
   }
   private deliveryEligibility(agentId:string): {enabled:boolean;reason:string|null} {
     const agent = this.registry.get(agentId)
@@ -500,10 +512,11 @@ export class Dispatcher {
       let row
       try { row = binding?this.requests.delivery.send(session.id,binding,p.body,p.requestId,p.askBack):this.requests.send(session.id, p.target, p.body, p.requestId,p.askBack) }
       catch(error) { if(error instanceof Error && error.message==='Cards não conectados') throw this.missingAsk(session,p.target); throw error }
-      void this.pump(p.target); return this.requests.get(row.id)
+      void this.pump(p.target); return this.waitingRow(this.requests.get(row.id))
     }
     if (method === 'status') {
-      const p = z.object({ requestId: z.string() }).parse(input); return this.requests.authorize(session.id, p.requestId)
+      const p = z.object({ requestId: z.string() }).parse(input), row = this.requests.authorize(session.id, p.requestId)
+      return this.waitingRow(row)
     }
     if(method==='check') {
       const p=z.object({target:z.string().min(1).max(200)}).parse(input),target=this.resolve(session,p.target,'terminal'),peer=this.registry.get(target)
@@ -515,7 +528,7 @@ export class Dispatcher {
     if (method === 'reply') {
       const p = z.object({ requestId: z.string(), result: z.string() }).parse(input); const row = this.requests.reply(session.id, p.requestId, p.result); void this.pump(session.id); return row
     }
-    if (method === 'expire') { const p = z.object({ requestId: z.string() }).parse(input); const row = this.requests.authorize(session.id, p.requestId); if (row.origin !== session.id) throw new Error('Only origin expires'); return this.requests.expire(row.id) }
+    if (method === 'expire') { const p = z.object({ requestId: z.string() }).parse(input); const row = this.requests.authorize(session.id, p.requestId); if (row.origin !== session.id) throw new Error('Only origin expires'); return this.waitingRow(this.requests.expire(row.id)) }
     if (method === 'pause') {
       const p = z.object({ paused:z.boolean(), expectedAgentId:z.string().optional() }).parse(input)
       if(session.shellId || session.provider==='pwsh' || p.expectedAgentId!==undefined) this.pauseCard(session.shellId??session.id,p.expectedAgentId??'',p.paused)

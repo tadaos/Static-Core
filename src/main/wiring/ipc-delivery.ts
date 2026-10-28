@@ -2,7 +2,7 @@ import { app } from 'electron'
 import { accessSync, constants } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, ResolveDelivery, type DeliveryQueueSnapshot, type QueueSnapshot } from '../../../packages/protocol'
+import { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, ResolveDelivery, awaitingUserChoice, type DeliveryQueueSnapshot, type QueueSnapshot } from '../../../packages/protocol'
 import type { ManagedSession } from '../session-registry'
 import { FixtureCapture } from '../delivery/capture'
 import { NO_AGENT, agentQueue } from '../agent-queue'
@@ -27,6 +27,9 @@ const DELIVERY_REASONS: Record<string, string> = {
   hook_rejected: 'O app recusou o SessionStart do agente.',
   hook_session_start_missing: 'O hook conectou, mas o SessionStart do agente não chegou.'
 }
+
+// D52: a menu or choice in the agent's terminal holds its queue until the user answers it there.
+const AWAITING_CHOICE = 'Esperando uma escolha no terminal: o agente mostra um menu que só você responde. Responda no terminal e a fila continua.'
 
 // The card's Fila and its delivery state (6.2 §5-§6), and the dev fixture capture.
 export function wireDelivery(core: Core, { dispatcher, agentScreens }: Services, pipe: PipeState) {
@@ -62,14 +65,16 @@ export function wireDelivery(core: Core, { dispatcher, agentScreens }: Services,
   const deliveryStatus = (session: ManagedSession): QueueSnapshot['delivery'] => explained(session, dispatcher.deliveryStatus(session.id))
   // The dispatcher's reason (a code) in words, gated by the pipe. The hook diagnostics go along on every path, the
   // pipe's failures included.
-  const explained = (session: ManagedSession, { enabled, reason, hooks: diagnostics }: ReturnType<Dispatcher['deliveryStatus']>): QueueSnapshot['delivery'] => {
-    const hooks = diagnostics ? { hooks: diagnostics } : {}
-    if (pipe.error) return { enabled: false, reason: `Pipe do CLI indisponível: ${pipe.error}`, ...hooks }
-    if (!pipe.server) return { enabled: false, reason: 'Pipe do CLI ainda não está pronto.', ...hooks }
+  const explained = (session: ManagedSession, { enabled, reason, hooks: diagnostics, awaitingChoice }: ReturnType<Dispatcher['deliveryStatus']>): QueueSnapshot['delivery'] => {
+    const extra = { ...(diagnostics ? { hooks: diagnostics } : {}), ...(awaitingChoice ? { awaitingChoice } : {}) }
+    if (pipe.error) return { enabled: false, reason: `Pipe do CLI indisponível: ${pipe.error}`, ...extra }
+    if (!pipe.server) return { enabled: false, reason: 'Pipe do CLI ainda não está pronto.', ...extra }
     const why = reason === 'provider_session_changed' ? `A sessão do agente mudou (/clear, fork ou resume): ${session.shellId ? 'rode o agente de novo neste terminal' : 'abra um novo terminal'} para voltar a receber pedidos.` : reason && (DELIVERY_REASONS[reason] ?? `Entrega automática desligada: ${reason}`)
-    const late = session.deliveryReason ? `Última tentativa adiada: ${DELIVERY_REASONS[session.deliveryReason] ?? session.deliveryReason}` : null
+    // A choice the user already answered, with nothing left queued, is no longer news.
+    const late = awaitingChoice ? AWAITING_CHOICE : awaitingUserChoice(session.deliveryReason) ? null
+      : session.deliveryReason ? `Última tentativa adiada: ${DELIVERY_REASONS[session.deliveryReason] ?? session.deliveryReason}` : null
     const degraded = pipe.degraded ? `Pipe do CLI degradado: ACL do sandbox indisponível (${pipe.degraded}).` : null
-    return { enabled, reason: enabled ? [late, degraded].filter(Boolean).join(' ') || null : why, ...hooks }
+    return { enabled, reason: enabled ? [late, degraded].filter(Boolean).join(' ') || null : why, ...extra }
   }
   // The card's Fila (6.2 §5-§6), by its stable node: the dispatcher's snapshot (shown with no agent too, for an
   // unconfirmed request to resolve) and its reasons in words.

@@ -43,13 +43,18 @@ export const DeliveryQueueRequest = z.object({
   result: z.string().nullable(), lateResult: z.string().nullable(), candidate: z.string().nullable(),
   confirmation: DeliveryConfirmation.nullable(), resolution: ResolutionRecord.nullable(), replacementOf: RequestId.nullable()
 }).strict()
+// D52 (live test 7): the not-ready reasons that mean the agent's terminal shows a menu or choice only the user answers
+// (Codex's update menu and numbered choices; Claude's permission, numbered and picker prompts, folder trust). A delivery
+// reason may join several with commas. Nothing chooses for the user; the card and the senders say so.
+const USER_CHOICE = new Set(['update_choice', 'numbered_choice', 'numbered-choice', 'permission', 'picker', 'trust-dialog'])
+export const awaitingUserChoice = (reason: string | null | undefined) => !!reason && reason.split(',').some(each => USER_CHOICE.has(each.trim()))
 export const DeliveryQueueSnapshot = z.object({
   workspaceId: z.string().uuid(), nodeId: z.string().uuid(), paused: z.boolean(),
   agent: z.object({ binding: DeliveryBinding, preset: z.string(), state: z.enum(['starting', 'active']),
     version: z.string().nullable() }).strict().nullable(),
   requests: z.array(DeliveryQueueRequest),
   delivery: z.object({ enabled: z.boolean(), reason: z.string().nullable(), blockedBy: z.array(RequestId),
-    hooks: HookDiagnostics.optional()
+    hooks: HookDiagnostics.optional(), awaitingChoice: z.boolean().optional()
   }).strict()
 }).strict()
 export type DeliveryQueueSnapshot = z.infer<typeof DeliveryQueueSnapshot>

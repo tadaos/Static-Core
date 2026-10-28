@@ -84,7 +84,7 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
       {agent && <AgentStatus status={cardStatus(agent, queue.snapshot!.delivery, queue.snapshot!.requests)}/>}</>
   // D33: what the card has to say once it settled goes to its Avisos button; a running auto-resume keeps its strip (it
   // has Parar and ends by itself).
-  const delivery = agent && !ended ? deliveryNotice(queue.snapshot!.requests) : null
+  const delivery = agent && !ended ? deliveryNotice(queue.snapshot!.requests, queue.snapshot!.delivery) : null
   const notices: Notice[] = [
     ...(resumeStatus && !resumeStatus.running ? [{ key: 'resume', text: resumeStatus.text, tone: resumeStatus.alert ? 'warn' as const : 'info' as const }] : []),
     ...(delivery ? [{ key: 'delivery', text: delivery, tone: 'warn' as const, action: { label: 'Abrir Fila', run: () => setShowQueue(true) } }] : [])

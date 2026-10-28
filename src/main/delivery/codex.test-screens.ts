@@ -28,6 +28,17 @@ export function codexInspection(content?:string, changes:Partial<Inspection> = {
   }
 }
 
+// D52 (live test 7, Codex 0.164.0): the update menu Codex opened right after the card's first message, as relayed.
+export const UPDATE_MENU = ['  ✨ Update available · 0.164.0 → 0.165.0', '', '› 1. Update now (runs npm install -g @openai/codex)', '  2. Skip', '  3. Skip until next version', '', '  enter continue · esc skip']
+export function codexMenuInspection(menu: string[] = UPDATE_MENU): Inspection {
+  const lines = [...menu]
+  while (lines.length < 30) lines.unshift('')
+  return codexInspection(undefined, {
+    lines, rows: lines.length, cols: 100, cursor: { x: 2, y: lines.findIndex(line => /^› \d+\./.test(line)) },
+    styled: lines.map((text, row) => ({ row, runs: [{ text, fg: -1, bg: -1, dim: false, italic: false, inverse: false }] }))
+  })
+}
+
 // Synthetic 0.164.0 composer: soft wraps, plain (non-dim) paste, blank
 // padding before the model/cwd/context footer, cursor on the last input row.
 export function codex164Inspection(content?: string, changes: Partial<Inspection> = {}): Inspection {

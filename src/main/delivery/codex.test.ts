@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { createCodexAdapter } from './codex'
 import { DeliveryHost, deliveryScreen, type HostAttempt } from './host'
 import { context, hook } from './test-screens'
-import { codex164Inspection, codexInspection } from './codex.test-screens'
+import { UPDATE_MENU, codex164Inspection, codexInspection, codexMenuInspection } from './codex.test-screens'
 import { renderEnvelope, type Request } from '../requests'
 import hooksReview from '../fixtures/delivery/codex/hooks-review.synthetic.json'
 // D49, delivery capture of the live test 6 (Codex 0.164): a long multi-line ask left without Enter.
@@ -118,6 +118,21 @@ it('classifies synthetic hook review before overlay/composer guards and never tr
   expect(adapter.verify(screen, context())).toMatchObject({ ok: false, reason: 'hooks_review' })
   const ordinary = codexInspection('Please review hooks in the project')
   expect(adapter.ready(deliveryScreen(ordinary, 0, null)).reason).toBe('cursor_not_at_start')
+})
+
+it('recognizes the update menu and other numbered choices as waiting for the user, never as ready, and never a past prompt (D52)', () => {
+  const adapter = createCodexAdapter()
+  for (const menu of [UPDATE_MENU, UPDATE_MENU.map(line => line.replace('enter continue · esc skip', 'Press enter to continue'))]) {
+    const screen = deliveryScreen(codexMenuInspection(menu), 0, null)
+    expect(adapter.ready(screen)).toEqual({ ready: false, reason: 'update_choice' })
+    expect(adapter.verify(screen, context())).toMatchObject({ ok: false, reason: 'update_choice' })
+  }
+  const other = deliveryScreen(codexMenuInspection(['  Allow Codex to work in this folder?', '', '› 1. Yes, continue', '  2. No, quit', '', '  Press enter to confirm']), 0, null)
+  expect(adapter.ready(other)).toEqual({ ready: false, reason: 'numbered_choice' })
+  // A prompt of the user's that began "1." stays in the history above an idle composer: ready.
+  const history = codex164Inspection()
+  history.lines.splice(3, 4, '› 1. compare as metas', '  2. press enter to continue', '', '• Done.')
+  expect(adapter.ready(deliveryScreen(history, 0, null))).toEqual({ ready: true, reason: null })
 })
 
 it('does not classify a human draft or historical review text as the hooks review panel', () => {

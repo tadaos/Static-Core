@@ -22,7 +22,7 @@ export function commandOutput(command: string | undefined, result: unknown, args
   return JSON.stringify(result) + '\n'
 }
 export function commandFailureMessage(command: string | undefined, result: unknown): string {
-  if (command === 'ask') return `stcore ask: prazo sem resposta; use stcore check <alvo> e stcore status ${(result as { id?: string } | null)?.id ?? '<id>'}; não reenvie automaticamente\n`
+  if (command === 'ask') return `stcore ask: prazo sem resposta; use stcore check <alvo> e stcore status ${(result as { id?: string } | null)?.id ?? '<id>'}; não reenvie automaticamente${(result as SendRow | null)?.waiting === 'user_choice' ? `; ${USER_CHOICE_NOTE}` : ''}\n`
   if (command === 'portal') {
     const failure = result as { code?: string; mayHaveActed?: boolean; dialog?: { type: string; message: string } }
     const hint = failure.code === 'portal_value_invalid' ? '; the field takes its whole value in the HTML format (date 2026-11-30, time 09:30, datetime-local 2026-11-30T09:30, month 2026-11, week 2026-W48) within its min/max; dialog --text only answers a prompt'
@@ -39,7 +39,9 @@ export function commandExitCode(command: string|undefined, result: unknown): num
 }
 // A send waits a few seconds for the first delivery attempt and says how it went (2026-10-28): before, it returned the
 // id at once and a refused or stalled delivery went unseen by its sender (D38: 10 minutes of a team waiting).
-type SendRow = RequestStatus & { delivery_state?: string; reason?: string | null }
+type SendRow = RequestStatus & { delivery_state?: string; reason?: string | null; waiting?: string }
+// D52 (live test 7): the target's terminal shows a menu only the user answers (an update prompt, a numbered choice).
+const USER_CHOICE_NOTE = 'waiting for the user: the target\'s terminal shows a menu or choice only the user answers; tell the user to answer it in that terminal. Do not resend; the request stays queued and is delivered after it'
 const SEND_WAIT_MS = 8000
 const SEND_NOTES: Record<string, string> = {
   submitted: 'delivered: the target received the prompt',
@@ -50,17 +52,17 @@ const SEND_NOTES: Record<string, string> = {
 async function delivered(row: SendRow, status: () => Promise<SendRow>, now: () => number, sleep: (ms: number) => Promise<void>) {
   const deadline = now() + SEND_WAIT_MS
   let current = row
-  while (current.delivery_state === 'queued' && current.outcome === 'pending' && now() < deadline) {
+  while (current.delivery_state === 'queued' && current.outcome === 'pending' && current.waiting !== 'user_choice' && now() < deadline) {
     await sleep(250)
     try { current = await status() } catch { break }
   }
   const state = current.outcome === 'failed' ? 'failed' : current.delivery_state ?? 'queued'
-  return { ...current, note: SEND_NOTES[state] ?? state }
+  return { ...current, note: state === 'queued' && current.waiting === 'user_choice' ? USER_CHOICE_NOTE : SEND_NOTES[state] ?? state }
 }
 // Text piped from PowerShell arrives with CRLF line ends (D38, live test 2026-10-28): a carriage return or a tab is a
 // control character the delivery host never pastes, so it becomes a plain line break or spaces.
 export const plainText = (value: string) => value.replace(/\r\n?/g, '\n').replace(/\t/g, '  ')
-export async function runCommand(argv: string[], credentials: Credentials, call: RpcCall, io: { readStdin: () => Promise<string>; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<unknown> {
+export async function runCommand(argv: string[], credentials: Credentials, call: RpcCall, io: { readStdin: () => Promise<string>; now?: () => number; sleep?: (ms: number) => Promise<void>; notice?: (text: string) => void }): Promise<unknown> {
   const [command, ...args] = argv
   const invoke = <T>(method: string, params: unknown) => call<T>(credentials, method, params)
   const required = (value: string|undefined, name: string) => { if (!value) throw new Error(`Missing ${name}`); return value }
@@ -151,10 +153,13 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     if (command === 'send') return delivered(row, () => invoke<SendRow>('status',{requestId}), now, sleep)
     if (row.outcome !== 'pending') return row
     const deadline = now()+timeout
+    let told = false
     try {
       while (now() < deadline) {
-        const current = await invoke<RequestStatus>('status',{requestId})
+        const current = await invoke<SendRow>('status',{requestId})
         if (current.outcome !== 'pending') return current
+        // D52: said once, while the ask keeps waiting for the reply the user's answer will let through.
+        if (current.waiting === 'user_choice' && !told) { told = true; io.notice?.(`stcore ask: ${USER_CHOICE_NOTE}\n`) }
         await sleep(Math.min(250,Math.max(0,deadline-now())))
       }
       return await invoke('expire',{requestId})
@@ -173,7 +178,10 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     if(args.includes('--expected-agent-id'))throw new Error('Duplicate expected agent id')
     return value
   }
-  if (command === 'status') return invoke(command,{requestId:required(args[0],'request id')})
+  if (command === 'status') {
+    const row = await invoke<SendRow>(command,{requestId:required(args[0],'request id')})
+    return row?.waiting === 'user_choice' ? { ...row, note: USER_CHOICE_NOTE } : row
+  }
   if (command === 'cancel') {
     const expectedAgentId=expectedAgent(), requestId=required(args[0],'request id')
     if(args.length!==1)throw new Error('Unexpected cancel arguments')

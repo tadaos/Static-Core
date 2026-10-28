@@ -59,6 +59,27 @@ it('send waits for the first delivery attempt and says how it went; a failed sen
   const failed=await runCommand(['send','GPT-Sol','oi'],credentials,async<T>()=>({id:'r',outcome:'failed',delivery_state:'queued',result:null}) as T,{readStdin:async()=>''})
   expect(commandExitCode('send',failed)).toBe(3)
 })
+it('send, status and ask say when the target waits for the user\'s choice in its terminal, without resending (D52)',async()=>{
+  let clock=0,polls=0
+  const sent:string[]=[]
+  // The first status still queued; the next ones see the menu (waiting), then the reply after the user answered it.
+  const call:RpcCall=async<T>(_c:unknown,method:string)=>{
+    sent.push(method)
+    if(method==='status'&&++polls>3)return {id:'r',outcome:'replied',delivery_state:'submitted',result:'ok'} as T
+    return {id:'r',outcome:'pending',delivery_state:'queued',result:null,...(method==='status'&&polls>1?{waiting:'user_choice'}:{})} as T
+  }
+  const io={readStdin:async()=>'',now:()=>clock,sleep:async(ms:number)=>{clock+=ms}}
+  const send=await runCommand(['send','GPT-Sol','oi'],credentials,call,io)
+  expect((send as {note:string}).note).toMatch(/^waiting for the user: .*menu.*tell the user.*Do not resend/)
+  expect(clock).toBeLessThan(8000)
+  expect(await runCommand(['status','r'],credentials,call,io)).toMatchObject({waiting:'user_choice',note:expect.stringMatching(/^waiting for the user/)})
+  polls=1;sent.length=0
+  const notices:string[]=[]
+  expect(await runCommand(['ask','GPT-Sol','oi'],credentials,call,{...io,notice:text=>notices.push(text)})).toMatchObject({outcome:'replied'})
+  expect(notices).toEqual([expect.stringMatching(/^stcore ask: waiting for the user/)])
+  expect(sent.filter(method=>method==='send')).toHaveLength(1)
+  expect(commandFailureMessage('ask',{id:'r',waiting:'user_choice'})).toContain('waiting for the user')
+})
 it.each(['status','expire'])('retains the accepted request id if %s transport fails without resending',async failing=>{
   let clock=0;const methods:string[]=[]
   const call:RpcCall=async<T>(_c:unknown,method:string)=>{methods.push(method);if(method===failing)throw new RpcTransportError('Pipe unavailable',false);return {outcome:'pending'} as T}

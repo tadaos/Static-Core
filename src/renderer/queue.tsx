@@ -159,11 +159,14 @@ function HookDetails({ hooks }: { hooks: HookDiagnostics }) {
 // The card's agent in three states (5.10 modo Maestri): pronto, ocupado (starting, busy screen, a delivery in flight)
 // or aguardando você (a request left unconfirmed). The reason rides in the title; the hooks stay in the Fila's details.
 export type CardStatus = { label: 'pronto' | 'ocupado' | 'aguardando você'; tone: Tone; why: string | null }
-type BadgeDelivery = Pick<DeliveryQueueSnapshot['delivery'], 'enabled' | 'reason'>
+type BadgeDelivery = Pick<DeliveryQueueSnapshot['delivery'], 'enabled' | 'reason' | 'awaitingChoice'>
 export const unconfirmed = (requests: readonly QueueRequest[]) => requests.filter(request => request.deliveryState === 'unknown' && !request.resolution && request.outcome !== 'replied' && request.outcome !== 'cancelled').length
+// D52: a menu in the agent's terminal holds the queue until the user answers it there.
+const CHOICE = 'Esperando uma escolha no terminal: responda o menu do agente e a fila continua.'
 export function cardStatus(agent: Pick<QueueAgent, 'state'>, delivery: BadgeDelivery, requests: readonly QueueRequest[] = []): CardStatus {
   const open = unconfirmed(requests)
   if (open) return { label: 'aguardando você', tone: 'warn', why: `${open === 1 ? 'Um pedido não confirmado' : `${open} pedidos não confirmados`}: confira o terminal e resolva na Fila.` }
+  if (delivery.awaitingChoice) return { label: 'aguardando você', tone: 'warn', why: CHOICE }
   const flying = requests.some(request => request.outcome === 'pending' && ['attempting', 'attempted', 'confirmed'].includes(request.deliveryState))
   if (agent.state === 'starting' || !delivery.enabled || flying) return { label: 'ocupado', tone: 'progress', why: delivery.reason ?? (agent.state === 'starting' ? 'O agente está iniciando.' : flying ? 'Entregando um pedido.' : null) }
   return { label: 'pronto', tone: 'ok', why: null }
@@ -173,9 +176,9 @@ export function AgentStatus({ status }: { status: CardStatus }) {
 }
 // The card's notice (D33: in its Avisos button) only for an unconfirmed request. A warning only: the Fila keeps
 // delivering; the resolution buttons are in the Fila.
-export function deliveryNotice(requests: readonly QueueRequest[] = []): string | null {
+export function deliveryNotice(requests: readonly QueueRequest[] = [], delivery?: Pick<BadgeDelivery, 'awaitingChoice'>): string | null {
   const open = unconfirmed(requests)
-  return open ? `${open === 1 ? 'Um pedido não foi confirmado' : `${open} pedidos não foram confirmados`}: confira o terminal e resolva na Fila.` : null
+  return open ? `${open === 1 ? 'Um pedido não foi confirmado' : `${open} pedidos não foram confirmados`}: confira o terminal e resolva na Fila.` : delivery?.awaitingChoice ? CHOICE : null
 }
 
 export function QueuePanel({ name, state, onPause, onCancel, onRefresh, onResolve }: QueuePanelProps) {

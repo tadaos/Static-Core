@@ -23,7 +23,7 @@ async function main() {
     for await (const chunk of process.stdin) { const value=Buffer.from(chunk); size+=value.length; if(size>196608) throw new Error('Input too large'); chunks.push(value) }
     return Buffer.concat(chunks).toString('utf8')
   }
-  const result = await runCommand(argv,credentials,rpcCall,{readStdin})
+  const result = await runCommand(argv,credentials,rpcCall,{readStdin,notice:text=>process.stderr.write(text)})
   process.stdout.write(commandOutput(argv[0],result,argv.slice(1)))
   process.exitCode=commandExitCode(argv[0],result)
   if(process.exitCode!==0)process.stderr.write(commandFailureMessage(argv[0], result))

@@ -7,7 +7,7 @@ import { Requests, type Request } from './requests'
 import { createClaudeAdapter } from './delivery/claude'
 import { createCodexAdapter } from './delivery/codex'
 import { inspection, pasted } from './delivery/test-screens'
-import { codexInspection } from './delivery/codex.test-screens'
+import { codexInspection, codexMenuInspection } from './delivery/codex.test-screens'
 
 for (const provider of ['claude','codex'] as const) {
   it(`${provider}: a new card delivers without a human turn; only the exact root hook confirms`, async () => {
@@ -73,6 +73,60 @@ for (const provider of ['claude','codex'] as const) {
   })
 }
 
+it('a Codex update menu holds the queue without any key, and the card and the sender say it waits for the user (D52)', async () => {
+  const db = new DatabaseSync(':memory:')
+  const registry = new SessionRegistry('pipe')
+  const requests = new Requests(db)
+  const workspace = randomUUID()
+  const origin = registry.create(workspace, 'claude')
+  const shell = registry.create(workspace, 'pwsh')
+  const target = registry.reserveInvocation(shell.id, 'codex', process.cwd())
+  registry.invocationStarted(target.id)
+  target.invocationState = 'running'
+  const nodeId = randomUUID()
+  let clock = 100000, menu = true
+  const writes: string[] = []
+  const dispatcher = new Dispatcher(registry, requests, {}, undefined, () => [{nodeId,title:'GPT-Sol',type:'terminal',sessionId:shell.id}], {
+    deliveryLaunchBaseline: () => ({promptRevision:1,promptSeq:1}),
+    preset: () => ({delivery:'tui',detector:'codex',hooks:true}),
+    adapters: {codex:createCodexAdapter()},
+    terminal: {
+      now: () => clock,
+      async sleep(ms) { clock += ms },
+      async inspect() { return menu ? codexMenuInspection() : codexInspection() },
+      write(_id, text) { writes.push(text) }
+    }
+  })
+  try {
+    const row = await dispatcher.rpc(origin,'send',{target:nodeId,body:'primeiro pedido',requestId:randomUUID()}) as Request
+    dispatcher.hook(target,{event:'SessionStart',payload:{session_id:randomUUID()}})
+    for (let i=0;i<100 && target.deliveryReason !== 'update_choice';i++) await Promise.resolve()
+    expect(target.deliveryReason).toBe('update_choice')
+    expect(writes).toEqual([])
+    expect(requests.get(row.id)).toMatchObject({delivery_phase:'queued',outcome:'pending'})
+    expect(dispatcher.deliveryStatus(target.id)).toMatchObject({enabled:true,awaitingChoice:true})
+    expect(await dispatcher.rpc(origin,'status',{requestId:row.id})).toMatchObject({id:row.id,waiting:'user_choice'})
+    const second = await dispatcher.rpc(origin,'send',{target:nodeId,body:'segundo pedido',requestId:randomUUID()})
+    expect(second).toMatchObject({waiting:'user_choice'})
+    // A long history after it, the target's own sends included, does not hide the queued request (review of D52).
+    const other = registry.create(workspace, 'claude')
+    for (let i = 0; i < 205; i++) {
+      const sent = requests.send(target.id, other.id, `histórico ${i}`, randomUUID())
+      requests.reply(other.id, sent.id, 'ok')
+    }
+    expect(requests.list(target.id).some(each => each.id === row.id)).toBe(false)
+    expect(dispatcher.deliveryStatus(target.id)).toMatchObject({awaitingChoice:true})
+    expect(await dispatcher.rpc(origin,'status',{requestId:row.id})).toMatchObject({waiting:'user_choice'})
+    // The user answered the menu in the terminal: the queue moves on and nothing says it waits any more.
+    menu = false
+    target.deliveryReason = null
+    expect(dispatcher.deliveryStatus(target.id).awaitingChoice).toBeUndefined()
+    expect(await dispatcher.rpc(origin,'status',{requestId:row.id})).not.toHaveProperty('waiting')
+  } finally {
+    await dispatcher.close()
+    db.close()
+  }
+})
 it.each(['modal','truncated'] as const)('keeps %s safe without blind Enter or replay', async mode => {
   const db = new DatabaseSync(':memory:')
   const registry = new SessionRegistry('pipe')
