@@ -54,6 +54,25 @@ Correção: exigir prova de ciclo (ter visto ocupado após o confirm, ou "Worked
 - [MELHORIA P3] Captura de entrega incerta sem redação e só se houve inspeção (C2-14).
 - FP: mutex/FIFO/teto da fila (Cx10); renomear/duplicado/troca de invocação (Cx11); Enter na caixa errada (C2-12, janela mínima); observer recriado (F5, Cx).
 
+## Verificação por teste (2026-10-28, tarde)
+
+`src/main/verificacao-analise-2026-10-28.test.ts` (12/12 passam; cada teste documenta o comportamento ATUAL, com banco em memória e telas sintéticas, sem sessão paga). Os lotes de correção devem inverter as asserções correspondentes.
+
+| Item | Veredito | O que o teste mostra |
+|---|---|---|
+| 1 (A1) | **BUG confirmado** | depois do ask back, o segundo `send` B→A lança "Resposta tardia conflitante" e a linha nova não existe (rollback); volta a funcionar só depois de um pedido novo A→B |
+| 2 (A2) | **BUG confirmado** | resultado tardio do pedido 1 fecha o pedido 2 com `ask_back`; o 1 fica sem `late_result` |
+| 3 (A3) | **RISCO confirmado** | o ask back resolve o ask de A na hora; o pedido B→A fica `queued`; o ask seguinte de A não o resolve; na CLI, `ask` com status sempre `pending` só sai aos 600 s com `client_deadline` |
+| 4 (B1) | **BUG confirmado** | pedido único, colagem incerta, texto desenhado depois: 10 pumps e nenhum Enter; `deliveryReason` fica `paste_not_verified` |
+| 5 (B2) | **BUG confirmado** | o Enter só sai quando chega o pedido B; A continua `unknown`, sem `confirmation` nem `result`, mesmo depois de o alvo aceitar o Enter e B ser colado |
+| 6 (C1) | **BUG confirmado** | Codex: linha de resposta "* Carregando dados..." mantém o observer aberto até 899 s; Claude: a mesma linha dá `busy-spinner` e "esc to interrupt" citado dá `busy` (colagem bloqueada); Codex: `modal_or_busy` |
+| 7 (C2) | **RISCO confirmado (mecanismo)** | tela pós-Enter com "Worked for" antigo e sem spinner: duas amostras iguais (0 e 500 ms) devolvem a tela velha como resposta; se o Codex real demora mais que um pump para desenhar o spinner não foi medido |
+| 8 (C3) | **confirmado, por política** | prompt de permissão parado 2 s vira a resposta do ask (`replied`) |
+| 9 (D1) | **BUG confirmado** | aos 900 s o pedido vira `unknown`; `screenReply` e ask back posteriores não entram; o texto chega a A só como prompt novo |
+| 10 (D2) | **BUG confirmado** | `cancel` sem `expectedAgentId` lança `agent_changed` para agente em card pwsh; só passa com o id interno da invocação, que `list` não mostra |
+| 14 (D3) | **BUG confirmado** | corpo de 40 KB passa na validação do dispatcher e é recusado por `Requests.send` |
+| 11, 12, 18 e P3 | não testados | 11 e 12 dependem de captura real; 18 é evidente em `terminals.ts:141` |
+
 ## Ordem sugerida de correção
 
 1. Grupo B (4+5) num lote: fecha o D53 de verdade.
