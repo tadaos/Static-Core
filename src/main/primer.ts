@@ -32,6 +32,7 @@ export function skillText(): string {
     '- `stcore status <requestId>`: inspect a request you sent or received. With ask, `--request-id <id>` lets you keep a known id for follow-up.',
     '- `stcore cancel <requestId>`: cancel your pending request; text already delivered cannot be removed.',
     '- `stcore note read <note>`: prints the note and its revision. `stcore note write <note> <revision> <text>`: replaces it only if `<revision>` is still current; on a conflict, read again and redo.',
+    '- Text with more than one line (a note in Markdown, a long prompt) must go through stdin with `-`, e.g. `$text | stcore note write "Note" 3 -` in PowerShell or `printf \'%s\' "$text" | stcore note write "Note" 3 -` in bash: on Windows `stcore` is a .cmd and cmd.exe cuts an argument at its first line break, so only the first line would arrive. Read the note back to check.',
     '- `stcore check <card>`: read the current screen of a terminal you may ask.',
     '- A connected Terminal with no agent (a plain PowerShell) is also a target: `stcore ask "Terminal" "<command>"` types the text as one command line at its idle prompt, presses Enter and returns its screen once the prompt is back. One line, no control characters, up to 512 characters; the user watches it run in the card. Prefer it over an internal shell when the user should see the command.',
     '',

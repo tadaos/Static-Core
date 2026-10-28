@@ -24,6 +24,13 @@ describe('paste proof (5.35: symbols a TUI drops)', () => {
     expect(pastePrefix([pad(short.replace('→', ''))], short)).toBe(true)
     expect(pastePrefix([pad('Quanto é 17*23?')], short)).toBe(false)
   })
+  it('accepts the end of a long paste whose first rows scrolled out of the composer (live test 2026-10-28)', () => {
+    const long = 'Rodada 3. Argumento do Codex: ' + 'Sua única linha causal demonstra sucessão, não identidade. '.repeat(6) + 'Responda em até 100 palavras, em português.'
+    const rows = [long.slice(-150, -75), long.slice(-75)]
+    expect(pastePrefix(rows, long)).toBe(true)
+    expect(pastePrefix([long.slice(-150, -76), long.slice(-75)], long)).toBe(false)
+    expect(pastePrefix(['em português.'], long)).toBe(false)
+  })
   it('accepts a prefix without the dropped symbol', () => {
     const visible = envelope.replace('→', '').slice(0, 90)
     expect(pastePrefix([visible], envelope)).toBe(true)

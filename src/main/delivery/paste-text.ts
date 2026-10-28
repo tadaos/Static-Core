@@ -26,12 +26,13 @@ export function pasteProof(rows: string[], whole: string): PasteEvidence['proof'
 }
 
 // We already observed an empty composer and performed our single paste. After
-// three seconds, a visible request-specific prefix is sufficient product evidence.
-export function pastePrefix(rows: string[], envelope: string): boolean {
-  const lines = visibleRows(rows)
+// three seconds, a visible request-specific prefix is sufficient product evidence. So is its end: a long paste
+// scrolls the composer to its last rows, the first ones out of view (Claude 2.1.312, live test 2026-10-28).
+export function pastePrefix(rows: string[], whole: string): boolean {
+  const lines = visibleRows(rows), envelope = whole.trimEnd()
   while (lines.length && !lines.at(-1)!.trim()) lines.pop()
   const visible = lines.join('\n')
-  const long = (text: string, whole: string) => text.replace(/\n/g, '').length >= Math.min(64, whole.replace(/\n/g, '').length)
-  if (long(visible, envelope) && new RegExp('^' + pattern(visible)).test(envelope)) return true
-  return SYMBOL.test(envelope) && long(visible, withoutSymbols(envelope)) && new RegExp('^' + pattern(withoutSymbols(visible))).test(withoutSymbols(envelope))
+  const long = (text: string, all: string) => text.replace(/\n/g, '').length >= Math.min(64, all.replace(/\n/g, '').length)
+  const part = (text: string, all: string) => long(text, all) && (new RegExp('^' + pattern(text)).test(all) || new RegExp(pattern(text) + '$').test(all))
+  return part(visible, envelope) || SYMBOL.test(envelope) && part(withoutSymbols(visible), withoutSymbols(envelope))
 }
