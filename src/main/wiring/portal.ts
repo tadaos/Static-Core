@@ -1,4 +1,5 @@
-import { session } from 'electron'
+import { join } from 'node:path'
+import { app, session } from 'electron'
 import { PortalNode } from '../../../packages/protocol'
 import { PortalInterruptInput, type PortalBinding } from '../../../packages/protocol/portal'
 import { PortalViews } from '../portal/views'
@@ -23,6 +24,8 @@ export function wirePortalAndEdges(core: Core, launches: Launches, { dispatcher 
     ownsNode: node => { try { const workspace = store.workspace(node.workspaceId); return !workspace.closed && workspace.layout.nodes.some(each => each.id === node.portalId && each.type === 'portal') } catch { return false } },
     sessionForPartition: partition => session.fromPartition(partition),
     navigation: new PortalNavigation(() => ({ allowPrivate: false })),
+    // D51c: a page's download, saved without a dialog where the agent can read it.
+    downloadDir: node => join(app.getPath('userData'), 'portal-downloads', node.portalId),
     deactivate: node => { if (!window.isDestroyed()) window.webContents.send('portal:deactivate', { workspaceId: node.workspaceId, portalId: node.portalId }) },
     persistUrl: (node, url) => {
       const layout = store.workspace(node.workspaceId).layout, saved = layout.nodes.find(each => each.id === node.portalId && each.type === 'portal')

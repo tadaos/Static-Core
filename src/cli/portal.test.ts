@@ -26,6 +26,10 @@ it('lists without granting and sends strict portal commands with a bounded trans
   for (const flags of [['--accept', '--dismiss'], [], ['--dismiss', '--text', 'x']]) {
     await expect(runCommand(['portal', 'dialog', ...binding, ...flags], credentials, call as RpcCall, io)).rejects.toThrow()
   }
+  // D51c
+  await runCommand(['portal', 'downloads', ...binding], credentials, call as RpcCall, io)
+  expect(call.mock.calls.at(-1)![2]).toMatchObject({ operation: { command: 'downloads' } })
+  await expect(runCommand(['portal', 'downloads', ...binding, '--text', 'x'], credentials, call as RpcCall, io)).rejects.toThrow()
   expect(commandExitCode('portal', { ok: false })).toBe(3)
 })
 it('reports failures by command, keeping the ask warning out of Portal failures', () => {

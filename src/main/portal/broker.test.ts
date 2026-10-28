@@ -32,6 +32,7 @@ function fixture(timeout = 3000) {
   const guest = Object.assign(new EventEmitter(), { id: 1, debugger: debug, isDestroyed: () => false })
   const views = {
     lifecycle,
+    downloads: vi.fn((_node: unknown) => [] as unknown[]),
     guest: (current: typeof binding) => { lifecycle.require(current); return guest },
     targetChanged: (current: typeof binding) => { binding = lifecycle.changeGeneration(current); return binding },
     navigate: vi.fn(async (_input: unknown, options?: any) => {
@@ -411,6 +412,17 @@ it('a dialog that opens between two CDP commands of a job stops the next one bef
     expect(f.debug.detach).not.toHaveBeenCalled()
     f.broker.close()
   }
+})
+it('lists the Portal\'s downloads from main without touching the page, still under the connection\'s permission (D51c)', async () => {
+  const f = fixture()
+  const saved = { name: 'metas.csv', path: 'C:\\data\\portal-downloads\\p\\metas.csv', bytes: 7, state: 'completed' }
+  f.views.downloads.mockReturnValue([saved])
+  expect(await f.execute({ command: 'downloads' })).toMatchObject({ ok: true, data: { downloads: [saved] } })
+  expect(f.views.downloads).toHaveBeenCalledWith(f.binding())
+  expect(f.debug.attach).not.toHaveBeenCalled()
+  f.revoke()
+  expect(await f.execute({ command: 'downloads' })).toMatchObject({ ok: false, code: 'portal_forbidden' })
+  f.broker.close()
 })
 it('interrupt wins over synchronous revoke listeners and clears the driver immediately', async () => {
   const f = fixture()

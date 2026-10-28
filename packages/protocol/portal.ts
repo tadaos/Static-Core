@@ -67,6 +67,8 @@ export const PortalOperation = z.discriminatedUnion('command', [
   z.object({ command: z.literal('scroll'), selector: Selector.optional(), by: z.number().int().min(-100000).max(100000).optional() }).strict().refine(value => (value.selector === undefined) !== (value.by === undefined)),
   // D43: Enter, Esc and the like, to the focused element (or the selector, focused first).
   z.object({ command: z.literal('key'), key: z.enum(PORTAL_KEYS), selector: Selector.optional() }).strict(),
+  // D51c: the files the Portal's page downloaded, saved without a dialog in its card's folder.
+  z.object({ command: z.literal('downloads') }).strict(),
   // D51b: the agent answers the page's open dialog; --text only accepts a prompt.
   z.object({ command: z.literal('dialog'), action: z.enum(['accept', 'dismiss']), text: z.string().max(8192).regex(/^[^\p{Cc}\p{Cf}]*$/u).optional() }).strict().refine(value => value.text === undefined || value.action === 'accept')
 ])
@@ -74,7 +76,11 @@ export type PortalOperation = z.infer<typeof PortalOperation>
 export const PortalCommand = z.object({ binding: PortalBinding, operation: PortalOperation }).strict()
 export type PortalCommand = z.infer<typeof PortalCommand>
 export const PortalCommandInput = z.object({ portalId: z.string().uuid(), instance: z.string().uuid(), generation: z.number().int().positive(), operation: PortalOperation }).strict()
+// A download of the Portal's page (D51c): its file's name and full path, bytes received so far, and how it ended.
+export const PortalDownload = z.object({ name: z.string().max(255), path: z.string().max(4096), bytes: z.number().int().nonnegative(), state: z.enum(['progressing', 'completed', 'cancelled', 'interrupted']) }).strict()
+export type PortalDownload = z.infer<typeof PortalDownload>
 const PortalData = z.union([
+  z.object({ downloads: z.array(PortalDownload).max(20) }).strict(),
   z.object({ text: z.string().max(32768), truncated: z.boolean() }).strict(),
   z.object({ url: z.string().max(4096), title: z.string().max(512) }).strict(),
   z.object({ acted: z.literal(true) }).strict(),

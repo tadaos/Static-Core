@@ -1,8 +1,11 @@
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { Session, WebContents, WebPreferences } from 'electron'
 import { expect, it, vi } from 'vitest'
-import { PortalViews } from './views'
+import { PortalViews, downloadName } from './views'
 import { PortalNavigation } from './navigation'
 import type { PortalBinding } from '../../../packages/protocol/portal'
 
@@ -27,14 +30,14 @@ class Guest extends EventEmitter {
     this.emit('destroyed')
   }
 }
-function setup() {
+function setup(downloads?: string) {
   const embedder = Object.assign(new EventEmitter(), { id: 1, focus: vi.fn() })
   const session = Object.assign(new EventEmitter(), { setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(), webRequest: { onBeforeRequest: vi.fn() } })
   const sessionForPartition = vi.fn(() => session as unknown as Session)
   const deactivate = vi.fn()
   const persistUrl = vi.fn()
   let time = 0
-  const views = new PortalViews({ embedder: embedder as unknown as WebContents, ownsNode: () => true, sessionForPartition, navigation: new PortalNavigation(() => ({ allowPrivate: false }), async () => ['93.184.216.34'], async () => {}), deactivate, persistUrl, now: () => time })
+  const views = new PortalViews({ embedder: embedder as unknown as WebContents, ownsNode: () => true, sessionForPartition, navigation: new PortalNavigation(() => ({ allowPrivate: false }), async () => ['93.184.216.34'], async () => {}), deactivate, persistUrl, now: () => time, ...(downloads ? { downloadDir: (node: { portalId: string }) => join(downloads, node.portalId) } : {}) })
   const node = { workspaceId: randomUUID(), portalId: randomUUID() }
   const attach = (ticket = views.create(node), preferences: WebPreferences = {}) => {
     const event = { preventDefault: vi.fn() }
@@ -205,6 +208,41 @@ it('denies popups, downloads, permissions and unsafe requests, detaches listener
   const deniedAfterClose = vi.fn()
   h.session.webRequest.onBeforeRequest.mock.calls.at(-1)![0]({}, deniedAfterClose)
   expect(deniedAfterClose).toHaveBeenCalledWith({ cancel: true })
+})
+it('saves a Portal download to its card folder without a dialog, under a plain new name, and lists it (D51c)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'portal-downloads-'))
+  try {
+    const h = setup(root)
+    const { guest } = h.attach()
+    const item = (filename: string, total = 7) => Object.assign(new EventEmitter(), {
+      getFilename: () => filename, getTotalBytes: () => total, getReceivedBytes: vi.fn(() => 0), setSavePath: vi.fn(), cancel: vi.fn()
+    })
+    const first = item('relatório 1.csv'), second = item('relatório 1.csv'), hostile = item('..\\..\\metas:"x"?.csv'), big = item('big.bin', 512 * 1024 * 1024), stranger = item('a.csv')
+    const events = [first, second, hostile, big].map(download => ({ download, event: { preventDefault: vi.fn() } }))
+    for (const { download, event } of events) h.session.emit('will-download', event, download, guest)
+    const folder = join(root, h.node.portalId)
+    expect(first.setSavePath).toHaveBeenCalledWith(join(folder, 'relatório 1.csv'))
+    expect(second.setSavePath).toHaveBeenCalledWith(join(folder, 'relatório 1 (1).csv'))
+    expect(hostile.setSavePath).toHaveBeenCalledWith(join(folder, 'metas__x__.csv'))
+    expect(events.map(({ event }) => event.preventDefault.mock.calls.length)).toEqual([0, 0, 0, 1])
+    expect(big.setSavePath).not.toHaveBeenCalled()
+    const foreign = { preventDefault: vi.fn() }
+    h.session.emit('will-download', foreign, stranger, Object.assign(new Guest(h.session as unknown as Session), { id: 43 }))
+    expect(foreign.preventDefault).toHaveBeenCalledOnce()
+    expect(readdirSync(folder).sort()).toEqual(['metas__x__.csv', 'relatório 1 (1).csv', 'relatório 1.csv'])
+    first.getReceivedBytes.mockReturnValue(7)
+    first.emit('done', {}, 'completed')
+    second.emit('done', {}, 'cancelled')
+    expect(h.views.downloads(h.node)).toEqual([
+      { name: 'relatório 1.csv', path: join(folder, 'relatório 1.csv'), bytes: 7, state: 'completed' },
+      { name: 'relatório 1 (1).csv', path: join(folder, 'relatório 1 (1).csv'), bytes: 0, state: 'cancelled' },
+      { name: 'metas__x__.csv', path: join(folder, 'metas__x__.csv'), bytes: 0, state: 'progressing' }
+    ])
+    expect(['CON.txt', '...', '', 'a\u0007b. '].map(downloadName)).toEqual(['_CON.txt', 'download', 'download', 'a_b'])
+    h.views.close()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 it('last bounds revision wins, deactivation returns focus, and Escape belongs to activation', () => {
   const h = setup()

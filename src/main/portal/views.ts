@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto'
-import type { Session, WebContents, WebPreferences } from 'electron'
-import { PortalAttachResult, PortalBounds, PortalErrorCode, PortalHistoryInput, PortalNavigateInput, PortalNode, type PortalBinding } from '../../../packages/protocol/portal'
+import { closeSync, mkdirSync, openSync } from 'node:fs'
+import { basename, extname, join } from 'node:path'
+import type { DownloadItem, Session, WebContents, WebPreferences } from 'electron'
+import { PortalAttachResult, PortalBounds, PortalErrorCode, PortalHistoryInput, PortalNavigateInput, PortalNode, type PortalBinding, type PortalDownload } from '../../../packages/protocol/portal'
 import { PortalLifecycle, type PortalInvalidation } from './lifecycle'
 import { PortalNavigation, persistedPortalUrl, publicPortalUrl } from './navigation'
 
@@ -26,9 +28,33 @@ export type PortalViewsDependencies = {
   now?: () => number
   deactivate(node: PortalNode): void
   persistUrl(node: PortalNode, url: string): void
+  // D51c: the folder a Portal's downloads are saved to, without a save dialog. Absent, downloads are denied.
+  downloadDir?(node: PortalNode): string
 }
 const nodeKey = (node: PortalNode) => `${node.workspaceId}:${node.portalId}`
 const partitionFor = (node: PortalNode) => `persist:ws-${node.workspaceId}`
+const DOWNLOAD_LIMIT = 256 * 1024 * 1024
+// The page's suggested name as one plain Windows file name: no folders, reserved characters or device names.
+export function downloadName(suggested: string): string {
+  let name = (suggested.split(/[\\/]/).at(-1) ?? '').replace(/[\p{Cc}\p{Cf}<>:"|?*]/gu, '_').replace(/[. ]+$/, '').trim()
+  if (name.length > 120) name = name.slice(0, 120 - extname(name).slice(0, 20).length) + extname(name).slice(0, 20)
+  if (!name || /^\.+$/.test(name)) name = 'download'
+  return /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name) ? '_' + name : name
+}
+// A new file in dir, created now so a second download of the same name never takes it: "name (1).ext" and so on.
+function reserve(dir: string, name: string): string {
+  const extension = extname(name), stem = name.slice(0, name.length - extension.length)
+  for (let index = 0; index < 1000; index++) {
+    const path = join(dir, index ? `${stem} (${index})${extension}` : name)
+    try {
+      closeSync(openSync(path, 'wx'))
+      return path
+    } catch (error) {
+      if ((error as { code?: string }).code !== 'EEXIST') throw error
+    }
+  }
+  throw new Error('portal_limit_exceeded')
+}
 
 // Instantiated only by main for its trusted desktop WebContents; remote guests never call these methods.
 export class PortalViews {
@@ -36,6 +62,8 @@ export class PortalViews {
   private entries = new Map<string, Entry>()
   private tokens = new Map<string, Ticket>()
   private sessions = new Map<Session, { workspaceId: string; dispose: () => void }>()
+  // The last downloads of each Portal card, across its instances (D51c).
+  private saved = new Map<string, PortalDownload[]>()
   private attaching?: Entry
   private closing = false
   private now: () => number
@@ -153,9 +181,16 @@ export class PortalViews {
       permissionDenied(guest)
       callback(false)
     })
-    const download = (event: { preventDefault(): void }, _item: unknown, guest?: WebContents) => {
-      event.preventDefault()
-      permissionDenied(guest)
+    // D51c (live test 6): a Portal's download goes, with no save dialog, to its card's folder; the agent lists it.
+    const download = (event: { preventDefault(): void }, item: DownloadItem, guest?: WebContents) => {
+      const owner = guest ? [...this.entries.values()].find(entry => entry.guest?.id === guest.id) : undefined
+      try {
+        if (!owner || !this.current(owner) || !this.deps.downloadDir) throw new Error('portal_permission_denied')
+        this.save(owner.binding, item, this.deps.downloadDir(owner.binding))
+      } catch {
+        event.preventDefault()
+        permissionDenied(guest)
+      }
     }
     session.on('will-download', download)
     session.webRequest.onBeforeRequest((details, callback) => {
@@ -182,6 +217,27 @@ export class PortalViews {
       session.setPermissionRequestHandler((_guest, _permission, callback) => callback(false))
       session.webRequest.onBeforeRequest((_details, callback) => callback({ cancel: true }))
     } })
+  }
+  private save(node: PortalNode, item: DownloadItem, dir: string): void {
+    if (item.getTotalBytes() > DOWNLOAD_LIMIT) throw new Error('portal_limit_exceeded')
+    mkdirSync(dir, { recursive: true })
+    const path = reserve(dir, downloadName(item.getFilename()))
+    item.setSavePath(path)
+    const record: PortalDownload = { name: basename(path), path, bytes: 0, state: 'progressing' }
+    const list = this.saved.get(nodeKey(node)) ?? []
+    list.push(record)
+    this.saved.set(nodeKey(node), list.slice(-20))
+    item.on('updated', () => {
+      record.bytes = item.getReceivedBytes()
+      if (record.bytes > DOWNLOAD_LIMIT) item.cancel()
+    })
+    item.once('done', (_event, state) => {
+      record.bytes = item.getReceivedBytes()
+      record.state = state
+    })
+  }
+  downloads(node: PortalNode): PortalDownload[] {
+    return (this.saved.get(nodeKey(node)) ?? []).map(download => ({ ...download }))
   }
   private guardGuest(entry: Entry, guest: WebContents): void {
     const on = (name: string, listener: (...args: any[]) => void) => {

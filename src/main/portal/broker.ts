@@ -393,6 +393,8 @@ export class PortalBroker {
   }
   private async run(job: Job): Promise<unknown> {
     const operation = job.operation
+    // D51c: main's record of the page's downloads; no CDP, so an open dialog does not hide it.
+    if (operation.command === 'downloads') return { downloads: this.deps.views.downloads(job.binding).slice(-20) }
     // D51b: an open dialog blocks the page; only the agent's answer goes to it, never an automatic one. A dialog
     // already open when the Portal's first command attaches stays unseen: Page.enable itself waits for it to close.
     const connection = await this.attach(job)
