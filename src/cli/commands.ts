@@ -31,7 +31,28 @@ export function commandFailureMessage(command: string | undefined, result: unkno
 }
 export function commandExitCode(command: string|undefined, result: unknown): number {
   if (command === 'portal' && (result as { ok?: unknown } | null)?.ok === false) return 3
+  if (command === 'send' && (result as { outcome?: unknown } | null)?.outcome === 'failed') return 3
   return command==='ask' && (result as {outcome?:unknown}|null)?.outcome!=='replied'?2:0
+}
+// A send waits a few seconds for the first delivery attempt and says how it went (2026-10-28): before, it returned the
+// id at once and a refused or stalled delivery went unseen by its sender (D38: 10 minutes of a team waiting).
+type SendRow = RequestStatus & { delivery_state?: string; reason?: string | null }
+const SEND_WAIT_MS = 8000
+const SEND_NOTES: Record<string, string> = {
+  submitted: 'delivered: the target received the prompt',
+  queued: 'queued: the target is busy or not ready; it will be delivered when the target is idle. Do not resend',
+  injected_unconfirmed: 'uncertain: the text may be in the target\'s input box without Enter. Do not resend; check it with stcore check and tell the user if it is stuck',
+  failed: 'failed: not delivered'
+}
+async function delivered(row: SendRow, status: () => Promise<SendRow>, now: () => number, sleep: (ms: number) => Promise<void>) {
+  const deadline = now() + SEND_WAIT_MS
+  let current = row
+  while (current.delivery_state === 'queued' && current.outcome === 'pending' && now() < deadline) {
+    await sleep(250)
+    try { current = await status() } catch { break }
+  }
+  const state = current.outcome === 'failed' ? 'failed' : current.delivery_state ?? 'queued'
+  return { ...current, note: SEND_NOTES[state] ?? state }
 }
 // Text piped from PowerShell arrives with CRLF line ends (D38, live test 2026-10-28): a carriage return or a tab is a
 // control character the delivery host never pastes, so it becomes a plain line break or spaces.
@@ -52,7 +73,7 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
       return invoke('portal.list', {})
     }
     const options = new Map<string, string>()
-    const allowed = new Set(['--portal', '--instance', '--generation', '--url', '--selector', '--x', '--y', '--text', '--max-chars', '--format'])
+    const allowed = new Set(['--portal', '--instance', '--generation', '--url', '--selector', '--x', '--y', '--text', '--max-chars', '--format', '--by', '--key'])
     while (args.length) {
       const flag = args.shift()!
       if (!allowed.has(flag) || options.has(flag)) throw new Error('Invalid or duplicate portal option')
@@ -69,6 +90,8 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     put('--text', 'text')
     put('--max-chars', 'maxChars', true)
     put('--format', 'format')
+    put('--by', 'by', true)
+    put('--key', 'key')
     if (options.has('--x') || options.has('--y')) operation.point = { x: Number(required(options.get('--x'), '--x')), y: Number(required(options.get('--y'), '--y')) }
     const input = PortalCommandInput.parse({ portalId: options.get('--portal'), instance: options.get('--instance'), generation: Number(options.get('--generation')), operation })
     return call(credentials, 'portal.command', input, { timeoutMs: 18000 })
@@ -111,8 +134,10 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
       if(error instanceof RpcTransportError && error.mayHaveBeenSent) throw new RpcTransportError(`send unconfirmed; requestId=${requestId}; query status before any retry (${error.message})`,true)
       throw error
     }
-    if (command === 'send' || row.outcome !== 'pending') return row
-    const now = io.now ?? Date.now, deadline = now()+timeout, sleep = io.sleep ?? (ms => new Promise(resolve => setTimeout(resolve,ms)))
+    const now = io.now ?? Date.now, sleep = io.sleep ?? (ms => new Promise(resolve => setTimeout(resolve,ms)))
+    if (command === 'send') return delivered(row, () => invoke<SendRow>('status',{requestId}), now, sleep)
+    if (row.outcome !== 'pending') return row
+    const deadline = now()+timeout
     try {
       while (now() < deadline) {
         const current = await invoke<RequestStatus>('status',{requestId})

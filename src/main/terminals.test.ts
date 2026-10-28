@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Terminals, agentEnvironment, resolveCommand, type ShellPrompt } from './terminals'
+import { Terminals, agentEnvironment, resolveCommand, terminalReport, type ShellPrompt } from './terminals'
 import { ISOLATED_SHELL } from './test-shell'
 import { randomUUID } from 'node:crypto'
 import { Store } from './store'
@@ -140,7 +140,9 @@ describe('terminal supervisor', () => {
       expect(before).toMatchObject({ promptRevision: ticket.promptRevision, promptSeq: prompts.at(-1)!.seq })
       expect(before.promptSeq).toBeGreaterThan(0); expect(before.promptSeq).toBeLessThanOrEqual(ticket.seq)
       await until(async () => (await line()).endsWith(text))
-      // A focus report is not typing.
+      // A focus report is not typing; neither is any answer xterm gives a TUI's query (D44).
+      expect(['\x1b[O', '\x1b[?1;2c', '\x1b[>0;276;0c', '\x1b[12;40R', '\x1b[?2026;2$y', '\x1b]11;rgb:0000/0000/0000\x07', '\x1b]10;rgb:ffff/ffff/ffff\x1b\\', '\x1bP>|xterm.js(5.5.0)\x1b\\'].every(terminalReport)).toBe(true)
+      expect(['a', '\r', '\x1b[A', '\x1b[15~', '\x03', 'echo \x1b[12;40R', '\x1b'].some(terminalReport)).toBe(false)
       terminals.input(id, '\x1b[I')
       expect((await terminals.inspect(id)).humanInputRevision).toBe(0)
       // Every check runs before beforeEnter, which a failed check never calls; a throwing beforeEnter writes nothing.

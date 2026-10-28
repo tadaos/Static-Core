@@ -35,6 +35,11 @@ export function resolveCommand(program: 'pwsh' | 'claude' | 'codex', source = pr
 const LAUNCH_SWITCHES = new Set(['DISABLE_AUTOUPDATER'])
 // The longest a prefill holds the PTY's resizes for its submit (the launcher waits 3 s for the echo).
 const RESIZE_HOLD = 5000
+// What the renderer's xterm sends by itself, never a person typing: focus reports, and its answers to a TUI's queries
+// (device attributes, cursor position, mode reports, OSC colors, DCS replies). Counted as typing, they stopped a
+// delivery's reply as human_input with nobody at the keyboard (D44, live test 2026-10-28).
+const REPORT = /^(?:\x1b\[[IO]|\x1b\[[?>]?[\d;]*c|\x1b\[\??\d+;\d+R|\x1b\[\??[\d;]+\$y|\x1b\][\d;]+[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/
+export const terminalReport = (data: string) => REPORT.test(data)
 // pathPrepend: absolute directories placed first on PATH (the stcore CLI); env: internal STCORE_* variables and LAUNCH_SWITCHES only.
 export type LaunchOptions = { args?: string[]; env?: Record<string, string>; id?: string; generation?: number; pathPrepend?: string[] }
 // Colors of a styled run: -1 is the default color, 0..255 a palette index, 0x1000000 + rgb a 24-bit color.
@@ -155,7 +160,7 @@ export class Terminals {
   input(id: string, data: string) {
     const s = this.get(id); if (s.exited) throw new Error('Terminal encerrado')
     s.lastHumanInputAt = performance.now()
-    if (data !== '\x1b[I' && data !== '\x1b[O') { s.lastTypedAt = s.lastHumanInputAt; s.humanInputRevision++ }
+    if (!terminalReport(data)) { s.lastTypedAt = s.lastHumanInputAt; s.humanInputRevision++ }
     if (data.includes('\r')) s.atPrompt = false
     s.pty.write(data)
   }

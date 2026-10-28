@@ -160,6 +160,42 @@ it('runs the fixed read probe against visible/hidden/password DOM fixtures in an
   expect(await f.execute({ command: 'read', maxChars: 100 })).toMatchObject({ ok: true, data: { text: 'Visible text', truncated: false } })
   f.broker.close()
 })
+it('scrolls to a selector or by pixels, and a selector click brings its element into view first (D42)', async () => {
+  const f = fixture()
+  const normal = f.debug.sendCommand.getMockImplementation()!
+  const calls: string[] = []
+  const element = { parentElement: null, closest: () => null, getClientRects: () => [{}], scrollIntoView: (options: { block: string }) => { calls.push('into-view:' + options.block) }, getBoundingClientRect: () => ({ left: 10, top: 500, width: 40, height: 20 }) }
+  f.debug.sendCommand.mockImplementation(async (method, params) => {
+    if (method !== 'Runtime.evaluate') return normal(method, params)
+    const value = runInNewContext(params!.expression as string, {
+      document: { body: element, querySelectorAll: () => [element], elementFromPoint: () => element },
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+      scrollBy: (options: { top: number }) => { calls.push('by:' + options.top) }, innerWidth: 800, innerHeight: 600
+    })
+    return { result: { value } }
+  })
+  expect(await f.execute({ command: 'scroll', selector: '#nova-tarefa' })).toMatchObject({ ok: true, data: { acted: true } })
+  expect(await f.execute({ command: 'scroll', by: -300 })).toMatchObject({ ok: true, data: { acted: true } })
+  expect(await f.execute({ command: 'click', selector: '#nova-tarefa' })).toMatchObject({ ok: true })
+  expect(calls).toEqual(['into-view:center', 'by:-300', 'into-view:center'])
+  f.broker.close()
+})
+it('presses a key in the focused element, focusing a selector first; Enter carries its text so a form submits (D43)', async () => {
+  const f = fixture()
+  const normal = f.debug.sendCommand.getMockImplementation()!
+  f.debug.sendCommand.mockImplementation(async (method, params) => method === 'Runtime.evaluate' && String(params!.expression).includes('"mode":"focus"') ? { result: { value: { focused: true } } } : normal(method, params))
+  expect(await f.execute({ command: 'key', key: 'Enter', selector: 'input.edit' })).toMatchObject({ ok: true, data: { acted: true } })
+  expect(await f.execute({ command: 'key', key: 'Escape' })).toMatchObject({ ok: true })
+  const keys = f.debug.sendCommand.mock.calls.filter(call => call[0] === 'Input.dispatchKeyEvent').map(call => call[1])
+  expect(keys).toEqual([
+    { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r', unmodifiedText: '\r' },
+    { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 },
+    { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 },
+    { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }
+  ])
+  expect(f.debug.sendCommand.mock.calls.filter(call => call[0] === 'Runtime.evaluate').map(call => JSON.parse(String(call[1]!.expression).slice(String(call[1]!.expression).lastIndexOf(')(') + 2, -1)).mode)).toEqual(['focus'])
+  f.broker.close()
+})
 it('validates PNG dimensions/size and never captures full page or writes a file', async () => {
   const f = fixture()
   const normal = f.debug.sendCommand.getMockImplementation()!

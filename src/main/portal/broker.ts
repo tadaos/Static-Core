@@ -1,5 +1,5 @@
 import type { WebContents } from 'electron'
-import { PortalCommand, PortalCommandResult, PortalErrorCode, type PortalBinding, type PortalNode, type PortalOperation } from '../../../packages/protocol/portal'
+import { PortalCommand, PortalCommandResult, PortalErrorCode, type PORTAL_KEYS, type PortalBinding, type PortalNode, type PortalOperation } from '../../../packages/protocol/portal'
 import type { PortalViews } from './views'
 
 export type PortalActor = { workspaceId: string; agentId: string; generation: number; name: string }
@@ -29,7 +29,7 @@ const debuggerOwners = new WeakSet<object>()
 const failure = (job: Job, code: PortalErrorCode): PortalCommandResult => ({ ok: false, binding: { ...job.binding }, code, mayHaveActed: job.acted })
 
 // Fixed source only. Selector/text are JSON arguments, never executable agent-supplied JavaScript.
-const probe = function (input: { mode: string; selector?: string; maxChars?: number; point?: { x: number; y: number }; text?: string; expected?: string }) {
+const probe = function (input: { mode: string; selector?: string; maxChars?: number; point?: { x: number; y: number }; text?: string; expected?: string; by?: number }) {
   const error = (code: string) => ({ error: code })
   const visible = (element: Element) => {
     if (element.closest('[hidden],[inert],[aria-hidden="true"]') || element.getClientRects().length === 0) return false
@@ -50,6 +50,16 @@ const probe = function (input: { mode: string; selector?: string; maxChars?: num
   if (input.mode === 'viewport') return { width: innerWidth, height: innerHeight }
   if (!element || !visible(element)) return error('portal_not_ready')
   if (element.closest('iframe,frame,input[type=password],input[type=hidden]')) return error(['type', 'insert', 'verify'].includes(input.mode) ? 'portal_target_not_editable' : 'portal_forbidden')
+  if (input.mode === 'scroll') {
+    if (input.selector) element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
+    else scrollBy({ top: input.by ?? 0, behavior: 'instant' })
+    return { acted: true }
+  }
+  if (input.mode === 'focus') {
+    if (!(element instanceof HTMLElement)) return error('portal_not_ready')
+    element.focus()
+    return document.activeElement === element ? { focused: true } : error('portal_not_ready')
+  }
   if (input.mode === 'read') {
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
     let text = ''
@@ -107,12 +117,22 @@ const probe = function (input: { mode: string; selector?: string; maxChars?: num
     }
     return { editable: true }
   }
+  // A control below the card's fold is brought into view before its point is taken (D42).
+  if (input.mode === 'click' && input.selector) element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
   const rect = element.getBoundingClientRect()
-  const point = input.point ?? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+  const point = input.point ??{ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
   if (point.x < 0 || point.y < 0 || point.x >= innerWidth || point.y >= innerHeight) return error('portal_out_of_bounds')
   const hit = document.elementFromPoint(point.x, point.y)
   if (!hit || hit.closest('iframe,frame') || input.selector && hit !== element && !element.contains(hit)) return error('portal_not_ready')
   return point
+}
+
+const KEYS: Record<(typeof PORTAL_KEYS)[number], { key: string; code: string; vk: number; text?: string }> = {
+  Enter: { key: 'Enter', code: 'Enter', vk: 13, text: '\r' }, Escape: { key: 'Escape', code: 'Escape', vk: 27 }, Tab: { key: 'Tab', code: 'Tab', vk: 9 },
+  Backspace: { key: 'Backspace', code: 'Backspace', vk: 8 }, Delete: { key: 'Delete', code: 'Delete', vk: 46 }, Space: { key: ' ', code: 'Space', vk: 32, text: ' ' },
+  ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', vk: 38 }, ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', vk: 40 }, ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', vk: 37 },
+  ArrowRight: { key: 'ArrowRight', code: 'ArrowRight', vk: 39 }, Home: { key: 'Home', code: 'Home', vk: 36 }, End: { key: 'End', code: 'End', vk: 35 },
+  PageUp: { key: 'PageUp', code: 'PageUp', vk: 33 }, PageDown: { key: 'PageDown', code: 'PageDown', vk: 34 }
 }
 
 export class PortalBroker {
@@ -300,8 +320,8 @@ export class PortalBroker {
       connection.world = { generation: job.binding.generation, id: world.executionContextId }
     }
     const operation = job.operation
-    const args = { mode, ...('selector' in operation ? { selector: operation.selector } : {}), ...('point' in operation ? { point: operation.point } : {}), ...('maxChars' in operation ? { maxChars: operation.maxChars } : {}), ...(mode === 'insert' && operation.command === 'type' ? { text: operation.text } : {}), ...(mode === 'verify' ? { expected } : {}) }
-    const response = await this.cdp(job, 'Runtime.evaluate', { expression: `(${probe.toString()})(${JSON.stringify(args)})`, contextId: connection.world.id, returnByValue: true, awaitPromise: false }, mode === 'insert')
+    const args = { mode, ...('selector' in operation ? { selector: operation.selector } : {}), ...('point' in operation ? { point: operation.point } : {}), ...('maxChars' in operation ? { maxChars: operation.maxChars } : {}), ...('by' in operation ? { by: operation.by } : {}), ...(mode === 'insert' && operation.command === 'type' ? { text: operation.text } : {}), ...(mode === 'verify' ? { expected } : {}) }
+    const response = await this.cdp(job, 'Runtime.evaluate', { expression: `(${probe.toString()})(${JSON.stringify(args)})`, contextId: connection.world.id, returnByValue: true, awaitPromise: false }, ['insert', 'scroll', 'focus'].includes(mode))
     if (response.exceptionDetails || !response.result || !response.result.value) throw new Error('portal_transport_failed')
     const value = response.result.value
     if (value.error) throw new Error(PortalErrorCode.safeParse(value.error).success ? value.error : 'portal_transport_failed')
@@ -337,6 +357,15 @@ export class PortalBroker {
       if (inserted.verified !== true || typeof inserted.expected !== 'string') throw new Error('portal_transport_failed')
       const verified = await this.inspect(job, 'verify', inserted.expected)
       if (verified.verified !== true) throw new Error('portal_transport_failed')
+      return { acted: true }
+    }
+    if (operation.command === 'scroll') return this.inspect(job, 'scroll')
+    if (operation.command === 'key') {
+      if (operation.selector) await this.inspect(job, 'focus')
+      const key = KEYS[operation.key]
+      // keyDown with text lets Enter submit a form and Space press a button, as a real key would.
+      await this.cdp(job, 'Input.dispatchKeyEvent', { type: key.text ? 'keyDown' : 'rawKeyDown', key: key.key, code: key.code, windowsVirtualKeyCode: key.vk, ...(key.text ? { text: key.text, unmodifiedText: key.text } : {}) }, true)
+      await this.cdp(job, 'Input.dispatchKeyEvent', { type: 'keyUp', key: key.key, code: key.code, windowsVirtualKeyCode: key.vk }, true)
       return { acted: true }
     }
     const viewport = await this.inspect(job, 'viewport')

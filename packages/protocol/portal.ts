@@ -51,13 +51,18 @@ export const PortalHistoryInput = PortalNode.extend({ action: z.enum(['back', 'f
 export const PortalStateInput = PortalNode
 export const PortalInterruptInput = PortalNode
 
+export const PORTAL_KEYS = ['Enter', 'Escape', 'Tab', 'Backspace', 'Delete', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'] as const
 const Selector = z.string().min(1).max(1024).regex(/^[^\p{Cc}\p{Cf}]*$/u)
 export const PortalOperation = z.discriminatedUnion('command', [
   z.object({ command: z.literal('navigate'), url: PortalUrl }).strict(),
   z.object({ command: z.literal('read'), selector: Selector.optional(), maxChars: z.number().int().min(1).max(32768).default(32768) }).strict(),
   z.object({ command: z.literal('click'), selector: Selector.optional(), point: z.object({ x: z.number().finite().nonnegative(), y: z.number().finite().nonnegative() }).strict().optional() }).strict().refine(value => (value.selector === undefined) !== (value.point === undefined)),
   z.object({ command: z.literal('type'), selector: Selector.optional(), text: z.string().min(1).max(8192).regex(/^[^\p{Cc}\p{Cf}]*$/u) }).strict(),
-  z.object({ command: z.literal('screenshot'), format: z.literal('png').default('png') }).strict()
+  z.object({ command: z.literal('screenshot'), format: z.literal('png').default('png') }).strict(),
+  // D42 (live test 2026-10-28): a page taller than the card had controls an agent could not reach.
+  z.object({ command: z.literal('scroll'), selector: Selector.optional(), by: z.number().int().min(-100000).max(100000).optional() }).strict().refine(value => (value.selector === undefined) !== (value.by === undefined)),
+  // D43: Enter, Esc and the like, to the focused element (or the selector, focused first).
+  z.object({ command: z.literal('key'), key: z.enum(PORTAL_KEYS), selector: Selector.optional() }).strict()
 ])
 export type PortalOperation = z.infer<typeof PortalOperation>
 export const PortalCommand = z.object({ binding: PortalBinding, operation: PortalOperation }).strict()

@@ -9,7 +9,7 @@ export type StyledCell = { text: string; fg: number; bg: number; dim: boolean; i
 export type DeliveryScreen = {
   seq: number; parsedAt: number; lines: string[]; styled: { row: number; cells: StyledCell[] }[]
   cursor: { x: number; y: number }; cols: number; rows: number
-  bracketedPaste: boolean; altScreen: boolean; lastTypedAt: number | null
+  bracketedPaste: boolean; altScreen: boolean; lastTypedAt: number | null; lastOutputAt?: number | null
   humanInputRevision: number; promptRevision: number; promptSeq: number; exited: boolean
 }
 export type AttemptContext = {

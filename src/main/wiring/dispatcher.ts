@@ -1,4 +1,6 @@
 import { app } from 'electron'
+import { join } from 'node:path'
+import { deliveryCaptures } from '../delivery/attempt-capture'
 import { Dispatcher, type WorkspaceName } from '../dispatcher'
 import { presetFor, loadPresets } from '../presets'
 import { sessionServices } from '../session-services'
@@ -18,7 +20,7 @@ export function createDispatcher(core: Core, launches: Launches) {
   // TUI delivery (§6.2): the host types into the agent's screen. The preset is the execution's own (an invocation's
   // provider, a raw launch's preset), never the card's current options; an unknown one has no delivery.
   dispatcher.useTuiDelivery({
-    terminal: { inspect: (id, options) => agentScreens.inspect(id, options), write: (id, text) => agentScreens.write(id, text) },
+    terminal: { inspect: (id, options) => agentScreens.inspect(id, options), write: (id, text) => agentScreens.write(id, text), capture: deliveryCaptures(join(app.getPath('userData'), 'delivery-captures')) },
     deliveryLaunchBaseline: launches.baselines.get,
     // A plain shell card runs a request as one command line (5.35), through the same prefill/submit as a startup.
     shell: { prefill: (id, text, options) => terminals.prefill(id, text, options), submit: (id, text, ticket, beforeEnter) => terminals.submit(id, text, ticket, beforeEnter), inspect: id => terminals.inspect(id) },

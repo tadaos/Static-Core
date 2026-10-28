@@ -101,6 +101,13 @@ describe('shared delivery host', () => {
       expect(h.log).toEqual([])
     })
   }
+  it('writes nothing while the target still writes output, though two samples look idle (D41)', async () => {
+    const h = harness({ confirm: true, change: (raw, _stage, clock) => ({ ...raw, lastOutputAt: clock - 400 }) })
+    expect(await h.host.attempt(h.adapter, h.input)).toEqual({ state: 'not_ready', reason: 'output_active' })
+    expect(h.log).toEqual([])
+    const quiet = harness({ confirm: true, change: (raw, _stage, clock) => ({ ...raw, lastOutputAt: clock - 1200 }) })
+    expect((await quiet.host.attempt(quiet.adapter, quiet.input)).state).toBe('confirmed')
+  })
   it('revalidates a modal or human input appearing between stable samples', async () => {
     for (const typing of [false, true]) {
       const h = harness({ change: (raw, _stage, clock) => {

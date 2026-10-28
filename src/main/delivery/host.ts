@@ -35,6 +35,10 @@ export type HostDependencies = {
   sleep?: (ms: number) => Promise<void>
   pollMs?: number
   quietMs?: number
+  // Called once when an attempt that may have written ends uncertain, with the last screen it saw.
+  capture?(entry: { requestId: string; preset: string; reason: string; envelope: string; screen: DeliveryScreen }): void
+  // How long the target must have written nothing before a paste (D41).
+  outputQuietMs?: number
   pasteTimeoutMs?: number
   confirmationTimeoutMs?: number
 }
@@ -231,8 +235,13 @@ export class DeliveryHost {
     let entered = false
     let unverified = false
     let active: Running | undefined
+    // The last screen this attempt saw, handed to capture when the attempt ends uncertain: each such end becomes a
+    // real screen to diagnose and to keep as a fixture, instead of a guess from the renderer's view (D41).
+    let seen: DeliveryScreen | undefined
+    const look = async () => (seen = await this.inspect(input))
     const uncertain = (reason: string): HostResult => {
       if (active?.confirmed || input.isConfirmed?.()) return { state: 'confirmed' }
+      if (seen) try { this.deps.capture?.({ requestId: input.requestId, preset: adapter.preset, reason, envelope: input.envelope, screen: seen }) } catch { /* diagnostics never change the outcome */ }
       try {
         input.unknown(reason)
       } catch {
@@ -242,17 +251,22 @@ export class DeliveryHost {
       return { state: 'unknown', reason }
     }
     try {
-      const first = await this.inspect(input)
+      const first = await look()
       let reason = this.guard(input, first)
       const initial = adapter.ready(first)
       if (reason || (!initial.ready && initial.reason !== 'idle-not-positively-recognized')) return { state: 'not_ready', reason: reason ?? initial.reason ?? 'not_ready' }
       await this.sleep(Math.max(150, this.pollMs))
-      const second = await this.inspect(input)
+      const second = await look()
       reason = this.guard(input, second, first)
       if (reason) return { state: 'not_ready', reason }
       if (!adapter.ready(second).ready) return { state: 'not_ready', reason: adapter.ready(second).reason ?? 'not_ready' }
       if (second.cursor.x !== first.cursor.x || second.cursor.y !== first.cursor.y || JSON.stringify(second.styled) !== JSON.stringify(first.styled)) {
         return { state: 'not_ready', reason: 'screen_unstable' }
+      }
+      // A working agent redraws all the time (its timer, its spinner); an idle one writes nothing. Two equal samples
+      // can still fall between a turn's redraws (D41, live test 2026-10-28: a paste landed in Codex mid-turn).
+      if (second.lastOutputAt != null && this.now() - second.lastOutputAt < (this.deps.outputQuietMs ?? 1000)) {
+        return { state: 'not_ready', reason: 'output_active' }
       }
       let latest = second
       let pasteEvidence: PasteEvidence | undefined
@@ -316,7 +330,7 @@ export class DeliveryHost {
         if (active.confirmed) return { state: 'confirmed' }
         await this.sleep(this.pollMs)
         if (active.confirmed) return { state: 'confirmed' }
-        latest = await this.inspect(input)
+        latest = await look()
         reason = this.guard(input, latest, second)
         if (reason) return uncertain(reason)
         pasteEvidence = adapter.verify(latest, context)
@@ -327,7 +341,7 @@ export class DeliveryHost {
         if (!pasteEvidence?.ok) return uncertain('paste_not_verified')
         unverified = true
       }
-      latest = await this.inspect(input)
+      latest = await look()
       if (active.confirmed) return { state: 'confirmed' }
       reason = this.guard(input, latest, second)
       if (reason) return uncertain(reason)
@@ -344,7 +358,7 @@ export class DeliveryHost {
         if (active.confirmed) return { state: 'confirmed' }
         await this.sleep(this.pollMs)
         if (active.confirmed) return { state: 'confirmed' }
-        latest = await this.inspect(input)
+        latest = await look()
         reason = this.guard(input, latest, second)
         if (reason) return uncertain(reason)
         if (pasteEvidence.ok) {

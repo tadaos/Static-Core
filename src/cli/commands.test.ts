@@ -43,6 +43,22 @@ it('turns text piped from PowerShell (CRLF, tabs) into plain text the host can p
     expect(Object.values(calls[0].params as object)).toContain('# Tarefa 1\n  faça X\nfim\n')
   }
 })
+it('send waits for the first delivery attempt and says how it went; a failed send exits 3',async()=>{
+  for(const [states,note,code] of [
+    [['queued','queued','submitted'],'delivered',0],
+    [['queued','injected_unconfirmed'],'uncertain',0],
+    [['queued'],'queued',0],
+  ] as const) {
+    let clock=0,polls=0
+    const call:RpcCall=async<T>(_c:unknown,method:string)=>{const state=method==='send'?states[0]:states[Math.min(++polls,states.length-1)];return {id:'r',outcome:'pending',delivery_state:state,result:null} as T}
+    const result=await runCommand(['send','GPT-Sol','oi'],credentials,call,{readStdin:async()=>'',now:()=>clock,sleep:async ms=>{clock+=ms}})
+    expect((result as {note:string}).note).toMatch(new RegExp('^'+note))
+    expect(commandExitCode('send',result)).toBe(code)
+    if(note==='queued') expect(clock).toBe(8000)
+  }
+  const failed=await runCommand(['send','GPT-Sol','oi'],credentials,async<T>()=>({id:'r',outcome:'failed',delivery_state:'queued',result:null}) as T,{readStdin:async()=>''})
+  expect(commandExitCode('send',failed)).toBe(3)
+})
 it.each(['status','expire'])('retains the accepted request id if %s transport fails without resending',async failing=>{
   let clock=0;const methods:string[]=[]
   const call:RpcCall=async<T>(_c:unknown,method:string)=>{methods.push(method);if(method===failing)throw new RpcTransportError('Pipe unavailable',false);return {outcome:'pending'} as T}
