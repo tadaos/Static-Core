@@ -24,8 +24,10 @@ export function commandOutput(command: string | undefined, result: unknown, args
 export function commandFailureMessage(command: string | undefined, result: unknown): string {
   if (command === 'ask') return `stcore ask: prazo sem resposta; use stcore check <alvo> e stcore status ${(result as { id?: string } | null)?.id ?? '<id>'}; não reenvie automaticamente\n`
   if (command === 'portal') {
-    const failure = result as { code?: string; mayHaveActed?: boolean }
-    const hint = failure.code === 'portal_value_invalid' ? '; the field takes its whole value in the HTML format (date 2026-11-30, time 09:30, datetime-local 2026-11-30T09:30, month 2026-11, week 2026-W48) within its min/max' : ''
+    const failure = result as { code?: string; mayHaveActed?: boolean; dialog?: { type: string; message: string } }
+    const hint = failure.code === 'portal_value_invalid' ? '; the field takes its whole value in the HTML format (date 2026-11-30, time 09:30, datetime-local 2026-11-30T09:30, month 2026-11, week 2026-W48) within its min/max; dialog --text only answers a prompt'
+      : failure.code === 'portal_dialog_open' ? `; the page has a ${failure.dialog?.type ?? ''} dialog open${failure.dialog?.message ? ` (${JSON.stringify(failure.dialog.message)})` : ''}: answer it with stcore portal dialog --accept or --dismiss`
+        : failure.code === 'portal_no_dialog' ? '; the page has no dialog open' : ''
     return `stcore portal: ${failure.code ?? 'operation failed'}${failure.mayHaveActed ? '; may have acted; inspect the Portal before retrying' : '; no action confirmed'}${hint}\n`
   }
   return `stcore ${command ?? 'command'}: command failed\n`
@@ -75,9 +77,15 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     }
     const options = new Map<string, string>()
     const allowed = new Set(['--portal', '--instance', '--generation', '--url', '--selector', '--x', '--y', '--text', '--max-chars', '--format', '--by', '--key'])
+    // D51b: portal dialog --accept|--dismiss, flags without a value.
+    const switches = new Set(['--accept', '--dismiss'])
     while (args.length) {
       const flag = args.shift()!
-      if (!allowed.has(flag) || options.has(flag)) throw new Error('Invalid or duplicate portal option')
+      if (!allowed.has(flag) && !switches.has(flag) || options.has(flag)) throw new Error('Invalid or duplicate portal option')
+      if (switches.has(flag)) {
+        options.set(flag, '')
+        continue
+      }
       const value = required(args.shift(), flag)
       if (value.startsWith('--') && flag !== '--text') throw new Error(`Missing ${flag}`)
       options.set(flag, value)
@@ -93,6 +101,10 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     put('--format', 'format')
     put('--by', 'by', true)
     put('--key', 'key')
+    if (options.has('--accept') || options.has('--dismiss')) {
+      if (options.has('--accept') === options.has('--dismiss')) throw new Error('Use --accept or --dismiss')
+      operation.action = options.has('--accept') ? 'accept' : 'dismiss'
+    }
     if (options.has('--x') || options.has('--y')) operation.point = { x: Number(required(options.get('--x'), '--x')), y: Number(required(options.get('--y'), '--y')) }
     const input = PortalCommandInput.parse({ portalId: options.get('--portal'), instance: options.get('--instance'), generation: Number(options.get('--generation')), operation })
     return call(credentials, 'portal.command', input, { timeoutMs: 18000 })

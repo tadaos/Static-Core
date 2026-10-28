@@ -465,7 +465,8 @@ export class Dispatcher {
           if (!snapshot || snapshot.destroyed) return []
           const actor = { workspaceId: session.workspaceId, agentId: session.id, generation: session.generation, name: '' }
           const permitted = this.portal?.broker.permits?.(actor, snapshot.binding) === true
-          return [{ binding: snapshot.binding, url: publicPortalUrl(snapshot.url), ...(permitted ? { title: snapshot.title } : {}) }]
+          const dialog = permitted ? this.portal?.broker.dialog?.(snapshot.binding) : undefined
+          return [{ binding: snapshot.binding, url: publicPortalUrl(snapshot.url), ...(permitted ? { title: snapshot.title } : {}), ...(dialog ? { dialog } : {}) }]
         } catch { return [] }
       })
     }

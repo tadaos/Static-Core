@@ -1,5 +1,5 @@
 import type { WebContents } from 'electron'
-import { PortalCommand, PortalCommandResult, PortalErrorCode, type PORTAL_KEYS, type PortalBinding, type PortalNode, type PortalOperation } from '../../../packages/protocol/portal'
+import { PortalCommand, PortalCommandResult, PortalDialog, PortalErrorCode, type PORTAL_KEYS, type PortalBinding, type PortalNode, type PortalOperation } from '../../../packages/protocol/portal'
 import type { PortalViews } from './views'
 
 export type PortalActor = { workspaceId: string; agentId: string; generation: number; name: string }
@@ -23,7 +23,9 @@ type Job = {
   resolve(result: PortalCommandResult): void
   timer: ReturnType<typeof setTimeout>
 }
-type Connection = { guest: WebContents; node: PortalNode; blocked: boolean; attached: boolean; world?: { generation: number; id: number }; dispose(): void }
+// paged: Page events enabled, so the page's dialogs reach `dialog` (open until Page.javascriptDialogClosed) and wake
+// `opened`, the waits a dialog interrupts.
+type Connection = { guest: WebContents; node: PortalNode; blocked: boolean; attached: boolean; paged: boolean; dialog?: PortalDialog; opened: Set<() => void>; world?: { generation: number; id: number }; dispose(): void }
 const key = (node: PortalNode) => `${node.workspaceId}:${node.portalId}`
 const debuggerOwners = new WeakSet<object>()
 const failure = (job: Job, code: PortalErrorCode): PortalCommandResult => ({ ok: false, binding: { ...job.binding }, code, mayHaveActed: job.acted })
@@ -236,10 +238,16 @@ export class PortalBroker {
       clearTimeout(this.driverTimers.get(nodeKey))
       const data = await this.run(job)
       this.guard(job)
-      job.resolve(PortalCommandResult.parse({ ok: true, binding: { ...job.binding }, data }))
+      job.resolve(PortalCommandResult.parse({ ok: true, binding: { ...job.binding }, data, ...this.opened(job) }))
     } catch (error) {
       const code = PortalErrorCode.safeParse(error instanceof Error ? error.message : '')
-      const result = failure(job, code.success ? code.data : 'portal_transport_failed')
+      // D51b: a click, key or answer that opened a dialog did act; the page now waits for the agent's answer (Electron 44
+      // probe 2026-10-28: the input event's own reply only comes once the dialog closes).
+      if (code.success && code.data === 'portal_dialog_open' && job.acted && ['click', 'key', 'dialog'].includes(job.operation.command)) {
+        job.resolve(PortalCommandResult.parse({ ok: true, binding: { ...job.binding }, data: { acted: true }, ...this.opened(job) }))
+        return
+      }
+      const result: PortalCommandResult = { ...failure(job, code.success ? code.data : 'portal_transport_failed'), ...this.opened(job) }
       if (job.driverStarted && !result.ok) {
         try { this.deps.views.lifecycle.update(job.binding, { error: { code: result.code, mayHaveActed: result.mayHaveActed } }) } catch { /* Retired generation. */ }
       }
@@ -298,8 +306,18 @@ export class PortalBroker {
       if (mainFrame && !inPlace) connection!.world = undefined
     }
     guest.on('did-start-navigation', navigating)
-    connection = { guest, node: { workspaceId: job.binding.workspaceId, portalId: job.binding.portalId }, blocked: false, attached: true, dispose: () => {
+    const message = (_event: unknown, method: string, params: Record<string, unknown> | undefined) => {
+      if (method === 'Page.javascriptDialogOpening') {
+        const type = PortalDialog.shape.type.safeParse(params?.type)
+        connection!.dialog = { type: type.success ? type.data : 'alert', message: String(params?.message ?? '').slice(0, 4096), defaultPrompt: String(params?.defaultPrompt ?? '').slice(0, 4096) }
+        for (const opened of [...connection!.opened]) opened()
+      }
+      if (method === 'Page.javascriptDialogClosed') connection!.dialog = undefined
+    }
+    guest.debugger.on('message', message)
+    connection = { guest, node: { workspaceId: job.binding.workspaceId, portalId: job.binding.portalId }, blocked: false, attached: true, paged: false, opened: new Set(), dispose: () => {
       guest.debugger.removeListener('detach', detached)
+      guest.debugger.removeListener('message', message)
       guest.removeListener('did-start-navigation', navigating)
       debuggerOwners.delete(guest.debugger)
       if (connection!.attached && !guest.isDestroyed()) {
@@ -309,29 +327,50 @@ export class PortalBroker {
     this.connections.set(guest.id, connection)
     return connection
   }
-  private async wait<T>(job: Job, work: () => Promise<T>): Promise<T> {
+  // A dialog opening ends the wait too: the page is blocked and the command's reply would only come after the answer.
+  // One already known (opened between two commands) stops the next before it is sent; only `answering` goes to it.
+  private async wait<T>(job: Job, work: () => Promise<T>, answering?: PortalDialog): Promise<T> {
     this.guard(job)
+    const connection = job.guestId === undefined ? undefined : this.connections.get(job.guestId)
     let abort!: () => void
+    let opened!: () => void
     try {
       return await Promise.race([Promise.resolve().then(() => {
         this.guard(job)
+        if (connection?.dialog && connection.dialog !== answering) throw new Error('portal_dialog_open')
         return work()
       }), new Promise<never>((_resolve, reject) => {
         abort = () => reject(new Error(String(job.controller.signal.reason)))
+        opened = () => reject(new Error('portal_dialog_open'))
+        connection?.opened.add(opened)
         job.controller.signal.addEventListener('abort', abort, { once: true })
         if (job.controller.signal.aborted) abort()
       })])
     } finally {
       job.controller.signal.removeEventListener('abort', abort)
+      connection?.opened.delete(opened)
     }
   }
-  private async cdp(job: Job, method: string, params?: Record<string, unknown>, effect = false): Promise<any> {
+  // The connection with Page events on (D51b), before any command of the job.
+  private async attach(job: Job): Promise<Connection> {
     const connection = this.connection(job)
+    if (!connection.paged) {
+      await this.wait(job, () => connection.guest.debugger.sendCommand('Page.enable'))
+      connection.paged = true
+    }
+    return connection
+  }
+  private opened(job: Job): { dialog?: PortalDialog } {
+    const dialog = job.guestId === undefined ? undefined : this.connections.get(job.guestId)?.dialog
+    return dialog ? { dialog: { ...dialog } } : {}
+  }
+  private async cdp(job: Job, method: string, params?: Record<string, unknown>, effect = false, answering?: PortalDialog): Promise<any> {
+    const connection = await this.attach(job)
     this.guard(job)
     const response = await this.wait(job, () => {
       if (effect) job.acted = true
       return connection.guest.debugger.sendCommand(method, params)
-    })
+    }, answering)
     this.guard(job)
     return response
   }
@@ -354,8 +393,19 @@ export class PortalBroker {
   }
   private async run(job: Job): Promise<unknown> {
     const operation = job.operation
+    // D51b: an open dialog blocks the page; only the agent's answer goes to it, never an automatic one. A dialog
+    // already open when the Portal's first command attaches stays unseen: Page.enable itself waits for it to close.
+    const connection = await this.attach(job)
+    if (operation.command === 'dialog') {
+      const answered = connection.dialog
+      if (!answered) throw new Error('portal_no_dialog')
+      if (operation.text !== undefined && answered.type !== 'prompt') throw new Error('portal_value_invalid')
+      await this.cdp(job, 'Page.handleJavaScriptDialog', { accept: operation.action === 'accept', ...(operation.text !== undefined ? { promptText: operation.text } : {}) }, true, answered)
+      if (connection.dialog === answered) connection.dialog = undefined
+      return { acted: true }
+    }
+    if (connection.dialog) throw new Error('portal_dialog_open')
     if (operation.command === 'navigate') {
-      this.connection(job)
       await this.wait(job, () => this.deps.views.navigate({ workspaceId: job.binding.workspaceId, portalId: job.binding.portalId, url: operation.url }, {
         owner: job,
         signal: job.controller.signal,
@@ -430,6 +480,11 @@ export class PortalBroker {
     } catch {
       return false
     }
+  }
+  // The page's open dialog, as the broker last saw it (D51b), for stcore portal list.
+  dialog(node: PortalNode): PortalDialog | undefined {
+    for (const connection of this.connections.values()) if (key(connection.node) === key(node) && connection.dialog) return { ...connection.dialog }
+    return undefined
   }
   recover(node: PortalNode): PortalBinding {
     const state = this.deps.views.lifecycle.snapshot(node)

@@ -30,6 +30,7 @@ const ERRORS: Partial<Record<PortalErrorCode, string>> = {
   portal_generation_changed: 'A página mudou durante o comando do agente; ele foi cancelado.',
   portal_timeout: 'O comando do agente excedeu o tempo e foi cancelado.',
   portal_busy: 'Comandos demais na fila do Portal.',
+  portal_dialog_open: 'A página abriu um diálogo: responda-o, ou o agente responde com stcore portal dialog.',
   portal_debugger_detached: 'As ferramentas de desenvolvedor tomaram a página: feche-as e clique em Retomar automação.'
 }
 // What the URL bar takes: a full http(s) address, or a host (localhost and loopback over http, others over https).

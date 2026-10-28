@@ -10,7 +10,9 @@ export const PortalErrorCode = z.enum([
   'portal_selector_invalid', 'portal_selector_ambiguous', 'portal_target_not_editable', 'portal_out_of_bounds',
   'portal_limit_exceeded', 'portal_busy', 'portal_timeout', 'portal_cancelled', 'portal_shutdown', 'portal_transport_failed',
   // D51a: a date, time, datetime-local, month or week field given a value outside its HTML format or min/max.
-  'portal_value_invalid'
+  'portal_value_invalid',
+  // D51b: a page's alert/confirm/prompt/beforeunload is open (and blocks the page), or none is open to answer.
+  'portal_dialog_open', 'portal_no_dialog'
 ])
 export type PortalErrorCode = z.infer<typeof PortalErrorCode>
 export const PortalUrl = z.string().min(1).max(4096).refine(value => {
@@ -64,7 +66,9 @@ export const PortalOperation = z.discriminatedUnion('command', [
   // D42 (live test 2026-10-28): a page taller than the card had controls an agent could not reach.
   z.object({ command: z.literal('scroll'), selector: Selector.optional(), by: z.number().int().min(-100000).max(100000).optional() }).strict().refine(value => (value.selector === undefined) !== (value.by === undefined)),
   // D43: Enter, Esc and the like, to the focused element (or the selector, focused first).
-  z.object({ command: z.literal('key'), key: z.enum(PORTAL_KEYS), selector: Selector.optional() }).strict()
+  z.object({ command: z.literal('key'), key: z.enum(PORTAL_KEYS), selector: Selector.optional() }).strict(),
+  // D51b: the agent answers the page's open dialog; --text only accepts a prompt.
+  z.object({ command: z.literal('dialog'), action: z.enum(['accept', 'dismiss']), text: z.string().max(8192).regex(/^[^\p{Cc}\p{Cf}]*$/u).optional() }).strict().refine(value => value.text === undefined || value.action === 'accept')
 ])
 export type PortalOperation = z.infer<typeof PortalOperation>
 export const PortalCommand = z.object({ binding: PortalBinding, operation: PortalOperation }).strict()
@@ -76,9 +80,12 @@ const PortalData = z.union([
   z.object({ acted: z.literal(true) }).strict(),
   z.object({ format: z.literal('png'), data: z.string().max(4 * 1024 * 1024).regex(/^[A-Za-z0-9+/]*={0,2}$/), width: z.number().int().min(1).max(4096), height: z.number().int().min(1).max(4096) }).strict()
 ])
+// The page's open dialog (D51b), reported with every command's result until the agent answers it.
+export const PortalDialog = z.object({ type: z.enum(['alert', 'confirm', 'prompt', 'beforeunload']), message: z.string().max(4096), defaultPrompt: z.string().max(4096) }).strict()
+export type PortalDialog = z.infer<typeof PortalDialog>
 export const PortalCommandResult = z.discriminatedUnion('ok', [
-  z.object({ ok: z.literal(true), binding: PortalBinding, data: PortalData }).strict(),
-  z.object({ ok: z.literal(false), binding: PortalBinding, code: PortalErrorCode, mayHaveActed: z.boolean() }).strict()
+  z.object({ ok: z.literal(true), binding: PortalBinding, data: PortalData, dialog: PortalDialog.optional() }).strict(),
+  z.object({ ok: z.literal(false), binding: PortalBinding, code: PortalErrorCode, mayHaveActed: z.boolean(), dialog: PortalDialog.optional() }).strict()
 ])
 export type PortalCommandResult = z.infer<typeof PortalCommandResult>
 export const PORTAL_RESPONSE_LIMIT = 4 * 1024 * 1024 + 16384

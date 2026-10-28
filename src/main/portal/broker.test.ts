@@ -53,7 +53,7 @@ it('serializes one CDP transaction and refuses old generation or missing grant b
   expect((await first).ok).toBe(true)
   expect((await second).ok).toBe(true)
   expect(f.debug.attach).toHaveBeenCalledOnce()
-  expect(f.debug.sendCommand.mock.calls.map(call => call[0])).toEqual(['Page.getFrameTree', 'Page.createIsolatedWorld', 'Runtime.evaluate', 'Runtime.evaluate', 'Input.dispatchMouseEvent', 'Input.dispatchMouseEvent'])
+  expect(f.debug.sendCommand.mock.calls.map(call => call[0])).toEqual(['Page.enable', 'Page.getFrameTree', 'Page.createIsolatedWorld', 'Runtime.evaluate', 'Runtime.evaluate', 'Input.dispatchMouseEvent', 'Input.dispatchMouseEvent'])
   const old = f.binding()
   f.views.targetChanged(old)
   expect(await f.broker.execute(f.actor, { binding: old, operation: { command: 'read', maxChars: 1 } })).toMatchObject({ code: 'portal_generation_changed', mayHaveActed: false })
@@ -67,7 +67,7 @@ it.each(['portal_selector_ambiguous', 'portal_out_of_bounds', 'portal_target_not
   f.debug.sendCommand.mockImplementation((method, params) => method === 'Runtime.evaluate' ? Promise.resolve({ result: { value: { error: code } } }) : normal(method, params))
   const operation: PortalOperation = code === 'portal_target_not_editable' ? { command: 'type', selector: 'input[type=password]', text: 'test' } : { command: 'click', point: { x: 9999, y: 9999 } }
   expect(await f.execute(operation)).toMatchObject({ ok: false, code, mayHaveActed: false })
-  expect(f.debug.sendCommand).toHaveBeenCalledTimes(3)
+  expect(f.debug.sendCommand).toHaveBeenCalledTimes(4)
   f.broker.close()
 })
 it('revalidates revoke after await and sends no subsequent input command', async () => {
@@ -88,7 +88,7 @@ it('timeout after mouse press is uncertain, detaches its session, and never retr
   const pending = f.execute({ command: 'click', point: { x: 1, y: 1 } })
   await vi.advanceTimersByTimeAsync(35)
   expect(await pending).toMatchObject({ code: 'portal_timeout', mayHaveActed: true })
-  expect(f.debug.sendCommand.mock.calls.map(call => call[0])).toEqual(['Page.getFrameTree', 'Page.createIsolatedWorld', 'Runtime.evaluate', 'Input.dispatchMouseEvent'])
+  expect(f.debug.sendCommand.mock.calls.map(call => call[0])).toEqual(['Page.enable', 'Page.getFrameTree', 'Page.createIsolatedWorld', 'Runtime.evaluate', 'Input.dispatchMouseEvent'])
   expect(f.debug.detach).toHaveBeenCalledOnce()
   // D48: no one else took the debugger, so the next command attaches a new session (the click is not sent again).
   expect(await f.execute({ command: 'read', maxChars: 1 })).toMatchObject({ ok: true })
@@ -336,6 +336,81 @@ it('fills a date field with its whole HTML value and input/change, and refuses a
   expect(field.value).toBe('2026-11-30')
   expect(events).toEqual(['input', 'change'])
   f.broker.close()
+})
+it('reports the page dialog a click opened, blocks other commands, and answers it only by the agent\'s dialog command (D51b)', async () => {
+  const f = fixture()
+  const normal = f.debug.sendCommand.getMockImplementation()!
+  const answered: Array<Record<string, unknown>> = []
+  let release = () => {}
+  const open = (type: string, message: string) => f.debug.emit('message', {}, 'Page.javascriptDialogOpening', { type, message, defaultPrompt: '', url: 'http://localhost:3000/', hasBrowserHandler: true })
+  // As Electron 44 does: the input event's reply comes only once the dialog is answered.
+  f.debug.sendCommand.mockImplementation(async (method, params) => {
+    if (method === 'Input.dispatchMouseEvent' && params!.type === 'mouseReleased') {
+      return new Promise(resolve => { release = () => resolve({}); setTimeout(() => open('confirm', 'Excluir a meta?'), 5) })
+    }
+    if (method === 'Page.handleJavaScriptDialog') {
+      answered.push(params!)
+      f.debug.emit('message', {}, 'Page.javascriptDialogClosed', { result: params!.accept, userInput: '' })
+      release()
+      return {}
+    }
+    return normal(method, params)
+  })
+  const dialog = { type: 'confirm', message: 'Excluir a meta?', defaultPrompt: '' }
+  expect(await f.execute({ command: 'click', selector: '#excluir' })).toMatchObject({ ok: true, data: { acted: true }, dialog })
+  expect(f.broker.dialog(f.node)).toEqual(dialog)
+  const evaluations = f.debug.sendCommand.mock.calls.filter(call => call[0] === 'Runtime.evaluate').length
+  expect(await f.execute({ command: 'read', maxChars: 10 })).toMatchObject({ ok: false, code: 'portal_dialog_open', mayHaveActed: false, dialog })
+  expect(f.debug.sendCommand.mock.calls.filter(call => call[0] === 'Runtime.evaluate')).toHaveLength(evaluations)
+  expect(await f.execute({ command: 'dialog', action: 'accept', text: 'x' })).toMatchObject({ ok: false, code: 'portal_value_invalid', mayHaveActed: false, dialog })
+  expect(answered).toEqual([])
+  const result = await f.execute({ command: 'dialog', action: 'dismiss' })
+  expect(result).toMatchObject({ ok: true, data: { acted: true } })
+  expect(result).not.toHaveProperty('dialog')
+  expect(answered).toEqual([{ accept: false }])
+  expect(f.broker.dialog(f.node)).toBeUndefined()
+  expect(await f.execute({ command: 'dialog', action: 'accept' })).toMatchObject({ ok: false, code: 'portal_no_dialog', mayHaveActed: false })
+  // A prompt opened by the page on its own is reported to the next command and takes the agent's text.
+  open('prompt', 'Nome da meta?')
+  expect(await f.execute({ command: 'read', maxChars: 10 })).toMatchObject({ code: 'portal_dialog_open', dialog: { type: 'prompt', message: 'Nome da meta?' } })
+  expect(await f.execute({ command: 'dialog', action: 'accept', text: 'Reserva' })).toMatchObject({ ok: true })
+  expect(answered).toEqual([{ accept: false }, { accept: true, promptText: 'Reserva' }])
+  expect(await f.execute({ command: 'read', maxChars: 10 })).toMatchObject({ ok: true, data: { text: 'visible' } })
+  // Leaving a page with a beforeunload handler: the navigation waits for the agent's answer.
+  f.views.navigate.mockImplementation(async (_input: unknown, options?: any) => { options?.beforeLoad?.(); open('beforeunload', ''); await new Promise(() => {}) })
+  expect(await f.execute({ command: 'navigate', url: 'http://localhost:3000/#/b' })).toMatchObject({ ok: false, code: 'portal_dialog_open', mayHaveActed: true, dialog: { type: 'beforeunload' } })
+  expect(answered).toHaveLength(2)
+  f.broker.close()
+})
+it('a dialog that opens between two CDP commands of a job stops the next one before it is sent, and is answered on the same session (D51b)', async () => {
+  for (const hops of [1, 2, 4, 6]) {
+    const f = fixture()
+    const normal = f.debug.sendCommand.getMockImplementation()!
+    let modal = false, opened = false
+    const later = (count: number, work: () => void) => { if (count) queueMicrotask(() => later(count - 1, work)); else work() }
+    f.debug.sendCommand.mockImplementation(async (method, params) => {
+      if (method === 'Page.getFrameTree' && !opened) {
+        opened = true
+        later(hops, () => { modal = true; f.debug.emit('message', {}, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Sair?', defaultPrompt: '' }) })
+        return { frameTree: { frame: { id: 'main' } } }
+      }
+      // As Electron: the page answers nothing while the dialog is open.
+      if (method === 'Runtime.evaluate' && modal) return new Promise(() => {})
+      if (method === 'Page.handleJavaScriptDialog') {
+        modal = false
+        f.debug.emit('message', {}, 'Page.javascriptDialogClosed', { result: false, userInput: '' })
+        return {}
+      }
+      return normal(method, params)
+    })
+    expect(await f.execute({ command: 'read', maxChars: 10 })).toMatchObject({ ok: false, code: 'portal_dialog_open', mayHaveActed: false, dialog: { type: 'confirm', message: 'Sair?' } })
+    expect(f.debug.sendCommand.mock.calls.map(call => call[0])).not.toContain('Runtime.evaluate')
+    expect(await f.execute({ command: 'dialog', action: 'dismiss' })).toMatchObject({ ok: true, data: { acted: true } })
+    expect(await f.execute({ command: 'read', maxChars: 10 })).toMatchObject({ ok: true, data: { text: 'visible' } })
+    expect(f.debug.attach).toHaveBeenCalledOnce()
+    expect(f.debug.detach).not.toHaveBeenCalled()
+    f.broker.close()
+  }
 })
 it('interrupt wins over synchronous revoke listeners and clears the driver immediately', async () => {
   const f = fixture()
