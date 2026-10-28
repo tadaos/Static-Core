@@ -7,7 +7,8 @@ import { Notices, type Notice } from './Notices'
 import { CardTitle } from '../card-title'
 import { AgentChips, prefillAgent, type Agent } from '../agent-chips'
 import { autoResumeStatus } from '../auto-resume'
-import { CardToolbar } from '../menus/CardToolbar'
+import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
+import type { MenuEntry } from '../menus/ContextMenu'
 import { CaptureDialog } from '../menus/CaptureDialog'
 import { Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
 import { QueueContainer, useCardQueue } from './use-card-queue'
@@ -23,7 +24,7 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
   // A hidden workspace's canvas keeps its selection (A4), and a card off the grid stays mounted (B1): it takes no keys
   // there (an IME or paste still pending when the user switched never reaches the PTY); focus reports still pass.
   const visible = useVisible(id)
-  const { container, xterm, state, ended, onEnter } = useTerminalView(sessionId, context.error, active && visible)
+  const { container, xterm, state, ended, onEnter, onMenu, clipboard } = useTerminalView(sessionId, context.error, active && visible)
   const role = data.role as RoleInfo | undefined
   // Cards from before titles were editable carry the program only in the title.
   const program = String(data.program ?? data.title)
@@ -100,9 +101,23 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
   const end = ended
     ? { label: 'Remover' as const, run: () => void act(() => context.remove(id)) }
     : { label: 'Fechar' as const, run: () => void api.stop(sessionId).catch(error => context.error(String(error))) }
-  return <article className={`card terminal${dropTarget ? ' drop-target' : ''}`}>
-    <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)} dev={dev}
-      actions={ended ? [] : [{ label: 'Limpar', title: 'Limpa a tela deste terminal (o histórico do shell fica)', run: () => { xterm.current?.clear(); xterm.current?.focus() } }]}/>
+  const own = ended ? [] : [{ label: 'Limpar', title: 'Limpa a tela deste terminal (o histórico do shell fica)', run: () => { xterm.current?.clear(); xterm.current?.focus() } }]
+  // The right-click menu: the clipboard first (Copiar with the selection the right press found), as in the Maestri.
+  const menu = useCardMenu({ id, title: String(data.title), end, onRename: () => setRenaming(true), actions: own })
+  const reclaim = () => requestAnimationFrame(() => xterm.current?.focus())
+  const clipboardEntries = (selection: string | null): MenuEntry[] => ended ? [
+    { label: 'Reabrir', disabled: working, onSelect: () => void act(() => context.reopen(id, false)) },
+    ...(resumable ? [{ label: 'Continuar conversa', disabled: working || resumable === 'no_startup', onSelect: () => void act(() => context.reopen(id, true)) }] : [])
+  ] : [
+    { label: 'Copiar', disabled: !selection, onSelect: () => { clipboard.current?.copy(selection!); reclaim() } },
+    { label: 'Colar', onSelect: () => { clipboard.current?.paste(); reclaim() } },
+    { label: 'Selecionar tudo', onSelect: () => { xterm.current?.selectAll(); reclaim() } },
+    ...(agent || blocked ? ['separator' as const, { label: showQueue ? 'Ocultar Fila' : 'Fila', onSelect: () => setShowQueue(open => !open) }] : [])
+  ]
+  onMenu.current = (event, selection) => menu.show(event, clipboardEntries(selection))
+  return <article className={`card terminal${dropTarget ? ' drop-target' : ''}`} onContextMenu={event => menu.show(event, clipboardEntries(null))}>
+    {menu.element}
+    <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)} dev={dev} actions={own}/>
     {capturing && agent && <CaptureDialog binding={agent.binding} diagnostic={capturing === 'diagnostic'} onClose={() => setCapturing(false)}/>}
     <header><span className="card-icon" aria-hidden>{preset === 'shell' ? '$_' : '>_'}</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
       {role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}

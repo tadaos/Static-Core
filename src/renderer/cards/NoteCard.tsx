@@ -3,7 +3,7 @@ import type { NodeProps } from '@xyflow/react'
 import type { DesktopApi } from '../../../packages/protocol'
 import { api } from '../api'
 import { CardTitle } from '../card-title'
-import { CardToolbar } from '../menus/CardToolbar'
+import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
 import { Context, Ports, Shield, useDropTarget, type CardBodyProps } from './context'
 
 export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBodyProps) {
@@ -54,8 +54,13 @@ export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBod
       if (saved) { revisionRef.current = Number(saved.data.revision ?? 0); setRevision(revisionRef.current); conflictRef.current = false; setConflict(false); setMessage(`Salva no servidor: ${String(saved.data.content ?? '')}. Seu rascunho foi preservado; a próxima edição o salva por cima.`) }
     } catch (error) { setMessage(String(error)) }
   }
-  return <article className={`card note${dropTarget ? ' drop-target' : ''}`} data-color={typeof data.color === 'string' && data.color ? data.color : undefined}>
-    <CardToolbar id={id} title={String(data.title)} active={active} end={{ label: 'Remover', confirm: true, run: () => void context.remove(id) }} onRename={() => setRenaming(true)}/>
+  const end = { label: 'Remover' as const, confirm: true, run: () => void context.remove(id) }
+  // The right-click menu: the note's text first (Copiar conteúdo, as in the Maestri), then the card's actions.
+  const menu = useCardMenu({ id, title: String(data.title), end, onRename: () => setRenaming(true) })
+  return <article className={`card note${dropTarget ? ' drop-target' : ''}`} data-color={typeof data.color === 'string' && data.color ? data.color : undefined}
+    onContextMenu={event => menu.show(event, [{ label: 'Copiar conteúdo', disabled: !text, onSelect: () => void navigator.clipboard.writeText(text).catch(() => {}) }])}>
+    {menu.element}
+    <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)}/>
     <header><span className="card-icon" aria-hidden>≡</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/> <small className="card-state" title={conflict ? 'Conflito de revisão' : saving ? 'Salvando' : 'Salvo'}><i className={`state-dot tone-${conflict ? 'error' : saving ? 'progress' : 'ok'}`} aria-hidden/>r{revision}</small></header>{ports}
     <div className="card-body"><textarea ref={field} className="nodrag nowheel" value={text} onChange={e => edit(e.target.value)} onBlur={save} placeholder="Nota em Markdown" aria-label="Conteúdo da nota"/><Shield active={active}/></div>
     {(message || conflict) && <footer><small>{message}</small>{conflict && <button className="nodrag" onClick={() => void readCurrent()}>Ler revisão atual</button>}</footer>}

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { AutoResumeProgress, CanvasNode, Layout, Workspace } from '../../packages/protocol'
+import type { AutoResumeProgress, CanvasNode, Layout, Preset, Workspace } from '../../packages/protocol'
+import { startupMessage } from './startup-message'
 import { api } from './api'
 import { normalizeTitle, renamedData, type CardMenuItem } from './card-title'
 import { connectCards, linkTargets, reopenCard, removeCard, type Layouts } from './card-actions'
@@ -177,8 +178,23 @@ function App() {
       autoResume: nodeId => resumes[`${workspaceId}/${nodeId}`],
       cancelAutoResume: nodeId => api.cancelAutoResume(workspaceId, nodeId).then(() => {}, error => setError(String(error)))
     }
-    const create = (tool: string, area: Area) => {
+    // A preset chosen in the canvas's right-click menu (like the Maestri's quick create): the Terminal is created at once
+    // with the preset's name (made unique) and startup, without its options.
+    const addPreset = async (preset: Preset, area: Area) => {
+      const titles = new Set((layouts.get(workspaceId)?.nodes ?? []).map(node => String(node.data.title)))
+      let title = preset.defaultName
+      for (let n = 2; titles.has(title); n++) title = `${preset.defaultName} ${n}`
+      const options = { title, preset: preset.id, startup: preset.startup, autoResume: preset.id !== 'shell' }
+      await layouts.settled()
+      const created = await api.createTerminal(workspaceId, options, area)
+      const current = layouts.get(workspaceId)
+      if (current) layouts.set(workspaceId, { ...current, nodes: [...current.nodes, { id: created.nodeId, type: 'terminal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { ...options, program: 'pwsh', sessionId: created.sessionId } }] })
+      const message = startupMessage(created.startup)
+      if (message) setError(`${title}: ${message}`)
+    }
+    const create = (tool: string, area: Area, preset?: Preset) => {
       if (tool.startsWith('component:')) return void addComponent(tool.slice('component:'.length), area)
+      if (tool === 'terminal' && preset) return void addPreset(preset, area).catch(error => setError(String(error)))
       return tool === 'note' ? addNote(area) : tool === 'portal' ? addPortal(area) : setOptions({ workspaceId, area })
     }
     return { context, connect, create }

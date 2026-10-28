@@ -5,7 +5,7 @@ import type { ComponentStatus } from '../../../packages/protocol'
 import { api } from '../api'
 import { ComponentGrants, capabilityLabel } from '../menus/ComponentGrants'
 import { CardTitle } from '../card-title'
-import { CardToolbar } from '../menus/CardToolbar'
+import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
 import { Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
 
 const clean = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
@@ -94,8 +94,15 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   // Given up (another card, the pane, Esc in the page): the page lets the keys go.
   useEffect(() => { if (!active && document.activeElement === frame.current) frame.current?.blur() }, [active])
   const title = String(data.title)
-  return <article className={`card component${dropTarget ? ' drop-target' : ''}`} data-phase={phase}>
-    <CardToolbar id={id} title={title} active={active} end={{ label: 'Remover', confirm: true, run: () => void context.remove(id) }} onRename={() => setRenaming(true)}/>
+  const end = { label: 'Remover' as const, confirm: true, run: () => void context.remove(id) }
+  // The right-click menu (outside its page, which has its own): Recarregar and Permissões, then the card's actions.
+  const menu = useCardMenu({ id, title, end, onRename: () => setRenaming(true) })
+  return <article className={`card component${dropTarget ? ' drop-target' : ''}`} data-phase={phase} onContextMenu={event => menu.show(event, [
+    { label: 'Recarregar', onSelect: () => setAttempt(value => value + 1) },
+    ...(status && status.grants.length > 0 ? [{ label: 'Permissões…', onSelect: () => setGranting(status) }] : [])
+  ])}>
+    {menu.element}
+    <CardToolbar id={id} title={title} active={active} end={end} onRename={() => setRenaming(true)}/>
     <header><span className="card-icon" aria-hidden>▥</span><CardTitle title={title} editing={renaming} onEditing={setRenaming} onRename={next => context.rename(id, next)}/><small className="card-state"><i className={`state-dot tone-${TONES[phase]}`} aria-hidden/>{PHASES[phase]}</small>
       {status && status.grants.length > 0 && <button className="nodrag component-grants-open" onClick={() => setGranting(status)}>Permissões</button>}</header>
     {problem && <p className="card-hint" role="status">{problem}<button className="nodrag" onClick={() => setAttempt(value => value + 1)}>Recarregar</button></p>}

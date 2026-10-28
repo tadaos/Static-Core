@@ -1,12 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, MiniMap, ConnectionMode, NodeResizer, Panel, applyNodeChanges, useReactFlow, useStore, type NodeProps, type Viewport } from '@xyflow/react'
-import type { CanvasNode, GridSplit, Layout, LayoutView } from '../../../packages/protocol'
+import type { CanvasNode, GridSplit, Layout, LayoutView, Preset } from '../../../packages/protocol'
 import { Context, OffGrid, Ports } from '../cards/context'
 import { canvasCommands } from '../menus/CommandPalette'
 import { TOPBAR_SLOT } from '../menus/Toolbar'
 import { createPortal } from 'react-dom'
 import { ComponentMenu } from '../menus/ComponentMenu'
-import { DrawLayer, type Area, type ToolKind } from './DrawLayer'
+import { DEFAULT_SIZE, DrawLayer, type Area, type ToolKind } from './DrawLayer'
+import { useContextMenu } from '../menus/ContextMenu'
 import { NoteNode } from '../cards/NoteCard'
 import { TerminalNode } from '../cards/TerminalCard'
 import { PortalNode } from '../cards/PortalCard'
@@ -66,10 +67,10 @@ function Zoom({ minimap, onMinimap }: { minimap: boolean; onMinimap(shown: boole
     <ControlButton className="zoom-map" title={minimap ? 'Ocultar minimapa' : 'Mostrar minimapa'} aria-pressed={minimap} onClick={() => onMinimap(!minimap)}>mapa</ControlButton>
   </Controls>
 }
-export function Canvas(props: { layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area): void }) {
+export function Canvas(props: { layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area, preset?: Preset): void }) {
   return <ReactFlowProvider><Flow {...props}/></ReactFlowProvider>
 }
-function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area): void }) {
+function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area, preset?: Preset): void }) {
   const [tool, setTool] = useState<ToolKind | null>(null)
   const [active, setActive] = useState<string | null>(null)
   // Remembered in this renderer's localStorage, like the sidebar.
@@ -93,6 +94,30 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     return () => { window.removeEventListener('keydown', leave); portal(); component() }
   }, [])
   const choose = (kind: ToolKind | null) => { setActive(null); setTool(kind) }
+  // The canvas's right-click menu (like the Maestri's): Adicionar puts the card at the clicked point in its default
+  // size (a preset's Terminal is created at once, Novo terminal… opens its options), then the view's own toggles.
+  const flow = useReactFlow()
+  const paneMenu = useContextMenu()
+  const openPane = (event: React.MouseEvent | MouseEvent) => {
+    setActive(null)
+    const at = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY })
+    const area = (kind: string) => ({ x: at.x, y: at.y, ...(DEFAULT_SIZE[kind] ?? DEFAULT_SIZE.component) })
+    paneMenu.open(event, 'Menu do canvas', [
+      { label: 'Adicionar', children: [
+        { label: 'Terminal', children: async () => {
+          const presets = (await api.presets().catch(() => ({ presets: [] }))).presets
+          return [{ label: 'Novo terminal…', onSelect: () => create('terminal', area('terminal')) }, ...(presets.length ? ['separator' as const] : []),
+            ...presets.map(preset => ({ label: preset.label, hint: preset.startup || 'Só o PowerShell', onSelect: () => create('terminal', area('terminal'), preset) }))]
+        } },
+        { label: 'Nota', onSelect: () => create('note', area('note')) },
+        { label: 'Portal', onSelect: () => create('portal', area('portal')) },
+        { label: 'Componente', children: async () => (await api.componentsList().catch(() => [])).map(item => ({ label: item.name, onSelect: () => create(`component:${item.id}`, area('component')) })) }
+      ] },
+      'separator',
+      { label: 'Ajustar ao conteúdo', onSelect: () => void flow.fitView() },
+      { label: minimap ? 'Ocultar minimapa' : 'Mostrar minimapa', onSelect: () => showMinimap(!minimap) }
+    ])
+  }
   const grid = layout.view?.mode === 'grid', split = splitOf(layout), count = SPLITS[split].cells.length
   const placement = gridPlacement(layout.nodes, count)
   // A card that leaves the grid (a smaller split, a swap) stops being the active one, and its body knows it is off
@@ -115,7 +140,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
   })
   const view = (next: LayoutView) => { setTool(null); onChange({ ...layout, view: next }) }
   // The palette's canvas actions, for the visible workspace only (re-registered on each render, so never stale).
-  const shownWorkspace = useContext(Context).visible !== false, flow = useReactFlow()
+  const shownWorkspace = useContext(Context).visible !== false
   // The component menu and the mode switch live in the topbar, for the visible workspace only.
   const [slot, setSlot] = useState<HTMLElement | null>(null)
   useEffect(() => { setSlot(shownWorkspace ? document.getElementById(TOPBAR_SLOT) : null) }, [shownWorkspace])
@@ -136,6 +161,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
   return <GridMode.Provider value={grid}><OffGrid.Provider value={off}><ActivityContext.Provider value={activity}><ReactFlow ariaLabelConfig={ARIA} minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: grid }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
     panOnDrag={!tool && !grid} zoomOnScroll={false} panOnScroll={!grid}zoomOnPinch={!grid} zoomOnDoubleClick={!grid} nodesDraggable={!grid} nodesConnectable={!grid}
     multiSelectionKeyCode={null} selectionKeyCode={null} onPaneClick={() => setActive(null)} className={grid ? 'grid-mode' : undefined}
+    onPaneContextMenu={event => { if (grid || tool) event.preventDefault(); else openPane(event) }}
     onKeyDownCapture={event => {
       // §11: the focused card itself (not a terminal or field inside it) moves by arrows, 8 px or 32 with Shift, and
       // resizes with Alt down to its kind's D9 minimum; saved like a drag or a NodeResizer change.
@@ -169,6 +195,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
       if (nodeId && nodeId !== connection.fromNode.id) connect(connection.fromNode.id, nodeId)
     }}>
     <GridViewport grid={grid}/>
+    {paneMenu.element}
     {!grid && <><Background gap={24} size={2} color="var(--sc-dot)"/><Zoom minimap={minimap} onMinimap={showMinimap}/>{minimap && <Minimap/>}</>}
     <Panel position="top-center" className="component-panel"><ComponentMenu tool={tool} disabled={false} choose={choose}/></Panel>
     {slot && createPortal(<ViewSwitch grid={grid} split={split} onView={view}/>, slot)}

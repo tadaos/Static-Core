@@ -3,7 +3,8 @@ import { useStore, type NodeProps } from '@xyflow/react'
 import type { DesktopApi, PortalErrorCode, PortalProgress } from '../../../packages/protocol'
 import { api } from '../api'
 import { CardTitle } from '../card-title'
-import { CardToolbar } from '../menus/CardToolbar'
+import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
+import type { MenuEntry } from '../menus/ContextMenu'
 import { Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
 
 type Attach = Awaited<ReturnType<DesktopApi['portalCreate']>>
@@ -136,8 +137,18 @@ export function PortalBody({ id, data, dropTarget, ports, active = true, moved =
   const node = { workspaceId, portalId: id }
   const interrupt = () => void api.portalInterrupt(node).catch(fail)
   const recover = () => void api.portalRecover(node).catch(fail)
-  return <article className={`card portal${dropTarget ? ' drop-target' : ''}`}>
-    <CardToolbar id={id} title={String(data.title)} active={active} end={{ label: 'Remover', confirm: true, run: () => void context.remove(id) }} onRename={() => setRenaming(true)}/>
+  const end = { label: 'Remover' as const, confirm: true, run: () => void context.remove(id) }
+  // The right-click menu (on the card's header, bar or footer; the page has its own): the page first, as in the Maestri.
+  const menu = useCardMenu({ id, title: String(data.title), end, onRename: () => setRenaming(true) })
+  const pageEntries: MenuEntry[] = [
+    { label: 'Voltar', disabled: !progress?.canGoBack, onSelect: () => history('back') },
+    { label: 'Avançar', disabled: !progress?.canGoForward, onSelect: () => history('forward') },
+    { label: loading ? 'Parar' : 'Recarregar', disabled: !progress?.attached, onSelect: () => history(loading ? 'stop' : 'reload') },
+    { label: 'Copiar endereço', disabled: !progress?.url, onSelect: () => void navigator.clipboard.writeText(progress?.url ?? '').catch(() => {}) }
+  ]
+  return <article className={`card portal${dropTarget ? ' drop-target' : ''}`} onContextMenu={event => menu.show(event, pageEntries)}>
+    {menu.element}
+    <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)}/>
     <header><span className="card-icon" aria-hidden>◎</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
       <small className="card-state portal-title" title={progress?.title ?? undefined}><i className={`state-dot tone-${problem || stalled ? 'error' : loading || !progress?.attached ? 'progress' : 'ok'}`} aria-hidden/>{progress?.title || (problem || stalled ? 'erro' : loading || !progress?.attached ? 'carregando' : 'carregado')}</small></header>
     <form className="portal-bar nodrag nokey" onSubmit={event => { event.preventDefault(); go(address ?? progress?.url ?? '') }}>

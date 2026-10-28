@@ -14,6 +14,9 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
   const container = useRef<HTMLDivElement>(null)
   const xterm = useRef<Terminal | null>(null)
   const onEnter = useRef(() => {})
+  // The card's right-click menu, with the selection the right press found; and the clipboard actions its entries run.
+  const onMenu = useRef<(event: MouseEvent, selection: string | null) => void>(() => {})
+  const clipboard = useRef<{ paste(): void; copy(text: string): void } | null>(null)
   const activeRef = useRef(active); activeRef.current = active
   useEffect(() => {
     if (!active) xterm.current?.blur()
@@ -36,15 +39,16 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
       return true
     })
     // D34: a TUI that reports the mouse (Codex, Claude) took the drag, so nothing got selected and Ctrl+C reached it as
-    // ^C. A left press then selects as with Shift (the wheel still goes to the TUI); the right button copies the
-    // selection or else pastes, as in Windows Terminal, only on the active card.
+    // ^C. A left press then selects as with Shift (the wheel still goes to the TUI); the right button opens the card's
+    // menu (Copiar, Colar, Selecionar tudo, as in the Maestri) with the selection the press had.
     const element = container.current!
     const copy = () => { void navigator.clipboard.writeText(terminal.getSelection()).catch(() => {}); terminal.clearSelection() }
     const paste = () => void navigator.clipboard.readText().then(text => { if (text && !disposed) terminal.paste(text) }, () => {})
+    clipboard.current = { paste, copy: text => { void navigator.clipboard.writeText(text).catch(() => {}); terminal.clearSelection() } }
     // The right press clears xterm's selection before the menu event: what it had is kept here.
     let held: string | null = null
     const press = (event: MouseEvent) => {
-      if (event.button === 2) { held = terminal.hasSelection() ? terminal.getSelection() : null; if (activeRef.current) { event.stopImmediatePropagation(); event.preventDefault() } return }
+      if (event.button === 2) { held = terminal.hasSelection() ? terminal.getSelection() : null; event.stopImmediatePropagation(); event.preventDefault(); return }
       if (event.button !== 0 || event.shiftKey || terminal.modes.mouseTrackingMode === 'none' || !(event.target instanceof Element)) return
       event.stopImmediatePropagation(); event.preventDefault()
       event.target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window, detail: event.detail, screenX: event.screenX, screenY: event.screenY, clientX: event.clientX, clientY: event.clientY, ctrlKey: event.ctrlKey, altKey: event.altKey, metaKey: event.metaKey, shiftKey: true, button: 0, buttons: event.buttons }))
@@ -52,8 +56,7 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
     const menu = (event: MouseEvent) => {
       event.preventDefault(); event.stopImmediatePropagation()
       const selection = held ?? (terminal.hasSelection() ? terminal.getSelection() : null); held = null
-      if (!activeRef.current) return
-      if (selection) { void navigator.clipboard.writeText(selection).catch(() => {}); terminal.clearSelection() } else paste()
+      onMenu.current(event, selection)
     }
     // A TUI that asks for every move (Codex: any-event tracking) gets a report per move, and xterm clears the selection
     // on each one: while there is a selection, a move with no button pressed is not reported.
@@ -109,5 +112,5 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
     void attach()
     return () => { disposed = true; xterm.current = null; clearTimeout(resizeTimer); observer.disconnect(); input.dispose(); unsubscribe(); element.removeEventListener('mousemove', hover, true); element.removeEventListener('mousedown', press, true); element.removeEventListener('contextmenu', menu, true); terminal.dispose() }
   }, [sessionId])
-  return { container, xterm, state, ended, onEnter }
+  return { container, xterm, state, ended, onEnter, onMenu, clipboard }
 }
