@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
 import { DeliveryHost, type HostAttempt } from './host'
 import { createClaudeAdapter } from './claude'
+import { createCodexAdapter } from './codex'
 import type { DeliveryAdapter } from './adapter'
 import type { Inspection } from '../terminals'
 import { Requests } from '../requests'
 import { binding, envelope, hook, inspection, pasted } from './test-screens'
+import { codexInspection } from './codex.test-screens'
 
 function harness(options: { confirm?: boolean; collapsed?: boolean; change?: (raw: Inspection, stage: string, clock: number) => Inspection } = {}) {
   let clock = 100000
@@ -51,6 +53,102 @@ function harness(options: { confirm?: boolean; collapsed?: boolean; change?: (ra
     advance: (ms: number) => { clock += ms }
   }
 }
+
+// D53 (live test 7): request A's paste is drawn only after its attempt ended uncertain (Claude 2.1.312 drew it late,
+// Codex 0.164 a row at a time). Request B must not paste over it; A's text, once exact, gets its Enter.
+describe.each([
+  { preset: 'claude', adapter: createClaudeAdapter, empty: () => inspection(), shown: (text: string) => pasted(text) },
+  { preset: 'codex', adapter: createCodexAdapter, empty: () => codexInspection(), shown: (text: string) => codexInspection(text) }
+])('$preset: a paste that lands after its attempt ended uncertain (D53)', ({ adapter: create, empty, shown }) => {
+  const A = 'Aqui é o GPT-Sol. Tarefa 9: confira o prazo das metas.\nNão editei arquivos.'
+  const B = 'Aqui é o GPT-Sol. Tarefa 10: ajustes em relatorios.js.'
+  function late(drawn?: Inspection) {
+    let clock = 100000, screen: Inspection = empty(), open = true
+    const writes: string[] = [], results: string[] = []
+    const host = new DeliveryHost({
+      now: () => clock, sleep: async ms => { clock += ms }, pasteTimeoutMs: 450, confirmationTimeoutMs: 450, settleMs: 5000,
+      async inspect() { return { ...screen, sessionId: binding.agentId } },
+      write(_id, text) {
+        writes.push(text === '\r' ? 'enter' : text.includes('Tarefa 10') ? 'paste B' : 'paste A')
+        // What the agent draws within A's attempt, if anything.
+        if (writes.length === 1 && drawn) screen = drawn
+      }
+    })
+    // A's own attempt: its authorization (the edge from its origin) and its signal, apart from B's.
+    let revokedA: string | null = null
+    const signalA = new AbortController()
+    const attempt = (requestId: string, text: string) => host.attempt(create(), {
+      binding, requestId, envelope: text, signal: requestId === 'A' ? signalA.signal : new AbortController().signal, launch: { promptRevision: 1, promptSeq: 1 }, hooks: true,
+      eligible: () => requestId === 'A' ? revokedA : null, stillUncertain: id => id === 'A' && open,
+      prepare: () => {}, written: () => {}, confirmed: () => {}, unknown: reason => { results.push(`${requestId}:${reason}`) }
+    })
+    return {
+      attempt, writes, results, show: (next: Inspection) => { screen = next }, advance: (ms: number) => { clock += ms }, close: () => { open = false },
+      revokeA: () => { revokedA = 'permission_revoked' }, abortA: () => signalA.abort()
+    }
+  }
+  it('holds B until A is drawn exactly, gives A its Enter, then delivers B', async () => {
+    const t = late()
+    // A: pasted, but the composer stays empty past the verdict.
+    expect(await t.attempt('A', A)).toMatchObject({ state: 'unknown', reason: 'paste_not_verified' })
+    // B right after: the composer still looks empty, and A may yet land in it.
+    expect(await t.attempt('B', B)).toEqual({ state: 'not_ready', reason: 'previous_paste_unsettled' })
+    // A drawn in part (Codex row by row): no proof, no Enter.
+    t.show(shown(A.split('\n')[0]))
+    expect(await t.attempt('B', B)).toEqual({ state: 'not_ready', reason: 'previous_paste_unsettled' })
+    expect(t.writes).toEqual(['paste A'])
+    // A drawn whole and exact: its Enter.
+    t.show(shown(A))
+    expect(await t.attempt('B', B)).toEqual({ state: 'not_ready', reason: 'previous_paste_unsettled' })
+    expect(t.writes).toEqual(['paste A', 'enter'])
+    // Submitted: the composer is empty again, and B goes in alone.
+    t.show(empty())
+    await t.attempt('B', B)
+    expect(t.writes).toEqual(['paste A', 'enter', 'paste B'])
+  })
+  it('an Enter sent on a prefix only that left the whole text unsent: held, and the exact text gets its Enter', async () => {
+    // Only A's start is drawn within the paste window: the Enter goes in on that prefix, and is lost.
+    // 64 visible characters: the least a prefix proof takes.
+    const t = late(shown(A.slice(0, 65)))
+    const first = await t.attempt('A', A)
+    expect(first).toMatchObject({ state: 'unknown', reason: 'paste_unverified_enter' })
+    expect(t.writes).toEqual(['paste A', 'enter'])
+    t.show(shown(A))
+    expect(await t.attempt('B', B)).toEqual({ state: 'not_ready', reason: 'previous_paste_unsettled' })
+    expect(t.writes).toEqual(['paste A', 'enter', 'enter'])
+    t.show(empty())
+    await t.attempt('B', B)
+    expect(t.writes).toEqual(['paste A', 'enter', 'enter', 'paste B'])
+  })
+  it.each([
+    ['a human edit since A\'s paste, even undone, once typing is quiet', (t: ReturnType<typeof late>, a: Inspection) => { t.show({ ...a, humanInputRevision: 1 }); t.advance(16000) }],
+    ['A\'s edge revoked while B\'s origin is still connected', (t: ReturnType<typeof late>, a: Inspection) => { t.revokeA(); t.show(a) }],
+    ['A\'s signal aborted', (t: ReturnType<typeof late>, a: Inspection) => { t.abortA(); t.show(a) }],
+    ['another geometry', (t: ReturnType<typeof late>, a: Inspection) => { t.show({ ...a, cols: a.cols + 1 }) }]
+  ])('never gives A the late Enter after %s, and still holds B', async (_case, change) => {
+    const t = late()
+    await t.attempt('A', A)
+    change(t, shown(A))
+    expect(await t.attempt('B', B)).toEqual({ state: 'not_ready', reason: 'previous_paste_unsettled' })
+    expect(t.writes).toEqual(['paste A'])
+  })
+  it('never takes an altered text as A, nor gives the Enter to a request no longer uncertain; an unseen paste settles by quiet', async () => {
+    const t = late()
+    await t.attempt('A', A)
+    t.show(shown(A.replace('prazo', 'praz0')))
+    expect(await t.attempt('B', B)).toEqual({ state: 'not_ready', reason: 'previous_paste_unsettled' })
+    t.close()
+    t.show(shown(A))
+    expect(await t.attempt('B', B)).toEqual({ state: 'not_ready', reason: 'previous_paste_unsettled' })
+    expect(t.writes).toEqual(['paste A'])
+    // The user cleared it: ready, but only a quiet settle period releases the agent.
+    t.show(empty())
+    expect(await t.attempt('B', B)).toEqual({ state: 'not_ready', reason: 'previous_paste_unsettled' })
+    t.advance(5000)
+    await t.attempt('B', B)
+    expect(t.writes).toEqual(['paste A', 'paste B'])
+  })
+})
 
 describe('shared delivery host', () => {
   it('accepts exact proof after Enter even if permission or pause changed', async () => {

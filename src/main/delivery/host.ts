@@ -19,6 +19,9 @@ export type HostAttempt = {
   unverifiedEnter?(): void
   // Synchronous checks of identity, lifecycle, permissions, pause and persistent blockers.
   eligible(): string | null
+  // D53: whether an earlier request whose paste ended uncertain is still open (unknown, unresolved), so that its text,
+  // once shown exactly, may still get its Enter.
+  stillUncertain?(requestId: string): boolean
   isConfirmed?(): boolean
   // These are durable operations. A failure must prevent the corresponding PTY write.
   prepare(): void
@@ -41,8 +44,15 @@ export type HostDependencies = {
   outputQuietMs?: number
   pasteTimeoutMs?: number
   confirmationTimeoutMs?: number
+  // D53: how long a held agent's composer must stay ready, with no output, before an unseen paste counts as gone.
+  settleMs?: number
 }
 type Running = { input: HostAttempt; adapter: DeliveryAdapter; context: AttemptContext; confirmed: boolean; wrote: boolean }
+// D53 (live test 7: Claude 2.1.312 drew a paste after the verdict, Codex 0.164 drew it a row at a time): a paste written
+// without Enter whose attempt ended uncertain may still land. Its agent takes no other paste until it is settled.
+// entered: the late text was proven exactly and got its Enter. input: A's own attempt, whose guards (its authorization
+// and binding, its signal) decide that Enter, never the attempt of the request that finds it.
+type Held = { requestId: string; input: HostAttempt; adapter: DeliveryAdapter; context: AttemptContext; since: number; entered: boolean }
 
 export function deliveryScreen(screen: Inspection, parsedAt: number, lastTypedAt: number | null): DeliveryScreen {
   return {
@@ -59,6 +69,7 @@ export class DeliveryHost {
   private running = new Map<string, Running>()
   private typing = new Map<string, { revision: number; at: number | null }>()
   private replies = new Map<string, { agentId: string; observer: ScreenReplyObserver }>()
+  private held = new Map<string, Held>()
   private now: () => number
   private sleep: (ms: number) => Promise<void>
   private pollMs: number
@@ -89,6 +100,7 @@ export class DeliveryHost {
   }
 
   forget(agentId: string): void {
+    this.held.delete(agentId)
     for (const [id, entry] of this.replies) if (entry.agentId === agentId) this.replies.delete(id)
     for (const key of this.typing.keys()) {
       if (key.startsWith(agentId + ':')) this.typing.delete(key)
@@ -223,6 +235,26 @@ export class DeliveryHost {
     return null
   }
 
+  // D53: a held agent is released only by proof. Its earlier text shown exactly (never an altered one) gets the Enter
+  // it missed while that request is still uncertain and A's own guards pass against A's baseline: its authorization and
+  // binding, its signal, no human input since A's paste (an edit undone included), same geometry. The hold ends once the
+  // composer is ready again; or the composer stays ready with no output for settleMs, the paste never drawn.
+  private async settle(hold: Held, input: HostAttempt): Promise<boolean> {
+    const screen = await this.inspect(input)
+    if (this.guard(input, screen)) return false
+    const ready = hold.adapter.ready(screen).ready
+    if (!hold.entered && !ready && !this.guard(hold.input, screen, hold.context.baseline) && hold.adapter.verify(screen, hold.context).ok && input.stillUncertain?.(hold.requestId) === true) {
+      hold.entered = true
+      hold.since = this.now()
+      this.deps.write(input.binding.agentId, '\r')
+      return false
+    }
+    if (!ready) return false
+    if (!hold.entered && this.now() - Math.max(hold.since, screen.lastOutputAt ?? 0) < (this.deps.settleMs ?? 5000)) return false
+    this.held.delete(input.binding.agentId)
+    return true
+  }
+
   async attempt(adapter: DeliveryAdapter, input: HostAttempt): Promise<HostResult> {
     const card = input.binding.cardId
     if (this.cards.has(card)) return { state: 'not_ready', reason: 'card_busy' }
@@ -242,6 +274,9 @@ export class DeliveryHost {
     const uncertain = (reason: string): HostResult => {
       if (active?.confirmed || input.isConfirmed?.()) return { state: 'confirmed' }
       if (seen) try { this.deps.capture?.({ requestId: input.requestId, preset: adapter.preset, reason, envelope: input.envelope, screen: seen }) } catch { /* diagnostics never change the outcome */ }
+      // A paste with no Enter may still be drawn (D53): the agent takes no other paste until it settles. So may one
+      // whose Enter went in on a prefix only (Codex 0.164, live test 7: the whole text stayed in the composer, unsent).
+      if (wrote && (!entered || unverified) && active) this.held.set(input.binding.agentId, { requestId: input.requestId, input, adapter, context: active.context, since: this.now(), entered: false })
       try {
         input.unknown(reason)
       } catch {
@@ -251,6 +286,8 @@ export class DeliveryHost {
       return { state: 'unknown', reason }
     }
     try {
+      const hold = this.held.get(input.binding.agentId)
+      if (hold && !(await this.settle(hold, input))) return { state: 'not_ready', reason: 'previous_paste_unsettled' }
       const first = await look()
       let reason = this.guard(input, first)
       const initial = adapter.ready(first)

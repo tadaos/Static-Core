@@ -317,6 +317,13 @@ export class Dispatcher {
           shellPromptGuard: !!s.shellId || s.provider === 'pwsh',
           unverifiedEnter: () => { this.requests.unverifiedEnter(row.id) },
           eligible,
+          // D53: an earlier paste to this agent that ended uncertain gets its late Enter only while still unresolved.
+          stillUncertain: requestId => {
+            try {
+              const earlier = this.requests.get(requestId)
+              return earlier.target === id && earlier.outcome === 'unknown' && earlier.delivery_phase === 'unknown' && !earlier.resolution && !earlier.operator_resolved_at
+            } catch { return false }
+          },
           isConfirmed: () => this.requests.get(row.id).delivery_phase === 'confirmed',
           prepare: () => { this.requests.delivery.transition(row.id, 'prepare') },
           written: () => {
