@@ -492,6 +492,8 @@ export class Dispatcher {
       // A plain shell is a target when shell delivery is wired (5.35): the text is run as one command line.
       if (!target.active || (target.provider==='pwsh' && !target.rawPreset && !this.tui?.shell) || target.workspaceId !== session.workspaceId) throw new Error('Target unavailable')
       if (target.provider==='pwsh' && !target.rawPreset && !shellCommandOk(p.body)) throw new Error('A shell runs one command line: a single line, no control characters, up to 512 characters')
+      // The delivery host pastes only plain text (D38): refused here, the sender sees it, rather than a send that fails later unseen.
+      if (!p.body || Buffer.byteLength(p.body) > 65536 || /[\x00-\x09\x0b-\x1f\x7f]/.test(p.body)) throw new Error('Text must be non-empty plain text up to 64 KB: no control characters other than line breaks (\\n)')
       if (!this.requests.connected(session.id, p.target)) throw this.missingAsk(session, p.target)
       const binding=this.binding(p.target)
       let row

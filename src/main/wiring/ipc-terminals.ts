@@ -7,6 +7,7 @@ import { checkStartup, effectiveCwd, isDirectory, loadPresets, secretWarning } f
 import { preferredRole } from '../session-services'
 import { cardReopener } from '../reopen'
 import type { AutoResume } from '../auto-resume'
+import { claudeConversationSaved } from '../resume/session-files'
 import type { Core } from './core'
 import type { Launches } from './launches'
 import type { CardSync } from './card-sync'
@@ -65,7 +66,8 @@ export function wireTerminals(core: Core, launches: Launches, cards: CardSync, c
     stop: sessionId => terminals.stop(sessionId),
     workspaceCwd: workspaceId => store.workspace(workspaceId).cwd,
     presets: () => loadPresets(app.getPath('userData')).presets,
-    launchStartup
+    launchStartup,
+    conversationSaved: (provider, providerId, cwd) => provider !== 'claude' || claudeConversationSaved(cwd, providerId)
   })
   // Reabrir/Continuar cancel the card's boot item and wait for it first (§6.5 §3); never a second Enter beside it.
   handle('terminal:reopen', async (workspace, node, resume): Promise<ReopenResult> => {

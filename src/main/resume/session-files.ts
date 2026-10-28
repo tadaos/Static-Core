@@ -1,15 +1,20 @@
+import { existsSync } from 'node:fs'
 import { open, readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve, win32 } from 'node:path'
 import { validConversationId } from './identity'
 
-type Candidate = { providerId: string; cwd: string; mtime: number; birthtime: number }
+const claudeProjects = (cwd: string) => join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'))
+// Claude writes a conversation's transcript only at its first prompt, though SessionStart already confirmed its id
+// (D39, live test 2026-10-28): `--resume` of one never prompted fails with "No conversation found".
+export const claudeConversationSaved = (cwd: string, providerId: string, root = claudeProjects(cwd)) => existsSync(join(root, `${providerId}.jsonl`))
+type Candidate ={ providerId: string; cwd: string; mtime: number; birthtime: number }
 const sameCwd = (a: string, b: string) => /^[A-Za-z]:[\\/]/.test(a) ? win32.resolve(a).toLowerCase() === win32.resolve(b).toLowerCase() : resolve(a) === resolve(b)
 
 // Read only a bounded prefix for metadata. Neither transcript bodies nor paths
 // leave discovery, and no token/secret is retained in its result.
 export async function discoverSessionFile(provider: 'claude' | 'codex', cwd: string, launchedAt: number, options: { root?: string; signal?: AbortSignal } = {}): Promise<Candidate | null> {
-  const base = options.root ?? (provider === 'claude' ? join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-')) : join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'sessions'))
+  const base = options.root ?? (provider === 'claude' ? claudeProjects(cwd) : join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'sessions'))
   let visited = 0
   const candidates: Candidate[] = []
   const walk = async (directory: string, depth: number): Promise<void> => {

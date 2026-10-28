@@ -22,6 +22,8 @@ export type ReopenDeps = {
   presets(): readonly Preset[]
   launchStartup: LaunchStartup
   isDirectory?(path: string): boolean
+  // Whether the provider has the conversation on disk; a Claude card never prompted has none to resume (D39).
+  conversationSaved?(provider: string, providerId: string, cwd: string): boolean
 }
 
 // signal: the boot item's cancel and deadline (§6.5), carried to launchStartup.
@@ -47,7 +49,9 @@ export function cardReopener(deps: ReopenDeps) {
     const preset = presetFor(deps.presets(), options.preset), startup = typeof options.startup === 'string' ? options.startup : ''
     // A Shell (or a card with no startup) has no conversation to continue.
     if (resume && (preset.id === 'shell' || !startup)) throw new Error(NO_STARTUP)
-    const line: ResumeLine = resume ? resumeLine(startup, preset, options.agent as Parameters<typeof resumeLine>[2], cwd) : { line: startup, resume: 'none' }
+    let line: ResumeLine = resume ? resumeLine(startup, preset, options.agent as Parameters<typeof resumeLine>[2], cwd) : { line: startup, resume: 'none' }
+    const agent = options.agent as { providerId?: unknown } | undefined
+    if (line.resume === 'exact' && typeof agent?.providerId === 'string' && deps.conversationSaved?.(preset.id, agent.providerId, cwd) === false) line = { line: startup, resume: 'indeterminate', reason: 'indeterminate', detailCode: 'no_saved_agent' }
     const session = await deps.launch(workspaceId, 'pwsh', null, cwd)
     // The card may have changed while the launch was pending; then the new session belongs to nobody.
     let layout: Layout

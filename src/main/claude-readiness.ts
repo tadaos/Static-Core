@@ -22,10 +22,11 @@ const SPINNER = /^[·✢✳✶✻✽*]\s+\S.*…/
 const DONE = /^✻\s+.*·\s*done\b/i
 
 function findBox(lines: string[]): InputBox | null {
-  // Last pair of rules near the bottom; the prompt sits between them.
+  // Last pair of rules near the bottom; the prompt sits between them. Its height has no fixed limit: with the fullscreen
+  // renderer off, the box grows to hold a whole long paste (D40, live test 2026-10-28: 13 rows); the closest rule above wins.
   for (let bottom = lines.length - 1; bottom >= 2; bottom--) {
     if (!RULE.test(lines[bottom])) continue
-    for (let top = bottom - 1; top >= 0 && bottom - top <= 12; top--) if (RULE.test(lines[top])) return { top, bottom }
+    for (let top = bottom - 1; top >= 0; top--) if (RULE.test(lines[top])) return { top, bottom }
   }
   return null
 }

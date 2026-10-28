@@ -65,6 +65,10 @@ describe('Claude v5 positive styled recognition', () => {
       expect(adapter.verify(screen(pasted(text)), context()).ok).toBe(false)
     }
   })
+  it('finds a composer grown past 12 rows by a long paste, as Claude draws it with the fullscreen renderer off (D40)', () => {
+    const long = Array.from({ length: 13 }, (_, i) => `Linha ${i + 1} da delegação: implemente a tarefa e mande ao GPT-Sol.`).join('\n')
+    expect(adapter.verify(screen(pasted(long)), { ...context(), envelope: long }).proof).toBe('full-text')
+  })
   it('accepts only a new compatible collapsed marker with or without hooks', () => {
     const collapsed = screen(pasted('[Pasted text #2 +1 lines]'))
     expect(adapter.verify(collapsed, context()).proof).toBe('collapsed-marker')

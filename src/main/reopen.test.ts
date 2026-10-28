@@ -58,6 +58,14 @@ describe('reopen a card (§6.1 §3-4)', () => {
     await expect(reopen(W, NODE, { resume: true })).rejects.toThrow(NO_STARTUP)
     expect(calls.launches).toHaveLength(2)
   })
+  it('a Claude conversation never prompted (no transcript on disk) launches fresh instead of a failing --resume (D39)', async () => {
+    const { deps, calls } = setup()
+    const asked: unknown[][] = []
+    const reopen = cardReopener({ ...deps, conversationSaved: (...args) => { asked.push(args); return false } })
+    expect((await reopen(W, NODE, { resume: true })).resume).toEqual({ resume: 'indeterminate', reason: 'indeterminate', detailCode: 'no_saved_agent' })
+    expect(calls.startups.at(-1)![1]).toBe('claude')
+    expect(asked).toEqual([['claude', CONVERSATION, WORKSPACE]])
+  })
   it('a Terminal starts in its cwd, and its conversation resumes only there; a gone preset still runs its startup', async () => {
     const { deps, calls, edit } = setup()
     const reopen = cardReopener(deps)

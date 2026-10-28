@@ -33,11 +33,14 @@ export function commandExitCode(command: string|undefined, result: unknown): num
   if (command === 'portal' && (result as { ok?: unknown } | null)?.ok === false) return 3
   return command==='ask' && (result as {outcome?:unknown}|null)?.outcome!=='replied'?2:0
 }
+// Text piped from PowerShell arrives with CRLF line ends (D38, live test 2026-10-28): a carriage return or a tab is a
+// control character the delivery host never pastes, so it becomes a plain line break or spaces.
+export const plainText = (value: string) => value.replace(/\r\n?/g, '\n').replace(/\t/g, '  ')
 export async function runCommand(argv: string[], credentials: Credentials, call: RpcCall, io: { readStdin: () => Promise<string>; now?: () => number; sleep?: (ms: number) => Promise<void> }): Promise<unknown> {
   const [command, ...args] = argv
   const invoke = <T>(method: string, params: unknown) => call<T>(credentials, method, params)
   const required = (value: string|undefined, name: string) => { if (!value) throw new Error(`Missing ${name}`); return value }
-  const text = async (values: string[]) => values.length === 1 && values[0] === '-' ? io.readStdin() : values.join(' ')
+  const text = async (values: string[]) => values.length === 1 && values[0] === '-' ? plainText(await io.readStdin()) : values.join(' ')
   if (command === 'list') {
     if (args.length && (args.length !== 1 || args[0] !== '--json')) throw new Error('Usage: stcore list [--json]')
     return invoke('list',{})

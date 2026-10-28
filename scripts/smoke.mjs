@@ -84,6 +84,8 @@ writeFileSync(resolve(fakeScript, 'codex.js'), [
   "} })", ''].join('\n'))
 const pathKey = Object.keys(env).find(name => /^path$/i.test(name)) ?? 'Path'
 env[pathKey] = `${fakeBin};${env[pathKey] ?? ''}`
+// Claude's own config of this run: the boot resumes a Claude conversation only if its transcript is on disk (D39).
+env.CLAUDE_CONFIG_DIR = resolve(directory, 'claude-config')
 const start = () => electron.launch({ args: ['.'], env: { ...env, STCORE_INSTANCE: `smoke-${Date.now()}`, STCORE_DATA_DIR: directory, STCORE_SHELL_ISOLATION: '1', STCORE_NO_AUTORUN: '1', SMOKE_AGENT_OUT: agentOut } })
 let application = await start()
 const errors = []
@@ -370,7 +372,9 @@ try {
   // options and the conversation SessionStart confirmed; no preset/startup yet, so the boot migration derives them),
   // and a legacy codex card from before Terminals.
   const conversation = randomUUID(), legacyConversation = randomUUID()
-  const workspaceRow = store.prepare("SELECT id, layout FROM workspaces WHERE name='Projeto A'").get(), plantedLayout = JSON.parse(workspaceRow.layout)
+  const workspaceRow = store.prepare("SELECT id, cwd, layout FROM workspaces WHERE name='Projeto A'").get(), plantedLayout = JSON.parse(workspaceRow.layout)
+  const transcripts = resolve(env.CLAUDE_CONFIG_DIR, 'projects', workspaceRow.cwd.replace(/[^A-Za-z0-9]/g, '-'))
+  mkdirSync(transcripts, { recursive: true }); writeFileSync(resolve(transcripts, `${conversation}.jsonl`), '')
   const savedTitles = plantedLayout.nodes.map(node => node.data.title).sort().join()
   for (const node of plantedLayout.nodes) if (node.data.title === 'Último nome') for (const key of ['preset', 'startup', 'autoResume']) delete node.data[key]
   for (const node of plantedLayout.nodes) if (node.data.title === 'Último nome') Object.assign(node.data, { agent: { provider: 'claude', providerId: conversation }, agentCommand: { provider: 'claude', argv: ['--model', 'opus'] } })

@@ -24,6 +24,15 @@ it.each([false,true])('ask back resolves the reverse request and delivers a new 
     expect(prompts).toEqual(['Codex Target here. Full result.\nSecond line.'])
   } finally {await dispatcher.close();registry.close();db.close()}
 })
+it('refuses a send whose text the delivery host would never paste, instead of accepting it to fail unseen (D38)',async()=>{
+  const db=new DatabaseSync(':memory:'),requests=new Requests(db),registry=new SessionRegistry('pipe')
+  const origin=registry.create('w','claude'),target=registry.create('w','codex')
+  const dispatcher=new Dispatcher(registry,requests,{},undefined,
+    ()=>[{nodeId:'a',type:'terminal',title:'Opus',sessionId:origin.id},{nodeId:'b',type:'terminal',title:'GPT-Sol',sessionId:target.id}])
+  try {
+    for(const body of ['Tarefa 1\r\nrevise','col\tuna','']) await expect(dispatcher.rpc(origin,'send',{target:'GPT-Sol',body,requestId:randomUUID()})).rejects.toThrow('no control characters')
+  } finally {await dispatcher.close();registry.close();db.close()}
+})
 it.each(['attempting', 'attempted', 'confirmed'] as const)('blocks a subsequent request while a %s write has pending outcome', async phase => {
   const db = new DatabaseSync(':memory:'), requests = new Requests(db), registry = new SessionRegistry('pipe')
   const origin = registry.create('w', 'claude'), target = registry.create('w', 'codex')

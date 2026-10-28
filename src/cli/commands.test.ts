@@ -35,6 +35,14 @@ it('treats help flags after the first positional argument as body text and perfo
     expect(calls[0].params).toMatchObject(item.body?{body:item.body}:item.result?{result:item.result}:{content:item.content})
   }
 })
+it('turns text piped from PowerShell (CRLF, tabs) into plain text the host can paste (D38)',async()=>{
+  for(const argv of [['send','Sonnet','-'],['note','write','Plano','1','-']]) {
+    const calls:{params:unknown}[]=[]
+    const call:RpcCall=async<T>(_c:unknown,_m:string,params:unknown)=>{calls.push({params});return {outcome:'replied'} as T}
+    await runCommand(argv,credentials,call,{readStdin:async()=>'# Tarefa 1\r\n\tfaça X\r\nfim\r\n'})
+    expect(Object.values(calls[0].params as object)).toContain('# Tarefa 1\n  faça X\nfim\n')
+  }
+})
 it.each(['status','expire'])('retains the accepted request id if %s transport fails without resending',async failing=>{
   let clock=0;const methods:string[]=[]
   const call:RpcCall=async<T>(_c:unknown,method:string)=>{methods.push(method);if(method===failing)throw new RpcTransportError('Pipe unavailable',false);return {outcome:'pending'} as T}
@@ -80,7 +88,7 @@ it('ask expires without reexecuting send; preserves explicit request id and stdi
   const call:RpcCall = async <T>(_c:unknown,method:string,params:unknown) => { calls.push({method,params}); return {id:'request-test',outcome:method==='expire'?'unknown':'pending',result:null} as T }
   const result=await runCommand(['ask','target','--timeout-ms','10','--request-id','request-test','-'],credentials,call,{readStdin:async()=>'ação\r\n',now:()=>clock,sleep:async ms=>{clock+=ms}})
   expect(result).toMatchObject({outcome:'unknown'}); expect(calls.filter(c=>c.method==='send')).toHaveLength(1)
-  expect(calls[0].params).toEqual({target:'target',requestId:'request-test',body:'ação\r\n',askBack:true})
+  expect(calls[0].params).toEqual({target:'target',requestId:'request-test',body:'ação\n',askBack:true})
   expect(calls.at(-1)?.method).toBe('expire')
 })
 it('prints a readable list with own title first, separate sections and one line per connected card',()=>{
