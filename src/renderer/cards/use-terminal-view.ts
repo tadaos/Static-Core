@@ -31,10 +31,36 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
     terminal.attachCustomKeyEventHandler(event => {
       if (event.type !== 'keydown' || !event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return true
       const key = event.key.toLowerCase()
-      if (key === 'c' && terminal.hasSelection()) { event.preventDefault(); void navigator.clipboard.writeText(terminal.getSelection()).catch(() => {}); terminal.clearSelection(); return false }
-      if (key === 'v') { event.preventDefault(); void navigator.clipboard.readText().then(text => { if (text && !disposed) terminal.paste(text) }, () => {}); return false }
+      if (key === 'c' && terminal.hasSelection()) { event.preventDefault(); copy(); return false }
+      if (key === 'v') { event.preventDefault(); paste(); return false }
       return true
     })
+    // D34: a TUI that reports the mouse (Codex, Claude) took the drag, so nothing got selected and Ctrl+C reached it as
+    // ^C. A left press then selects as with Shift (the wheel still goes to the TUI); the right button copies the
+    // selection or else pastes, as in Windows Terminal, only on the active card.
+    const element = container.current!
+    const copy = () => { void navigator.clipboard.writeText(terminal.getSelection()).catch(() => {}); terminal.clearSelection() }
+    const paste = () => void navigator.clipboard.readText().then(text => { if (text && !disposed) terminal.paste(text) }, () => {})
+    // The right press clears xterm's selection before the menu event: what it had is kept here.
+    let held: string | null = null
+    const press = (event: MouseEvent) => {
+      if (event.button === 2) { held = terminal.hasSelection() ? terminal.getSelection() : null; if (activeRef.current) { event.stopImmediatePropagation(); event.preventDefault() } return }
+      if (event.button !== 0 || event.shiftKey || terminal.modes.mouseTrackingMode === 'none' || !(event.target instanceof Element)) return
+      event.stopImmediatePropagation(); event.preventDefault()
+      event.target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window, detail: event.detail, screenX: event.screenX, screenY: event.screenY, clientX: event.clientX, clientY: event.clientY, ctrlKey: event.ctrlKey, altKey: event.altKey, metaKey: event.metaKey, shiftKey: true, button: 0, buttons: event.buttons }))
+    }
+    const menu = (event: MouseEvent) => {
+      event.preventDefault(); event.stopImmediatePropagation()
+      const selection = held ?? (terminal.hasSelection() ? terminal.getSelection() : null); held = null
+      if (!activeRef.current) return
+      if (selection) { void navigator.clipboard.writeText(selection).catch(() => {}); terminal.clearSelection() } else paste()
+    }
+    // A TUI that asks for every move (Codex: any-event tracking) gets a report per move, and xterm clears the selection
+    // on each one: while there is a selection, a move with no button pressed is not reported.
+    const hover = (event: MouseEvent) => { if (!event.buttons && terminal.hasSelection() && terminal.modes.mouseTrackingMode !== 'none') event.stopImmediatePropagation() }
+    element.addEventListener('mousemove', hover, true)
+    element.addEventListener('mousedown', press, true)
+    element.addEventListener('contextmenu', menu, true)
     let disposed = false, attached = false, seq = 0, syncing = false
     let buffer: TerminalEvent[] = []
     let work = Promise.resolve()
@@ -81,7 +107,7 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
     }
     catch (error) { onError(String(error)) }
     void attach()
-    return () => { disposed = true; xterm.current = null; clearTimeout(resizeTimer); observer.disconnect(); input.dispose(); unsubscribe(); terminal.dispose() }
+    return () => { disposed = true; xterm.current = null; clearTimeout(resizeTimer); observer.disconnect(); input.dispose(); unsubscribe(); element.removeEventListener('mousemove', hover, true); element.removeEventListener('mousedown', press, true); element.removeEventListener('contextmenu', menu, true); terminal.dispose() }
   }, [sessionId])
   return { container, xterm, state, ended, onEnter }
 }
