@@ -80,7 +80,7 @@ it('revalidates revoke after await and sends no subsequent input command', async
   expect(f.debug.sendCommand).toHaveBeenCalledOnce()
   f.broker.close()
 })
-it('timeout after mouse press is uncertain, blocks reuse, and never retries', async () => {
+it('timeout after mouse press is uncertain, detaches its session, and never retries', async () => {
   vi.useFakeTimers()
   const f = fixture(30)
   const normal = f.debug.sendCommand.getMockImplementation()!
@@ -89,8 +89,36 @@ it('timeout after mouse press is uncertain, blocks reuse, and never retries', as
   await vi.advanceTimersByTimeAsync(35)
   expect(await pending).toMatchObject({ code: 'portal_timeout', mayHaveActed: true })
   expect(f.debug.sendCommand.mock.calls.map(call => call[0])).toEqual(['Page.getFrameTree', 'Page.createIsolatedWorld', 'Runtime.evaluate', 'Input.dispatchMouseEvent'])
-  expect(await f.execute({ command: 'read', maxChars: 1 })).toMatchObject({ code: 'portal_debugger_detached', mayHaveActed: false })
+  expect(f.debug.detach).toHaveBeenCalledOnce()
+  // D48: no one else took the debugger, so the next command attaches a new session (the click is not sent again).
+  expect(await f.execute({ command: 'read', maxChars: 1 })).toMatchObject({ ok: true })
+  expect(f.debug.attach).toHaveBeenCalledTimes(2)
+  expect(f.debug.sendCommand.mock.calls.filter(call => call[0] === 'Input.dispatchMouseEvent')).toHaveLength(1)
   f.broker.close()
+  vi.useRealTimers()
+})
+it('a navigate past its deadline leaves the Portal usable, the queued command included, unless another owner took the debugger (D48)', async () => {
+  vi.useFakeTimers()
+  for (const taken of [false, true]) {
+    const f = fixture(30)
+    f.views.navigate.mockImplementation(async (_input: unknown, options?: any) => { options?.beforeLoad?.(); await new Promise(() => {}) })
+    const pending = f.execute({ command: 'navigate', url: 'http://localhost:3000/#/b' })
+    const queued = f.execute({ command: 'read', maxChars: 1 })
+    await vi.advanceTimersByTimeAsync(35)
+    expect(await pending).toMatchObject({ code: 'portal_timeout', mayHaveActed: true })
+    if (!taken) {
+      expect(await queued).toMatchObject({ ok: true })
+      expect(f.debug.attach).toHaveBeenCalledTimes(2)
+    } else {
+      // DevTools attached between the two commands: the Portal waits for Retomar automação.
+      expect(await queued).toMatchObject({ ok: true })
+      f.debug.attach.mockImplementation(() => { throw new Error('Another debugger is already attached') })
+      f.debug.isAttached.mockReturnValue(true)
+      f.debug.emit('detach', {}, 'replaced_with_devtools')
+      expect(await f.execute({ command: 'read', maxChars: 1 })).toMatchObject({ code: 'portal_debugger_detached', mayHaveActed: false })
+    }
+    f.broker.close()
+  }
   vi.useRealTimers()
 })
 it('detach, interrupt and generation changes abort active and queued operations', async () => {

@@ -237,13 +237,18 @@ export class PortalBroker {
         else this.driverTimers.set(nodeKey, timer)
       }
       if (job.controller.signal.aborted) {
-        for (const connection of this.connections.values()) {
+        // An aborted job's command may still be in flight: its session is detached, never reused. Only another owner
+        // taking the debugger (detached, above) blocks the Portal until Retomar automação; after the broker's own abort
+        // (a timeout, D48) the next job attaches again, if no one else holds the debugger by then.
+        let blocked = false
+        for (const [id, connection] of this.connections) {
           if (connection.guest.id !== job.guestId) continue
+          blocked ||= connection.blocked
           connection.dispose()
-          connection.blocked = true
           connection.attached = false
+          if (!connection.blocked) this.connections.delete(id)
         }
-        this.cancelQueued(job.binding, 'portal_debugger_detached')
+        if (blocked) this.cancelQueued(job.binding, 'portal_debugger_detached')
       }
       this.active.delete(nodeKey)
       void this.pump(nodeKey)
