@@ -289,6 +289,54 @@ it.each(['accept', 'reject', 'late-reject'])('types in an unfocused guest and ve
   expect(f.debug.sendCommand.mock.calls.some(([method]) => method === 'Input.insertText')).toBe(false)
   f.broker.close()
 })
+it('fills a date field with its whole HTML value and input/change, and refuses a value the field would not take (D51a)', async () => {
+  const f = fixture()
+  const normal = f.debug.sendCommand.getMockImplementation()!
+  const events: string[] = []
+  // The browser's sanitization: a value outside the format, or an impossible day, becomes empty.
+  const sanitize = (type: string, value: string) => {
+    if (type !== 'date') return value
+    const date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+    return date && new Date(Date.UTC(+date[1], +date[2] - 1, +date[3])).getUTCDate() === +date[3] ? value : ''
+  }
+  class Input {
+    private stored = ''
+    type = 'text'
+    min = ''
+    max = ''
+    selectionStart = null
+    selectionEnd = null
+    parentElement = null
+    isConnected = true
+    get value() { return this.stored }
+    set value(value: string) { this.stored = sanitize(this.type, value) }
+    get validity() { return { rangeUnderflow: !!this.min && !!this.stored && this.stored < this.min, rangeOverflow: !!this.max && !!this.stored && this.stored > this.max } }
+    closest() { return null }
+    matches() { return false }
+    getClientRects() { return [{}] }
+    dispatchEvent(event: { type: string }) { events.push(event.type); return true }
+  }
+  const field = Object.assign(new Input(), { type: 'date', max: '2026-12-31' })
+  f.debug.sendCommand.mockImplementation(async (method, params) => {
+    if (method !== 'Runtime.evaluate') return normal(method, params)
+    const value = runInNewContext(params!.expression as string, {
+      document: { body: {}, activeElement: field, querySelectorAll: () => [field], createElement: () => new Input() },
+      HTMLInputElement: Input, HTMLTextAreaElement: class {}, HTMLElement: class {},
+      Event: class { constructor(public type: string) {} },
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' })
+    })
+    return { result: { value } }
+  })
+  for (const text of ['30/11/2026', '2026-02-30', '2027-01-15']) {
+    expect(await f.execute({ command: 'type', selector: '#prazo', text })).toMatchObject({ ok: false, code: 'portal_value_invalid', mayHaveActed: false })
+  }
+  expect(field.value).toBe('')
+  expect(events).toEqual([])
+  expect(await f.execute({ command: 'type', selector: '#prazo', text: '2026-11-30' })).toMatchObject({ ok: true, data: { acted: true } })
+  expect(field.value).toBe('2026-11-30')
+  expect(events).toEqual(['input', 'change'])
+  f.broker.close()
+})
 it('interrupt wins over synchronous revoke listeners and clears the driver immediately', async () => {
   const f = fixture()
   f.revokeNode.mockImplementation(() => {

@@ -8,7 +8,9 @@ export const PortalErrorCode = z.enum([
   'portal_not_found', 'portal_forbidden', 'portal_generation_changed', 'portal_destroyed',
   'portal_not_ready', 'portal_debugger_detached', 'portal_navigation_denied', 'portal_permission_denied',
   'portal_selector_invalid', 'portal_selector_ambiguous', 'portal_target_not_editable', 'portal_out_of_bounds',
-  'portal_limit_exceeded', 'portal_busy', 'portal_timeout', 'portal_cancelled', 'portal_shutdown', 'portal_transport_failed'
+  'portal_limit_exceeded', 'portal_busy', 'portal_timeout', 'portal_cancelled', 'portal_shutdown', 'portal_transport_failed',
+  // D51a: a date, time, datetime-local, month or week field given a value outside its HTML format or min/max.
+  'portal_value_invalid'
 ])
 export type PortalErrorCode = z.infer<typeof PortalErrorCode>
 export const PortalUrl = z.string().min(1).max(4096).refine(value => {

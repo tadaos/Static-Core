@@ -25,7 +25,8 @@ export function commandFailureMessage(command: string | undefined, result: unkno
   if (command === 'ask') return `stcore ask: prazo sem resposta; use stcore check <alvo> e stcore status ${(result as { id?: string } | null)?.id ?? '<id>'}; não reenvie automaticamente\n`
   if (command === 'portal') {
     const failure = result as { code?: string; mayHaveActed?: boolean }
-    return `stcore portal: ${failure.code ?? 'operation failed'}${failure.mayHaveActed ? '; may have acted; inspect the Portal before retrying' : '; no action confirmed'}\n`
+    const hint = failure.code === 'portal_value_invalid' ? '; the field takes its whole value in the HTML format (date 2026-11-30, time 09:30, datetime-local 2026-11-30T09:30, month 2026-11, week 2026-W48) within its min/max' : ''
+    return `stcore portal: ${failure.code ?? 'operation failed'}${failure.mayHaveActed ? '; may have acted; inspect the Portal before retrying' : '; no action confirmed'}${hint}\n`
   }
   return `stcore ${command ?? 'command'}: command failed\n`
 }

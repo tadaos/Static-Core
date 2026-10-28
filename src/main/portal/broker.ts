@@ -79,11 +79,31 @@ const probe = function (input: { mode: string; selector?: string; maxChars?: num
     return { text, truncated }
   }
   if (['type', 'insert', 'verify'].includes(input.mode)) {
-    const editable = element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement && ['text', 'search', 'email', 'url', 'tel', 'number'].includes(element.type) || element instanceof HTMLElement && element.isContentEditable
+    // D51a (live test 6, 2026-10-28): a date picker has no caret to type at. Its whole value is set in the HTML format,
+    // checked as the browser itself sanitizes it (an impossible day becomes empty) and against min/max, before any effect.
+    const formats: Record<string, RegExp> = { date: /^\d{4}-\d{2}-\d{2}$/, time: /^\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/, 'datetime-local': /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/, month: /^\d{4}-\d{2}$/, week: /^\d{4}-W\d{2}$/ }
+    const dated = element instanceof HTMLInputElement && Object.prototype.hasOwnProperty.call(formats, element.type) ? element : null
+    const editable = element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement && ['text', 'search', 'email', 'url', 'tel', 'number'].includes(element.type) || !!dated || element instanceof HTMLElement && element.isContentEditable
     if (!editable || element.matches(':disabled,[readonly]') || element.closest('[contenteditable=false]')) return error('portal_target_not_editable')
     if (input.mode === 'verify') {
       const actual = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ? element.value : element.textContent ?? ''
       return { verified: actual === input.expected && element.isConnected }
+    }
+    if (dated) {
+      const scratch = document.createElement('input')
+      scratch.type = dated.type
+      scratch.min = dated.min
+      scratch.max = dated.max
+      scratch.value = input.text!
+      if (!formats[dated.type].test(input.text!) || scratch.value === '' || scratch.validity.rangeUnderflow || scratch.validity.rangeOverflow) return error('portal_value_invalid')
+    }
+    if (input.mode === 'insert' && dated) {
+      // As a user picking a value: the whole value replaced, then input and change.
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(dated, input.text!)
+      const expected = dated.value
+      dated.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
+      dated.dispatchEvent(new Event('change', { bubbles: true }))
+      return { verified: dated.value === expected && expected !== '' && dated.isConnected, expected }
     }
     if (input.mode === 'insert') {
       const text = input.text!
@@ -325,7 +345,7 @@ export class PortalBroker {
       connection.world = { generation: job.binding.generation, id: world.executionContextId }
     }
     const operation = job.operation
-    const args = { mode, ...('selector' in operation ? { selector: operation.selector } : {}), ...('point' in operation ? { point: operation.point } : {}), ...('maxChars' in operation ? { maxChars: operation.maxChars } : {}), ...('by' in operation ? { by: operation.by } : {}), ...(mode === 'insert' && operation.command === 'type' ? { text: operation.text } : {}), ...(mode === 'verify' ? { expected } : {}) }
+    const args = { mode, ...('selector' in operation ? { selector: operation.selector } : {}), ...('point' in operation ? { point: operation.point } : {}), ...('maxChars' in operation ? { maxChars: operation.maxChars } : {}), ...('by' in operation ? { by: operation.by } : {}), ...(['type', 'insert'].includes(mode) && operation.command === 'type' ? { text: operation.text } : {}), ...(mode === 'verify' ? { expected } : {}) }
     const response = await this.cdp(job, 'Runtime.evaluate', { expression: `(${probe.toString()})(${JSON.stringify(args)})`, contextId: connection.world.id, returnByValue: true, awaitPromise: false }, ['insert', 'scroll', 'focus'].includes(mode))
     if (response.exceptionDetails || !response.result || !response.result.value) throw new Error('portal_transport_failed')
     const value = response.result.value
