@@ -26,6 +26,14 @@ export function pasteProof(rows: string[], whole: string): PasteEvidence['proof'
   return null
 }
 
+// The character counts a TUI may show for the whole envelope collapsed into a marker: its code points, or those left
+// once the symbols it drops are gone (D50, Codex 0.164 delivery capture 2026-10-28: 1756 characters with four '→',
+// shown as "[Pasted Content 1752 chars]").
+export function pastedCounts(whole: string): number[] {
+  const all = [...whole].length, kept = [...withoutSymbols(whole)].length
+  return all === kept ? [all] : [all, kept]
+}
+
 // We already observed an empty composer and performed our single paste. After
 // three seconds, a visible request-specific prefix is sufficient product evidence. So is its end: a long paste
 // scrolls the composer to its last rows, the first ones out of view (Claude 2.1.312, live test 2026-10-28).

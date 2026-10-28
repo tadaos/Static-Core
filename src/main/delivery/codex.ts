@@ -1,5 +1,5 @@
 import type { DeliveryAdapter, DeliveryScreen, PasteEvidence } from './adapter'
-import { pasteProof, pastePrefix } from './paste-text'
+import { pastedCounts, pasteProof, pastePrefix } from './paste-text'
 
 function composer(screen: DeliveryScreen, confirming = false) {
   // Synthetic negative fixture only. Recognition can stop an observer, never approve a hook.
@@ -67,9 +67,16 @@ export function createCodexAdapter(): DeliveryAdapter {
       // The cursor bounds the visible input even when the footer is absent. A
       // footer-like string inside the envelope must not truncate our evidence.
       if (screen.cursor.y < found.row || screen.cursor.y >= screen.rows) return no('cursor_not_in_input')
-      const proof = pasteProof(input(screen, found.row), context.envelope)
-      if (!proof) return no('paste_mismatch')
-      return { ok: true, proof, reason: null, seq: screen.seq }
+      const rows = input(screen, found.row), proof = pasteProof(rows, context.envelope)
+      if (proof) return { ok: true, proof, reason: null, seq: screen.seq }
+      // A long paste collapses into "[Pasted Content N chars]" on the composer's row (D50). Only a marker the baseline
+      // did not show, alone on that row, whose N counts this envelope.
+      const marker = rows.length === 1 ? rows[0].trimEnd() : ''
+      const count = /^\[Pasted Content (\d+) chars\]$/.exec(marker)?.[1]
+      if (count && pastedCounts(context.envelope).includes(Number(count)) && !context.baseline.lines.some(line => line.includes(marker))) {
+        return { ok: true, proof: 'collapsed-marker', reason: null, seq: screen.seq }
+      }
+      return no('paste_mismatch')
     },
     verifyPrefix(screen, context) {
       const found = composer(screen)

@@ -1,0 +1,665 @@
+{
+ "schemaVersion": 1,
+ "origin": "delivery-capture",
+ "requestId": "803595aa-1940-4ce4-8756-506775357eef",
+ "preset": "codex",
+ "reason": "paste_not_verified",
+ "envelope": "Aqui é o Sonnet. Tarefa 12 corrigida, reenvio para revisão. Arquivos: server/backup.js (novo), server/routes/io.js, server/csv.js. (1) Restauração JSON: validateBackup valida TUDO antes de apagar qualquer dado: formato/versão, id inteiro positivo e único por tabela, enums, cores, archived 0/1, centavos pelo isCents (inteiro seguro, teto R$ 1 bi; amount/limite/alvo >= 1, guardado >= 0), datas pelo isIsoDate, meses AAAA-MM 01..12, FKs (conta/categoria existem), categoria compatível com o tipo, transferência sem categoria e com contas distintas, não-transferência sem destino, orçamento só de despesa e único por categoria+mês, categoria única por tipo+nome. Devolve linhas normalizadas e a inserção usa só as colunas conhecidas. Erro 400 com 'tabela[índice]: motivo'. (2) CSV: nome de conta/categoria repetido agora é ambíguo e a linha é rejeitada com motivo (origem, destino e categoria), em vez de escolher a primeira. (3) commit precisa ser booleano (texto 'false' ou 1 → 400); só grava com commit === true; ausente = prévia. (4) parseCsv devolve {line, cells} com a linha original do arquivo (conta linhas em branco, cabeçalho e quebras dentro de aspas); a prévia e o relatório usam esse número. Testado com 36 casos via script: 25 backups adulterados (meta target 0, saved -100, prazo 2026-99-99, transferência origem=destino, amount 1.5 e 1e30, data impossível, FK inválida, categoria incompatível, orçamento duplicado/de receita/mês 13, id repetido ou string, etc.) → todos 400 e os dados permaneceram idênticos; backup válido restaura e a ida e volta do export é idêntica; CSV com linha em branco, multilinha entre aspas e contas Dup/dup → linhas 3,4,5,7,9 corretas, ambígua rejeitada, commit 'false'/1 → 400, commit true grava só as 2 válidas.",
+ "viewport": {
+  "cols": 70,
+  "rows": 28
+ },
+ "cursor": {
+  "x": 29,
+  "y": 24
+ },
+ "modes": {
+  "bracketedPaste": true,
+  "altScreen": true
+ },
+ "seq": 320323,
+ "lines": [
+  "› Aqui é o Sonnet. Tarefa 11 corrigida, reenvio para revi…            ",
+  "        } catch (err) {                                               ",
+  "          db.exec('ROLLBACK');                                        ",
+  "    + 127 lines (ctrl+t to expand)                                    ",
+  "                                                                      ",
+  "• Ran @' …                                                            ",
+  "  └ (node:25656) ExperimentalWarning: SQLite is an experim…           ",
+  "    (Use `node --trace-warnings ...` to show where the war…           ",
+  "    PASS formula prefixes, negative values unchanged, tran…           ",
+  "    + 3 lines (ctrl+t to expand)                                      ",
+  "                                                                      ",
+  "• Ran stcore send \"Opus\" \"Aqui é o GPT-Sol. Tarefa 11 apro…           ",
+  "  └ {\"id\":\"80cc45a6-842b-4fa1-91e5-eb8c9f511ce1\",\"origin\":…           ",
+  "    + 1 line (ctrl+t to expand)                                       ",
+  "                                                                      ",
+  "• Tarefa 11 aprovada; aprovação enviada ao Opus.                      ",
+  "                                                                      ",
+  "  Proteção contra fórmulas, valores negativos intactos,               ",
+  "  preservação dos textos na prévia da importação e JSON               ",
+  "  fiel passaram. Nenhum código editado.                               ",
+  "                                                                      ",
+  "  Worked for 25s • 12:22                                              ",
+  "                                                                      ",
+  "                                                                      ",
+  "› [Pasted Content 1752 chars]                                         ",
+  "                                                                      ",
+  "  GPT-6.1-Sol low · ~\\Organirz\\notWork\\stcore test · Context          ",
+  "                                             ⚠ 1 warning · f2 to view "
+ ],
+ "styled": [
+  {
+   "row": 0,
+   "cells": [
+    {
+     "text": "› ",
+     "fg": -1,
+     "bg": -1,
+     "dim": true,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "Aqui é o Sonnet. Tarefa 11 corrigida, reenvio para revi…            ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 1,
+   "cells": [
+    {
+     "text": "        } catch (err) {",
+     "fg": -1,
+     "bg": -1,
+     "dim": true,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "                                               ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 2,
+   "cells": [
+    {
+     "text": "          db.exec('ROLLBACK');",
+     "fg": -1,
+     "bg": -1,
+     "dim": true,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "                                        ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 3,
+   "cells": [
+    {
+     "text": "    + 127 lines (ctrl+t to expand)                         ",
+     "fg": -1,
+     "bg": -1,
+     "dim": true,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "           ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 4,
+   "cells": [
+    {
+     "text": "                                                                      ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 5,
+   "cells": [
+    {
+     "text": "•",
+     "fg": 2,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": " Ran ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "@",
+     "fg": 25801978,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "' ",
+     "fg": 27714465,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "…                                                            ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 6,
+   "cells": [
+    {
+     "text": "  └ (node:25656) ExperimentalWarning: SQLite is an experim…",
+     "fg": -1,
+     "bg": -1,
+     "dim": true,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "           ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 7,
+   "cells": [
+    {
+     "text": "    (Use `node --trace-warnings ...` to show where the war…",
+     "fg": -1,
+     "bg": -1,
+     "dim": true,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "           ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 8,
+   "cells": [
+    {
+     "text": "    PASS formula prefixes, negative values unchanged, tran…",
+     "fg": -1,
+     "bg": -1,
+     "dim": true,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "           ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 9,
+   "cells": [
+    {
+     "text": "    + 3 lines (ctrl+t to expand)                           ",
+     "fg": -1,
+     "bg": -1,
+     "dim": true,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "           ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 10,
+   "cells": [
+    {
+     "text": "                                                                      ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 11,
+   "cells": [
+    {
+     "text": "•",
+     "fg": 2,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": " Ran ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "stcore ",
+     "fg": 25801978,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "send ",
+     "fg": 30267124,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "\"Opus\" \"Aqui é o GPT-Sol. Tarefa 11 apro…",
+     "fg": 27714465,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "           ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 12,
+   "cells": [
+    {
+     "text": "  └ {\"id\":\"80cc45a6-842b-4fa1-91e5-eb8c9f511ce1\",\"origin\":…",
+     "fg": -1,
+     "bg": -1,
+     "dim": true,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "           ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 13,
+   "cells": [
+    {
+     "text": "    + 1 line (ctrl+t to expand)                            ",
+     "fg": -1,
+     "bg": -1,
+     "dim": true,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "           ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 14,
+   "cells": [
+    {
+     "text": "                                                                      ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 15,
+   "cells": [
+    {
+     "text": "• ",
+     "fg": -1,
+     "bg": -1,
+     "dim": true,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "Tarefa 11 aprovada; aprovação enviada ao Opus.                      ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 16,
+   "cells": [
+    {
+     "text": "                                                                      ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 17,
+   "cells": [
+    {
+     "text": "  Proteção contra fórmulas, valores negativos intactos,               ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 18,
+   "cells": [
+    {
+     "text": "  preservação dos textos na prévia da importação e JSON               ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 19,
+   "cells": [
+    {
+     "text": "  fiel passaram. Nenhum código editado.                               ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 20,
+   "cells": [
+    {
+     "text": "                                                                      ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 21,
+   "cells": [
+    {
+     "text": "  Worked for 25s • 12:22                                   ",
+     "fg": -1,
+     "bg": -1,
+     "dim": true,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "           ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 22,
+   "cells": [
+    {
+     "text": "                                                                      ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 23,
+   "cells": [
+    {
+     "text": "                                                                      ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 24,
+   "cells": [
+    {
+     "text": "› ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "[Pasted Content 1752 chars]",
+     "fg": 6,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "                                         ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 25,
+   "cells": [
+    {
+     "text": "                                                                      ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 26,
+   "cells": [
+    {
+     "text": "  ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "GPT-6.1-Sol low ",
+     "fg": 32957111,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "· ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "~\\Organirz\\notWork\\stcore test ",
+     "fg": 28041127,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "· ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "Context ",
+     "fg": 32683408,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "         ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  },
+  {
+   "row": 27,
+   "cells": [
+    {
+     "text": "                                             ⚠ ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "1 warning ",
+     "fg": 29665127,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    },
+    {
+     "text": "· f2 to view ",
+     "fg": -1,
+     "bg": -1,
+     "dim": false,
+     "italic": false,
+     "inverse": false
+    }
+   ]
+  }
+ ]
+}

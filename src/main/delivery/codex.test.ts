@@ -7,6 +7,8 @@ import { renderEnvelope, type Request } from '../requests'
 import hooksReview from '../fixtures/delivery/codex/hooks-review.synthetic.json'
 // D49, delivery capture of the live test 6 (Codex 0.164): a long multi-line ask left without Enter.
 import scrolled from '../fixtures/delivery/codex/d49-scrolled-composer.json'
+// D50, the same test: a one-line ask of 1756 characters Codex showed as a marker.
+import pasted from '../fixtures/delivery/codex/d50-pasted-content.json'
 import type { DeliveryScreen } from './adapter'
 
 const realEnvelope = renderEnvelope({ id: '666d35fa-0000-4000-8000-000000000001', origin: 'claude-card', target: 'codex-card', body: 'diga oi; preserve  dois espaços e confira a ação; ' + 'conteúdo longo para testar omissão real. '.repeat(8), body_hash: 'a'.repeat(64) } as Request)
@@ -149,4 +151,25 @@ it('proves the end of a long paste in a scrolled composer, past the dim ↑ Code
   const moved = structuredClone(screen)
   moved.lines[11] = moved.lines[11].replace('em C: ↑', 'em ↑ C:')
   expect(adapter.verifyPrefix!(moved, ctx).ok).toBe(false)
+})
+
+it('proves a long paste Codex collapsed into "[Pasted Content N chars]", counted without the arrows it drops, only when new and alone on the composer row (D50)', () => {
+  const adapter = createCodexAdapter(), ctx = context()
+  ctx.envelope = pasted.envelope; ctx.baseline = deliveryScreen(codex164Inspection(), 0, null)
+  const screen: DeliveryScreen = { ...pasted, rows: pasted.viewport.rows, cols: pasted.viewport.cols, bracketedPaste: true, altScreen: true, parsedAt: 150, lastTypedAt: null, humanInputRevision: 0, promptRevision: 0, promptSeq: 0, exited: false }
+  // The capture: 1756 characters, four of them '→', shown as 1752.
+  expect([...pasted.envelope].length).toBe(1756)
+  expect(adapter.verify(screen, ctx)).toMatchObject({ ok: true, proof: 'collapsed-marker' })
+  const shown = (text: string) => { const s = structuredClone(screen); s.lines[24] = s.lines[24].replace('[Pasted Content 1752 chars]', text); return s }
+  expect(adapter.verify(shown('[Pasted Content 1756 chars]'), ctx).ok).toBe(true)
+  for (const text of ['[Pasted Content 1751 chars]', '[Pasted Content 1753 chars]', '[Pasted Content 1752 chars] x', '[Pasted text #1]', '[Pasted Content chars]']) {
+    expect(adapter.verify(shown(text), ctx)).toMatchObject({ ok: false, reason: 'paste_mismatch' })
+  }
+  // A marker the baseline already showed (in history or a draft) is not this paste.
+  const before = codex164Inspection()
+  before.lines[0] = '› [Pasted Content 1752 chars]'
+  expect(adapter.verify(screen, { ...ctx, baseline: deliveryScreen(before, 0, null) })).toMatchObject({ ok: false, reason: 'paste_mismatch' })
+  // Another envelope with the same marker does not count.
+  expect(adapter.verify(screen, { ...ctx, envelope: pasted.envelope.replace('→', '-') })).toMatchObject({ ok: false })
+  expect(adapter.verify(screen, { ...ctx, envelope: pasted.envelope + 'x' })).toMatchObject({ ok: false })
 })
