@@ -3,13 +3,15 @@ import type { DatabaseSync } from 'node:sqlite'
 import { migrate } from './database'
 import { DeliveryRecords } from './delivery/records'
 import { migrateDelivery } from './delivery/states'
-import type { DeliveryState } from '../../packages/protocol/delivery'
+import type { DeliveryBinding, DeliveryState } from '../../packages/protocol/delivery'
 import { ASK_BACK_REASON, SCREEN_REPLY_REASON, ScreenReplyStopReason } from '../../packages/protocol/delivery'
 export const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 export type Delivery = 'queued' | 'injected_unconfirmed' | 'submitted'
 export type Outcome = 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'
 export type Request = { id: string; origin: string; target: string; body: string; body_hash: string; delivery_state: Delivery; outcome: Outcome; reason: string | null; result: string | null; late_result: string | null; turn: string | null; candidate: string | null; created_at: number; operator_resolved_at?: number|null; client_deadline_at?:number|null;
-  delivery_phase?: DeliveryState; target_binding?:string|null; attempt_id?:string|null; attempted_at?:number|null; confirmation?:string|null; resolution?:string|null; replacement_of?:string|null }
+  delivery_phase?: DeliveryState; target_binding?:string|null; attempt_id?:string|null; attempted_at?:number|null; confirmation?:string|null; resolution?:string|null; replacement_of?:string|null; restart_hold?:string|null }
+// A request the shutdown held (D47): the agent's conversation when the app closed and the sender's card.
+export type RestartHold = { provider: string; providerId: string; originNode: string | null }
 // The transport name stays for compatibility; user-visible prompts are only the sender's literal body.
 export function renderEnvelope(request: Request, _originTitle?: string) {
   return request.body
@@ -27,11 +29,14 @@ export class Requests {
     const legacy = db.prepare("SELECT id,delivery_state,outcome FROM agent_requests WHERE delivery_phase='queued' AND delivery_state!='queued'").all() as {id:string;delivery_state:string;outcome:string}[]
     const updatePhase = db.prepare('UPDATE agent_requests SET delivery_phase=? WHERE id=?')
     for (const row of legacy) updatePhase.run(migrateDelivery(row.delivery_state,row.outcome),row.id)
-    // Processes do not survive app shutdown. Never resume uncertain delivery on restart.
-    db.exec(`UPDATE agent_requests SET
+    // Processes do not survive app shutdown. Never resume uncertain delivery on restart. A request the shutdown held
+    // (never pasted, D47) waits for its card's resume instead (adoptHeld/failHeld); a crash holds nothing.
+    db.exec(`UPDATE agent_requests SET restart_hold=NULL WHERE restart_hold IS NOT NULL AND NOT (outcome='pending' AND delivery_phase='queued' AND attempted_at IS NULL AND target_binding IS NOT NULL);
+      UPDATE agent_requests SET
       outcome=CASE WHEN delivery_phase='queued' THEN 'failed' ELSE 'unknown' END,
       reason=CASE WHEN delivery_phase='queued' THEN 'target_exited' ELSE 'app_restarted' END
-      WHERE outcome IN ('pending','unknown');
+      WHERE outcome IN ('pending','unknown') AND restart_hold IS NULL;
+      UPDATE agent_requests SET reason='awaiting_resume' WHERE restart_hold IS NOT NULL;
       UPDATE agent_requests SET delivery_phase='unknown' WHERE delivery_phase IN ('attempting','attempted');
       UPDATE agent_requests SET delivery_phase='failed' WHERE delivery_phase='queued' AND outcome='failed'`)
     this.delivery.backfillLegacy()
@@ -149,8 +154,35 @@ export class Requests {
     if(!this.db.prepare("UPDATE agent_requests SET operator_resolved_at=COALESCE(operator_resolved_at,?) WHERE id=? AND outcome='unknown'").run(Date.now(),id).changes) throw new Error('Somente pedido incerto pode ser resolvido pelo operador')
     return this.get(id)
   }
+  // D47: while the app shuts down, a request still queued (never pasted) does not end with its target's exit; the
+  // shutdown holds it for the same agent's resume on the next boot.
+  shuttingDown = false
   targetExited(target: string) {
-    this.db.prepare("UPDATE agent_requests SET outcome=CASE WHEN delivery_phase='queued' THEN 'failed' ELSE 'unknown' END,reason='target_exited' WHERE target=? AND outcome IN ('pending','unknown')").run(target)
+    const ending = this.shuttingDown ? " AND delivery_phase<>'queued'" : ''
+    this.db.prepare(`UPDATE agent_requests SET outcome=CASE WHEN delivery_phase='queued' THEN 'failed' ELSE 'unknown' END,reason='target_exited' WHERE target=? AND outcome IN ('pending','unknown')${ending}`).run(target)
     this.db.prepare("UPDATE agent_requests SET delivery_phase=CASE WHEN delivery_phase='queued' AND outcome='failed' THEN 'failed' WHEN delivery_phase IN ('attempting','attempted') THEN 'unknown' ELSE delivery_phase END WHERE target=?").run(target)
+  }
+  // At shutdown, before the registry closes: each request never pasted keeps its target's card (target_binding) and
+  // agent (its conversation); locate returns undefined for one with no known conversation, which then fails at boot.
+  holdForRestart(locate: (row: Request) => { binding: DeliveryBinding; hold: RestartHold } | undefined) {
+    const rows = this.db.prepare("SELECT * FROM agent_requests WHERE outcome='pending' AND delivery_phase='queued' AND attempted_at IS NULL").all() as Request[]
+    const hold = this.db.prepare("UPDATE agent_requests SET target_binding=COALESCE(target_binding,?),restart_hold=? WHERE id=? AND outcome='pending' AND delivery_phase='queued' AND attempted_at IS NULL")
+    for (const row of rows) {
+      const found = locate(row)
+      if (found) hold.run(JSON.stringify(found.binding), JSON.stringify(found.hold), row.id)
+    }
+  }
+  // The held requests, on the boot after it.
+  allHeld(): (Request & { hold: RestartHold })[] {
+    const rows = this.db.prepare("SELECT * FROM agent_requests WHERE restart_hold IS NOT NULL AND outcome='pending' AND delivery_phase='queued' ORDER BY created_at,rowid").all() as (Request & { restart_hold: string })[]
+    return rows.map(row => ({ ...row, hold: JSON.parse(row.restart_hold) as RestartHold }))
+  }
+  // The same agent resumed in the card: the request goes to its new execution, queued as it was.
+  adoptHeld(id: string, origin: string, binding: DeliveryBinding) {
+    this.db.prepare("UPDATE agent_requests SET target=?,origin=?,target_binding=?,restart_hold=NULL,reason=NULL WHERE id=? AND restart_hold IS NOT NULL AND outcome='pending' AND delivery_phase='queued'").run(binding.agentId, origin, JSON.stringify(binding), id)
+  }
+  // The card did not come back with the same agent, or the sender's card is gone (or, with no id, the deadline).
+  failHeld(id?: string, reason = 'target_exited') {
+    this.db.prepare(`UPDATE agent_requests SET outcome='failed',delivery_phase='failed',reason=?,restart_hold=NULL WHERE restart_hold IS NOT NULL AND outcome='pending'${id ? ' AND id=?' : ''}`).run(reason, ...(id ? [id] : []))
   }
 }

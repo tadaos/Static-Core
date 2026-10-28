@@ -1,6 +1,7 @@
 import { app, ipcMain } from 'electron'
 import { join } from 'node:path'
 import type { AutoResume } from '../auto-resume'
+import { holdLocator } from '../restart-hold'
 import type { Core } from './core'
 import type { Launches } from './launches'
 import type { Services } from './dispatcher'
@@ -8,7 +9,7 @@ import type { PipeState } from './pipe-server'
 
 // The window's guards, the ordered shutdown and the renderer's load.
 export function wireShutdown(core: Core, launches: Launches, { dispatcher }: Services, autoResume: AutoResume, pipe: PipeState, components: { close(): void }) {
-  const { store, window, state, registry, terminals } = core
+  const { store, window, state, registry, terminals, requests } = core
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', event => event.preventDefault())
   app.on('before-quit', event => {
@@ -16,6 +17,8 @@ export function wireShutdown(core: Core, launches: Launches, { dispatcher }: Ser
     event.preventDefault()
     if (state.shuttingDown) return
     state.shuttingDown = true
+    // D47: from here an agent's exit no longer fails what is queued for it; it is held below for the next boot.
+    requests.shuttingDown = true
     // Layout saves the renderer already sent land first. Pending deliveries may still record an uncertain outcome: wait
     // for them before closing the pipe and the db. Terminals end with their whole process tree before the db closes.
     // Launches in flight either spawn before terminals.close (and are ended with the rest) or are refused by it.
@@ -23,7 +26,11 @@ export function wireShutdown(core: Core, launches: Launches, { dispatcher }: Ser
     const resumed = Promise.race([autoResume.close(), new Promise(resolve => setTimeout(resolve, 5000))])
     const launched = resumed.then(() => Promise.race([Promise.allSettled([...launches.launching.keys()]), new Promise(resolve => setTimeout(resolve, 10000))]))
     void flushLayout().then(() => launched).then(() => quitCodex()).then(() => dispatcher.close()).catch(() => {}).then(() => launches.invocations.close()).catch(() => {}).then(() => pipe.server?.close()).catch(() => {})
-      .then(() => { registry.close(); return terminals.close() }).catch(() => {}).finally(() => {
+      .then(() => {
+        // After every agent ended (the Codex resume ids harvested), while the registry still knows them.
+        try { requests.holdForRestart(holdLocator({ registry, nodeOf: (workspaceId, cardId) => requests.delivery.cardNode(workspaceId, cardId) })) } catch { /* Held nothing: they fail at boot. */ }
+        registry.close(); return terminals.close()
+      }).catch(() => {}).finally(() => {
         // Component ports, package watchers, the decisions' observer and the router (its operations in flight end)
         // go before the db, like every other part.
         try { components.close() } catch { /* Closing anyway. */ }

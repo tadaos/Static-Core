@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { migrateDelivery } from './delivery/states'
 export function migrate(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as {user_version:number}).user_version
-  if(version>8) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
+  if(version>9) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
   db.exec('PRAGMA foreign_keys=ON')
   if(version<5) migrateV5(db)
   // v6 (A4): a closed workspace keeps its data, off the sidebar and the boot.
@@ -31,6 +31,15 @@ export function migrate(db: DatabaseSync) {
   if (version < 8) {
     db.exec('BEGIN IMMEDIATE')
     try { db.exec('DROP TABLE IF EXISTS capabilities; PRAGMA user_version=8; COMMIT;') } catch (error) { db.exec('ROLLBACK'); throw error }
+  }
+  // v9 (5.44, D47): a request still queued when the app closed waits for its agent's resume (Requests.holdForRestart).
+  if (version < 9) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const columns=db.prepare('PRAGMA table_info(agent_requests)').all() as {name:string}[]
+      if(!columns.some(c=>c.name==='restart_hold')) db.exec('ALTER TABLE agent_requests ADD COLUMN restart_hold TEXT')
+      db.exec('PRAGMA user_version=9; COMMIT;')
+    } catch (error) { db.exec('ROLLBACK'); throw error }
   }
 }
 function migrateV5(db: DatabaseSync) {
