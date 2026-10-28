@@ -27,6 +27,17 @@ function composer(screen: DeliveryScreen, confirming = false) {
   return { row, reason: null }
 }
 
+// The composer's rows, from its first to the cursor's, without the "› " and the continuation indent. A composer
+// scrolled past its first rows (a long paste) ends its first visible row with a dim "↑" (D49, Codex 0.164 capture
+// 2026-10-28): only that run, the row's last visible one and dim, is dropped; the same character in any other place
+// or style is text.
+function input(screen: DeliveryScreen, row: number): string[] {
+  const rows = screen.lines.slice(row, screen.cursor.y + 1).map((line, index) => index === 0 ? line.slice(2) : line.startsWith('  ') ? line.slice(2) : line)
+  const last = screen.styled.find(styled => styled.row === row)?.cells.filter(run => run.text.trim()).at(-1)
+  if (rows.length && last?.dim && last.text.trim() === '↑' && /↑\s*$/.test(rows[0])) rows[0] = rows[0].replace(/↑\s*$/, '')
+  return rows
+}
+
 // Maestri mode submits by screen evidence, independent of version fixtures.
 export function createCodexAdapter(): DeliveryAdapter {
   return {
@@ -56,16 +67,14 @@ export function createCodexAdapter(): DeliveryAdapter {
       // The cursor bounds the visible input even when the footer is absent. A
       // footer-like string inside the envelope must not truncate our evidence.
       if (screen.cursor.y < found.row || screen.cursor.y >= screen.rows) return no('cursor_not_in_input')
-      const input = screen.lines.slice(found.row, screen.cursor.y + 1).map((line, row) => row === 0 ? line.slice(2) : line.startsWith('  ') ? line.slice(2) : line)
-      const proof = pasteProof(input, context.envelope)
+      const proof = pasteProof(input(screen, found.row), context.envelope)
       if (!proof) return no('paste_mismatch')
       return { ok: true, proof, reason: null, seq: screen.seq }
     },
     verifyPrefix(screen, context) {
       const found = composer(screen)
-      const input = found.row < 0 ? [] : screen.lines.slice(found.row, screen.cursor.y + 1).map((line, row) => row === 0 ? line.slice(2) : line.startsWith('  ') ? line.slice(2) : line)
       const ok = !found.reason && screen.seq > context.baseline.seq && screen.humanInputRevision === context.humanInputRevision &&
-        this.ready(context.baseline).ready && pastePrefix(input, context.envelope)
+        this.ready(context.baseline).ready && pastePrefix(input(screen, found.row), context.envelope)
       return { ok, proof: ok ? 'prefix' : null, reason: ok ? null : 'paste_prefix_mismatch', seq: screen.seq }
     },
     async submit(context) {

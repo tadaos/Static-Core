@@ -5,6 +5,9 @@ import { context, hook } from './test-screens'
 import { codex164Inspection, codexInspection } from './codex.test-screens'
 import { renderEnvelope, type Request } from '../requests'
 import hooksReview from '../fixtures/delivery/codex/hooks-review.synthetic.json'
+// D49, delivery capture of the live test 6 (Codex 0.164): a long multi-line ask left without Enter.
+import scrolled from '../fixtures/delivery/codex/d49-scrolled-composer.json'
+import type { DeliveryScreen } from './adapter'
 
 const realEnvelope = renderEnvelope({ id: '666d35fa-0000-4000-8000-000000000001', origin: 'claude-card', target: 'codex-card', body: 'diga oi; preserve  dois espaços e confira a ação; ' + 'conteúdo longo para testar omissão real. '.repeat(8), body_hash: 'a'.repeat(64) } as Request)
 const collapsed = realEnvelope.replace(/\n/g, '').slice(0, 96) + '[…]' + realEnvelope.replace(/\n/g, '').slice(-96)
@@ -125,4 +128,25 @@ it('does not classify a human draft or historical review text as the hooks revie
   const historical = codexInspection()
   historical.lines.splice(0, hooksReview.lines.length, ...hooksReview.lines)
   expect(adapter.ready(deliveryScreen(historical, 0, null)).reason).not.toBe('hooks_review')
+})
+
+it('proves the end of a long paste in a scrolled composer, past the dim ↑ Codex paints on its first visible row, never a changed text (D49)', () => {
+  const adapter = createCodexAdapter(), ctx = context()
+  ctx.envelope = scrolled.envelope; ctx.baseline = deliveryScreen(codex164Inspection(), 0, null)
+  const screen: DeliveryScreen = { ...scrolled, rows: scrolled.viewport.rows, cols: scrolled.viewport.cols, bracketedPaste: true, altScreen: true, parsedAt: 150, lastTypedAt: null, humanInputRevision: 0, promptRevision: 0, promptSeq: 0, exited: false }
+  expect(adapter.verifyPrefix!(screen, ctx)).toMatchObject({ ok: true, proof: 'prefix' })
+  // The same ↑ in the text's own style is text: it does not match the envelope.
+  const plain = structuredClone(screen)
+  plain.styled[11].cells[1].dim = false
+  expect(adapter.verifyPrefix!(plain, ctx).ok).toBe(false)
+  // Any changed character of what is visible, the first row's included, is another text.
+  for (const [row, from, to] of [[11, 'código', 'codigo'], [12, 'tadao', 'tadeu'], [23, 'aprovada', 'aprovado']] as const) {
+    const changed = structuredClone(screen)
+    changed.lines[row] = changed.lines[row].replace(from, to)
+    expect(adapter.verifyPrefix!(changed, ctx).ok).toBe(false)
+  }
+  // An arrow anywhere else on the row is not the indicator.
+  const moved = structuredClone(screen)
+  moved.lines[11] = moved.lines[11].replace('em C: ↑', 'em ↑ C:')
+  expect(adapter.verifyPrefix!(moved, ctx).ok).toBe(false)
 })
