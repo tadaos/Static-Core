@@ -30,6 +30,15 @@ function fixture(){
   const input={requestId:row.id,binding,resolutionId:randomUUID(),action:'mark_delivered' as const}
   return{db,requests,registry,workspaceId,nodeId,origin,shell,agent,dispatcher,binding,row,prepare,input}
 }
+it('an uncertain paste confirmed later by its late Enter is pending again, with its confirmation (D56)',()=>{
+  const f=fixture();f.prepare()
+  expect(f.requests.delivery.transition(f.row.id,'confirm')).toMatchObject({delivery_phase:'confirmed',outcome:'pending',reason:'late_enter'})
+  expect(JSON.parse(f.requests.get(f.row.id).confirmation!)).toMatchObject({source:'screen'})
+  const other=f.requests.send(f.origin.id,f.agent.id,'other');f.requests.delivery.bind(other.id,f.binding)
+  f.requests.delivery.transition(other.id,'prepare');f.requests.delivery.transition(other.id,'write');f.requests.delivery.transition(other.id,'ambiguous')
+  f.requests.cancel(f.origin.id,other.id)
+  expect(()=>f.requests.delivery.transition(other.id,'confirm')).toThrow('request_closed')
+})
 it('persists states, refuses failure after any write, recovers preparing/attempted without replay',()=>{
   const f=fixture();f.requests.delivery.transition(f.row.id,'prepare')
   expect(f.requests.get(f.row.id).attempt_id).toBeTruthy()

@@ -49,6 +49,19 @@ describe('terminal supervisor', () => {
       expect(cli).toBeLessThan(first)
     } finally { terminals.close() }
   }, 20000)
+  it('reads the scrollback on request, rows the terminal wrapped joined into one line (D59)', async () => {
+    const terminals = new Terminals(() => {})
+    try {
+      const { id } = terminals.launch(randomUUID(), 'pwsh', process.cwd(), { args: ['-NoProfile', '-Command', '1..300 | ForEach-Object { "L$_" }; Write-Output ("W" + ("x" * 150) + "END")'] })
+      await until(async () => (await terminals.snapshot(id)).exited)
+      const screen = await terminals.inspect(id, { history: 2000 })
+      expect(screen.lines).not.toContain('L1')
+      expect(screen.history).toContain('L1')
+      expect(screen.history).toContain('L300')
+      expect(screen.history).toContain('W' + 'x'.repeat(150) + 'END')
+      expect((await terminals.inspect(id)).history).toBeUndefined()
+    } finally { terminals.close() }
+  }, 20000)
   it('never turns a passed-through terminal query into stray input', async () => {
     // ConPTY answers DSR/DA itself but passes XTVERSION, the kitty keyboard query and CSI 14t through.
     // The headless responder ignores those, and the renderer no longer answers, so no late reply lands

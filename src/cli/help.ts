@@ -9,7 +9,7 @@ const syntax: Record<string,string> = {
   queue: 'stcore queue <workspaceId> <nodeId>\nConsulta a Fila pelo card estável, incluindo unknown de agentes encerrados.',
   delivery: 'stcore delivery resolve <requestId> --binding <JSON> --resolution-id <uuid> --action mark-delivered|resend|cancel\nresend exige --ack-duplicate --new-request-id <id> --expected-target <JSON>: pode duplicar entrega. cancel exige --ack-may-have-been-delivered: não retira texto já enviado. Só a origem resolve pela CLI; histórico sem origem viva é resolvido na Fila.',
   check: 'stcore check <alvo>\nMostra a tela atual como diagnóstico; exige que o outro terminal esteja conectado ao seu.',
-  cancel: 'stcore cancel <requestId> [--expected-agent-id <id>]\nCancela queued/pending autorizado; exige identidade do agente alvo em card pwsh (consulte list).',
+  cancel: 'stcore cancel <requestId> [--expected-agent-id <id>]\nCancela seu pedido ainda queued/pending pelo id; texto já colado não pode ser retirado. A flag opcional exige que o agente alvo ainda seja o esperado.',
   pause: 'stcore pause [--expected-agent-id <id>]\nPausa sua entrega; exige identidade atual em card pwsh (consulte list); não interrompe pedidos em execução.',
   resume: 'stcore resume [--expected-agent-id <id>]\nRetoma sua entrega; exige identidade atual em card pwsh (consulte list); não é resume de conversa.',
   note: 'stcore note read <nota>\nstcore note write <nota> <revisão> <texto|->\nstcore note edit <nota> <revisão> <texto|->\nwrite/edit substituem o conteúdo completo com CAS; use a revisão retornada por read. Exigem a nota conectada ao seu card.',
@@ -21,5 +21,5 @@ export function commandHelp(argv:string[]):string|null {
   if(!requested)return null
   const command=argv[0]==='help'?argv[1]:argv[0]?.startsWith('-')?undefined:argv[0]
   if(command && !syntax[command])throw new Error(`Comando desconhecido: ${command}. Use stcore help.`)
-  return (command?syntax[command]:Object.values(syntax).join('\n\n'))+'\n\nAlvo/nota: id ou nome exato único no workspace; coloque nomes com espaços entre aspas.\nUse - como único argumento de texto para ler stdin. A conexão no canvas é a permissão: cards ligados interagem livremente.\nCódigos de saída: 0 sucesso (ask: somente replied); 1 erro local/transporte; 2 ask sem reply; 3 erro devolvido pelo app.\n'
+  return (command?syntax[command]:Object.values(syntax).join('\n\n'))+'\n\nAlvo/nota: id ou nome exato único no workspace; coloque nomes com espaços entre aspas.\nAsk/send: corpo até 32 KB UTF-8, inclusive stdin; divida textos maiores. Use - para textos longos ou multilinha (limite do argv no Windows).\nUse - como único argumento de texto para ler stdin. A conexão no canvas é a permissão: cards ligados interagem livremente.\nCódigos de saída: 0 sucesso (ask: replied ou ask back resolvido); 1 erro local/transporte; 2 ask sem reply; 3 erro devolvido pelo app.\n'
 }

@@ -77,7 +77,7 @@ export function agentTerminal(registry: SessionRegistry, terminals: Pick<Termina
     return { agent, pty: agent.shellId ?? agentId }
   }
   return {
-    async inspect(agentId: string, options?: { styled?: number[] }): Promise<Inspection> {
+    async inspect(agentId: string, options?: { styled?: number[]; history?: number }): Promise<Inspection> {
       const { agent, pty: shellId } = pty(agentId)
       const screen = await terminals.inspect(shellId, options)
       if (!agent.shellId) return screen

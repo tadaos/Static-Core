@@ -51,6 +51,7 @@ export type Inspection = {
   lastOutputAt: number | null; lastHumanInputAt: number | null
   humanInputRevision: number; promptRevision: number; promptSeq: number
   styled?: { row: number; runs: StyledRun[] }[]
+  history?: string[]
 }
 // The state a prefill wrote over (§6.1 §4); submit presses Enter only if nothing of it changed since.
 export type PrefillTicket = { generation: number; humanInputRevision: number; promptRevision: number; seq: number }
@@ -135,18 +136,32 @@ export class Terminals {
   }
   // styled: viewport rows (0-based, as `lines`) to return as runs of cells with the same style; out-of-range rows are
   // skipped. Placeholders and predictions are told from typed text by these styles (§6.2).
-  async inspect(id: string, { styled }: { styled?: number[] } = {}): Promise<Inspection> {
+  // history: up to that many buffer rows ending at the viewport's last, scrollback included, with rows the terminal
+  // wrapped joined into one line (D59: a long reply read whole, not only its visible end).
+  async inspect(id: string, { styled, history }: { styled?: number[]; history?: number } = {}): Promise<Inspection> {
     const s = this.get(id); await s.pending
     const buffer = s.terminal.buffer.active
     const lines = Array.from({ length: s.terminal.rows }, (_, row) => buffer.getLine(buffer.baseY + row)?.translateToString(true) ?? '')
     const rows = [...new Set(styled ?? [])].filter(row => Number.isInteger(row) && row >= 0 && row < s.terminal.rows)
+    let past: string[] | undefined
+    if (history && history > 0) {
+      past = []
+      for (let row = Math.max(0, buffer.length - Math.floor(history)); row < buffer.length; row++) {
+        const line = buffer.getLine(row)
+        const text = line?.translateToString(false) ?? ''
+        if (line?.isWrapped && past.length) past[past.length - 1] += text
+        else past.push(text)
+      }
+      past = past.map(line => line.trimEnd())
+    }
     return {
       sessionId: id, generation: s.generation, seq: s.parsed, exited: s.exited,
       lines, cursor: { x: buffer.cursorX, y: buffer.cursorY }, cols: s.terminal.cols, rows: s.terminal.rows,
       bracketedPaste: s.terminal.modes.bracketedPasteMode, altScreen: buffer.type === 'alternate',
       lastOutputAt: s.lastOutputAt, lastHumanInputAt: s.lastHumanInputAt,
       humanInputRevision: s.humanInputRevision, promptRevision: s.promptRevision, promptSeq: s.promptSeq,
-      ...(styled ? { styled: rows.map(row => ({ row, runs: styledRuns(s.terminal, row) })) } : {})
+      ...(styled ? { styled: rows.map(row => ({ row, runs: styledRuns(s.terminal, row) })) } : {}),
+      ...(past ? { history: past } : {})
     }
   }
   // Each prompt the shell marks (OSC 633;A), as it is parsed; a listener that throws does not affect the others.

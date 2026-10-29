@@ -38,6 +38,7 @@ export type Deliver = (input: { sessionId: string; generation: number; envelope:
 const HookSchema = z.object({ event: z.enum(['SessionStart','UserPromptSubmit','Stop']), payload: z.record(z.string(), z.unknown()) })
 export class Dispatcher {
   private busy = new Set<string>()
+  private replyWaiting = new Map<string, 'user_permission' | 'user_choice'>()
   private timer?: ReturnType<typeof setInterval>
   private abort = new AbortController()
   private tasks = new Set<Promise<void>>()
@@ -95,7 +96,10 @@ export class Dispatcher {
       this.requests.pendingTarget(agentId).some(row => row.outcome === 'pending' && (row.delivery_phase ?? 'queued') === 'queued')
   }
   // A sender's queued request to such an agent says so (send, ask, status): tell the user, do not resend.
-  private waitingRow<T extends Request>(row: T): T & { waiting?: 'user_choice' } {
+  private waitingRow<T extends Request>(row: T): T & { waiting?: 'user_permission' | 'user_choice' } {
+    if (row.outcome !== 'pending' || row.delivery_phase !== 'confirmed') this.replyWaiting.delete(row.id)
+    const waiting = this.replyWaiting.get(row.id)
+    if (waiting) return { ...row, waiting }
     return row.outcome === 'pending' && (row.delivery_phase ?? 'queued') === 'queued' && this.awaitingChoice(row.target) ? { ...row, waiting: 'user_choice' } : row
   }
   private deliveryEligibility(agentId:string): {enabled:boolean;reason:string|null} {
@@ -263,6 +267,9 @@ export class Dispatcher {
       this.busy.add(id)
       try {
         const result = await this.host.observeReply({ requestId: confirmed.id, binding, launch, shellPromptGuard: !!s.shellId || s.provider === 'pwsh', preset: preset.detector, signal: this.abort.signal,
+          // D59: an observer recreated after the app restarted still finds the prompt's echo in the scrollback.
+          envelope: renderEnvelope(confirmed, this.cardName(s, confirmed.origin)),
+          waiting: reason => { if (reason) this.replyWaiting.set(confirmed.id, reason); else this.replyWaiting.delete(confirmed.id) },
           stopped: reason => this.requests.stopScreenReply(confirmed.id, reason),
           eligible: () => {
             if (!s.active || s.providerChanged || s.generation !== generation || !this.registry.invocationEligible(id) || !sameBinding(this.binding(id) ?? null, binding)) this.requests.stopScreenReply(confirmed.id, 'target_exited')
@@ -279,7 +286,12 @@ export class Dispatcher {
     // Only unknown is a non-blocking warning; pending writes still serialize turns.
     if (all.some(r => r.outcome === 'pending' && (r.attempted_at != null || ['attempting', 'attempted', 'confirmed'].includes(r.delivery_phase ?? '') || r.delivery_state === 'submitted'))) return
     const row = all.filter(r => r.delivery_phase === 'queued' && r.outcome === 'pending').sort((a,b) => a.created_at-b.created_at)[0]
-    if (!row) return
+    if (!row) {
+      // D56: nothing to paste, but a paste held as uncertain may have been drawn late: give it its Enter now, under the
+      // first request's own guards, instead of waiting for another request to the same target.
+      if (this.host) { this.busy.add(id); try { await this.host.settleHeld(id) } catch { /* no write is retried */ } finally { this.busy.delete(id) } }
+      return
+    }
     this.busy.add(id)
     let attempted = false
     try {
@@ -513,7 +525,8 @@ export class Dispatcher {
       if (!target.active || (target.provider==='pwsh' && !target.rawPreset && !this.tui?.shell) || target.workspaceId !== session.workspaceId) throw new Error('Target unavailable')
       if (target.provider==='pwsh' && !target.rawPreset && !shellCommandOk(p.body)) throw new Error('A shell runs one command line: a single line, no control characters, up to 512 characters')
       // The delivery host pastes only plain text (D38): refused here, the sender sees it, rather than a send that fails later unseen.
-      if (!p.body || Buffer.byteLength(p.body) > 65536 || /[\x00-\x09\x0b-\x1f\x7f]/.test(p.body)) throw new Error('Text must be non-empty plain text up to 64 KB: no control characters other than line breaks (\\n)')
+      if (Buffer.byteLength(p.body) > 32768) throw new Error('Request body exceeds 32 KB; shorten it or split it into separate requests. Use stdin (-) for long text within this limit')
+      if (!p.body || /[\x00-\x09\x0b-\x1f\x7f]/.test(p.body)) throw new Error('Text must be non-empty plain text up to 32 KB: no control characters other than line breaks (\\n)')
       if (!this.requests.connected(session.id, p.target)) throw this.missingAsk(session, p.target)
       const binding=this.binding(p.target)
       const reverse = p.askBack ? this.requests.pendingTarget(session.id).find(row => row.origin === p.target && row.outcome === 'pending' && row.delivery_phase === 'confirmed') : undefined
@@ -547,7 +560,7 @@ export class Dispatcher {
     if (method === 'cancel') {
       const p=z.object({requestId:z.string(),expectedAgentId:z.string().optional()}).parse(input)
       const row=this.requests.authorize(session.id,p.requestId), target=this.registry.get(row.target)
-      if(target.shellId || target.provider==='pwsh' || p.expectedAgentId!==undefined) {
+      if(p.expectedAgentId!==undefined) {
         if(p.expectedAgentId!==row.target)throw new Error('agent_changed')
         this.registry.requireAgent(target.shellId??target.id,p.expectedAgentId)
       }

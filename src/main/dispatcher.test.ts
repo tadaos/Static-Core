@@ -34,6 +34,8 @@ it('refuses a send whose text the delivery host would never paste, instead of ac
     ()=>[{nodeId:'a',type:'terminal',title:'Opus',sessionId:origin.id},{nodeId:'b',type:'terminal',title:'GPT-Sol',sessionId:target.id}])
   try {
     for(const body of ['Tarefa 1\r\nrevise','col\tuna','']) await expect(dispatcher.rpc(origin,'send',{target:'GPT-Sol',body,requestId:randomUUID()})).rejects.toThrow('no control characters')
+    await expect(dispatcher.rpc(origin,'send',{target:'GPT-Sol',body:'é'.repeat(16385),requestId:randomUUID()})).rejects.toThrow('32 KB')
+    expect(await dispatcher.rpc(origin,'send',{target:'GPT-Sol',body:'é'.repeat(16384),requestId:randomUUID()})).toMatchObject({outcome:'pending'})
   } finally {await dispatcher.close();registry.close();db.close()}
 })
 it.each(['attempting', 'attempted', 'confirmed'] as const)('blocks a subsequent request while a %s write has pending outcome', async phase => {

@@ -38,13 +38,13 @@ it.each(['pause','resume'])('%s requires the captured agent for shell and invoca
     await expect(f.run([command,'--expected-agent-id',next.id])).rejects.toThrow('agent_changed')
   } finally { await f.close() }
 })
-it('cancel checks both the current binding and the request target before mutation', async()=>{
+it('cancel checks the current binding only when the optional expected agent is supplied', async()=>{
   const f=fixture()
   try {
-    for(const expected of [undefined,randomUUID()]) {
-      await expect(f.run(['cancel',f.row.id,...(expected?['--expected-agent-id',expected]:[])],f.origin)).rejects.toThrow('agent_changed')
-      expect(f.requests.get(f.row.id).outcome).toBe('pending')
-    }
+    await expect(f.run(['cancel',f.row.id,'--expected-agent-id',randomUUID()],f.origin)).rejects.toThrow('agent_changed')
+    expect(f.requests.get(f.row.id).outcome).toBe('pending')
+    const byId=f.requests.send(f.origin.id,f.agent.id,'cancel by request id',randomUUID())
+    expect(await f.run(['cancel',byId.id],f.origin)).toMatchObject({outcome:'cancelled'})
     f.registry.revoke(f.agent.id)
     const next=f.registry.reserveInvocation(f.shell.id,'codex',process.cwd())
     // Even the new current id must not authorize cancellation of an old invocation's row.

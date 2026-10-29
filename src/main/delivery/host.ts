@@ -5,7 +5,7 @@ import type { Inspection } from '../terminals'
 import type { AttemptContext, ConfirmationInput, DeliveryAdapter, DeliveryScreen, PasteEvidence } from './adapter'
 import { AutoResumeReadinessReason, type AutoResumeReadyResult } from '../../../packages/protocol/auto-resume'
 import { abortableResumeStep } from '../resume/abortable'
-import { ScreenReplyObserver } from './screen-reply'
+import { REPLY_ROWS, ScreenReplyObserver, replyFrom, replyStart, type ReplyWaiting } from './screen-reply'
 
 export type LaunchBaseline = { promptRevision: number; promptSeq: number }
 export type HostAttempt = {
@@ -32,7 +32,7 @@ export type HostAttempt = {
 export type HostResult = { state: 'not_ready' | 'confirmed' | 'unknown' | 'failed'; reason?: string }
 export type HostDependencies = {
   resolveResume?(binding: DeliveryBinding): { binding: DeliveryBinding; adapter: DeliveryAdapter | null; launch: LaunchBaseline; shellPromptGuard?: boolean; state?: 'not_started' } | undefined
-  inspect(id: string, options: { styled: number[] }): Promise<Inspection>
+  inspect(id: string, options: { styled: number[]; history?: number }): Promise<Inspection>
   write(id: string, data: string): void
   now?: () => number
   sleep?: (ms: number) => Promise<void>
@@ -52,7 +52,7 @@ type Running = { input: HostAttempt; adapter: DeliveryAdapter; context: AttemptC
 // without Enter whose attempt ended uncertain may still land. Its agent takes no other paste until it is settled.
 // entered: the late text was proven exactly and got its Enter. input: A's own attempt, whose guards (its authorization
 // and binding, its signal) decide that Enter, never the attempt of the request that finds it.
-type Held = { requestId: string; input: HostAttempt; adapter: DeliveryAdapter; context: AttemptContext; since: number; entered: boolean }
+type Held = { requestId: string; input: HostAttempt; adapter: DeliveryAdapter; context: AttemptContext; since: number; entered: boolean; beforeEnter?: DeliveryScreen }
 
 export function deliveryScreen(screen: Inspection, parsedAt: number, lastTypedAt: number | null): DeliveryScreen {
   return {
@@ -68,7 +68,8 @@ export class DeliveryHost {
   private cards = new Set<string>()
   private running = new Map<string, Running>()
   private typing = new Map<string, { revision: number; at: number | null }>()
-  private replies = new Map<string, { agentId: string; observer: ScreenReplyObserver }>()
+  // envelope: the request's text, whose echo starts its reply (D59).
+  private replies = new Map<string, { agentId: string; observer: ScreenReplyObserver; envelope?: string }>()
   private held = new Map<string, Held>()
   private now: () => number
   private sleep: (ms: number) => Promise<void>
@@ -95,7 +96,7 @@ export class DeliveryHost {
     active.confirmed = true
     const observer = new ScreenReplyObserver()
     observer.observe(active.adapter.preset, active.context.baseline)
-    this.replies.set(active.input.requestId, { agentId: active.input.binding.agentId, observer })
+    this.replies.set(active.input.requestId, { agentId: active.input.binding.agentId, observer, envelope: active.input.envelope })
     return true
   }
 
@@ -107,12 +108,15 @@ export class DeliveryHost {
     }
   }
 
-  async observeReply(input: { requestId: string; binding: DeliveryBinding; launch: LaunchBaseline; shellPromptGuard?: boolean; preset: string; signal: AbortSignal; eligible(): boolean; stopped(reason: 'human_input' | 'target_exited' | 'shell_prompt_changed'): void }): Promise<string | null> {
+  // waiting (D57): called on each observation with whether the turn stopped at a prompt only the user answers.
+  // envelope: the request's text, when the caller has it, for an observer recreated after its first one was lost.
+  async observeReply(input: { requestId: string; binding: DeliveryBinding; launch: LaunchBaseline; shellPromptGuard?: boolean; preset: string; signal: AbortSignal; eligible(): boolean; stopped(reason: 'human_input' | 'target_exited' | 'shell_prompt_changed'): void; waiting?(reason: ReplyWaiting | null): void; envelope?: string }): Promise<string | null> {
     if (input.signal.aborted || !input.eligible()) return null
     let entry = this.replies.get(input.requestId)
     if (!entry) {
       for (const [id, old] of this.replies) if (old.agentId === input.binding.agentId) this.replies.delete(id)
-      entry = { agentId: input.binding.agentId, observer: new ScreenReplyObserver() }
+      // Its first observer was lost (another run of the app): the turn it waits for began long ago.
+      entry = { agentId: input.binding.agentId, observer: new ScreenReplyObserver({ started: true }), envelope: input.envelope }
       this.replies.set(input.requestId, entry)
     }
     const screen = await this.inspect(input, AbortSignal.any([input.signal, AbortSignal.timeout(2000)]))
@@ -123,12 +127,27 @@ export class DeliveryHost {
       return null
     }
     const result = entry.observer.observe(input.preset, screen)
+    try { input.waiting?.(entry.observer.waiting) } catch { /* a display hint never changes the observation */ }
     if (entry.observer.interrupted) {
       this.replies.delete(input.requestId)
       input.stopped('human_input')
     }
-    if (result !== null) this.replies.delete(input.requestId)
-    return result
+    if (result === null) return null
+    this.replies.delete(input.requestId)
+    return entry.envelope ? this.replyText(input, entry.envelope, result) : result
+  }
+
+  // D59: the reply from the last echo of the request's text to the screen's end, scrollback included (REPLY_ROWS rows,
+  // REPLY_BYTES); the viewport the observer closed on when that echo is not found or the read fails.
+  private async replyText(input: { binding: DeliveryBinding; signal: AbortSignal }, envelope: string, viewport: string): Promise<string> {
+    try {
+      const raw = await abortableResumeStep(AbortSignal.any([input.signal, AbortSignal.timeout(2000)]), () => this.deps.inspect(input.binding.agentId, { styled: [], history: REPLY_ROWS }))
+      if (raw.generation !== input.binding.generation || !raw.history) return viewport
+      const start = replyStart(raw.history, envelope)
+      return start < 0 ? viewport : replyFrom(raw.history, start)
+    } catch {
+      return viewport
+    }
   }
 
   private async inspect(input: Pick<HostAttempt, 'binding'>, signal?: AbortSignal): Promise<DeliveryScreen> {
@@ -239,6 +258,8 @@ export class DeliveryHost {
   // it missed while that request is still uncertain and A's own guards pass against A's baseline: its authorization and
   // binding, its signal, no human input since A's paste (an edit undone included), same geometry. The hold ends once the
   // composer is ready again; or the composer stays ready with no output for settleMs, the paste never drawn.
+  // D56: once the late Enter went in, the screen that shows it taken (the adapter's own confirmation) confirms A itself,
+  // so A's reply is observed like any other confirmed request.
   private async settle(hold: Held, input: HostAttempt): Promise<boolean> {
     const screen = await this.inspect(input)
     if (this.guard(input, screen)) return false
@@ -246,13 +267,44 @@ export class DeliveryHost {
     if (!hold.entered && !ready && !this.guard(hold.input, screen, hold.context.baseline) && hold.adapter.verify(screen, hold.context).ok && input.stillUncertain?.(hold.requestId) === true) {
       hold.entered = true
       hold.since = this.now()
+      hold.beforeEnter = screen
       this.deps.write(input.binding.agentId, '\r')
       return false
+    }
+    if (hold.entered && hold.beforeEnter) {
+      const evidence: ConfirmationInput = { kind: 'screen', beforeEnter: hold.beforeEnter, afterEnter: screen }
+      if (hold.adapter.confirm(evidence, hold.context).ok) {
+        try {
+          hold.input.confirmed(evidence)
+          const observer = new ScreenReplyObserver()
+          observer.observe(hold.adapter.preset, screen)
+          this.replies.set(hold.requestId, { agentId: input.binding.agentId, observer, envelope: hold.input.envelope })
+        } catch { /* A resolved meanwhile: the Enter stays unrecorded, as before */ }
+        this.held.delete(input.binding.agentId)
+        return true
+      }
     }
     if (!ready) return false
     if (!hold.entered && this.now() - Math.max(hold.since, screen.lastOutputAt ?? 0) < (this.deps.settleMs ?? 5000)) return false
     this.held.delete(input.binding.agentId)
     return true
+  }
+
+  // D56: the target's pump calls this when it has nothing to paste, so a held paste drawn late gets its Enter (and its
+  // request its confirmation) without waiting for another request. A's own attempt supplies every guard.
+  async settleHeld(agentId: string): Promise<'none' | 'held' | 'released'> {
+    const hold = this.held.get(agentId)
+    if (!hold) return 'none'
+    const card = hold.input.binding.cardId
+    if (this.cards.has(card)) return 'held'
+    this.cards.add(card)
+    try {
+      return await this.settle(hold, hold.input) ? 'released' : 'held'
+    } catch {
+      return 'held'
+    } finally {
+      this.cards.delete(card)
+    }
   }
 
   async attempt(adapter: DeliveryAdapter, input: HostAttempt): Promise<HostResult> {
@@ -405,7 +457,7 @@ export class DeliveryHost {
             active.confirmed = true
             const observer = new ScreenReplyObserver()
             observer.observe(adapter.preset, latest)
-            this.replies.set(input.requestId, { agentId: input.binding.agentId, observer })
+            this.replies.set(input.requestId, { agentId: input.binding.agentId, observer, envelope: input.envelope })
             return { state: 'confirmed', ...(unverified ? {reason:'paste_unverified_enter'} : {}) }
           }
         }

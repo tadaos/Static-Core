@@ -4,6 +4,48 @@ import type { RpcCall } from '../hooks/dispatch'
 import { RpcApplicationError, RpcTransportError } from './errors'
 import { commandHelp } from './help'
 const credentials={pipe:'pipe',sessionId:'session',generation:1,token:'secret'}
+it.each(['user_permission','user_choice'])('ask announces %s once and keeps waiting for the answer',async waiting=>{
+  let clock=0
+  const notices:string[]=[],methods:string[]=[]
+  const call:RpcCall=async<T>(_c:unknown,method:string)=>{methods.push(method);return {id:'r',outcome:clock>=1000?'replied':'pending',result:clock>=1000?'done':null,waiting} as T}
+  const result=await runCommand(['ask','Peer','task'],credentials,call,{readStdin:async()=>'',now:()=>clock,sleep:async ms=>{clock+=ms},notice:text=>notices.push(text)})
+  expect(result).toMatchObject({outcome:'replied',result:'done'})
+  expect(notices).toEqual([`stcore ask: o alvo espera a decisão do usuário (${waiting}); não reenvie\n`])
+  expect(methods.filter(method=>method==='send')).toHaveLength(1)
+})
+it.each([false,true])('ask watches an uncertain paste for 60 seconds and resumes normal waiting after recovery (%s)',async recover=>{
+  let clock=0
+  const methods:string[]=[]
+  const call:RpcCall=async<T>(_c:unknown,method:string)=>{
+    methods.push(method)
+    const outcome=recover&&clock>=70000?'replied':recover&&clock>=1000?'pending':'unknown'
+    return {id:'r',outcome,reason:outcome==='unknown'?'paste_not_verified':null,result:outcome==='replied'?'done':null} as T
+  }
+  const result=await runCommand(['ask','Peer','task'],credentials,call,{readStdin:async()=>'',now:()=>clock,sleep:async ms=>{clock+=ms}})
+  expect(result).toMatchObject({outcome:recover?'replied':'unknown'})
+  expect(clock).toBe(recover?70000:60000)
+  expect(methods.filter(method=>method==='send')).toHaveLength(1)
+  expect(methods).not.toContain('expire')
+})
+it('ask does not extend its deadline or wait for unrelated uncertainty',async()=>{
+  for(const reason of ['paste_not_verified','human_input']) {
+    let clock=0
+    const call:RpcCall=async<T>()=>({id:'r',outcome:'unknown',reason,result:null}) as T
+    const result=await runCommand(['ask','Peer','task','--timeout-ms','1000'],credentials,call,{readStdin:async()=>'',now:()=>clock,sleep:async ms=>{clock+=ms}})
+    expect(result).toMatchObject({outcome:'unknown'})
+    expect(clock).toBe(reason==='paste_not_verified'?1000:0)
+  }
+})
+it.each(['send','ask'])('%s rejects oversized UTF-8 bodies before RPC, including stdin',async command=>{
+  let calls=0
+  const call:RpcCall=async<T>()=>{calls++;return {outcome:'replied'} as T}
+  for(const body of ['é'.repeat(16385),'-']) {
+    await expect(runCommand([command,'Peer',body],credentials,call,{readStdin:async()=>'é'.repeat(16385)})).rejects.toThrow('32 KB')
+  }
+  expect(calls).toBe(0)
+  await runCommand([command,'Peer','-'],credentials,call,{readStdin:async()=>'é'.repeat(16384)})
+  expect(calls).toBe(1)
+})
 it('returns immediately after resolving a reverse ask, leaving the report queued as a new prompt',async()=>{
   const methods:string[]=[]
   const call:RpcCall=async<T>(_c:unknown,method:string)=>{methods.push(method);return {id:'report-id',outcome:'pending',delivery_state:'queued',result:null,askBack:'original-id'} as T}
@@ -85,7 +127,7 @@ it('send, status and ask say when the target waits for the user\'s choice in its
   polls=1;sent.length=0
   const notices:string[]=[]
   expect(await runCommand(['ask','GPT-Sol','oi'],credentials,call,{...io,notice:text=>notices.push(text)})).toMatchObject({outcome:'replied'})
-  expect(notices).toEqual([expect.stringMatching(/^stcore ask: waiting for the user/)])
+  expect(notices).toEqual(['stcore ask: o alvo espera a decisão do usuário (user_choice); não reenvie\n'])
   expect(sent.filter(method=>method==='send')).toHaveLength(1)
   expect(commandFailureMessage('ask',{id:'r',waiting:'user_choice'})).toContain('waiting for the user')
 })

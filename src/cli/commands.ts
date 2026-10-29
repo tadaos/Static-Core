@@ -146,6 +146,7 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     const idIndex = args.indexOf('--request-id'), requestId = idIndex < 0 ? randomUUID() : required(args[idIndex+1],'request id')
     if (idIndex >= 0) args.splice(idIndex,2)
     const body = await text(args)
+    if (Buffer.byteLength(body) > 32768) throw new Error('Request body exceeds 32 KB; shorten it or split it into separate requests. Use stdin (-) for long text within this limit')
     let row: RequestStatus
     try { row=await invoke<RequestStatus>('send',{target,body,requestId,...(command==='ask'?{askBack:true}:{})}) } catch(error) {
       if(error instanceof RpcTransportError && error.mayHaveBeenSent) throw new RpcTransportError(`send unconfirmed; requestId=${requestId}; query status before any retry (${error.message})`,true)
@@ -154,15 +155,26 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     const now = io.now ?? Date.now, sleep = io.sleep ?? (ms => new Promise(resolve => setTimeout(resolve,ms)))
     if (command === 'send') return delivered(row, () => invoke<SendRow>('status',{requestId}), now, sleep)
     if (row.askBack) return { ...row, note: `OK: ${target} had an ask waiting for you; your message resolved it and also arrives there as a new prompt` }
-    if (row.outcome !== 'pending') return row
+    const recoverablePaste = (value: SendRow) => value.outcome === 'unknown' && value.reason === 'paste_not_verified'
+    if (row.outcome !== 'pending' && !recoverablePaste(row)) return row
     const deadline = now()+timeout
-    let told = false
+    let uncertainSince: number | undefined = recoverablePaste(row) ? now() : undefined
+    const told = new Set<string>()
     try {
       while (now() < deadline) {
         const current = await invoke<SendRow>('status',{requestId})
-        if (current.outcome !== 'pending') return current
+        if (recoverablePaste(current)) {
+          uncertainSince ??= now()
+          if (now() - uncertainSince >= 60000) return current
+        } else {
+          uncertainSince = undefined
+          if (current.outcome !== 'pending') return current
+        }
         // D52: said once, while the ask keeps waiting for the reply the user's answer will let through.
-        if (current.waiting === 'user_choice' && !told) { told = true; io.notice?.(`stcore ask: ${USER_CHOICE_NOTE}\n`) }
+        if (current.waiting && !told.has(current.waiting)) {
+          told.add(current.waiting)
+          io.notice?.(`stcore ask: o alvo espera a decisão do usuário (${current.waiting}); não reenvie\n`)
+        }
         await sleep(Math.min(250,Math.max(0,deadline-now())))
       }
       return await invoke('expire',{requestId})

@@ -66,7 +66,10 @@ export class DeliveryRecords {
     const next=transitionDelivery(row.delivery_phase??'queued',event,reason)
     if(row.resolution)throw new Error('already_resolved')
     const legacy=next.state==='confirmed'?'submitted':['queued','attempting','failed'].includes(next.state)?'queued':'injected_unconfirmed'
-    const outcome=next.state==='unknown'?'unknown':next.state==='failed'?'failed':row.outcome
+    // D56: an uncertain paste confirmed later (its late Enter taken) is pending again, so its reply is observed.
+    const late=row.delivery_phase==='unknown' && event==='confirm' && row.outcome==='unknown'
+    const outcome=next.state==='unknown'?'unknown':next.state==='failed'?'failed':late?'pending':row.outcome
+    if(late)next.reason=next.reason??'late_enter'
     this.db.prepare('UPDATE agent_requests SET delivery_phase=?,delivery_state=?,reason=?,outcome=?,attempt_id=COALESCE(attempt_id,?),attempted_at=COALESCE(attempted_at,?),confirmation=CASE WHEN ? THEN ? ELSE confirmation END WHERE id=?').run(next.state,legacy,next.reason,outcome,event==='prepare'?randomUUID():null,event==='write'?Date.now():null,event==='confirm'?1:0,JSON.stringify({ source: 'screen', at: Date.now() }),id)
     return this.requests.get(id)
   }

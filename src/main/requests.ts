@@ -50,7 +50,8 @@ export class Requests {
   connections: (origin: string, target: string) => boolean = (origin, target) => origin !== target
   connected(origin: string, target: string) { return origin !== target && this.connections(origin, target) }
   send(origin: string, target: string, body: string, id: string = randomUUID(), askBack = false) {
-    if (typeof body !== 'string' || Buffer.byteLength(body) > 32768 || !/^[\w-]{8,80}$/.test(id)) throw new Error('Pedido inválido ou grande demais')
+    if (typeof body !== 'string' || !/^[\w-]{8,80}$/.test(id)) throw new Error('Pedido inválido')
+    if (Buffer.byteLength(body) > 32768) throw new Error('Request body exceeds 32 KB; shorten it or split it into separate requests. Use stdin (-) for long text within this limit')
     const existing = this.db.prepare('SELECT * FROM agent_requests WHERE id=?').get(id) as Request | undefined
     if (existing) {
       if (existing.origin !== origin || existing.target !== target || existing.body_hash !== digest(body)) throw new Error('Conflito de requestId')
@@ -125,7 +126,8 @@ export class Requests {
     this.db.prepare("UPDATE agent_requests SET outcome='unknown',reason=? WHERE id=? AND outcome='pending' AND delivery_phase='confirmed'").run(ScreenReplyStopReason.parse(reason), id)
   }
   expireScreenReplies(now = Date.now()) {
-    this.db.prepare("UPDATE agent_requests SET outcome='unknown',reason='screen_reply_timeout' WHERE outcome='pending' AND delivery_phase='confirmed' AND COALESCE(json_extract(confirmation,'$.at'),attempted_at,created_at)<=?").run(now - 900000)
+    // Keep the full maximum CLI wait available after confirmation, including delayed deliveries.
+    this.db.prepare("UPDATE agent_requests SET outcome='unknown',reason='screen_reply_timeout' WHERE outcome='pending' AND delivery_phase='confirmed' AND COALESCE(json_extract(confirmation,'$.at'),attempted_at,created_at)<=?").run(now - 3600000)
   }
   reply(actor: string, id: string, result: string) {
     const row = this.get(id)

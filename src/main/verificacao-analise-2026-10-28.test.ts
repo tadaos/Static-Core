@@ -85,22 +85,26 @@ describe('A. ask back por pedido (5.54 / D54+D55)', () => {
   })
 })
 
-describe('D. prazos e CLI', () => {
-  it('D1: aos 15 min o main torna o pedido unknown; a tela e o ask back posteriores não entram mais nele', () => {
+describe('D. prazos e CLI (5.56 / D58)', () => {
+  it('D1: o main espera o máximo da CLI (1 h) depois da confirmação; aos 40 min a tela e o ask back ainda entram no pedido', () => {
     const requests = open()
     const ask = confirmed(requests, 'A', 'B', 'Tarefa longa (40 min)')
     const at = JSON.parse(requests.get(ask.id).confirmation!).at as number
     requests.expireScreenReplies(at + 900000)
-    expect(requests.get(ask.id)).toMatchObject({ outcome: 'unknown', reason: 'screen_reply_timeout' })
-    // B termina aos 40 min: a tela ociosa não resolve, e o ask back não casa (só pending ou screen_reply).
-    requests.screenReply(ask.id, 'tela do fim')
-    expect(requests.get(ask.id)).toMatchObject({ outcome: 'unknown', result: null })
+    expect(requests.get(ask.id)).toMatchObject({ outcome: 'pending' })
+    requests.expireScreenReplies(at + 2400000)
+    expect(requests.get(ask.id)).toMatchObject({ outcome: 'pending' })
+    // B termina aos 40 min: o ask back fecha o pedido com o resultado inteiro.
     requests.send('B', 'A', 'Aqui é B. Tarefa longa entregue.', randomUUID(), true)
-    expect(requests.get(ask.id)).toMatchObject({ outcome: 'unknown', result: null, late_result: null })
-    // O texto ainda chega a A como prompt novo; só o vínculo com o pedido se perde.
+    expect(requests.get(ask.id)).toMatchObject({ outcome: 'replied', reason: 'ask_back', result: 'Aqui é B. Tarefa longa entregue.' })
     expect(requests.pendingTarget('A')).toHaveLength(1)
+    // Só depois de 1 h sem resposta o pedido vira unknown.
+    const other = confirmed(requests, 'A', 'B', 'Tarefa de 2 h')
+    const at2 = JSON.parse(requests.get(other.id).confirmation!).at as number
+    requests.expireScreenReplies(at2 + 3600000)
+    expect(requests.get(other.id)).toMatchObject({ outcome: 'unknown', reason: 'screen_reply_timeout' })
   })
-  it('D2: stcore cancel sem --expected-agent-id é sempre recusado com agent_changed para agente em card pwsh', async () => {
+  it('D2: stcore cancel <id> sem --expected-agent-id cancela o pedido do remetente, também para agente em card pwsh', async () => {
     const db = new DatabaseSync(':memory:'), registry = new SessionRegistry('pipe'), requests = new Requests(db)
     const workspace = randomUUID(), origin = registry.create(workspace, 'claude'), shell = registry.create(workspace, 'pwsh')
     const target = registry.reserveInvocation(shell.id, 'codex', process.cwd())
@@ -117,62 +121,69 @@ describe('D. prazos e CLI', () => {
       expect(target.shellId).toBe(shell.id)
       await dispatcher.pump(target.id)
       expect(requests.get(row.id)).toMatchObject({ outcome: 'pending', delivery_state: 'queued' })
-      // O que a CLI manda por padrão (`stcore cancel <id>`): expectedAgentId undefined.
-      await expect(dispatcher.rpc(origin, 'cancel', { requestId: row.id })).rejects.toThrow('agent_changed')
-      // Só com o id interno da invocação, que o remetente não conhece (list mostra o id do card):
-      expect(await dispatcher.rpc(origin, 'cancel', { requestId: row.id, expectedAgentId: target.id })).toMatchObject({ outcome: 'cancelled' })
+      // A flag continua valendo quando vem: id errado é agent_changed.
+      await expect(dispatcher.rpc(origin, 'cancel', { requestId: row.id, expectedAgentId: 'outro' })).rejects.toThrow('agent_changed')
+      // O que a CLI manda por padrão (`stcore cancel <id>`): cancela.
+      expect(await dispatcher.rpc(origin, 'cancel', { requestId: row.id })).toMatchObject({ outcome: 'cancelled' })
     } finally { await dispatcher.close(); db.close() }
   })
-  it('D3: o dispatcher anuncia 64 KB, Requests aceita 32 KB', () => {
-    const requests = open(), body = 'x'.repeat(40000)
-    expect(/[\x00-\x09\x0b-\x1f\x7f]/.test(body) || Buffer.byteLength(body) > 65536).toBe(false)
-    expect(() => requests.send('A', 'B', body)).toThrow('Pedido inválido ou grande demais')
+  it('D3: limite único de 32 KB (UTF-8) em Requests e no dispatcher, com a mesma mensagem', () => {
+    const requests = open()
+    expect(() => requests.send('A', 'B', 'x'.repeat(32768))).not.toThrow()
+    expect(() => requests.send('A', 'B', 'x'.repeat(32769))).toThrow('Request body exceeds 32 KB')
+    expect(() => requests.send('A', 'B', 'é'.repeat(16385))).toThrow('Request body exceeds 32 KB')
   })
 })
 
-describe('C. ocupado/ocioso por regex de conteúdo', () => {
-  it('C1 (Codex): uma linha de resposta "* Carregando dados..." mantém o observer aberto para sempre', () => {
-    const control = new ScreenReplyObserver(), raw = codex164Inspection()
-    raw.lines[0] = 'Worked for 5s'; raw.lines[1] = '  Resultado: 3 arquivos alterados'
-    control.observe('codex', deliveryScreen(raw, 0, null))
-    expect(control.observe('codex', deliveryScreen(raw, 150, null))).toBe(raw.lines.join('\n'))
-    const observer = new ScreenReplyObserver(), text = codex164Inspection()
+describe('C. ocupado/ocioso pelo ciclo do turno (5.55 / D57)', () => {
+  it('C1 (Codex): uma linha de resposta "* Carregando dados..." não segura o observer; a resposta sai no pump seguinte ao fim do turno', () => {
+    const observer = new ScreenReplyObserver(), working = codex164Inspection()
+    working.lines[0] = 'Worked for 12s'; working.lines[1] = '• Working (1s • esc to interrupt)'
+    expect(observer.observe('codex', deliveryScreen(working, 0, null))).toBeNull()
+    const text = codex164Inspection()
     text.lines[0] = 'Worked for 5s'; text.lines[1] = '  * Carregando dados...'
-    observer.observe('codex', deliveryScreen(text, 0, null))
-    for (const at of [150, 2000, 60000, 899000]) expect(observer.observe('codex', deliveryScreen(text, at, null))).toBeNull()
+    expect(observer.observe('codex', deliveryScreen(text, 500, null))).toBeNull()
+    expect(observer.observe('codex', deliveryScreen(text, 700, null))).toBe(text.lines.join('\n'))
   })
-  it('C1 (Claude): a mesma linha, ou "esc to interrupt" citado, bloqueia também a COLAGEM (not ready)', () => {
-    const ok = inspection()
-    expect(createClaudeAdapter().ready(deliveryScreen(ok, 0, null)).reason).not.toBe('busy-spinner')
+  it('C1 (Claude): a mesma linha, ou "esc to interrupt" citado no transcript, não bloqueia mais a COLAGEM', () => {
     const spinnerLike = inspection(); spinnerLike.lines[1] = '  * Carregando dados…'
-    expect(claudeLayoutReadiness(spinnerLike).reasons).toContain('busy-spinner')
+    expect(claudeLayoutReadiness(spinnerLike).reasons).not.toContain('busy-spinner')
     const quoted = inspection(); quoted.lines[1] = '  A tela do Codex mostra "esc to interrupt" enquanto trabalha.'
-    expect(claudeLayoutReadiness(quoted).reasons).toContain('busy')
+    expect(claudeLayoutReadiness(quoted).reasons).not.toContain('busy')
+    expect(createClaudeAdapter().ready(deliveryScreen(quoted, 0, null)).reason).not.toBe('busy')
     const codexQuoted = codexInspection(); codexQuoted.lines[1] = 'O rodapé diz esc to interrupt durante o turno'
-    expect(createCodexAdapter().ready(deliveryScreen(codexQuoted, 0, null))).toMatchObject({ ready: false, reason: 'modal_or_busy' })
+    expect(createCodexAdapter().ready(deliveryScreen(codexQuoted, 0, null)).reason).not.toBe('modal_or_busy')
+    // O status de verdade continua contando, pela forma e pelo lugar.
+    const real = inspection(); real.lines[1] = '✶ Pollinating… (3s · esc to interrupt)'
+    expect(claudeLayoutReadiness(real).ready).toBe(false)
   })
-  it('C2 (Codex): sem prova de que o turno começou, duas amostras iguais da tela de ANTES do turno viram a resposta', () => {
+  it('C2 (Codex): sem prova de que o turno começou, a tela de ANTES do turno nunca vira a resposta; com o ciclo visto, sai', () => {
     // Tela logo depois do Enter: caixa limpa, "Worked for" do turno ANTERIOR ainda visível, spinner ainda não desenhado.
     const after = codex164Inspection()
     after.lines[0] = 'Worked for 12s'; after.lines[1] = '  (resposta da tarefa anterior)'; after.lines[2] = '› Tarefa 2: faça Y'
     const observer = new ScreenReplyObserver()
-    expect(observer.observe('codex', deliveryScreen(after, 0, null))).toBeNull()
-    // Próximo pump (500 ms): nada mudou ainda → "respondido" com a tela velha.
-    expect(observer.observe('codex', deliveryScreen(after, 500, null))).toBe(after.lines.join('\n'))
+    for (const at of [0, 500, 3000, 60000]) expect(observer.observe('codex', deliveryScreen(after, at, null))).toBeNull()
+    const working = codex164Inspection(); working.lines[1] = '• Working (1s • esc to interrupt)'
+    expect(observer.observe('codex', deliveryScreen(working, 60500, null))).toBeNull()
+    const done = codex164Inspection(); done.lines[0] = 'Worked for 48s'; done.lines[1] = '  Resultado da tarefa 2'
+    expect(observer.observe('codex', deliveryScreen(done, 61000, null))).toBeNull()
+    expect(observer.observe('codex', deliveryScreen(done, 61200, null))).toBe(done.lines.join('\n'))
   })
-  it('C3 (Claude): um prompt de permissão parado por 2 s fecha o ask como resposta', () => {
+  it('C3 (Claude): um prompt de permissão parado não é resposta: o pedido fica esperando a decisão do usuário', () => {
     const raw = inspection()
     raw.lines = ['● Bash(rm -rf build)', '', 'Do you want to proceed?', '❯ 1. Yes', '  2. No', '']
     raw.rows = raw.lines.length; raw.cursor = { x: 0, y: 3 }
     raw.styled = raw.lines.map((text, row) => ({ row, runs: [{ text, fg: -1, bg: -1, dim: false, italic: false, inverse: false }] }))
     const observer = new ScreenReplyObserver()
     expect(observer.observe('claude', deliveryScreen(raw, 0, null))).toBeNull()
-    expect(observer.observe('claude', deliveryScreen(raw, 2000, null))).toBe(raw.lines.join('\n'))
+    expect(observer.observe('claude', deliveryScreen(raw, 2000, null))).toBeNull()
+    expect(observer.observe('claude', deliveryScreen(raw, 60000, null))).toBeNull()
+    expect(observer.waiting).toBe('user_permission')
   })
 })
 
-describe('B. Enter atrasado do D53 (host + dispatcher)', () => {
-  it('B1/B2: com um único pedido o texto fica sem Enter; o Enter só vem com OUTRO pedido e o primeiro segue unknown', async () => {
+describe('B. Enter atrasado do D53 (host + dispatcher), 5.53 / D56', () => {
+  it('B1/B2: com um único pedido, o texto desenhado depois recebe o Enter no pump seguinte e o pedido volta a pending, confirma e recebe a resposta', async () => {
     const db = new DatabaseSync(':memory:'), registry = new SessionRegistry('pipe'), requests = new Requests(db)
     const workspace = randomUUID(), origin = registry.create(workspace, 'claude'), shell = registry.create(workspace, 'pwsh')
     const target = registry.reserveInvocation(shell.id, 'codex', process.cwd())
@@ -197,23 +208,28 @@ describe('B. Enter atrasado do D53 (host + dispatcher)', () => {
       await drain(() => requests.get(a.id).outcome === 'unknown')
       expect({ row: requests.get(a.id), reason: target.deliveryReason, writes }).toMatchObject({ row: { outcome: 'unknown', delivery_phase: 'unknown', reason: 'paste_not_verified' } })
       expect(writes).toEqual(['paste A'])
-      // Agora o Codex desenha o texto de A inteiro na caixa. Pumps seguintes (o timer de 500 ms do app): nada.
+      // Agora o Codex desenha o texto de A inteiro na caixa. O pump seguinte (timer de 500 ms do app), sem outro pedido,
+      // reavalia a colagem retida e dá o Enter de A.
       screen = codexInspection(A)
-      for (let i = 0; i < 10; i++) { clock += 500; await dispatcher.pump(target.id) }
-      expect(writes).toEqual(['paste A'])
-      expect(target.deliveryReason).toBe('paste_not_verified')
-      // Só um SEGUNDO pedido ao mesmo alvo dispara o settle, que dá o Enter de A...
-      const b = await dispatcher.rpc(origin, 'send', { target: 'GPT-Sol', body: B, requestId: randomUUID() }) as { id: string }
-      await drain(() => writes.includes('enter'))
+      for (let i = 0; i < 10 && !writes.includes('enter'); i++) { clock += 500; await dispatcher.pump(target.id) }
       expect(writes).toEqual(['paste A', 'enter'])
-      expect(target.deliveryReason).toBe('previous_paste_unsettled')
-      // ...mas A continua unknown, sem confirmação nem observador: o Opus nunca recebe a resposta da tarefa 9.
-      expect(requests.get(a.id)).toMatchObject({ outcome: 'unknown', delivery_phase: 'unknown', confirmation: null, result: null })
-      // O Codex aceitou o Enter (caixa limpa): o hold é liberado e B é colado; A segue unknown para sempre.
+      // O Codex aceitou o Enter (caixa limpa): A é confirmado e volta a pending, com observador de resposta.
       screen = codexInspection(undefined, { seq: 3 })
-      for (let i = 0; i < 10 && !writes.includes('paste B'); i++) { clock += 6000; await dispatcher.pump(target.id) }
+      for (let i = 0; i < 10 && requests.get(a.id).delivery_phase !== 'confirmed'; i++) { clock += 500; await dispatcher.pump(target.id) }
+      expect(requests.get(a.id)).toMatchObject({ outcome: 'pending', delivery_phase: 'confirmed' })
+      expect(requests.get(a.id).confirmation).not.toBeNull()
+      // O turno roda (status visto) e termina: a tela ociosa estável vira a resposta de A; o Opus recebe a tarefa 9.
+      const busyLines = codexInspection(undefined, { seq: 4 }).lines.slice(); busyLines[1] = '• Working (1s • esc to interrupt)'
+      screen = codexInspection(undefined, { seq: 4, lines: busyLines })
+      clock += 500; await dispatcher.pump(target.id)
+      expect(requests.get(a.id).outcome).toBe('pending')
+      screen = codexInspection(undefined, { seq: 5 })
+      for (let i = 0; i < 10 && requests.get(a.id).outcome === 'pending'; i++) { clock += 2500; await dispatcher.pump(target.id) }
+      expect(requests.get(a.id)).toMatchObject({ outcome: 'replied', reason: 'screen_reply' })
+      // Um pedido B posterior é colado normalmente.
+      const b = await dispatcher.rpc(origin, 'send', { target: 'GPT-Sol', body: B, requestId: randomUUID() }) as { id: string }
+      await drain(() => writes.includes('paste B'))
       expect(writes.slice(0, 3)).toEqual(['paste A', 'enter', 'paste B'])
-      expect(requests.get(a.id)).toMatchObject({ outcome: 'unknown', delivery_phase: 'unknown', result: null })
       expect(requests.get(b.id).attempted_at).not.toBeNull()
     } finally { await dispatcher.close(); db.close() }
   }, 30000)

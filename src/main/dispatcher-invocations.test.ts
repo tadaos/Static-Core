@@ -21,6 +21,18 @@ async function fixture(deliver?: Deliver) {
   const close = async () => { await dispatcher.close(); service.close(); store.close() }
   return { store, workspace, registry, requests, origin, shell, node, from, names, service, owner, invocation, dispatcher, hook, close }
 }
+it('cancels an own queued request by id alone and checks invocation identity only when supplied',async()=>{
+  const f=await fixture()
+  try {
+    const row=f.requests.send(f.origin.id,f.invocation.id,'queued')
+    await expect(f.dispatcher.rpc(f.origin,'cancel',{requestId:row.id,expectedAgentId:'stale'})).rejects.toThrow('agent_changed')
+    await expect(f.dispatcher.rpc(f.invocation,'cancel',{requestId:row.id})).rejects.toThrow('Somente a origem')
+    expect(await f.dispatcher.rpc(f.origin,'cancel',{requestId:row.id})).toMatchObject({outcome:'cancelled'})
+    const attempted=f.requests.send(f.origin.id,f.invocation.id,'already pasted')
+    f.requests.attempted(attempted.id)
+    await expect(f.dispatcher.rpc(f.origin,'cancel',{requestId:attempted.id})).rejects.toThrow('already attempted')
+  } finally {await f.close()}
+})
 it('resolves names/card/shell to the active agent, lists only the card, and requires started AND SessionStart', async () => {
   const deliver = vi.fn<Deliver>(async input => { input.onAttempt(); return { state: 'attempted' } }), f = await fixture(deliver)
   try {

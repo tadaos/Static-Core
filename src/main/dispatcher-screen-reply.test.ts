@@ -52,7 +52,7 @@ for (const preset of ['claude','codex'] as const) {
       if(mode==='revoked') requests.connections=()=>false
       if(mode==='human') human++
       if(mode==='replaced') registry.revoke(target.id)
-      if(mode==='timeout') vi.spyOn(Date,'now').mockReturnValue(JSON.parse(originalConfirmation!).at+900000)
+      if(mode==='timeout') vi.spyOn(Date,'now').mockReturnValue(JSON.parse(originalConfirmation!).at+3600000)
       await dispatcher.pump(target.id)
       clock+=mode==='permission'?2000:500
       if(mode==='explicit-during') onInspect=()=>{requests.reply(target.id,row.id,'explicit answer')}

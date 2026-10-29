@@ -80,10 +80,10 @@ describe.each([
     const attempt = (requestId: string, text: string) => host.attempt(create(), {
       binding, requestId, envelope: text, signal: requestId === 'A' ? signalA.signal : new AbortController().signal, launch: { promptRevision: 1, promptSeq: 1 }, hooks: true,
       eligible: () => requestId === 'A' ? revokedA : null, stillUncertain: id => id === 'A' && open,
-      prepare: () => {}, written: () => {}, confirmed: () => {}, unknown: reason => { results.push(`${requestId}:${reason}`) }
+      prepare: () => {}, written: () => {}, confirmed: evidence => { results.push(`${requestId}:confirmed:${evidence.kind}`) }, unknown: reason => { results.push(`${requestId}:${reason}`) }
     })
     return {
-      attempt, writes, results, show: (next: Inspection) => { screen = next }, advance: (ms: number) => { clock += ms }, close: () => { open = false },
+      host, attempt, writes, results, show: (next: Inspection) => { screen = next }, advance: (ms: number) => { clock += ms }, close: () => { open = false },
       revokeA: () => { revokedA = 'permission_revoked' }, abortA: () => signalA.abort()
     }
   }
@@ -105,6 +105,49 @@ describe.each([
     t.show(empty())
     await t.attempt('B', B)
     expect(t.writes).toEqual(['paste A', 'enter', 'paste B'])
+  })
+  // D56: with no other request, the target's pump settles the hold itself, and A, once its Enter is taken, is confirmed.
+  it('with A alone, the pump gives A its late Enter and confirms A once the composer took it', async () => {
+    const t = late()
+    expect(await t.attempt('A', A)).toMatchObject({ state: 'unknown', reason: 'paste_not_verified' })
+    expect(await t.host.settleHeld(binding.agentId)).toBe('held')
+    t.show(shown(A))
+    expect(await t.host.settleHeld(binding.agentId)).toBe('held')
+    expect(t.writes).toEqual(['paste A', 'enter'])
+    t.show({ ...empty(), seq: 3 })
+    expect(await t.host.settleHeld(binding.agentId)).toBe('released')
+    expect(t.results).toEqual(['A:paste_not_verified', 'A:confirmed:screen'])
+    expect(await t.host.settleHeld(binding.agentId)).toBe('none')
+    // A's reply is observed like any confirmed request's: its turn runs, then stops.
+    const observe = { requestId: 'A', binding, launch: { promptRevision: 1, promptSeq: 1 }, preset: create().preset, signal: new AbortController().signal, eligible: () => true, stopped: () => {} }
+    const busy = { ...empty(), seq: 4 }, done = { ...empty(), seq: 5 }
+    busy.lines = busy.lines.map((line, row) => row ? line : '✶ Thinking…'); done.lines = done.lines.map((line, row) => row ? line : 'Tarefa 9: prazo conferido.')
+    t.show(busy)
+    expect(await t.host.observeReply(observe)).toBeNull()
+    // D59: the whole reply, from A's echo on, scrollback included; not only its visible end.
+    const reply = Array.from({ length: 300 }, (_, i) => `  linha ${i + 1} da tarefa 9`)
+    done.history = ['› tarefa anterior', '', '› ' + A.split('\n')[0], '  Não editei arquivos.', '', ...reply, ...done.lines]
+    t.show(done)
+    await t.host.observeReply(observe)
+    t.advance(2500)
+    const text = await t.host.observeReply(observe)
+    expect(text?.startsWith('› ' + A.split('\n')[0])).toBe(true)
+    expect(text).toContain('linha 1 da tarefa 9')
+    expect(text).toContain('linha 300 da tarefa 9')
+    expect(text).not.toContain('tarefa anterior')
+    await t.attempt('B', B)
+    expect(t.writes).toEqual(['paste A', 'enter', 'paste B'])
+  })
+  it('the pump never gives the late Enter to an A no longer uncertain or whose edge was revoked', async () => {
+    const t = late()
+    await t.attempt('A', A)
+    t.close()
+    t.show(shown(A))
+    expect(await t.host.settleHeld(binding.agentId)).toBe('held')
+    t.revokeA()
+    expect(await t.host.settleHeld(binding.agentId)).toBe('held')
+    expect(t.writes).toEqual(['paste A'])
+    expect(t.results).toEqual(['A:paste_not_verified'])
   })
   it('an Enter sent on a prefix only that left the whole text unsent: held, and the exact text gets its Enter', async () => {
     // Only A's start is drawn within the paste window: the Enter goes in on that prefix, and is lost.

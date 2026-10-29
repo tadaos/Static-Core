@@ -1,5 +1,6 @@
 import type { DeliveryAdapter, DeliveryScreen, PasteEvidence } from './adapter'
 import { pastedCounts, pasteProof, pastePrefix } from './paste-text'
+import { liveStatus } from './busy'
 
 function composer(screen: DeliveryScreen, confirming = false) {
   // Synthetic negative fixture only. Recognition can stop an observer, never approve a hook.
@@ -29,8 +30,10 @@ function composer(screen: DeliveryScreen, confirming = false) {
   if (screen.styled.some(row => row.cells.some(run => run.inverse || (run.bg !== -1 && run.text.trim())))) {
     return { row: -1, reason: 'selection_or_overlay' }
   }
+  // D57: a running turn only by a status where one is drawn, never by a reply or a prompt that quotes one (busy.ts).
+  const footer = composerRow < 0 ? undefined : Math.max(composerRow, screen.cursor.y) + 1
   if (screen.lines.some(line => /esc to cancel|enter to (?:select|confirm)|^\s*(?:allow once|suggestions|autocomplete)\b/i.test(line)) ||
-      !confirming && screen.lines.some(line => /esc to interrupt|^\s*(?:[•●]\s*)?(?:working|thinking)\s*(?:[.…]|$)/i.test(line))) {
+      !confirming && liveStatus(screen.lines, composerRow, footer)) {
     return { row: -1, reason: 'modal_or_busy' }
   }
   const candidates = screen.lines.flatMap((line, row) => /^› /.test(line) ? [row] : [])

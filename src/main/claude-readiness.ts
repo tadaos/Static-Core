@@ -2,6 +2,7 @@
 // Positive recognition only: anything unrecognized is NOT ready, and the caller must not write.
 // Version and binary trust are informational; layout recognition controls readiness.
 import type { Inspection } from './terminals'
+import { liveStatus } from './delivery/busy'
 
 export type ClaudeScreen = Pick<Inspection, 'lines' | 'cursor' | 'exited'>
 export type InputBox = { top: number; bottom: number }
@@ -9,7 +10,6 @@ export type Readiness = { ready: boolean; reasons: string[]; box: InputBox | nul
 
 const RULE = /^─{20,}\s*$/
 const BLOCKERS: [RegExp, string][] = [
-  [/esc to interrupt/i, 'busy'],
   [/Do you want to (proceed|make this edit|create|run)/i, 'permission'],
   // Permission and AskUserQuestion pickers. The permission dialog preselects "1. Yes": a blind Enter approves it.
   [/^\s*❯\s*\d+\.\s/m, 'numbered-choice'],
@@ -18,7 +18,6 @@ const BLOCKERS: [RegExp, string][] = [
   [/trust this folder|Quick safety check/i, 'trust-dialog'],
   [/Press .* to (continue|exit)/i, 'modal'],
 ]
-const SPINNER = /^[·✢✳✶✻✽*]\s+\S.*…/
 const DONE = /^✻\s+.*·\s*done\b/i
 
 function findBox(lines: string[]): InputBox | null {
@@ -42,6 +41,9 @@ export function claudeLayoutReadiness(screen: ClaudeScreen, previous?: ClaudeScr
   const text = lines.join('\n')
   for (const [pattern, reason] of BLOCKERS) if (pattern.test(text)) reasons.push(reason)
   const box = findBox(lines)
+  // D57: a status counts only where one is drawn (busy.ts), never quoted in the transcript or in the prompt's echo.
+  const live = (kinds: Parameters<typeof liveStatus>[3]) => liveStatus(lines, box ? box.top : -1, box ? box.bottom + 1 : undefined, kinds)
+  if (live(['interrupt'])) reasons.push('busy')
   if (!box) return { ready: false, reasons: [...reasons, 'no-input-box'], box }
   const inner = box.bottom - box.top - 1
   if (inner !== 1) reasons.push(`multiline-input(${inner})`)
@@ -54,7 +56,7 @@ export function claudeLayoutReadiness(screen: ClaudeScreen, previous?: ClaudeScr
   if (cursor.y !== row) reasons.push('cursor-not-in-input')
   if (!content && cursor.x !== 2) reasons.push('cursor-not-at-start')
   // Status chrome can sit between the spinner/done line and the composer.
-  const spinner = lines.some(line => !DONE.test(line.trim()) && (SPINNER.test(line.trim()) || /running \w+ hooks/i.test(line)))
+  const spinner = !!live(['hooks', 'spinner'])
   if (spinner) reasons.push('busy-spinner')
   const done = lines.slice(0, box.top).some(line => DONE.test(line.trim()))
   const stable = previous && !previous.exited && previous.cursor.x === cursor.x && previous.cursor.y === cursor.y && JSON.stringify(previous.lines) === JSON.stringify(lines)
