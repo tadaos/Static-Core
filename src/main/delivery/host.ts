@@ -137,12 +137,9 @@ export class DeliveryHost {
       if (screen.exited || shellChanged) input.stopped(screen.exited ? 'target_exited' : 'shell_prompt_changed')
       return null
     }
+    // D68: typing in the card no longer stops the reply (the observer keeps waiting for the settled screen, as the Maestri does).
     const result = entry.observer.observe(input.preset, screen, this.stops.get(input.binding.agentId))
     try { input.waiting?.(entry.observer.waiting) } catch { /* a display hint never changes the observation */ }
-    if (entry.observer.interrupted) {
-      this.replies.delete(input.requestId)
-      input.stopped('human_input')
-    }
     if (result === null) return null
     this.replies.delete(input.requestId)
     return entry.envelope ? this.replyText(input, entry.envelope, result) : result

@@ -53,7 +53,9 @@ export class ScreenReplyObserver {
   // stoppedAt: a Stop hook's time, settling the screen at once while it stays the same.
   observe(preset: string, screen: DeliveryScreen, stoppedAt?: number | null): string | null {
     this.humanRevision ??= screen.humanInputRevision
-    if (screen.humanInputRevision !== this.humanRevision) { this.interrupted = true; return null }
+    // D68 (as the Maestri does): a person typing in the card does not end the wait; the reply is still the screen once it
+    // settles. `interrupted` only records that someone typed meanwhile.
+    if (screen.humanInputRevision !== this.humanRevision) { this.interrupted = true; this.humanRevision = screen.humanInputRevision }
     // The terminal's own hash when it tracks one; otherwise the rows, compared between observations.
     const hash = screen.hash ?? JSON.stringify([screen.lines, screen.cursor, screen.cols, screen.rows])
     if (hash !== this.previous) this.stableSince = screen.parsedAt

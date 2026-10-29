@@ -174,7 +174,8 @@ describe('terminal supervisor', () => {
       expect(before.promptSeq).toBeGreaterThan(0); expect(before.promptSeq).toBeLessThanOrEqual(ticket.seq)
       await until(async () => (await line()).endsWith(text))
       // A focus report is not typing; neither is any answer xterm gives a TUI's query (D44).
-      expect(['\x1b[O', '\x1b[?1;2c', '\x1b[>0;276;0c', '\x1b[12;40R', '\x1b[?2026;2$y', '\x1b]11;rgb:0000/0000/0000\x07', '\x1b]10;rgb:ffff/ffff/ffff\x1b\\', '\x1bP>|xterm.js(5.5.0)\x1b\\'].every(terminalReport)).toBe(true)
+      // D69: mouse reports (wheel/click over a card whose TUI tracks the mouse) are not typing either.
+      expect(['\x1b[O', '\x1b[?1;2c', '\x1b[>0;276;0c', '\x1b[12;40R', '\x1b[?2026;2$y', '\x1b]11;rgb:0000/0000/0000\x07', '\x1b]10;rgb:ffff/ffff/ffff\x1b\\', '\x1bP>|xterm.js(5.5.0)\x1b\\', '\x1b[<64;12;5M', '\x1b[<0;3;9m\x1b[<0;3;9M', '\x1b[M !!'].every(terminalReport)).toBe(true)
       expect(['a', '\r', '\x1b[A', '\x1b[15~', '\x03', 'echo \x1b[12;40R', '\x1b'].some(terminalReport)).toBe(false)
       terminals.input(id, '\x1b[I')
       expect((await terminals.inspect(id)).humanInputRevision).toBe(0)

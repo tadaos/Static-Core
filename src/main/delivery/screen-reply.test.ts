@@ -90,10 +90,11 @@ it('resets stability on output and never captures a draft or a human-modified tu
   raw.lines[0] = 'new output'
   expect(observer.observe('codex',deliveryScreen(raw,1999,null))).toBeNull()
   expect(observer.observe('codex',deliveryScreen(raw,2000,null))).toBeNull()
+  // D68 (as the Maestri does): typing in the card is recorded but does not end the wait; the settled screen still replies.
   raw.humanInputRevision++
-  expect(observer.observe('codex',deliveryScreen(raw,5000,null))).toBeNull()
+  const afterTyping = observer.observe('codex',deliveryScreen(raw,5000,null))
   expect(observer.interrupted).toBe(true)
-  expect(observer.observe('codex',deliveryScreen(raw,8000,null))).toBeNull()
+  expect(afterTyping ?? observer.observe('codex',deliveryScreen(raw,8000,null))).not.toBeNull()
   const draft = new ScreenReplyObserver(), typed = codex164Inspection('my draft')
   draft.observe('codex',deliveryScreen(typed,0,null))
   expect(draft.observe('codex',deliveryScreen(typed,3000,null))).toBeNull()

@@ -61,8 +61,9 @@ for (const preset of ['claude','codex'] as const) {
       if(mode==='explicit-during') onInspect=()=>{requests.reply(target.id,row.id,'explicit answer')}
       await dispatcher.pump(target.id)
       const result=requests.get(row.id)
-      if(mode==='revoked'||mode==='human'||mode==='replaced'||mode==='timeout') {
-        expect(result).toMatchObject({result:null,outcome:'unknown',reason:mode==='revoked'?'edge_revoked':mode==='human'?'human_input':mode==='timeout'?'screen_reply_timeout':'target_exited'})
+      // D68: 'human' (typing in the card during the wait) no longer stops the reply; it replies like the plain case below.
+      if(mode==='revoked'||mode==='replaced'||mode==='timeout') {
+        expect(result).toMatchObject({result:null,outcome:'unknown',reason:mode==='revoked'?'edge_revoked':mode==='timeout'?'screen_reply_timeout':'target_exited'})
         expect(result.confirmation).toBe(originalConfirmation)
       }
       else if(mode.startsWith('explicit-') && mode!=='explicit-after') expect(result.result).toBe('explicit answer')

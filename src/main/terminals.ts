@@ -48,7 +48,9 @@ const RESIZE_HOLD = 5000
 // What the renderer's xterm sends by itself, never a person typing: focus reports, and its answers to a TUI's queries
 // (device attributes, cursor position, mode reports, OSC colors, DCS replies). Counted as typing, they stopped a
 // delivery's reply as human_input with nobody at the keyboard (D44, live test 2026-10-28).
-const REPORT = /^(?:\x1b\[[IO]|\x1b\[[?>]?[\d;]*c|\x1b\[\??\d+;\d+R|\x1b\[\??[\d;]+\$y|\x1b\][\d;]+[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/
+// Mouse reports (SGR "\x1b[<b;x;yM"/"m" and X10 "\x1b[Mbxy") are the wheel or a click over the card while a TUI tracks
+// the mouse: looking at a card is not typing either (D69, aceite 2026-10-29: an ask ended as human_input that way).
+const REPORT = /^(?:\x1b\[[IO]|\x1b\[[?>]?[\d;]*c|\x1b\[\??\d+;\d+R|\x1b\[\??[\d;]+\$y|\x1b\][\d;]+[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\|\x1b\[<[\d;]+[Mm]|\x1b\[M[\s\S]{3})+$/
 export const terminalReport = (data: string) => REPORT.test(data)
 // pathPrepend: absolute directories placed first on PATH (the stcore CLI); env: internal STCORE_* variables and LAUNCH_SWITCHES only.
 export type LaunchOptions = { args?: string[]; env?: Record<string, string>; id?: string; generation?: number; pathPrepend?: string[] }
