@@ -89,7 +89,7 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
       if (parsed.nodes.some(other => other.id === node.id)) pending.delete(node.id)
       else parsed.nodes.push(node)
     }
-    store.saveLayout(workspaceId, cards.withProviderIds(workspaceId, parsed))
+    store.saveLayout(workspaceId, cards.withProviderIds(workspaceId, core.noteCards.reconcile(workspaceId, parsed)))
     // Card names are part of a component's agents; a move, a resize or an edge is not (componentCards compares).
     links.componentCards(workspaceId)
   })

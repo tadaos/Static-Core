@@ -16,6 +16,14 @@ describe('planDelivery', () => {
     for (const write of writes) expect(Array.from(write.data).length).toBeLessThanOrEqual(PLAN_CHUNK)
     expect(writes.some(write => write.data.includes('\r'))).toBe(false)
   })
+  it('5.62: a text ending in a line break left the cursor on an empty row, so the dispatcher plans it without one', () => {
+    const text = 'Tarefa 4: rode os testes.\n'
+    // The cursor's row after the break holds nothing of the text: never confirmed, paste_not_shown.
+    expect(tailBeforeCursor('', text)).toBe(false)
+    const trimmed = text.replace(/[\r\n]+$/, '')
+    expect(planDelivery({ text: trimmed, bracketed: true }).writes[0].data).toBe('\x1b[200~Tarefa 4: rode os testes.\x1b[201~')
+    expect(tailBeforeCursor('❯ Tarefa 4: rode os testes.', trimmed)).toBe(true)
+  })
 })
 
 describe('tailBeforeCursor', () => {

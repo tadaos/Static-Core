@@ -15,7 +15,7 @@ import { edgeConnections } from '../connections'
 import type { AgentCommand } from '../agent-invocation'
 import type { LaunchBaseline } from '../delivery/host'
 import type { Environment } from './environment'
-import { forwardNoteChanges } from './note-events'
+import { forwardNoteCards, forwardNoteChanges } from './note-events'
 
 // What the wiring modules share. links: functions a later module provides (the live count, the card data written by
 // main, a change custom components subscribe to), called only at run time, once every module is wired.
@@ -42,6 +42,7 @@ export function createCore(env: Environment) {
   const bootCards = store.list().filter(workspace => !workspace.closed).flatMap(workspace => workspace.layout.nodes.filter(node => node.type === 'terminal').map(node => ({ workspaceId: workspace.id, nodeId: node.id })))
   const window = new BrowserWindow({ width: 1450, height: 950, backgroundColor: '#090c10', icon: app.isPackaged ? join(process.resourcesPath, 'icon.ico') : join(app.getAppPath(), 'assets/icon.ico'), title: `staticCore · ${env.instance}`, webPreferences: { preload: join(__dirname, '../preload/index.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: true } })
   forwardNoteChanges(store, window)
+  const noteCards = forwardNoteCards(store, window)
   const state = { shuttingDown: false, closed: false }
   const links: Links = { publishLive() {}, persistCardData() {}, componentEvent() {}, componentCards() {}, componentHook() {} }
   const id = z.string().uuid()
@@ -79,6 +80,6 @@ export function createCore(env: Environment) {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Origem IPC recusada')
     return handler(...args)
   })
-  return { env, runtimeDir, store, requests, bootCards, window, state, links, id, pipeName, transport, registry, terminals, shellPrompts, roleList, agentCommands, shellCwds, launchedProviders, handle }
+  return { env, runtimeDir, store, requests, bootCards, window, noteCards, state, links, id, pipeName, transport, registry, terminals, shellPrompts, roleList, agentCommands, shellCwds, launchedProviders, handle }
 }
 export type Core = ReturnType<typeof createCore>

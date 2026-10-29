@@ -18,6 +18,7 @@ export function commandOutput(command: string | undefined, result: unknown, args
     }
     return lines.join('\n') + '\n'
   }
+  if ((command === 'note' || command === 'notify') && typeof result === 'string') return result + '\n'
   if (command === 'ask' && (result as RequestStatus | null)?.askBack) return ((result as RequestStatus).note ?? '') + '\n'
   if (command === 'ask' && (result as RequestStatus | null)?.outcome === 'replied') return ((result as RequestStatus).result ?? '') + '\n'
   return JSON.stringify(result) + '\n'
@@ -203,15 +204,51 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     if(args.length)throw new Error('Unexpected pause/resume arguments')
     return invoke('pause',{paused:command==='pause',expectedAgentId})
   }
+  // 5.62: the Maestri's note verbs and answers (its skill, Connected Notes). The edge to the note is the permission.
   if (command === 'note') {
-    const [action,noteId,revision,...content] = args
-    if (action === 'read') return invoke('note.read',{noteId:required(noteId,'note id')})
-    if (action === 'write' || action === 'edit') {
-      const parsed = Number(revision); if (!Number.isSafeInteger(parsed) || parsed < 0) throw new Error('Expected note revision')
-      return invoke('note.write',{noteId:required(noteId,'note id'),revision:parsed,content:await text(content)})
+    const action = args.shift()
+    if (action === 'create') {
+      const at = args.indexOf('--name'), name = at < 0 ? undefined : required(args[at+1],'--name')
+      if (at >= 0) args.splice(at,2)
+      const created = await invoke<{name:string}>('note.create',{...(args.length ? {content:await text(args)} : {}),...(name ? {name} : {})})
+      return `Created note ${JSON.stringify(created.name)}. Use this exact name in later note commands.`
     }
+    const noteId = required(args.shift(),'note name')
+    if (action === 'read') {
+      if (args.length > 2 || args.some(value => !/^[1-9]\d*$/.test(value))) throw new Error('Usage: stcore note read <note> [offset] [limit]')
+      const {content=''} = await invoke<{content?:string}>('note.read',{noteId}), lines = content.split('\n'), total = lines.length
+      if (!args.length) return `[${total} lines total]\n` + lines.map((line,index) => `${index+1}\t${line}`).join('\n')
+      const from = Number(args[0])-1, to = Math.min(from+(args[1] ? Number(args[1]) : total),total)
+      if (from >= total) throw new Error(`Offset ${from+1} exceeds total lines (${total})`)
+      return `[lines ${from+1}-${to} of ${total}]\n` + lines.slice(from,to).map((line,index) => `${from+index+1}\t${line}`).join('\n')
+    }
+    if (action === 'write') {
+      // Scripts from before 5.62 pass the revision first: write <note> <revision> <text>.
+      const revision = args.length > 1 && /^\d+$/.test(args[0]) ? Number(args.shift()) : undefined
+      if (!args.length) throw new Error('Usage: stcore note write <note> <text|->')
+      await invoke('note.write',{noteId,content:await text(args),...(revision !== undefined ? {revision} : {})})
+      return 'OK'
+    }
+    if (action === 'edit') {
+      if (args.length !== 2) throw new Error('Usage: stcore note edit <note> <old text> <new text>')
+      await invoke('note.edit',{noteId,old:args[0],new:args[1]})
+      return 'OK'
+    }
+    if (action === 'delete') {
+      if (args.length) throw new Error('Usage: stcore note delete <note>')
+      const {deleted} = await invoke<{deleted:string}>('note.delete',{noteId})
+      return `Deleted note ${JSON.stringify(deleted)}`
+    }
+    throw new Error('Usage: stcore note create|read|write|edit|delete')
+  }
+  if (command === 'notify') {
+    const message = await text(args)
+    if (!message.trim()) throw new Error('Usage: stcore notify "message"')
+    if (message.length > 500) throw new Error('Notification messages are limited to 500 characters')
+    await invoke('notify',{message})
+    return 'OK: notification sent.'
   }
   if (command === 'role' && args[0] === 'show') return invoke('role.show',{})
   if (command === 'role' && args[0] === 'set') return invoke('role.set',{name:required(args[1],'role name')})
-  throw new Error('Usage: stcore list|send|ask|reply|status|check|cancel|pause|resume|note|role|hook; target/note: workspace id or unique exact name (quote names with spaces); use - for stdin body')
+  throw new Error('Usage: stcore list|send|ask|reply|status|check|cancel|pause|resume|note|notify|role|hook; target/note: workspace id or unique exact name (quote names with spaces); use - for stdin body')
 }

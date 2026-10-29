@@ -1,4 +1,4 @@
-import { app } from 'electron'
+import { app, Notification } from 'electron'
 import { join } from 'node:path'
 import { deliveryCaptures } from '../delivery/attempt-capture'
 import { Dispatcher, type WorkspaceName } from '../dispatcher'
@@ -29,7 +29,9 @@ export function createDispatcher(core: Core, launches: Launches) {
     node.type === 'terminal' || node.type === 'note' || node.type === 'portal' ? [{ nodeId: node.id, title: node.data.title, type: node.type, ...(node.type === 'terminal' && node.data.sessionId ? { sessionId: node.data.sessionId } : {}) }] : [])
   // Adapters and `stcore check` address the agent (invocation id); its screen is its shell's PTY (agentTerminal).
   const agentScreens = agentTerminal(registry, terminals)
-  const dispatcher = new Dispatcher(registry, requests, {}, sessionServices(store, requests, roleList, id => agentScreens.inspect(id)), workspaceNames)
+  // `stcore notify` (5.62): a system notification, only when the user asked to be told (the skill says so).
+  const notify = (title: string, body: string) => { if (!Notification.isSupported()) throw new Error('Notifications unavailable'); new Notification({ title, body }).show() }
+  const dispatcher = new Dispatcher(registry, requests, {}, sessionServices(store, requests, roleList, id => agentScreens.inspect(id), notify), workspaceNames)
   // TUI delivery (§6.2): the host types into the agent's screen. The preset is the execution's own (an invocation's
   // provider, a raw launch's preset), never the card's current options; an unknown one has no delivery.
   dispatcher.useTuiDelivery({

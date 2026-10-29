@@ -63,6 +63,13 @@ function App() {
   // terminal starts or ends; no polling.
   const [live, setLive] = useState<Record<string, number>>({})
   useEffect(() => { const unsubscribe = api.onLiveTerminals(setLive); void api.liveTerminals().then(setLive, () => {}); return unsubscribe }, [])
+  // 5.62: a note an agent created (`stcore note create`, linked to its card) or deleted. Main saved it already.
+  useEffect(() => api.onNoteCard?.(change => replaceWorkspaces(rows => rows.map(w => {
+    if (w.id !== change.workspaceId) return w
+    if ('removed' in change) return { ...w, layout: { ...w.layout, nodes: w.layout.nodes.filter(node => node.id !== change.removed), edges: w.layout.edges.filter(edge => edge.source !== change.removed && edge.target !== change.removed) } }
+    if (w.layout.nodes.some(node => node.id === change.added.node.id)) return w
+    return { ...w, layout: { ...w.layout, nodes: [...w.layout.nodes, change.added.node], edges: [...w.layout.edges, ...change.added.edges] } }
+  }))), [])
   const follow = (progress: AutoResumeProgress) => { merge(progress); void adopt(progress).catch(() => {}) }
   useEffect(() => {
     const unsubscribe = api.onAutoResume(follow)

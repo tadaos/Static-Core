@@ -41,3 +41,24 @@ it('resolves unique names and ids within the caller workspace; only connected ca
     await expect(dispatcher.rpc(a,'check',{target:note})).rejects.toThrow('type')
   }finally{await dispatcher.close();db.close()}
 })
+it('5.62: note verbs resolve the name; an unknown note is not found by that name, an unlinked one has no connection',async()=>{
+  const db=new DatabaseSync(':memory:'),requests=new Requests(db),registry=new SessionRegistry('pipe')
+  const a=registry.create('w','pwsh'),note=randomUUID(),hidden=randomUUID()
+  const nodes:WorkspaceName[]=[{nodeId:note,title:'Plano',type:'note'},{nodeId:hidden,title:'Privada',type:'note'}]
+  const calls:{m:string;p:unknown}[]=[]
+  const dispatcher=new Dispatcher(registry,requests,{},(_s,m,p)=>{calls.push({m,p});return {}},()=>nodes)
+  requests.connections=(_origin,target)=>target===note
+  try {
+    for(const method of ['note.read','note.write','note.edit','note.delete']) {
+      await dispatcher.rpc(a,method,{noteId:'Plano',old:'x',new:'y',content:'c'})
+      expect(calls.at(-1)).toMatchObject({m:method,p:{noteId:note}})
+      await expect(dispatcher.rpc(a,method,{noteId:'Sumida'})).rejects.toThrow('Note "Sumida" not found')
+      await expect(dispatcher.rpc(a,method,{noteId:'Privada'})).rejects.toThrow('No connection to note "Privada"')
+    }
+    // create and notify name no note: the caller's card is the anchor.
+    await dispatcher.rpc(a,'note.create',{name:'Nova'})
+    await dispatcher.rpc(a,'notify',{message:'pronto'})
+    expect(calls.slice(-2)).toEqual([{m:'note.create',p:{name:'Nova'}},{m:'notify',p:{message:'pronto'}}])
+    expect(calls.filter(c=>(c.p as {noteId?:string}).noteId===hidden)).toEqual([])
+  }finally{await dispatcher.close();db.close()}
+})

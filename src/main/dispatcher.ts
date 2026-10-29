@@ -147,6 +147,9 @@ export class Dispatcher {
     if (!this.names && type === 'note') return z.string().uuid().parse(value)
     throw new Error('Unknown target in workspace')
   }
+  // 5.62: the text the plan writes ends at its last character: the Enter goes apart, and a final line break left the
+  // cursor on an empty row where the text's tail is never before it (paste_not_shown).
+  private planned(session: ManagedSession, row: Request) { return renderEnvelope(row, this.cardName(session, row.origin)).replace(/[\r\n]+$/, '') }
   private cardName(session: ManagedSession, target: string) {
     target = this.registry.list(session.workspaceId).find(s=>s.id===target)?.shellId ?? target
     return this.names?.(session.workspaceId).find(n=>n.nodeId===target || n.sessionId===target)?.title ?? target
@@ -276,7 +279,7 @@ export class Dispatcher {
       try {
         const result = await this.host.observeReply({ requestId: confirmed.id, binding, launch: launch ?? NO_BASELINE, shellPromptGuard: !!launch && (!!s.shellId || s.provider === 'pwsh'), preset: preset.detector, signal: this.abort.signal,
           // D59: an observer recreated after the app restarted still finds the prompt's echo in the scrollback.
-          envelope: renderEnvelope(confirmed, this.cardName(s, confirmed.origin)),
+          envelope: this.planned(s, confirmed),
           waiting: reason => { if (reason) this.replyWaiting.set(confirmed.id, reason); else this.replyWaiting.delete(confirmed.id) },
           stopped: reason => this.requests.stopScreenReply(confirmed.id, reason),
           eligible: () => {
@@ -329,7 +332,7 @@ export class Dispatcher {
         const result = await this.host.attempt(adapter, {
           binding,
           requestId: row.id,
-          envelope: renderEnvelope(row, this.cardName(s, row.origin)),
+          envelope: this.planned(s, row),
           signal: this.abort.signal,
           launch: launch ?? NO_BASELINE,
           hooks: preset!.hooks,
@@ -568,11 +571,15 @@ export class Dispatcher {
       if(row.delivery_state!=='queued' || row.outcome!=='pending')throw new Error('Request already attempted')
       return this.requests.cancel(session.id,row.id)
     }
-    if (method==='note.read' || method==='note.write') {
+    if (['note.read','note.write','note.edit','note.delete'].includes(method)) {
       const p=z.object({noteId:z.string().min(1).max(200)}).passthrough().parse(input)
-      input={...p,noteId:this.resolve(session,p.noteId,'note')}
+      let noteId: string
+      // 5.62: a name that is no note of the workspace is 404 by the name asked; an ambiguous one says so.
+      try { noteId=this.resolve(session,p.noteId,'note') } catch(error) { if(error instanceof Error && error.message.startsWith('Ambiguous')) throw error; throw new Error(`Note "${p.noteId}" not found`) }
+      if(!this.requests.connected(session.id,noteId)) throw new Error(`No connection to note "${p.noteId}". Connect to it first in the canvas.`)
+      input={...p,noteId}
     }
-    if (['note.read','note.write','role.show','role.set'].includes(method) && this.services) return this.services(session,method,input)
+    if (['note.read','note.write','note.edit','note.delete','note.create','notify','role.show','role.set'].includes(method) && this.services) return this.services(session,method,input)
     throw new Error('Unknown RPC method')
   }
 }

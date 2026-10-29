@@ -144,7 +144,8 @@ it('does not disguise a rejected send or an impossible pre-write send as unconfi
   await expect(runCommand(['send','B','oi','--request-id','known-id'],credentials,call,{readStdin:async()=>''})).rejects.toThrow('send unconfirmed; requestId=known-id')
 })
 it('offers syntax help for every command without requiring an RPC',()=>{
-  expect(commandHelp(['help'])).toContain('stcore note write <nota> <revisão>')
+  expect(commandHelp(['help'])).toContain('stcore note edit <nota> <texto antigo> <texto novo>')
+  expect(commandHelp(['help'])).toContain('stcore notify "mensagem"')
   for(const command of ['list','send','ask','reply','status','check','cancel','pause','resume','note','role','hook']) {
     expect(commandHelp([command,'--help'])).toContain(`stcore ${command}`)
     expect(commandHelp(['help',command])).toBe(commandHelp([command,'--help']))
@@ -197,9 +198,36 @@ it('validates list flags locally and leaves the list RPC unchanged for scripts',
   expect(commandHelp(['help','list'])).toContain('--json')
   expect(commandOutput('list',[])).toBe('You: ""\n\nConnected agents:\n  (none)\n\nConnected notes:\n  (none)\n\nConnected portals:\n  (none)\n')
 })
-it('note writes require revision and no silent last-writer-wins', async () => {
-  const calls:unknown[]=[]; const call:RpcCall=async<T>(_c:unknown,m:string,p:unknown)=>{calls.push({m,p});return {} as T}
-  await expect(runCommand(['note','write','id','oops','text'],credentials,call,{readStdin:async()=>''})).rejects.toThrow('revision')
-  await runCommand(['note','edit','id','3','text'],credentials,call,{readStdin:async()=>''})
-  expect(calls).toEqual([{m:'note.write',p:{noteId:'id',revision:3,content:'text'}}])
+it('note verbs as the Maestri\'s (5.62): create, read with line numbers and range, write, edit, delete, notify', async () => {
+  const calls:{m:string;p:unknown}[]=[]
+  const answers:Record<string,unknown>={'note.create':{name:'Plano 2',noteId:'n'},'note.read':{content:'one\ntwo\nthree',revision:4},'note.delete':{deleted:'Plano'}}
+  const call:RpcCall=async<T>(_c:unknown,m:string,p:unknown)=>{calls.push({m,p});return (answers[m] ?? {revision:5}) as T}
+  const run=(...argv:string[])=>runCommand(argv,credentials,call,{readStdin:async()=>'from\r\nstdin'})
+  expect(commandOutput('note',await run('note','create','# Plano','de','hoje'))).toBe('Created note "Plano 2". Use this exact name in later note commands.\n')
+  await run('note','create','--name','Plano','texto')
+  await run('note','create')
+  expect(calls.slice(0,3).map(c=>c.p)).toEqual([{content:'# Plano de hoje'},{content:'texto',name:'Plano'},{}])
+  expect(await run('note','read','Plano')).toBe('[3 lines total]\n1\tone\n2\ttwo\n3\tthree')
+  expect(await run('note','read','Plano','2','1')).toBe('[lines 2-2 of 3]\n2\ttwo')
+  expect(await run('note','read','Plano','2')).toBe('[lines 2-3 of 3]\n2\ttwo\n3\tthree')
+  await expect(run('note','read','Plano','4')).rejects.toThrow('Offset 4 exceeds total lines (3)')
+  await expect(run('note','read','Plano','x')).rejects.toThrow('Usage')
+  calls.length=0
+  expect(await run('note','write','Plano','novo','texto')).toBe('OK')
+  // A script from before 5.62: write <note> <revision> <text>; a lone number is the text.
+  await run('note','write','Plano','3','texto')
+  await run('note','write','Plano','42')
+  await run('note','write','Plano','-')
+  expect(calls.map(c=>c.p)).toEqual([{noteId:'Plano',content:'novo texto'},{noteId:'Plano',content:'texto',revision:3},{noteId:'Plano',content:'42'},{noteId:'Plano',content:'from\nstdin'}])
+  calls.length=0
+  expect(await run('note','edit','Plano','old text','new text')).toBe('OK')
+  await expect(run('note','edit','Plano','3','text','more')).rejects.toThrow('note edit <note> <old text> <new text>')
+  expect(await run('note','delete','Plano')).toBe('Deleted note "Plano"')
+  await expect(run('note','delete','Plano','now')).rejects.toThrow('Usage')
+  expect(await run('notify','build','done')).toBe('OK: notification sent.')
+  await expect(run('notify','x'.repeat(501))).rejects.toThrow('500')
+  await expect(run('notify')).rejects.toThrow('Usage')
+  expect(calls).toEqual([{m:'note.edit',p:{noteId:'Plano',old:'old text',new:'new text'}},{m:'note.delete',p:{noteId:'Plano'}},{m:'notify',p:{message:'build done'}}])
+  expect(commandOutput('notify','OK: notification sent.')).toBe('OK: notification sent.\n')
+  expect(commandHelp(['help','note'])).toContain('delete')
 })

@@ -5,7 +5,36 @@ import { Store } from '../store'
 import { Requests } from '../requests'
 import { SessionRegistry } from '../session-registry'
 import { sessionServices } from '../session-services'
-import { forwardNoteChanges } from './note-events'
+import { forwardNoteCards, forwardNoteChanges } from './note-events'
+
+it('5.62: a note main created or deleted reaches the renderer; a save sent before it learned keeps it, until one agrees',()=>{
+  const store=new Store(':memory:'), workspace=store.create('P',process.cwd()), card=randomUUID()
+  const base={nodes:[{id:card,type:'terminal',schemaVersion:1 as const,position:{x:0,y:0},data:{title:'Claude'}}],edges:[]}
+  store.saveLayout(workspace.id,base)
+  const send=vi.fn()
+  const cards=forwardNoteCards(store,{isDestroyed:()=>false,webContents:{send},once:()=>{}})
+  const copy=<T>(value:T):T=>JSON.parse(JSON.stringify(value))
+  try {
+    const added=store.createNote(workspace.id,card,'texto')
+    expect(send).toHaveBeenLastCalledWith('note:card',{workspaceId:workspace.id,added})
+    // A stale save (no note): the note and its edge stay.
+    const kept=cards.reconcile(workspace.id,copy(base))
+    expect(kept.nodes.map(n=>n.id)).toEqual([card,added.node.id])
+    expect(kept.edges).toEqual(added.edges)
+    // A save with the note acknowledges it: a later one without it is the user removing it.
+    cards.reconcile(workspace.id,copy(kept))
+    expect(cards.reconcile(workspace.id,copy(base)).nodes).toHaveLength(1)
+    store.saveLayout(workspace.id,kept)
+    store.deleteNote(workspace.id,added.node.id)
+    expect(send).toHaveBeenLastCalledWith('note:card',{workspaceId:workspace.id,removed:added.node.id})
+    // A stale save still holding the deleted note drops it and its edges.
+    const dropped=cards.reconcile(workspace.id,copy(kept))
+    expect(dropped.nodes.map(n=>n.id)).toEqual([card])
+    expect(dropped.edges).toEqual([])
+    expect(cards.reconcile(workspace.id,copy(base))).toEqual(base)
+    expect(cards.reconcile(randomUUID(),copy(base))).toEqual(base)
+  } finally {store.close()}
+})
 
 it('forwards committed CLI and desktop CAS writes; conflicts/closed windows never publish',()=>{
   const store=new Store(':memory:'), requests=new Requests(store.db), registry=new SessionRegistry('pipe')

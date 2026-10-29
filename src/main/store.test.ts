@@ -59,4 +59,33 @@ describe('workspace persistence', () => {
     store.saveLayout(workspace.id, layout)
     expect(store.workspace(workspace.id).layout.nodes[0].data).toMatchObject({ content: 'ação 🙂', revision: 1 })
   })
+  it('5.62: creates a note left of a card with its edge and text in one write, deletes it with its edges and text', () => {
+    const store = open(), workspace = store.create('A', 'C:/A'), card = randomUUID(), other = randomUUID()
+    store.saveLayout(workspace.id, { nodes: [{ id: card, type: 'terminal', schemaVersion: 1, position: { x: 400, y: 50 }, data: { title: 'Nota' } }, { id: other, type: 'terminal', schemaVersion: 1, position: { x: 0, y: 0 }, data: { title: 'Outro' } }], edges: [] })
+    const changes: unknown[] = []
+    store.onNoteCard(change => { changes.push(change) })
+    store.onNoteCard(() => { throw new Error('view closed') })
+    const { node, edges } = store.createNote(workspace.id, card, '\n## Plano\u0007 do dia\nresto')
+    // The first non-empty line, without its heading marks and controls; "Nota" is taken by the card.
+    expect(node.data.title).toBe('Plano do dia')
+    expect(store.createNote(workspace.id, card, '', '  ').node.data.title).toBe('Nota 2')
+    expect(store.createNote(workspace.id, card, '', randomUUID()).node.data.title).toBe('Nota 3')
+    const saved = store.workspace(workspace.id).layout
+    expect(saved.nodes.find(each => each.id === node.id)).toMatchObject({ position: { x: 400 - 320 - 40, y: 50 }, width: 320, height: 240, data: { title: 'Plano do dia', content: '\n## Plano\u0007 do dia\nresto', revision: 0 } })
+    expect(saved.edges).toContainEqual(edges[0])
+    expect(edges).toEqual([{ id: expect.any(String), source: node.id, target: card }])
+    expect(changes[0]).toEqual({ workspaceId: workspace.id, added: { node: { ...node }, edges } })
+    expect(store.saveNote(workspace.id, node.id, 'novo', 0)).toEqual({ revision: 1 })
+    store.saveLayout(workspace.id, { ...saved, edges: [...saved.edges, { id: 'x', source: other, target: node.id }] })
+    store.deleteNote(workspace.id, node.id)
+    const after = store.workspace(workspace.id).layout
+    expect(after.nodes.some(each => each.id === node.id)).toBe(false)
+    expect(after.edges.some(edge => edge.source === node.id || edge.target === node.id)).toBe(false)
+    expect(after.edges).toHaveLength(2)
+    expect(store.db.prepare('SELECT 1 FROM notes WHERE id=?').get(node.id)).toBeUndefined()
+    expect(changes.at(-1)).toEqual({ workspaceId: workspace.id, removed: node.id })
+    expect(() => store.deleteNote(workspace.id, node.id)).toThrow('Note not in workspace')
+    expect(() => store.deleteNote(workspace.id, card)).toThrow('Note not in workspace')
+    expect(() => store.createNote(workspace.id, randomUUID(), '')).toThrow('Card not in workspace')
+  })
 })

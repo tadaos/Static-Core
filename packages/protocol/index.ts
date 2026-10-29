@@ -16,6 +16,8 @@ export const NoteChanged = z.object({
   workspaceId: z.string().uuid(), nodeId: z.string().uuid(), content: z.string().max(65536), revision: z.number().int().positive()
 }).strict()
 export type NoteChanged = z.infer<typeof NoteChanged>
+// 5.62: a note card main added (`stcore note create`, with its edge to the caller) or removed (`stcore note delete`).
+export type NoteCardChanged = { workspaceId: string } & ({ added: { node: CanvasNode; edges: Layout['edges'] } } | { removed: string })
 export const NodeSchema = z.object({
   id: z.string().uuid(), type: z.string().min(1).max(64), schemaVersion: z.literal(1),
   position: z.object({ x: z.number().finite(), y: z.number().finite() }),
@@ -127,6 +129,7 @@ export interface DesktopApi {
   saveLayout(id: string, layout: Layout): Promise<void>
   saveNote(workspace: string, id: string, content: string, revision: number): Promise<{ revision: number }>
   onNoteChanged(callback: (change: NoteChanged) => void): () => void
+  onNoteCard(callback: (change: NoteCardChanged) => void): () => void
   roles(workspace: string): Promise<RoleInfo[]>
   launch(input: z.infer<typeof LaunchSchema>): Promise<{ id: string; generation: number; version?: string | null; role?: RoleInfo }>
   snapshot(id: string): Promise<Snapshot>

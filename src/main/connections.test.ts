@@ -36,7 +36,7 @@ it('a connection is the whole permission: edges of the saved layout, either dire
     expect(requests.connected(a.id, b.id)).toBe(true)
     const services = sessionServices(store, requests, () => [])
     expect(services(a, 'note.read', { noteId: NOTE })).toEqual({ content: '', revision: 0 })
-    expect(() => services(b, 'note.read', { noteId: NOTE })).toThrow('not connected')
+    expect(() => services(b, 'note.read', { noteId: NOTE })).toThrow('No connection to note')
     // A layout save takes effect at once; a closed workspace connects nothing.
     store.saveLayout(workspace.id, { ...layout, edges: layout.edges.filter(edge => edge.id !== 'ab') })
     expect(connected(a.id, b.id)).toBe(false); expect(connected(a.id, NOTE)).toBe(true)

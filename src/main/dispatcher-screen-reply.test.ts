@@ -8,7 +8,7 @@ import { inspection, pasted } from './delivery/test-screens'
 import { codex164Inspection } from './delivery/codex.test-screens'
 
 for (const preset of ['claude','codex'] as const) {
-  it.each(['idle','permission','explicit-before','explicit-during','explicit-after','revoked','human','replaced','unknown','timeout','multiline'] as const)(`${preset}: screen reply %s`, async mode => {
+  it.each(['idle','permission','explicit-before','explicit-during','explicit-after','revoked','human','replaced','unknown','timeout','multiline','trailing'] as const)(`${preset}: screen reply %s`, async mode => {
     const db = new DatabaseSync(':memory:'), registry = new SessionRegistry('pipe'), requests = new Requests(db)
     const workspace = randomUUID(), origin = registry.create(workspace,'claude'), target = registry.create(workspace,preset), nodeId = randomUUID()
     let clock = 100000, content: string | undefined, entered = false, capture = false, human = 0
@@ -34,7 +34,8 @@ for (const preset of ['claude','codex'] as const) {
         },write:(_id,text)=>{writes.push(text);if(text==='\r')entered=true;else content=text.slice(6,-6)}
       }
     })
-    const row=requests.send(origin.id,target.id,mode==='multiline'?'hello\nsecond line':'hello',randomUUID())
+    // trailing (5.62): the final line break is not planned (the Enter goes apart).
+    const row=requests.send(origin.id,target.id,mode==='multiline'?'hello\nsecond line':mode==='trailing'?'hello\r\n':'hello',randomUUID())
     const next=requests.send(origin.id,target.id,'next',randomUUID())
     try {
       await dispatcher.pump(target.id)
@@ -46,7 +47,7 @@ for (const preset of ['claude','codex'] as const) {
         return
       }
       expect(requests.get(row.id).delivery_phase).toBe('confirmed')
-      expect(content).toBe(row.body)
+      expect(content).toBe(mode==='trailing'?'hello':row.body)
       const originalConfirmation=requests.get(row.id).confirmation
       capture=true
       if(mode==='explicit-before') requests.reply(target.id,row.id,'explicit answer')

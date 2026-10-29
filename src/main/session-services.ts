@@ -3,7 +3,18 @@ import type { Store } from './store'
 import type { Requests } from './requests'
 import type { ManagedSession } from './session-registry'
 import type { Role } from './roles'
-export function sessionServices(store: Store, requests: Requests, roleList: (workspace:string)=>Role[], inspect?: (id:string)=>Promise<{lines:string[];cols:number;rows:number;exited:boolean}>) {
+// notify: a system notification to the user (Electron Notification), titled "staticCore".
+export function sessionServices(store: Store, requests: Requests, roleList: (workspace:string)=>Role[], inspect?: (id:string)=>Promise<{lines:string[];cols:number;rows:number;exited:boolean}>, notify?: (title:string, body:string)=>void) {
+  // The caller's card: an invocation typed in a Terminal is that Terminal.
+  const callerCard = (session: ManagedSession) => store.workspace(session.workspaceId).layout.nodes.find(n=>n.type==='terminal' && n.data.sessionId===(session.shellId??session.id))
+  // 5.62 (the Maestri's answers): an unknown note is 404, a note not linked to the caller's card 403.
+  const connectedNote = (session: ManagedSession, noteId: string) => {
+    const node=store.workspace(session.workspaceId).layout.nodes.find(n=>n.id===noteId && n.type==='note')
+    if(!node) throw new Error(`Note "${noteId}" not found`)
+    if(!requests.connected(session.id,noteId)) throw new Error(`No connection to note "${node.data.title}". Connect to it first in the canvas.`)
+    const saved=store.db.prepare('SELECT content,revision FROM notes WHERE workspace_id=? AND id=?').get(session.workspaceId,noteId) as {content:string;revision:number}|undefined
+    return {title:node.data.title,...saved ?? {content:'',revision:0}}
+  }
   return (session: ManagedSession, method: string, input: unknown): unknown => {
     if(method==='check') {
       const {target}=z.object({target:z.string().uuid()}).parse(input)
@@ -19,12 +30,37 @@ export function sessionServices(store: Store, requests: Requests, roleList: (wor
     }
     if(method==='note.read' || method==='note.write') {
       const p=z.object({noteId:z.string().uuid(),content:z.string().max(65536).optional(),revision:z.number().int().nonnegative().optional()}).parse(input)
-      if(!requests.connected(session.id,p.noteId)) throw new Error('Note not connected to this card')
-      const workspace=store.workspace(session.workspaceId)
-      if(!workspace.layout.nodes.some(n=>n.id===p.noteId && n.type==='note')) throw new Error('Note not in workspace')
-      if(method==='note.read') return store.db.prepare('SELECT content,revision FROM notes WHERE workspace_id=? AND id=?').get(session.workspaceId,p.noteId) ?? {content:'',revision:0}
-      if(p.content===undefined || p.revision===undefined) throw new Error('Content and revision required')
-      return store.saveNote(session.workspaceId,p.noteId,p.content,p.revision)
+      const note=connectedNote(session,p.noteId)
+      if(method==='note.read') return {content:note.content,revision:note.revision}
+      if(p.content===undefined) throw new Error('Content required')
+      // The revision stays internal (CAS against the user's editor); one sent by an older script still guards it.
+      return store.saveNote(session.workspaceId,p.noteId,p.content,p.revision ?? note.revision)
+    }
+    if(method==='note.edit') {
+      const p=z.object({noteId:z.string().uuid(),old:z.string().min(1).max(65536),new:z.string().max(65536)}).parse(input)
+      const note=connectedNote(session,p.noteId), at=note.content.indexOf(p.old)
+      if(at<0) throw new Error('old text not found in note')
+      // The first occurrence, as the Maestri's edit (indexOf).
+      return store.saveNote(session.workspaceId,p.noteId,note.content.slice(0,at)+p.new+note.content.slice(at+p.old.length),note.revision)
+    }
+    if(method==='note.delete') {
+      const p=z.object({noteId:z.string().uuid()}).parse(input)
+      const note=connectedNote(session,p.noteId)
+      store.deleteNote(session.workspaceId,p.noteId)
+      return {deleted:note.title}
+    }
+    if(method==='note.create') {
+      const p=z.object({content:z.string().max(65536).optional(),name:z.string().min(1).max(200).optional()}).parse(input)
+      const card=callerCard(session)
+      if(!card) throw new Error('Your card is not on the canvas yet')
+      const {node}=store.createNote(session.workspaceId,card.id,p.content ?? '',p.name)
+      return {name:node.data.title,noteId:node.id}
+    }
+    if(method==='notify') {
+      const {message}=z.object({message:z.string().min(1).max(500)}).parse(input)
+      if(!notify) throw new Error('Notifications unavailable')
+      notify('staticCore',`${callerCard(session)?.data.title ?? 'staticCore'}: ${message}`)
+      return {ok:true}
     }
     throw new Error('Unknown session service')
   }

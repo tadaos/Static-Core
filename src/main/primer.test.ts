@@ -12,7 +12,7 @@ describe('stcore skill (D16)', () => {
     expect(front).toContain('user-invocable: true')
     expect(text).toContain('stcore list --json')
     expect(text).toContain('only the JSON array (no You header)')
-    for (const fragment of ['not Maestri','stcore list','stcore ask "<Your name>" "<result>"','stcore note read','stcore note write <note> <revision>','stcore check <card>','Answer normally','600000 ms','late_result','You:','Always run','never resend','Never interrupt','unsent text','sender names itself','Identify yourself']) expect(text).toContain(fragment)
+    for (const fragment of ['not Maestri','stcore list','stcore ask "<Your name>" "<result>"','stcore note read','stcore note write "Note Name" "content"','stcore note edit "Note Name" "old text" "new text"','stcore note create','prefer `edit` over `write`','Only run when the user explicitly asks you to delete the note','No connection to note','stcore notify "message"','Only when they asked to be notified','stcore check <card>','Answer normally','600000 ms','late_result','You:','Always run','never resend','Never interrupt','unsent text','sender names itself','Identify yourself']) expect(text).toContain(fragment)
     expect(text).not.toContain('stcore reply')
     expect(text).not.toContain('[stcore] pedido')
     expect(text).not.toContain('Responda executando')

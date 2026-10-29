@@ -1,15 +1,23 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
-import { LayoutSchema, type Layout, type NoteChanged, type Workspace } from '../../packages/protocol'
+import { LayoutSchema, type CanvasNode, type Layout, type NoteCardChanged, type NoteChanged, type Workspace } from '../../packages/protocol'
 import { migrate } from './database'
 
 type Row = { id: string; name: string; cwd: string; layout: string; closed: number }
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+// A card name as the renderer keeps it (card-title.tsx): one line, at most 80 characters, never an id.
+const noteName = (value: string) => { const title = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80).trim(); return UUID.test(title) ? '' : title }
 
 export class Store {
   private noteListeners = new Set<(change: NoteChanged) => void>()
   onNoteChanged(listener: (change: NoteChanged) => void) {
     this.noteListeners.add(listener)
     return () => { this.noteListeners.delete(listener) }
+  }
+  private cardListeners = new Set<(change: NoteCardChanged) => void>()
+  onNoteCard(listener: (change: NoteCardChanged) => void) {
+    this.cardListeners.add(listener)
+    return () => { this.cardListeners.delete(listener) }
   }
   readonly db: DatabaseSync
   constructor(filename: string) {
@@ -84,5 +92,45 @@ export class Store {
     }
     return { revision: revision + 1 }
   }
-  close() { this.noteListeners.clear(); this.db.close() }
+  // 5.62 (as the Maestri's `note create`): a note card to the left of the caller's card, linked to it by an edge (the
+  // edge is the permission). The name is the one asked, else the content's first line, else "Nota"; a name another
+  // card has gets " 2", " 3"… so the caller can address it. Layout and text are written in one transaction.
+  createNote(workspaceId: string, nextTo: string, content: string, name?: string): { node: CanvasNode; edges: Layout['edges'] } {
+    const layout = this.workspace(workspaceId).layout, card = layout.nodes.find(node => node.id === nextTo)
+    if (!card) throw new Error('Card not in workspace')
+    if (layout.nodes.length >= 100) throw new Error('Workspace has too many cards')
+    const base = noteName(name ?? (content.split('\n').find(line => line.trim()) ?? '').replace(/^\s*#+\s*/, '')) || 'Nota', titles = new Set(layout.nodes.map(node => String(node.data.title)))
+    let title = base
+    for (let n = 2; titles.has(title); n++) title = `${base.slice(0, 76)} ${n}`
+    const width = 320, height = 240
+    const node: CanvasNode = { id: randomUUID(), type: 'note', schemaVersion: 1, position: { x: card.position.x - width - 40, y: card.position.y }, width, height, data: { title } }
+    const edges = [{ id: randomUUID(), source: node.id, target: card.id }]
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.saveLayout(workspaceId, { ...layout, nodes: [...layout.nodes, node], edges: [...layout.edges, ...edges] })
+      this.db.prepare('INSERT INTO notes VALUES(?,?,?,0)').run(node.id, workspaceId, content)
+      this.db.exec('COMMIT')
+    } catch (error) { this.db.exec('ROLLBACK'); throw error }
+    const added = { node: { ...node, data: { ...node.data, content, revision: 0 } }, edges }
+    this.announce({ workspaceId, added })
+    return added
+  }
+  // `note delete`: the card, its edges and its text.
+  deleteNote(workspaceId: string, nodeId: string) {
+    const layout = this.workspace(workspaceId).layout
+    if (!layout.nodes.some(node => node.id === nodeId && node.type === 'note')) throw new Error('Note not in workspace')
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.saveLayout(workspaceId, { ...layout, nodes: layout.nodes.filter(node => node.id !== nodeId), edges: layout.edges.filter(edge => edge.source !== nodeId && edge.target !== nodeId) })
+      this.db.prepare('DELETE FROM notes WHERE workspace_id=? AND id=?').run(workspaceId, nodeId)
+      this.db.exec('COMMIT')
+    } catch (error) { this.db.exec('ROLLBACK'); throw error }
+    this.announce({ workspaceId, removed: nodeId })
+  }
+  private announce(change: NoteCardChanged) {
+    for (const listener of this.cardListeners) {
+      try { listener(change) } catch { /* Committed: a closed view must not make it look failed. */ }
+    }
+  }
+  close() { this.noteListeners.clear(); this.cardListeners.clear(); this.db.close() }
 }
