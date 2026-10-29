@@ -28,12 +28,12 @@ it.each([false,true])('ask watches an uncertain paste for 60 seconds and resumes
   expect(methods).not.toContain('expire')
 })
 it('ask does not extend its deadline or wait for unrelated uncertainty',async()=>{
-  for(const reason of ['paste_not_verified','human_input']) {
+  for(const reason of ['paste_not_verified','paste_unverified_enter','human_input']) {
     let clock=0
     const call:RpcCall=async<T>()=>({id:'r',outcome:'unknown',reason,result:null}) as T
     const result=await runCommand(['ask','Peer','task','--timeout-ms','1000'],credentials,call,{readStdin:async()=>'',now:()=>clock,sleep:async ms=>{clock+=ms}})
     expect(result).toMatchObject({outcome:'unknown'})
-    expect(clock).toBe(reason==='paste_not_verified'?1000:0)
+    expect(clock).toBe(reason==='human_input'?0:1000)
   }
 })
 it.each(['send','ask'])('%s rejects oversized UTF-8 bodies before RPC, including stdin',async command=>{

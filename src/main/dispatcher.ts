@@ -279,7 +279,11 @@ export class Dispatcher {
         })
         if (result !== null) this.requests.screenReply(confirmed.id, result)
       } catch { /* Inspection failure is no proof of completion. Never retry a write. */ }
-      finally { this.busy.delete(id) }
+      finally {
+        this.busy.delete(id)
+        // A request that closed (replied, stopped, cancelled) leaves no stale waiting hint behind.
+        try { if (this.requests.get(confirmed.id).outcome !== 'pending') this.replyWaiting.delete(confirmed.id) } catch { this.replyWaiting.delete(confirmed.id) }
+      }
       return
     }
     // A cleared composer proves submission, not completion of the agent's turn.

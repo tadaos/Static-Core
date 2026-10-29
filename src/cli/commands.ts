@@ -155,7 +155,8 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     const now = io.now ?? Date.now, sleep = io.sleep ?? (ms => new Promise(resolve => setTimeout(resolve,ms)))
     if (command === 'send') return delivered(row, () => invoke<SendRow>('status',{requestId}), now, sleep)
     if (row.askBack) return { ...row, note: `OK: ${target} had an ask waiting for you; your message resolved it and also arrives there as a new prompt` }
-    const recoverablePaste = (value: SendRow) => value.outcome === 'unknown' && value.reason === 'paste_not_verified'
+    // Both uncertain pastes the host keeps watching for a late Enter (D56): text not drawn yet, or Enter given on the prefix only.
+    const recoverablePaste = (value: SendRow) => value.outcome === 'unknown' && (value.reason === 'paste_not_verified' || value.reason === 'paste_unverified_enter')
     if (row.outcome !== 'pending' && !recoverablePaste(row)) return row
     const deadline = now()+timeout
     let uncertainSince: number | undefined = recoverablePaste(row) ? now() : undefined
