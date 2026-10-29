@@ -2,10 +2,55 @@
 // invocation typed in its shell or a legacy agent card itself, captured once per snapshot. The actions name the agent
 // the user saw and are refused (agent_changed) once another one, or none, holds the card.
 import type { QueueSnapshot } from '../../packages/protocol'
-import type { Request, Requests } from './requests'
+import type { Request, Requests, TargetState } from './requests'
 import type { ManagedSession, SessionRegistry } from './session-registry'
 import type { Inspection, Terminals } from './terminals'
 import type { DeliveryBinding, DeliveryQueueSnapshot } from '../../packages/protocol/delivery'
+import { performance } from 'node:perf_hooks'
+import { sessionIdentity } from './identity'
+import { settled, AGENT_SETTLE, SHELL_SETTLE } from './delivery/settle'
+import { ScreenReplyObserver } from './delivery/screen-reply'
+import { abortableResumeStep } from './resume/abortable'
+
+// Read-only projection shared by CLI list/send/status; it never changes the delivery queue or terminal.
+export function targetVisibility(registry: SessionRegistry, inspect: (id:string)=>Promise<Inspection>, now=()=>performance.now()) {
+  return async (id: string, waiting?: string) => {
+    const session=registry.get(id), identity=sessionIdentity(session)
+    let state:TargetState=session.active?'working':'exited', choice=waiting
+    if(session.active && registry.invocationEligible(session.id)) {
+      try {
+        const screen=await abortableResumeStep(AbortSignal.timeout(1000),()=>inspect(id))
+        if(!screen.exited && screen.generation===session.generation && session.active) {
+          const observer=new ScreenReplyObserver()
+          observer.observe(identity.preset??'codex',{...screen,parsedAt:now(),lastTypedAt:null,styled:(screen.styled??[]).map(row=>({row:row.row,cells:row.runs}))})
+          choice=observer.waiting??waiting
+          state=choice?'waiting':settled(screen,now(),identity.isAgent?AGENT_SETTLE:SHELL_SETTLE)?'idle':'working'
+        } else state='exited'
+      } catch { /* A live terminal with an unavailable inspection is never declared idle. */ }
+    }
+    if (!session.active) state='exited'
+    return { state, deliveryReason:session.deliveryReason??null, identity, ...(state==='waiting'&&choice?{waiting:choice}:{}) }
+  }
+}
+export function cliVisibility(registry:SessionRegistry, requests:Requests, inspect:(id:string)=>Promise<Inspection>) {
+  const visibility=targetVisibility(registry,inspect)
+  return async (method:string,result:unknown):Promise<unknown> => {
+    if(method==='list' && Array.isArray(result)) return Promise.all(result.map(async row=>{
+      if(row.type!=='terminal')return row
+      const card=registry.get(row.id), agent=registry.activeInvocation(card.id)??card
+      const status=await visibility(agent.id)
+      const queued=requests.pendingTarget(agent.id).some(request=>request.outcome==='pending'&&request.delivery_phase==='queued')
+      const actors=registry.list(card.workspaceId).filter(session=>session.id===card.id||session.shellId===card.id).map(session=>session.id)
+      return {...row,...status,inFlight:requests.inFlight(actors),...(queued&&status.deliveryReason?{deferred:`adiado: ${status.deliveryReason}`}:{})}
+    }))
+    if(['send','status','expire'].includes(method) && result && typeof result==='object' && 'target' in result) {
+      const row=result as Request & {waiting?:string}
+      const status=await visibility(row.target,row.outcome==='pending'?row.waiting:undefined)
+      return {...row,...status,...(row.outcome==='pending' && row.delivery_phase==='queued' && status.deliveryReason?{deferred:`adiado: ${status.deliveryReason}`}:{})}
+    }
+    return result
+  }
+}
 
 // Both projections require the child to have started. Raw presets have no SessionStart hook.
 const queueAgentActive = (agent: ManagedSession) => agent.active && (!agent.shellId || agent.invocationState === 'running')
@@ -13,11 +58,11 @@ const queueAgentActive = (agent: ManagedSession) => agent.active && (!agent.shel
 // v5 stable-card endpoint; the v4 snapshot below remains for the current renderer until A5(b) wiring.
 export function deliveryQueueState(requests: Requests, workspaceId:string,nodeId:string,
   current?:{agent:ManagedSession;binding:DeliveryBinding}): DeliveryQueueSnapshot {
-  const blockedBy:string[]=[],agent=current?.agent
+  const blockedBy:string[]=[],agent=current?.agent,recognized=agent?sessionIdentity(agent).isAgent:false
   return {workspaceId,nodeId,agent:current?{binding:current.binding,preset:current.agent.rawPreset ?? current.agent.provider,
     state:queueAgentActive(current.agent) ? 'active':'starting',version:current.agent.version}:null,
     paused:agent?.paused??false,requests:requests.delivery.list(workspaceId,nodeId).map(row=>requests.delivery.snapshot(row)),
-    delivery:{enabled:!!agent && queueAgentActive(agent) && !agent.paused && !agent.rawPreset,reason:!agent?NO_AGENT:!queueAgentActive(agent)?'awaiting_invocation_start':agent.paused?'paused':agent.rawPreset?'detector_unavailable':null,blockedBy}}
+    delivery:{enabled:!!agent && queueAgentActive(agent) && !agent.paused && recognized,reason:!agent?NO_AGENT:!queueAgentActive(agent)?'awaiting_invocation_start':agent.paused?'paused':!recognized?'detector_unavailable':null,blockedBy}}
 }
 
 export const NO_AGENT = 'Nenhum agente ativo neste terminal.'

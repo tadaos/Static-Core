@@ -3,6 +3,7 @@
 // renderer gets the resolved list (presets:list).
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
+import { agentIdentity } from './identity'
 import { ConversationIdSchema, PresetSchema, PresetsFileSchema, StartupSchema, type AutoResumeDetailCode, type AutoResumeReason, type Preset } from '../../packages/protocol'
 
 export const DEFAULT_PRESETS: readonly Preset[] = [
@@ -47,8 +48,11 @@ export function loadPresets(userData: string): { presets: Preset[]; warning?: st
 }
 
 // A card whose preset left presets.json keeps running its startup, with no resume and no delivery (§2).
-export function presetFor(presets: readonly Preset[], id: unknown): Preset {
-  return presets.find(preset => preset.id === id) ?? { id: String(id), label: String(id), defaultName: String(id), startup: '', binary: null, delivery: 'none', resume: { kind: 'none', template: null, last: null }, hooks: false, detector: null }
+export function presetFor(presets: readonly Preset[], id: unknown, command?: string): Preset {
+  const identity = command === undefined ? undefined : agentIdentity(command)
+  const effectiveId = identity?.preset ?? (identity ? 'shell' : id)
+  const preset = presets.find(preset => preset.id === effectiveId) ?? { id: String(effectiveId), label: String(effectiveId), defaultName: String(effectiveId), startup: '', binary: null, delivery: 'none' as const, resume: { kind: 'none' as const, template: null, last: null }, hooks: false, detector: null }
+  return identity ? { ...preset, binary: identity.binary, delivery: identity.isAgent ? 'tui' : 'none', detector: identity.preset } : preset
 }
 // The card's cwd when it is an existing absolute directory, else the workspace's (§1).
 export const isDirectory = (path: string) => { try { return statSync(path).isDirectory() } catch { return false } }

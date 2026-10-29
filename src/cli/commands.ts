@@ -14,7 +14,7 @@ export function commandOutput(command: string | undefined, result: unknown, args
       lines.push('', `Connected ${heading}:`)
       const cards = result.filter(row => row.type === type && row.self !== true)
       if (!cards.length) lines.push('  (none)')
-      for (const card of cards) lines.push(`  - name: ${JSON.stringify(card.title)}; state: ${JSON.stringify(card.state)}`)
+      for (const card of cards) lines.push(`  - name: ${JSON.stringify(card.title)}; state: ${JSON.stringify(card.state)}${card.deferred ? `; ${card.deferred}` : ''}`)
     }
     return lines.join('\n') + '\n'
   }
@@ -41,7 +41,7 @@ export function commandExitCode(command: string|undefined, result: unknown): num
 }
 // A send waits a few seconds for the first delivery attempt and says how it went (2026-10-28): before, it returned the
 // id at once and a refused or stalled delivery went unseen by its sender (D38: 10 minutes of a team waiting).
-type SendRow = RequestStatus & { delivery_state?: string; reason?: string | null; waiting?: string }
+type SendRow = RequestStatus & { delivery_state?: string; reason?: string | null; waiting?: string; state?: 'idle'|'working'|'waiting'|'exited'; deliveryReason?:string|null; deferred?:string }
 // D52 (live test 7): the target's terminal shows a menu only the user answers (an update prompt, a numbered choice).
 const USER_CHOICE_NOTE = 'waiting for the user: the target\'s terminal shows a menu or choice only the user answers; tell the user to answer it in that terminal. Do not resend; the request stays queued and is delivered after it'
 const SEND_WAIT_MS = 8000
@@ -59,7 +59,8 @@ async function delivered(row: SendRow, status: () => Promise<SendRow>, now: () =
     try { current = await status() } catch { break }
   }
   const state = current.outcome === 'failed' ? 'failed' : current.delivery_state ?? 'queued'
-  return { ...current, note: state === 'queued' && current.waiting === 'user_choice' ? USER_CHOICE_NOTE : SEND_NOTES[state] ?? state }
+  const note = state === 'queued' && current.waiting === 'user_choice' ? USER_CHOICE_NOTE : SEND_NOTES[state] ?? state
+  return { ...current, note: note + (state === 'queued' && current.deferred ? `; ${current.deferred}` : '') }
 }
 // Text piped from PowerShell arrives with CRLF line ends (D38, live test 2026-10-28): a carriage return or a tab is a
 // control character the delivery host never pastes, so it becomes a plain line break or spaces.
@@ -155,22 +156,15 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     const now = io.now ?? Date.now, sleep = io.sleep ?? (ms => new Promise(resolve => setTimeout(resolve,ms)))
     if (command === 'send') return delivered(row, () => invoke<SendRow>('status',{requestId}), now, sleep)
     if (row.askBack) return { ...row, note: `OK: ${target} had an ask waiting for you; your message resolved it and also arrives there as a new prompt` }
-    // Both uncertain pastes the host keeps watching for a late Enter (D56): text not drawn yet, or Enter given on the prefix only.
-    const recoverablePaste = (value: SendRow) => value.outcome === 'unknown' && (value.reason === 'paste_not_verified' || value.reason === 'paste_unverified_enter')
-    if (row.outcome !== 'pending' && !recoverablePaste(row)) return row
+    // 5.60: the host confirms the Enter itself (plan + textBeforeCursor loop); an uncertain paste (paste_not_shown,
+    // enter_not_confirmed) is final for the CLI: the text may sit in the box, never resend.
+    if (row.outcome !== 'pending') return row
     const deadline = now()+timeout
-    let uncertainSince: number | undefined = recoverablePaste(row) ? now() : undefined
     const told = new Set<string>()
     try {
       while (now() < deadline) {
         const current = await invoke<SendRow>('status',{requestId})
-        if (recoverablePaste(current)) {
-          uncertainSince ??= now()
-          if (now() - uncertainSince >= 60000) return current
-        } else {
-          uncertainSince = undefined
-          if (current.outcome !== 'pending') return current
-        }
+        if (current.outcome !== 'pending') return current
         // D52: said once, while the ask keeps waiting for the reply the user's answer will let through.
         if (current.waiting && !told.has(current.waiting)) {
           told.add(current.waiting)

@@ -20,12 +20,9 @@ const DELIVERY_REASONS: Record<string, string> = {
   awaiting_invocation_start: 'Aguardando o agente começar a rodar neste terminal.',
   delivery_disabled: 'Este terminal não recebe pedidos de LLM (shell ou preset sem entrega).',
   detector_unavailable: 'Entrega automática ainda não validada para este agente.',
-  launch_baseline_unavailable: 'Agente iniciado sem referência do prompt do shell: entrega automática desligada.',
   binding_unavailable: 'Card do agente não encontrado no layout.',
-  hook_never_connected: 'O hook do agente nunca se conectou ao app: confira a configuração de hooks.',
-  hook_auth_failed: 'O hook do agente falhou na autenticação com o app.',
-  hook_rejected: 'O app recusou o SessionStart do agente.',
-  hook_session_start_missing: 'O hook conectou, mas o SessionStart do agente não chegou.'
+  not_settled: 'Esperando a tela do agente parar de mudar.',
+  human_control: 'Você digitou neste terminal há pouco: a entrega espera 3 s.'
 }
 
 // D52: a menu or choice in the agent's terminal holds its queue until the user answers it there.
@@ -79,7 +76,10 @@ export function wireDelivery(core: Core, { dispatcher, agentScreens }: Services,
   // The card's Fila (6.2 §5-§6), by its stable node: the dispatcher's snapshot (shown with no agent too, for an
   // unconfirmed request to resolve) and its reasons in words.
   const queueSnapshot = (workspaceId: string, nodeId: string): DeliveryQueueSnapshot => {
-    const snapshot = dispatcher.queueState({ workspaceId, nodeId })
+    const base = dispatcher.queueState({ workspaceId, nodeId })
+    const cardId = store.workspace(workspaceId).layout.nodes.find(node=>node.id===nodeId)?.data.sessionId
+    const actors = registry.list(workspaceId).filter(session=>session.id===cardId || session.shellId===cardId).map(session=>session.id)
+    const snapshot = {...base,inFlight:requests.inFlight(actors)}
     const agent = snapshot.agent ? registry.get(snapshot.agent.binding.agentId) : undefined
     if (!agent) return { ...snapshot, delivery: { ...snapshot.delivery, enabled: false, reason: NO_AGENT } }
     return { ...snapshot, delivery: { ...snapshot.delivery, ...explained(agent, snapshot.delivery) } }

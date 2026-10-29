@@ -12,6 +12,7 @@ import { prepareCodexLaunch, detectCodexVersion } from '../codex-launch'
 import { preferredRole } from '../session-services'
 import { installStcoreSkill } from '../primer'
 import { shellLaunch } from '../shell-launch'
+import { agentIdentity, rememberIdentity } from '../identity'
 import type { Core } from './core'
 
 // The cards' startup commands (§6.1 §4), the agents typed in them (invocations, L4.4) and every PTY launch.
@@ -35,6 +36,7 @@ export function createLaunches(core: Core) {
   const lifecycle: StartupLifecycle = {
     reserve: (card, ticket) => {
       const reservation = rawLifecycle.reserve(card, ticket)
+      rememberIdentity(registry.get(reservation.binding.agentId), card.command ?? (card.preset === 'antigravity' ? 'agy' : card.preset))
       try { registry.setExecutionCwd(reservation.binding.agentId, reservation.binding.generation, shellCwds.get(card.sessionId) ?? store.workspace(card.workspaceId).cwd) }
       catch (error) { rawLifecycle.cancelled(reservation, { reason: 'reserve_failed', mayHaveBeenSent: false }); throw error }
       rawPresets.set(reservation.launchId, card.preset)
@@ -54,7 +56,10 @@ export function createLaunches(core: Core) {
   const codexHooks = () => loadPresets(app.getPath('userData')).presets.find(preset => preset.id === 'codex')?.hooks ?? false
   const claudeHooks = () => loadPresets(app.getPath('userData')).presets.find(preset => preset.id === 'claude')?.hooks ?? false
   const startup = startupLauncher({ terminals, noAutorun, presets: () => loadPresets(app.getPath('userData')).presets, lifecycle })
-  const launchStartup: LaunchStartup = (card, command, options) => startup(card, command, options)
+  const launchStartup: LaunchStartup = (card, command, options) => {
+    const identity = agentIdentity(command)
+    return startup({ ...card, preset: identity.preset ?? 'shell' }, command, options)
+  }
   // The shell prompt each agent started from (§6.2), by agent id: TUI delivery's deliveryLaunchBaseline.
   const baselines = launchBaselines(terminals)
   registry.onRevoke(id => baselines.forget(id))
@@ -122,6 +127,7 @@ export function createLaunches(core: Core) {
       if (closing.has(workspace.id) || store.workspace(workspace.id).closed) throw closedError()
       // The registry entry exists before the spawn, so the session's first hook can already authenticate.
       const session = registry.create(workspace.id, program, { id: sessionId, providerId, version: version ?? undefined })
+      rememberIdentity(session, program)
       registered = true
       if (role) session.role = { name: role.name, hash: role.hash, source: role.source, path: role.path }
       const directory = program === 'pwsh' && cwd ? cwd : workspace.cwd

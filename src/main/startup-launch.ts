@@ -4,12 +4,13 @@
 // A preset other than Claude and Codex whose command starts with its binary gets a raw execution reserved right before the Enter
 // (lifecycle, §6.2); Claude and Codex are identified by their own `stcore agent` invocation instead. Never retried.
 import type { Preset, StartupResult } from '../../packages/protocol'
-import { startsPreset } from './presets'
+import { splitCommand } from './presets'
+import { agentIdentity, commandToken } from './identity'
 import type { PrefillTicket, Terminals } from './terminals'
 // Not the hooks flag: Codex runs without hooks by default (5.10) and still goes through its `stcore agent` invocation.
 const INVOKED: readonly string[] = ['claude', 'codex']
 
-export type StartupCard = { workspaceId: string; nodeId: string; sessionId: string; preset: string }
+export type StartupCard = { workspaceId: string; nodeId: string; sessionId: string; preset: string; command?: string }
 export type RawReservation = { launchId: string; binding: { workspaceId: string; nodeId: string; cardId: string; agentId: string; generation: number } }
 export type StartupLifecycle = {
   // Synchronous; a throw keeps the Enter from being written.
@@ -45,14 +46,15 @@ export function startupLauncher(deps: StartupDeps) {
     if (deps.noAutorun) return { prefilled: true, submitted: false, reason: 'no_autorun' }
     if (options.enter === false) return { prefilled: true, submitted: false, reason: 'opt_out' }
     const { ticket } = prefilled
-    const preset = deps.presets().find(preset => preset.id === card.preset)
-    const raw = !!deps.lifecycle && !!preset && !INVOKED.includes(preset.id) && preset.delivery === 'tui' && startsPreset(command, preset.binary)
+    const identity = agentIdentity(command), parsed = splitCommand(command)
+    const wrapped = INVOKED.includes((commandToken(command) ?? '').toLowerCase())
+    const raw = !!deps.lifecycle && identity.isAgent && !wrapped && !parsed.compound && !parsed.unclosed
     let reservation: RawReservation | undefined, stopped: 'cancelled' | 'config_changed' | null = null
     // After every check of submit and right before its write: a stop here keeps the Enter (and the reservation) out.
     const beforeEnter = () => {
       stopped = stop()
       if (stopped) throw new Error(stopped)
-      if (raw) reservation = deps.lifecycle!.reserve(card, ticket)
+      if (raw) reservation = deps.lifecycle!.reserve({ ...card, preset: identity.preset!, command }, ticket)
     }
     const attempt = () => {
       const result = deps.terminals.submit(card.sessionId, command, ticket, beforeEnter)

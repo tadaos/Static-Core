@@ -50,6 +50,7 @@ const USER_CHOICE = new Set(['update_choice', 'numbered_choice', 'numbered-choic
 export const awaitingUserChoice = (reason: string | null | undefined) => !!reason && reason.split(',').some(each => USER_CHOICE.has(each.trim()))
 export const DeliveryQueueSnapshot = z.object({
   workspaceId: z.string().uuid(), nodeId: z.string().uuid(), paused: z.boolean(),
+  inFlight: z.number().int().nonnegative().optional(),
   agent: z.object({ binding: DeliveryBinding, preset: z.string(), state: z.enum(['starting', 'active']),
     version: z.string().nullable() }).strict().nullable(),
   requests: z.array(DeliveryQueueRequest),

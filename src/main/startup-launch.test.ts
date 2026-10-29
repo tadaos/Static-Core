@@ -84,11 +84,18 @@ describe('launchStartup (§6.1 §4)', () => {
     const raw = fake(ok)
     expect(await launcher(raw.terminals, { lifecycle: raw.lifecycle() })(card('opencode'), 'C:\\bin\\OpenCode.exe --model x')).toMatchObject({ submitted: true })
     expect(raw.calls.events).toEqual(['reserve', 'enter C:\\bin\\OpenCode.exe --model x', 'submitted 9'])
-    // Claude/Codex (their own invocation), a compound or wrapped command, a gone preset, or no lifecycle: no reservation.
-    for (const [preset, command, withLifecycle] of [['claude', 'claude', true], ['codex', 'codex', true], ['opencode', 'opencode; calc', true], ['opencode', 'npx opencode', true], ['gone', 'opencode', true], ['opencode', 'opencode', false]] as const) {
+    // Bare Claude/Codex use their own invocation; a compound/wrapper or no lifecycle reserves nothing.
+    for (const [preset, command, withLifecycle] of [['claude', 'claude', true], ['codex', 'codex', true], ['opencode', 'opencode; calc', true], ['opencode', 'npx opencode', true], ['opencode', 'opencode', false]] as const) {
       const other = fake(ok)
       await launcher(other.terminals, withLifecycle ? { lifecycle: other.lifecycle() } : {})(card(preset), command)
       expect(other.calls.events, `${preset}: ${command}`).toEqual([`enter ${command}`])
+    }
+  })
+  it('uses the actual command identity despite a different or removed UI preset',async()=>{
+    for(const [preset,command] of [['gone','opencode'],['claude','agy'],['shell','"C:\\tools\\codex.exe"'],['opencode','C:\\tools\\claude.exe']] as const) {
+      const run=fake(ok)
+      expect(await launcher(run.terminals,{lifecycle:run.lifecycle()})(card(preset),command)).toMatchObject({submitted:true})
+      expect(run.calls.events).toEqual(['reserve',`enter ${command}`,'submitted 9'])
     }
   })
   it('a failed reservation writes no Enter; a failed write may have been sent and cancels the reservation', async () => {

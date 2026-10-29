@@ -7,6 +7,7 @@ import type { RoleInfo } from '../../packages/protocol'
 import type { PrepareInvocation, PreparedInvocation } from './invocations'
 import { prepareClaudeLaunch, releaseClaudeLaunch } from './claude-launch'
 import { prepareCodexLaunch } from './codex-launch'
+import { rememberIdentity } from './identity'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const conflict = (reason: string) => new Error(`invocation_conflict: ${reason}`)
@@ -158,6 +159,7 @@ export function invocationPreparer(deps: PreparerDeps): PrepareInvocation {
     const frozen = role ? { name: role.name, hash: role.hash, source: role.source, path: role.path } : undefined
     deps.skill(input.provider)
     const prepared = await (input.provider === 'claude' ? claude(deps, invocation.id, input, role, frozen) : codex(deps, input, role, frozen))
+    rememberIdentity(invocation, input.provider)
     try { deps.remember?.(shell.id, { provider: input.provider, argv: rememberedArgv(input.provider, input.argv) }) } catch {}
     return prepared
   }

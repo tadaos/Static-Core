@@ -2,13 +2,14 @@ import { z } from 'zod'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { Credentials } from '../cli/client'
 import { transportEnvironment } from './transport'
+import { agentIdentity } from './identity'
 import type { StartupLifecycle, RawReservation } from './startup-launch'
 import type { ShellPrompt, PrefillTicket } from './terminals'
 import { associate, validCwd, type Association } from './resume/identity'
 import type { DiscoveryResult, DiscoveryScope } from './resume/discovery'
 import { discoverSessionFile } from './resume/session-files'
 import { HookDiagnostics, type HookRejection } from '../../packages/protocol/hook-diagnostics'
-export type ManagedSession = { id: string; generation: number; token: string; workspaceId: string; provider: 'claude'|'codex'|'pwsh'; providerId: string|null; providerConfirmed?: boolean; version: string|null; active: boolean; paused: boolean; role?: {name:string;hash:string;source:string;path:string}; deliveryReason?: string|null; providerChanged?:boolean; shellId?:string; invocationState?:'reserved'|'running'|'ended'; cwd?:string; rawPreset?: 'opencode'|'antigravity'; launchBaseline?: {promptRevision:number;promptSeq:number} }
+export type ManagedSession = { id: string; generation: number; token: string; workspaceId: string; provider: 'claude'|'codex'|'pwsh'; providerId: string|null; providerConfirmed?: boolean; version: string|null; active: boolean; paused: boolean; role?: {name:string;hash:string;source:string;path:string}; deliveryReason?: string|null; providerChanged?:boolean; shellId?:string; invocationState?:'reserved'|'running'|'ended'; cwd?:string; rawPreset?: 'claude'|'codex'|'opencode'|'antigravity'; launchBaseline?: {promptRevision:number;promptSeq:number} }
 export class SessionRegistry {
   private discovered = new Set<string>()
   private launchedAt = new Map<string, number>()
@@ -205,19 +206,20 @@ export class SessionRegistry {
     })
     return {
       reserve: (card, ticket) => {
-        if (card.preset !== 'opencode' && card.preset !== 'antigravity') throw new Error('raw_preset_unsupported')
+        const identity = agentIdentity(card.command ?? (card.preset === 'antigravity' ? 'agy' : card.preset))
+        if (!identity.preset) throw new Error('raw_preset_unsupported')
         const shell = this.get(card.sessionId)
         if (!shell.active || shell.provider !== 'pwsh' || shell.workspaceId !== card.workspaceId || shell.generation !== ticket.generation) throw new Error('shell_ending')
         if (this.activeInvocation(shell.id)) throw new Error('invocation_active')
         const launch = baseline(shell.id, ticket)
         if (launch.promptRevision !== ticket.promptRevision || launch.promptSeq > ticket.seq) throw new Error('shell_prompt_changed')
-        const agent = this.create(shell.workspaceId, 'pwsh')
+        const agent = this.create(shell.workspaceId, identity.preset === 'claude' || identity.preset === 'codex' ? identity.preset : 'pwsh')
         agent.token = ''
         agent.shellId = shell.id
-        agent.rawPreset = card.preset
+        agent.rawPreset = identity.preset
         agent.invocationState = 'reserved'
         agent.launchBaseline = { ...launch }
-        this.launchingAssociation(shell.id, card.preset)
+        this.launchingAssociation(shell.id, identity.preset)
         this.invocations.set(shell.id, agent.id)
         this.rawNodes.set(agent.id, card.nodeId)
         const reservation = { launchId: randomUUID(), binding: { workspaceId: card.workspaceId, nodeId: card.nodeId, cardId: shell.id, agentId: agent.id, generation: agent.generation } }

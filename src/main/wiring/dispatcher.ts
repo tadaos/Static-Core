@@ -7,6 +7,19 @@ import { sessionServices } from '../session-services'
 import { agentTerminal } from '../agent-queue'
 import type { Core } from './core'
 import type { Launches } from './launches'
+import { sessionIdentity } from '../identity'
+import { createCodexAdapter } from '../delivery/codex'
+import type { DeliveryAdapter } from '../delivery/adapter'
+
+// The plan/Enter loop is shared by every agent. Other CLIs need no Codex composer layout to be eligible;
+// retain the same visible menu/selection blockers, and let the host's settled/human-input guards decide the rest.
+function commandAdapter(preset: 'opencode'|'antigravity'): DeliveryAdapter {
+  const adapter=createCodexAdapter()
+  return {...adapter,preset,ready(screen) {
+    const verdict=adapter.ready(screen)
+    return verdict.reason==='no_composer'||verdict.reason==='cursor_not_at_start' ? {ready:true,reason:null} : verdict
+  }}
+}
 
 // The pipe's dispatcher (stcore list/send/ask/…) and its TUI delivery host (§6.2).
 export function createDispatcher(core: Core, launches: Launches) {
@@ -22,12 +35,13 @@ export function createDispatcher(core: Core, launches: Launches) {
   dispatcher.useTuiDelivery({
     terminal: { inspect: (id, options) => agentScreens.inspect(id, options), write: (id, text) => agentScreens.write(id, text), capture: deliveryCaptures(join(app.getPath('userData'), 'delivery-captures')) },
     deliveryLaunchBaseline: launches.baselines.get,
+    adapters: { opencode: commandAdapter('opencode'), antigravity: commandAdapter('antigravity') },
     // A plain shell card runs a request as one command line (5.35), through the same prefill/submit as a startup.
     shell: { prefill: (id, text, options) => terminals.prefill(id, text, options), submit: (id, text, ticket, beforeEnter) => terminals.submit(id, text, ticket, beforeEnter), inspect: id => terminals.inspect(id) },
     preset: agent => {
-      const id = agent.rawPreset ?? (agent.provider === 'pwsh' ? undefined : agent.provider)
-      if (!id) return undefined
-      const { delivery, detector, hooks } = presetFor(loadPresets(app.getPath('userData')).presets, id)
+      const identity = sessionIdentity(agent)
+      if (!identity.isAgent) return undefined
+      const { delivery, detector, hooks } = presetFor(loadPresets(app.getPath('userData')).presets, identity.preset, identity.binary ?? '')
       return { delivery, detector, hooks }
     }
   })

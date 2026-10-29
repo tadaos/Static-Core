@@ -8,6 +8,7 @@ import { ASK_BACK_REASON, SCREEN_REPLY_REASON, ScreenReplyStopReason } from '../
 export const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 export type Delivery = 'queued' | 'injected_unconfirmed' | 'submitted'
 export type Outcome = 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'
+export type TargetState = 'idle' | 'working' | 'waiting' | 'exited'
 export type Request = { id: string; origin: string; target: string; body: string; body_hash: string; delivery_state: Delivery; outcome: Outcome; reason: string | null; result: string | null; late_result: string | null; turn: string | null; candidate: string | null; created_at: number; operator_resolved_at?: number|null; client_deadline_at?:number|null;
   delivery_phase?: DeliveryState; target_binding?:string|null; attempt_id?:string|null; attempted_at?:number|null; confirmation?:string|null; resolution?:string|null; replacement_of?:string|null; restart_hold?:string|null }
 // A request the shutdown held (D47): the agent's conversation when the app closed and the sender's card.
@@ -44,6 +45,12 @@ export class Requests {
   get(id: string): Request { const row = this.db.prepare('SELECT * FROM agent_requests WHERE id=?').get(id) as Request | undefined; if (!row) throw new Error('Pedido inexistente'); return row }
   list(actor?: string): Request[] { return this.db.prepare(actor ? 'SELECT * FROM agent_requests WHERE origin=? OR target=? ORDER BY created_at DESC LIMIT 200' : 'SELECT * FROM agent_requests ORDER BY created_at DESC LIMIT 200').all(...(actor ? [actor, actor] : [])) as Request[] }
   pendingTarget(target: string): Request[] { return this.db.prepare("SELECT * FROM agent_requests WHERE target=? AND outcome IN ('pending','unknown') ORDER BY created_at,rowid").all(target) as Request[] }
+  inFlight(actors: string[]): number {
+    if (!actors.length) return 0
+    const placeholders = actors.map(() => '?').join(',')
+    const row = this.db.prepare(`SELECT count(*) AS count FROM agent_requests WHERE outcome='pending' AND delivery_phase='confirmed' AND (origin IN (${placeholders}) OR target IN (${placeholders}))`).get(...actors,...actors) as {count:number}
+    return row.count
+  }
   // The only permission between cards is their connection (5.34): `connections` says whether a session's card and
   // another card (a session id or a node id) are linked by an edge of the saved layout, in either direction. Main
   // installs the layout-backed check (connections.ts); without one, everything is connected.
@@ -118,9 +125,6 @@ export class Requests {
     // An explicit reply/cancel/deadline during inspection wins this compare-and-set.
     this.db.prepare("UPDATE agent_requests SET outcome='replied',result=?,reason=? WHERE id=? AND outcome='pending' AND delivery_phase='confirmed' AND result IS NULL AND resolution IS NULL AND operator_resolved_at IS NULL").run(result, SCREEN_REPLY_REASON, id)
     return this.get(id)
-  }
-  unverifiedEnter(id: string) {
-    this.db.prepare("UPDATE agent_requests SET reason='paste_unverified_enter' WHERE id=? AND outcome='pending' AND delivery_phase='attempted'").run(id)
   }
   stopScreenReply(id: string, reason: ScreenReplyStopReason) {
     this.db.prepare("UPDATE agent_requests SET outcome='unknown',reason=? WHERE id=? AND outcome='pending' AND delivery_phase='confirmed'").run(ScreenReplyStopReason.parse(reason), id)

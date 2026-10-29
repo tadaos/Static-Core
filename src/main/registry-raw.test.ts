@@ -84,7 +84,7 @@ it('invalidates even an ambiguous startup, ignores obsolete child exit and ends 
 it('rejects stale tickets, unknown presets, mismatched workspace and changed shell prompt before allocating', () => {
   const f = fixture()
   try {
-    expect(()=>f.lifecycle.reserve({...f.card,preset:'claude'},f.ticket)).toThrow('raw_preset_unsupported')
+    expect(()=>f.lifecycle.reserve({...f.card,preset:'not-an-agent'},f.ticket)).toThrow('raw_preset_unsupported')
     expect(()=>f.lifecycle.reserve({...f.card,workspaceId:randomUUID()},f.ticket)).toThrow('shell_ending')
     expect(()=>f.lifecycle.reserve(f.card,{...f.ticket,generation:10})).toThrow('shell_ending')
     expect(()=>f.lifecycle.reserve(f.card,{...f.ticket,promptRevision:0})).toThrow('shell_prompt_changed')
@@ -93,6 +93,19 @@ it('rejects stale tickets, unknown presets, mismatched workspace and changed she
     f.registry.close()
     f.store.close()
   }
+})
+it('identifies a directly launched executable from its command, not the saved preset',()=>{
+  const f=fixture()
+  try {
+    const reservation=f.lifecycle.reserve({...f.card,preset:'gone',command:'"C:\\tools\\codex.exe" -m x'},f.ticket)
+    const agent=f.registry.get(reservation.binding.agentId)
+    expect(agent).toMatchObject({provider:'codex',rawPreset:'codex'})
+    f.lifecycle.submitted(reservation,{seq:6})
+    expect(f.registry.agentForCard(f.shell.id)).toBe(agent)
+    expect(f.registry.invocationEligible(agent.id)).toBe(true)
+    f.registry.shellPrompt({sessionId:f.shell.id,generation:f.shell.generation,seq:7,promptRevision:2})
+    expect(agent.active).toBe(false)
+  } finally {f.registry.close();f.store.close()}
 })
 
 it('derives raw RPC identity from shell credentials; the card\'s connection serves the raw agent in both directions', async () => {
