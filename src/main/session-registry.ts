@@ -1,12 +1,13 @@
 import { z } from 'zod'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { Credentials } from '../cli/client'
+import { transportEnvironment } from './transport'
 import type { StartupLifecycle, RawReservation } from './startup-launch'
 import type { ShellPrompt, PrefillTicket } from './terminals'
 import { associate, validCwd, type Association } from './resume/identity'
 import type { DiscoveryResult, DiscoveryScope } from './resume/discovery'
 import { discoverSessionFile } from './resume/session-files'
-import { HookDiagnostics, type HookRejection, type HookDeliveryReason } from '../../packages/protocol/hook-diagnostics'
+import { HookDiagnostics, type HookRejection } from '../../packages/protocol/hook-diagnostics'
 export type ManagedSession = { id: string; generation: number; token: string; workspaceId: string; provider: 'claude'|'codex'|'pwsh'; providerId: string|null; providerConfirmed?: boolean; version: string|null; active: boolean; paused: boolean; role?: {name:string;hash:string;source:string;path:string}; deliveryReason?: string|null; providerChanged?:boolean; shellId?:string; invocationState?:'reserved'|'running'|'ended'; cwd?:string; rawPreset?: 'opencode'|'antigravity'; launchBaseline?: {promptRevision:number;promptSeq:number} }
 export class SessionRegistry {
   private discovered = new Set<string>()
@@ -68,12 +69,6 @@ export class SessionRegistry {
     // Preserve acceptance but retain the code of a rejected later attempt for diagnosis.
     if (sessionStart && state.sessionStart !== 'accepted') state.sessionStart = rejection ? 'rejected' : 'accepted'
     if (rejection || sessionStart) state.rejection = rejection
-  }
-  missingHookReason(id: string): HookDeliveryReason {
-    const state = this.hookState(id)
-    if (state.rejection) return 'hook_rejected'
-    if (state.authFailures && (state.lastHookAt === null || state.lastAuthFailureAt! > state.lastHookAt)) return 'hook_auth_failed'
-    return state.lastHookAt === null ? 'hook_never_connected' : 'hook_session_start_missing'
   }
   private associations = new Map<string, Association>()
   private associationOwners = new Map<string, string>()
@@ -267,7 +262,7 @@ export class SessionRegistry {
   get(id: string) { const session = this.sessions.get(id); if (!session) throw new Error('Unknown session'); return session }
   list(workspaceId?: string) { return [...this.sessions.values()].filter(s => !workspaceId || s.workspaceId === workspaceId).map(({ token: _, ...s }) => ({ ...s })) }
   credentials(id: string): Credentials { const s = this.get(id); return { pipe: this.pipe, sessionId: s.id, generation: s.generation, token: s.token } }
-  environment(id: string) { const c = this.credentials(id); return { STCORE_PIPE: c.pipe, STCORE_SESSION: c.sessionId, STCORE_GENERATION: String(c.generation), STCORE_TOKEN: c.token } }
+  environment(id: string) { return transportEnvironment({ pipe: this.pipe, cliDirectory: '' }, this.credentials(id)) }
   authenticate(auth: unknown) {
     if (!auth || typeof auth !== 'object') throw new Error('Unauthorized')
     const a = auth as Partial<Credentials>, s = typeof a.sessionId === 'string' ? this.sessions.get(a.sessionId) : undefined
@@ -276,7 +271,10 @@ export class SessionRegistry {
   }
   bind(id: string, providerId: string) {
     const s = this.get(id)
-    if (s.providerChanged || !z.string().uuid().safeParse(providerId).success || !s.active || (s.shellId && this.activeInvocation(s.shellId) !== s) || (s.providerId && s.providerId !== providerId && !this.discovered.has(id)) || [...this.sessions.values()].some(other => other.id !== id && other.active && other.providerId === providerId)) {s.providerChanged=true;s.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')}
+    if (s.providerChanged || !z.string().uuid().safeParse(providerId).success || !s.active || (s.shellId && this.activeInvocation(s.shellId) !== s) || (s.providerId && s.providerId !== providerId && !this.discovered.has(id)) || [...this.sessions.values()].some(other => other.id !== id && other.active && other.providerId === providerId)) {
+      if (s.deliveryReason !== 'provider_session_changed') console.log(`[delivery] ${s.id} deliveryReason ${s.deliveryReason ?? 'null'} -> provider_session_changed`)
+      s.providerChanged=true;s.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')
+    }
     s.providerId = providerId
     s.providerConfirmed = true
     this.discovered.delete(id)

@@ -60,6 +60,10 @@ describe('terminal supervisor', () => {
       expect(screen.history).toContain('L300')
       expect(screen.history).toContain('W' + 'x'.repeat(150) + 'END')
       expect((await terminals.inspect(id)).history).toBeUndefined()
+      // D61: the settle tracker saw the output scroll the screen; its hash is the visible rows' plus the scroll count.
+      expect(screen).toMatchObject({ hash: expect.stringMatching(/^[0-9a-f]{40}$/), hashChangedAt: expect.any(Number), hashChanges: expect.any(Number) })
+      expect(screen.hashChanges).toBeGreaterThan(1)
+      expect(screen.hashChangedAt).toBeLessThanOrEqual(screen.lastOutputAt!)
     } finally { terminals.close() }
   }, 20000)
   it('never turns a passed-through terminal query into stray input', async () => {

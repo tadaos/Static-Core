@@ -3,21 +3,18 @@ import { normalizePrompt } from '../requests'
 import { pasteProof, pastePrefix } from './paste-text'
 import type { AttemptContext, ConfirmationInput, DeliveryAdapter, DeliveryScreen, Evidence, PasteEvidence } from './adapter'
 
-const tolerated = new Set(['input-not-empty', 'idle-not-positively-recognized', 'cursor-not-in-input', 'cursor-not-at-start'])
-function composer(screen: DeliveryScreen, pasted: boolean, previous?: DeliveryScreen) {
-  const verdict = claudeLayoutReadiness(screen, previous)
+// A running turn is a label, not a blocker (D61: idle is the settled screen, settle.ts).
+const informative = new Set(['busy', 'busy-spinner'])
+// What text in the box can look like: our paste (pasted) or, before one, a draft or Claude's own suggestion (ready).
+const tolerated = new Set(['input-not-empty', 'cursor-not-in-input', 'cursor-not-at-start'])
+const drafted = new Set(['input-not-empty', 'cursor-not-at-start'])
+function composer(screen: DeliveryScreen, pasted: boolean) {
+  const verdict = claudeLayoutReadiness(screen)
   if (!verdict.box) return { reason: 'no_input_box', box: null }
-  const reasons = pasted ? verdict.reasons.filter(reason => !tolerated.has(reason) && !reason.startsWith('multiline-input')) : verdict.reasons
+  const reasons = verdict.reasons.filter(reason => !informative.has(reason) &&
+    !((pasted ? tolerated : drafted).has(reason) || reason.startsWith('multiline-input')))
   if (reasons.length) return { reason: reasons.join(','), box: verdict.box }
-  if (screen.styled.length !== screen.rows) return { reason: 'styles_unavailable', box: verdict.box }
   if (screen.styled.some(row => row.cells.some(run => run.inverse))) return { reason: 'selection_or_popup', box: verdict.box }
-  // A non-default background can be a modal or a selected completion even without inverse video.
-  // Themes with colored panels need their own captured fixture before this rule can be relaxed. Only the box and what
-  // draws below it count: Claude 2.1.312 paints the user's own prompts in the transcript above with a background
-  // (live test 2026-10-27, a request waited 89 s for one to scroll away).
-  if (screen.styled.some(row => row.row >= verdict.box!.top && row.cells.some(run => run.text.trim() && run.bg !== -1))) {
-    return { reason: 'overlay_style_unrecognized', box: verdict.box }
-  }
   // Slash/@ menus and permission dialogs can draw above the composer without moving its cursor.
   if (screen.lines.some(line => /(?:^|\s)(?:esc to cancel|enter to select|suggestions|autocomplete)\b/i.test(line))) {
     return { reason: 'overlay', box: verdict.box }
@@ -33,26 +30,20 @@ function inputLines(screen: DeliveryScreen, top: number, bottom: number): string
 
 // Maestri mode submits by screen evidence, independent of version fixtures.
 export function createClaudeAdapter(): DeliveryAdapter {
-  let previous: DeliveryScreen | undefined
   return {
     preset: 'claude',
     ready(screen) {
-      // Repeated calls for the same inspection are not independent samples.
-      const same = previous && screen.humanInputRevision === previous.humanInputRevision && screen.cols === previous.cols && screen.rows === previous.rows && screen.altScreen === previous.altScreen && JSON.stringify(screen.styled) === JSON.stringify(previous.styled) && JSON.stringify(screen.lines) === JSON.stringify(previous.lines) && screen.cursor.x === previous.cursor.x && screen.cursor.y === previous.cursor.y
-      const prior = same && screen.parsedAt - previous!.parsedAt >= 150 ? previous : undefined
-      const found = composer(screen, false, prior)
-      if (!same) previous = structuredClone(screen)
+      const found = composer(screen, false)
       if (found.reason || !found.box) return { ready: false, reason: found.reason }
-      const row = found.box.top + 1
-      const content = (screen.lines[row] ?? '').slice(2).trimEnd()
+      const { top, bottom } = found.box
+      const content = (inputLines(screen, top, bottom) ?? []).join('\n').trim()
       if (content) {
-        // Cursor alone cannot distinguish a user's draft from an unstyled prediction.
-        // Require an explicitly styled prediction; unknown themes stay queued.
-        const runs = screen.styled.find(line => line.row === row)?.cells
-        const placeholder = runs?.filter(run => run.text.trim() && !/^❯\s*$/.test(run.text))
-        if (!placeholder?.length || !placeholder.every(run => (run.dim || run.italic) && !run.inverse)) {
-          return { ready: false, reason: 'placeholder_style_unrecognized' }
-        }
+        // Text in the box with nobody having typed in this terminal is Claude's own suggestion or placeholder (in
+        // whatever style its theme draws it); a paste replaces it. Once a human typed, only dim or italic text is.
+        const runs = screen.styled.filter(line => line.row > top && line.row < bottom).flatMap(line => line.cells)
+          .filter(run => run.text.trim() && !/^❯\s*$/.test(run.text))
+        const suggestion = runs.length > 0 && runs.every(run => (run.dim || run.italic) && !run.inverse)
+        if (screen.humanInputRevision > 0 && !suggestion) return { ready: false, reason: 'human_draft' }
       }
       return { ready: true, reason: null }
     },

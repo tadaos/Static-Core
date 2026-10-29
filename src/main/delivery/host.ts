@@ -6,6 +6,7 @@ import type { AttemptContext, ConfirmationInput, DeliveryAdapter, DeliveryScreen
 import { AutoResumeReadinessReason, type AutoResumeReadyResult } from '../../../packages/protocol/auto-resume'
 import { abortableResumeStep } from '../resume/abortable'
 import { REPLY_ROWS, ScreenReplyObserver, replyFrom, replyStart, type ReplyWaiting } from './screen-reply'
+import { AGENT_SETTLE, settled } from './settle'
 
 export type LaunchBaseline = { promptRevision: number; promptSeq: number }
 export type HostAttempt = {
@@ -40,8 +41,9 @@ export type HostDependencies = {
   quietMs?: number
   // Called once when an attempt that may have written ends uncertain, with the last screen it saw.
   capture?(entry: { requestId: string; preset: string; reason: string; envelope: string; screen: DeliveryScreen }): void
-  // How long the target must have written nothing before a paste (D41).
+  // D61 (settle.ts): how long the target must have written nothing, and its screen hash stayed the same, before a paste.
   outputQuietMs?: number
+  stableMs?: number
   pasteTimeoutMs?: number
   confirmationTimeoutMs?: number
   // D53: how long a held agent's composer must stay ready, with no output, before an unseen paste counts as gone.
@@ -71,6 +73,7 @@ export class DeliveryHost {
   // envelope: the request's text, whose echo starts its reply (D59).
   private replies = new Map<string, { agentId: string; observer: ScreenReplyObserver; envelope?: string }>()
   private held = new Map<string, Held>()
+  private stops = new Map<string, number>()
   private now: () => number
   private sleep: (ms: number) => Promise<void>
   private pollMs: number
@@ -94,14 +97,22 @@ export class DeliveryHost {
       return false
     }
     active.confirmed = true
+    // D61: its first observation is the next screen read, not the one before the paste (the paste itself is a change).
     const observer = new ScreenReplyObserver()
-    observer.observe(active.adapter.preset, active.context.baseline)
     this.replies.set(active.input.requestId, { agentId: active.input.binding.agentId, observer, envelope: active.input.envelope })
     return true
   }
 
+  // D61: hooks are only an accelerator. A Stop event settles the agent at once, while its screen stays as it was.
+  stop(agentId: string): void { this.stops.set(agentId, this.now()) }
+  private isSettled(agentId: string, screen: DeliveryScreen): boolean {
+    const times = { quietMs: this.deps.outputQuietMs ?? AGENT_SETTLE.quietMs, stableMs: this.deps.stableMs ?? AGENT_SETTLE.stableMs }
+    return settled({ lastOutputAt: screen.lastOutputAt ?? null, hashChangedAt: screen.hashChangedAt }, this.now(), times, this.stops.get(agentId))
+  }
+
   forget(agentId: string): void {
     this.held.delete(agentId)
+    this.stops.delete(agentId)
     for (const [id, entry] of this.replies) if (entry.agentId === agentId) this.replies.delete(id)
     for (const key of this.typing.keys()) {
       if (key.startsWith(agentId + ':')) this.typing.delete(key)
@@ -126,7 +137,7 @@ export class DeliveryHost {
       if (screen.exited || shellChanged) input.stopped(screen.exited ? 'target_exited' : 'shell_prompt_changed')
       return null
     }
-    const result = entry.observer.observe(input.preset, screen)
+    const result = entry.observer.observe(input.preset, screen, this.stops.get(input.binding.agentId))
     try { input.waiting?.(entry.observer.waiting) } catch { /* a display hint never changes the observation */ }
     if (entry.observer.interrupted) {
       this.replies.delete(input.requestId)
@@ -215,18 +226,18 @@ export class DeliveryHost {
         if (screen.exited) return { ready: false, reason: 'target_exited', detailCode: null }
         if (resolved.shellPromptGuard && (screen.promptRevision !== initial.promptRevision || screen.promptSeq !== initial.promptSeq)) return { ready: false, reason: 'generation_changed', detailCode: null }
         const verdict = resolved.adapter.ready(screen)
-        const styles = screen.styled.length === screen.rows && new Set(screen.styled.map(row => row.row)).size === screen.rows
         if (verdict.reason === 'hooks_review') {
           observe('hooks_review')
           return { ready: false, reason: null, detailCode: null, readinessReason }
         }
-        const ready = styles && verdict.ready
-        if (ready && previous && screen.humanInputRevision === previous.humanInputRevision && screen.seq >= previous.seq && screen.cols === previous.cols && screen.rows === previous.rows && screen.altScreen === previous.altScreen && screen.cursor.x === previous.cursor.x && screen.cursor.y === previous.cursor.y && JSON.stringify(screen.styled) === JSON.stringify(previous.styled)) {
+        // D61: ready once nothing blocks the composer and the screen settled (settle.ts), two samples in a row.
+        const ready = verdict.ready && this.isSettled(binding.agentId, screen)
+        if (ready && previous && screen.humanInputRevision === previous.humanInputRevision && screen.seq >= previous.seq && screen.cols === previous.cols && screen.rows === previous.rows && screen.altScreen === previous.altScreen && screen.cursor.x === previous.cursor.x && screen.cursor.y === previous.cursor.y) {
           observe(null)
           return { ready: true, reason: null, detailCode: null }
         }
         const closed = AutoResumeReadinessReason.safeParse(verdict.reason)
-        observe(!styles ? 'styles_unavailable' : ready ? 'screen_unstable' : closed.success ? closed.data : resolved.adapter.preset === 'claude' ? 'claude_layout_unrecognized' : 'readiness_unrecognized')
+        observe(verdict.ready ? 'screen_unstable' : closed.success ? closed.data : 'modal_or_busy')
         previous = ready ? screen : undefined
         await sleep()
       }
@@ -244,8 +255,7 @@ export class DeliveryHost {
     if (screen.exited) return 'target_exited'
     if (input.shellPromptGuard && (screen.promptRevision !== input.launch.promptRevision || screen.promptSeq !== input.launch.promptSeq)) return 'shell_prompt_changed'
     if (!screen.bracketedPaste) return 'no_bracketed_paste'
-    if (screen.styled.length !== screen.rows || new Set(screen.styled.map(row => row.row)).size !== screen.rows) return 'styles_unavailable'
-    if (screen.lastTypedAt !== null && this.now() - screen.lastTypedAt < (this.deps.quietMs ?? 15000)) return 'human_control'
+    if (screen.lastTypedAt !== null && this.now() - screen.lastTypedAt < (this.deps.quietMs ?? 3000)) return 'human_control'
     if (baseline) {
       if (screen.humanInputRevision !== baseline.humanInputRevision) return 'human_input'
       if (screen.cols !== baseline.cols || screen.rows !== baseline.rows || screen.altScreen !== baseline.altScreen) return 'geometry_changed'
@@ -342,20 +352,18 @@ export class DeliveryHost {
       if (hold && !(await this.settle(hold, input))) return { state: 'not_ready', reason: 'previous_paste_unsettled' }
       const first = await look()
       let reason = this.guard(input, first)
+      // D61: the only proof of idle is the screen's own: output quiet and its hash stable (settle.ts), for every agent.
+      // A visible blocker (a permission, a picker, folder trust) waits for the user; nothing answers it.
       const initial = adapter.ready(first)
-      if (reason || (!initial.ready && initial.reason !== 'idle-not-positively-recognized')) return { state: 'not_ready', reason: reason ?? initial.reason ?? 'not_ready' }
+      if (reason || !initial.ready) return { state: 'not_ready', reason: reason ?? initial.reason ?? 'not_ready' }
+      if (!this.isSettled(input.binding.agentId, first)) return { state: 'not_ready', reason: 'not_settled' }
       await this.sleep(Math.max(150, this.pollMs))
       const second = await look()
       reason = this.guard(input, second, first)
       if (reason) return { state: 'not_ready', reason }
       if (!adapter.ready(second).ready) return { state: 'not_ready', reason: adapter.ready(second).reason ?? 'not_ready' }
-      if (second.cursor.x !== first.cursor.x || second.cursor.y !== first.cursor.y || JSON.stringify(second.styled) !== JSON.stringify(first.styled)) {
-        return { state: 'not_ready', reason: 'screen_unstable' }
-      }
-      // A working agent redraws all the time (its timer, its spinner); an idle one writes nothing. Two equal samples
-      // can still fall between a turn's redraws (D41, live test 2026-10-28: a paste landed in Codex mid-turn).
-      if (second.lastOutputAt != null && this.now() - second.lastOutputAt < (this.deps.outputQuietMs ?? 1000)) {
-        return { state: 'not_ready', reason: 'output_active' }
+      if (second.cursor.x !== first.cursor.x || second.cursor.y !== first.cursor.y || !this.isSettled(input.binding.agentId, second)) {
+        return { state: 'not_ready', reason: 'not_settled' }
       }
       let latest = second
       let pasteEvidence: PasteEvidence | undefined

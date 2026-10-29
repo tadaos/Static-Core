@@ -46,9 +46,9 @@ describe('claude readiness blockers', () => {
     expect(claudeLayoutReadiness(screen).ready).toBe(true)
     lines.unshift('✶ Thinking…'); screen.cursor.y++
     expect(claudeLayoutReadiness(screen).reasons).toContain('busy-spinner')
+    // D61: idle is no longer read from the layout (no done marker needed): the settled screen decides it.
     lines[0] = 'unrecognized status'; lines[1] = 'unrecognized status'
-    expect(claudeLayoutReadiness(screen).ready).toBe(false)
-    expect(claudeLayoutReadiness(screen, structuredClone(screen)).ready).toBe(true)
+    expect(claudeLayoutReadiness(screen).ready).toBe(true)
   })
   const idle = real('doneIdle')
   const cases: [string, ClaudeScreen, string][] = [
@@ -131,8 +131,7 @@ describe('claude 2.1.306 effort indicator (real T3 screen, progress/m1/evidence/
   it('rejects a spinner behind the indicator, but accepts an empty composer without a done marker', () => {
     expect(claudeReadiness(screen('· Brewing… (12s · esc to interrupt)'), V).ready).toBe(false)
     expect(claudeReadiness(screen('✶ Spelunking… (3s)'), V).reasons).toContain('busy-spinner')
-    expect(claudeReadiness(screen(''), V).ready).toBe(false)
-    expect(claudeLayoutReadiness(screen(''), screen('')).ready).toBe(true)
+    expect(claudeReadiness(screen(''), V).ready).toBe(true)
   })
 })
 

@@ -2,39 +2,47 @@ import { describe, expect, it } from 'vitest'
 import { createClaudeAdapter } from './claude'
 import { deliveryScreen } from './host'
 import { context, envelope, hook, inspection, pasted } from './test-screens'
+import real308 from '../fixtures/delivery/claude/diag-2.1.308-1.json'
 
 const adapter = createClaudeAdapter()
 const screen = (raw = inspection()) => deliveryScreen(raw, 0, null)
 describe('Claude v5 positive styled recognition', () => {
-  it('requires two independent stable samples without done; scans the entire viewport for spinners', () => {
+  // D61: idle is the settled screen (settle.ts, host.ts), not a done marker; a running turn is a label, not a blocker.
+  it('needs no done marker and does not wait on a status line', () => {
     const adapter = createClaudeAdapter(), raw = inspection()
     raw.lines = raw.lines.map(line => /^✻/.test(line.trim()) ? 'unrecognized status' : line)
     raw.styled = raw.lines.map((text, row) => ({ row, runs: [{ text, fg: -1, bg: -1, dim: false, italic: false, inverse: false }] }))
     const first = deliveryScreen(raw, 1000, null)
-    expect(adapter.ready(first).reason).toBe('idle-not-positively-recognized')
-    expect(adapter.ready(first).ready).toBe(false)
-    expect(adapter.ready({ ...first, parsedAt: 1149 }).ready).toBe(false)
-    expect(adapter.ready({ ...first, parsedAt: 1150 }).ready).toBe(true)
+    expect(adapter.ready(first)).toEqual({ ready: true, reason: null })
     first.lines[0] = '✶ Thinking…'
-    expect(adapter.ready({ ...first, parsedAt: 1300 }).reason).toContain('busy-spinner')
+    expect(adapter.ready(first)).toEqual({ ready: true, reason: null })
+  })
+  // Real capture (Claude 2.1.308, idle, no done marker): the screen that used to stay queued as
+  // idle-not-positively-recognized is ready under D61; whether it settled is the host's (settle.ts).
+  it('is ready on the real 2.1.308 idle screen with no done marker (D61)', () => {
+    const raw = inspection(undefined, { lines: real308.lines, rows: real308.viewport.rows, cols: real308.viewport.cols, cursor: { x: real308.cursor.x, y: real308.cursor.y },
+      styled: real308.styled as never, altScreen: real308.modes.altScreen })
+    expect(adapter.ready(screen(raw))).toEqual({ ready: true, reason: null })
   })
   it('enables production submission based on screen evidence', () => {
     expect(adapter.ready(screen())).toEqual({ ready: true, reason: null })
   })
-  it('requires styles and rejects inverse selections, human drafts and permission pickers', () => {
-    expect(adapter.ready(screen(inspection(undefined, { styled: undefined }))).ready).toBe(false)
+  it('needs no styles nor a known background, and rejects inverse selections, human drafts and permission pickers', () => {
+    expect(adapter.ready(screen(inspection(undefined, { styled: undefined })))).toEqual({ ready: true, reason: null })
     const inverse = inspection()
     inverse.styled![0].runs[0].inverse = true
     expect(adapter.ready(screen(inverse)).reason).toBe('selection_or_popup')
     const colored = inspection(), below = colored.rows - 1
     colored.styled![below].runs[0] = { text: 'selected completion', fg: 15, bg: 4, dim: false, italic: false, inverse: false }
-    expect(adapter.ready(screen(colored)).reason).toBe('overlay_style_unrecognized')
+    expect(adapter.ready(screen(colored))).toEqual({ ready: true, reason: null })
     // Claude 2.1.312 paints the user's own prompts in the transcript with a background: not an overlay.
     const transcript = inspection()
     transcript.lines[0] = '❯ Troquei o modelo do Codex.'
     transcript.styled![0].runs[0] = { text: transcript.lines[0], fg: -1, bg: 3618615, dim: false, italic: false, inverse: false }
     expect(adapter.ready(screen(transcript))).toEqual({ ready: true, reason: null })
-    expect(adapter.ready(screen(pasted('human draft'))).ready).toBe(false)
+    // Text in the box with nobody having typed is Claude's own suggestion; once a human typed, it is a draft.
+    expect(adapter.ready(screen(pasted('human draft')))).toEqual({ ready: true, reason: null })
+    expect(adapter.ready(screen(pasted('human draft', { humanInputRevision: 1 })))).toEqual({ ready: false, reason: 'human_draft' })
     const modal = inspection()
     modal.lines[0] = '❯ 1. Yes'
     expect(adapter.ready(screen(modal)).reason).toContain('numbered-choice')
@@ -48,8 +56,12 @@ describe('Claude v5 positive styled recognition', () => {
       { text: 'Try "write a test"', fg: -1, bg: -1, dim: true, italic: false, inverse: false }
     ]
     expect(adapter.ready(screen(raw)).ready).toBe(true)
+    raw.humanInputRevision = 1
+    expect(adapter.ready(screen(raw)).ready).toBe(true)
     raw.styled![32].runs[1].dim = false
-    expect(adapter.ready(screen(raw)).reason).toBe('placeholder_style_unrecognized')
+    expect(adapter.ready(screen(raw)).reason).toBe('human_draft')
+    raw.humanInputRevision = 0
+    expect(adapter.ready(screen(raw)).ready).toBe(true)
   })
   it('rejects slash and @ overlays outside the input box', () => {
     for (const label of ['Suggestions for @file', 'Enter to select /command']) {

@@ -6,7 +6,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { ConversationIdSchema, PresetSchema, PresetsFileSchema, StartupSchema, type AutoResumeDetailCode, type AutoResumeReason, type Preset } from '../../packages/protocol'
 
 export const DEFAULT_PRESETS: readonly Preset[] = [
-  { id: 'claude', label: 'Claude', defaultName: 'Claude', startup: 'claude', binary: 'claude', delivery: 'tui', resume: { kind: 'flag', template: '--resume {id}', last: '--continue' }, hooks: true, detector: 'claude' },
+  { id: 'claude', label: 'Claude', defaultName: 'Claude', startup: 'claude', binary: 'claude', delivery: 'tui', resume: { kind: 'flag', template: '--resume {id}', last: '--continue' }, hooks: false, detector: 'claude' },
   { id: 'codex', label: 'Codex', defaultName: 'Codex', startup: 'codex', binary: 'codex', delivery: 'tui', resume: { kind: 'subcommand', template: 'resume {id}', last: 'resume --last' }, hooks: false, detector: 'codex' },
   // Flags confirmed against the installed CLIs on 2026-10-23 (`opencode --help`, `agy --help`). The Antigravity CLI
   // binary is `agy` (%LOCALAPPDATA%\agy\bin\agy.exe); `antigravity-ide` is the IDE launcher, not the agent.

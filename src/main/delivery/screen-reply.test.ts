@@ -20,26 +20,31 @@ it('reads a reply from the last echo of the request, or none', () => {
 })
 
 const screenOf = (preset: string) => preset === 'claude' ? inspection() : codex164Inspection()
-it.each(['claude','codex'])('%s captures plain viewport after positive idle samples, once the turn was seen running', preset => {
+// D61: the reply is the screen settled (quiet 1 s, hash stable 2 s) after at least one change since the Enter.
+it.each(['claude','codex'])('%s returns the screen once it settled after one change since the Enter', preset => {
   const observer = new ScreenReplyObserver()
-  const busy = screenOf(preset), raw = screenOf(preset)
-  busy.lines[0] = '✶ Thinking…'
+  const entered = screenOf(preset), raw = screenOf(preset)
   raw.lines[0] = preset === 'claude' ? '✻ Cooked for 5s · done 10:46' : 'Worked for 5s'
   raw.lines[1] = 'Answer: sk-local-secret is intentionally retained'
-  expect(observer.observe(preset, deliveryScreen(busy, 0, null))).toBeNull()
+  expect(observer.observe(preset, deliveryScreen(entered, 0, null))).toBeNull()
   expect(observer.observe(preset, deliveryScreen(raw, 100, null))).toBeNull()
-  expect(observer.observe(preset, deliveryScreen(raw, 250, null))).toBe(raw.lines.join('\n'))
+  expect(observer.observe(preset, deliveryScreen(raw, 2099, null))).toBeNull()
+  expect(observer.observe(preset, deliveryScreen(raw, 2100, null))).toBe(raw.lines.join('\n'))
+  // The terminal's own hash and its time of change, when it tracks them; a Stop hook settles an unchanged screen at once.
+  const tracked = new ScreenReplyObserver(), at = (hash: string, changed: number, now: number) => deliveryScreen({ ...raw, hash, hashChangedAt: changed, lastOutputAt: changed }, now, null)
+  expect(tracked.observe(preset, at('a', 0, 0))).toBeNull()
+  expect(tracked.observe(preset, at('b', 500, 600))).toBeNull()
+  expect(tracked.observe(preset, at('b', 500, 600), 550)).toBe(raw.lines.join('\n'))
+  expect(tracked.observe(preset, at('b', 500, 2499))).toBeNull()
+  expect(tracked.observe(preset, at('b', 500, 2500))).toBe(raw.lines.join('\n'))
 })
 
-// D57: the screen the Enter left (an old "Worked for"/done, no spinner yet) is never the reply.
-it.each(['claude','codex'])('%s never returns the screen from before the turn, however long it stays', preset => {
+// D61: a screen that never changes after the Enter is returned anyway after 10 s, as the Maestri does with a shell.
+it.each(['claude','codex'])('%s returns an unchanged screen only after the 10 s fallback', preset => {
   const observer = new ScreenReplyObserver(), raw = screenOf(preset)
   raw.lines[0] = preset === 'claude' ? '✻ Cooked for 5s · done 10:46' : 'Worked for 12s'
-  for (const at of [0, 500, 2000, 60000]) expect(observer.observe(preset, deliveryScreen(raw, at, null))).toBeNull()
-  // A turn too short to be sampled running still moves the screen on: that is its proof.
-  const next = structuredClone(raw); next.lines[1] = 'Answer: done'
-  expect(observer.observe(preset, deliveryScreen(next, 60100, null))).toBeNull()
-  expect(observer.observe(preset, deliveryScreen(next, 62100, null))).toBe(next.lines.join('\n'))
+  for (const at of [0, 500, 2000, 9999]) expect(observer.observe(preset, deliveryScreen(raw, at, null))).toBeNull()
+  expect(observer.observe(preset, deliveryScreen(raw, 10000, null))).toBe(raw.lines.join('\n'))
 })
 
 // D57: a status quoted in the transcript or in a reply is text, not a running turn.
@@ -52,12 +57,16 @@ it.each(['claude','codex'])('%s closes a reply that quotes a status', preset => 
   expect(observer.observe(preset, deliveryScreen(raw, 2100, null))).toBe(raw.lines.join('\n'))
 })
 
-it('a status drawn below the last prompt echo is a running turn; one in the echo is not', () => {
-  const echoed = codex164Inspection()
+// D61: a status is a label (working), never a lock; drawn below the last prompt echo it is a running turn, in the echo not.
+it('labels a status drawn below the last prompt echo as working; one in the echo is not', () => {
+  const echoed = codex164Inspection(), observer = new ScreenReplyObserver()
   echoed.lines[20] = '› ✶ Thinking… (2s · esc to interrupt) é o que o Codex'; echoed.lines[21] = '  mostra (3s • esc to interrupt) quando trabalha'
-  expect(createCodexAdapter().ready(deliveryScreen(echoed, 0, null)).reason).not.toBe('modal_or_busy')
+  observer.observe('codex', deliveryScreen(echoed, 0, null))
+  expect(observer.working).toBe(false)
   echoed.lines[24] = '• Working (3s • esc to interrupt)'
-  expect(createCodexAdapter().ready(deliveryScreen(echoed, 0, null))).toMatchObject({ ready: false, reason: 'modal_or_busy' })
+  observer.observe('codex', deliveryScreen(echoed, 100, null))
+  expect(observer.working).toBe(true)
+  expect(createCodexAdapter().ready(deliveryScreen(echoed, 0, null)).reason).not.toBe('modal_or_busy')
 })
 
 // D57: a permission prompt the turn stopped at waits for the user; the reply is what follows the user's answer.
@@ -90,12 +99,15 @@ it('resets stability on output and never captures a draft or a human-modified tu
   expect(draft.observe('codex',deliveryScreen(typed,3000,null))).toBeNull()
 })
 
-it.each(['esc to interrupt', 'Working', 'Working…', 'Thinking', '✶ Thinking…', '✻ Brewing...', '✻ running stop hooks…'])('never completes a stationary working screen: %s', status => {
+// D61: a real turn redraws its status (its timer, its spinner), so the screen does not settle while it runs; a status
+// that stopped moving is only a label.
+it.each(['esc to interrupt', 'Working', 'Working…', 'Thinking', '✶ Thinking…', '✻ Brewing...', '✻ running stop hooks…'])('a status keeps no lock once the screen settled: %s', status => {
   for (const preset of ['claude','codex']) {
-    const observer = new ScreenReplyObserver(), raw = preset==='claude'?inspection():codex164Inspection()
+    const observer = new ScreenReplyObserver(), entered = preset==='claude'?inspection():codex164Inspection(), raw = structuredClone(entered)
     raw.lines[0]=status
-    observer.observe(preset,deliveryScreen(raw,0,null))
-    expect(observer.observe(preset,deliveryScreen(raw,3000,null))).toBeNull()
+    observer.observe(preset,deliveryScreen(entered,0,null))
+    expect(observer.observe(preset,deliveryScreen(raw,100,null))).toBeNull()
+    expect(observer.observe(preset,deliveryScreen(raw,2100,null))).toBe(raw.lines.join('\n'))
   }
 })
 

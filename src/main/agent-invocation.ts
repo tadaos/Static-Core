@@ -138,6 +138,8 @@ export type PreparerDeps = {
   hookCommand(shell: 'bash' | 'powershell'): string | null
   // The codex preset's hooks flag (5.10: off by default, no hooks by argv).
   codexHooks?(): boolean
+  // The claude preset's hooks flag (D61: off by default; --settings only when on).
+  claudeHooks?(): boolean
   // Installs (or keeps) the stcore skill the provider reads (D16, primer.ts); never throws.
   skill(provider: 'claude' | 'codex'): unknown
   // The role for this invocation (the project's default for the provider), or undefined.
@@ -162,7 +164,7 @@ export function invocationPreparer(deps: PreparerDeps): PrepareInvocation {
 }
 async function claude(deps: PreparerDeps, invocationId: string, input: InvocationInput, role: Role | undefined, frozen: PreparedInvocation['role']): Promise<PreparedInvocation> {
   const plan = planClaude(input.argv)
-  const prepared = await prepareClaudeLaunch({ sessionId: invocationId, cwd: input.cwd, roleText: role?.instructions, dispatcherCommand: deps.hookCommand('bash'), runtimeDir: deps.runtimeDir, resume: plan.resume, unbound: plan.unbound }, deps.claudeVersion)
+  const prepared = await prepareClaudeLaunch({ sessionId: invocationId, cwd: input.cwd, roleText: role?.instructions, dispatcherCommand: deps.hookCommand('bash'), hooks: deps.claudeHooks?.() ?? false, runtimeDir: deps.runtimeDir, resume: plan.resume, unbound: plan.unbound }, deps.claudeVersion)
   let released = false
   const release = () => { if (released) return; released = true; releaseClaudeLaunch(deps.runtimeDir, invocationId) }
   try {

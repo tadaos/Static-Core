@@ -1,9 +1,25 @@
-import { it, expect } from 'vitest'
+import { it, expect, vi } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { Requests, renderEnvelope } from './requests'
 import { Dispatcher } from './dispatcher'
 import { SessionRegistry } from './session-registry'
+it('logs deliveryReason changes once without logging repeated deferrals',async()=>{
+  const db=new DatabaseSync(':memory:'),requests=new Requests(db),registry=new SessionRegistry('pipe')
+  const origin=registry.create('w','claude'),target=registry.create('w','codex')
+  let reason='busy'
+  const dispatcher=new Dispatcher(registry,requests,{codex:async()=>({state:'not_ready',reason})})
+  requests.send(origin.id,target.id,'task')
+  const log=vi.spyOn(console,'log').mockImplementation(()=>{})
+  try {
+    await dispatcher.pump(target.id);await dispatcher.pump(target.id)
+    reason='waiting';await dispatcher.pump(target.id)
+    expect(log.mock.calls.map(args=>args[0])).toEqual([
+      `[delivery] ${target.id} deliveryReason null -> busy`,
+      `[delivery] ${target.id} deliveryReason busy -> waiting`
+    ])
+  } finally {await dispatcher.close();registry.close();db.close();log.mockRestore()}
+})
 it.each([false,true])('ask back resolves the reverse request and delivers a new plain prompt (screen first=%s)',async screenFirst=>{
   const db=new DatabaseSync(':memory:'),requests=new Requests(db),registry=new SessionRegistry('pipe')
   const origin=registry.create('w','claude'),target=registry.create('w','codex')

@@ -18,7 +18,6 @@ const BLOCKERS: [RegExp, string][] = [
   [/trust this folder|Quick safety check/i, 'trust-dialog'],
   [/Press .* to (continue|exit)/i, 'modal'],
 ]
-const DONE = /^✻\s+.*·\s*done\b/i
 
 function findBox(lines: string[]): InputBox | null {
   // Last pair of rules near the bottom; the prompt sits between them. Its height has no fixed limit: with the fullscreen
@@ -34,8 +33,9 @@ export function claudeReadiness(screen: ClaudeScreen, _version: string | null): 
   return claudeLayoutReadiness(screen)
 }
 
-// v5 uses positive layout recognition; version/trust are diagnostic metadata only.
-export function claudeLayoutReadiness(screen: ClaudeScreen, previous?: ClaudeScreen): Readiness {
+// v5 recognizes the layout (the box, its blockers); version/trust are diagnostic metadata only. Idle is no longer read
+// here (D61): _previous is kept for callers that still pass one.
+export function claudeLayoutReadiness(screen: ClaudeScreen, _previous?: ClaudeScreen): Readiness {
   if (screen.exited) return { ready: false, reasons: ['exited'], box: null }
   const { lines, cursor } = screen, reasons: string[] = []
   const text = lines.join('\n')
@@ -56,16 +56,13 @@ export function claudeLayoutReadiness(screen: ClaudeScreen, previous?: ClaudeScr
   if (cursor.y !== row) reasons.push('cursor-not-in-input')
   if (!content && cursor.x !== 2) reasons.push('cursor-not-at-start')
   // Status chrome can sit between the spinner/done line and the composer.
-  const spinner = !!live(['hooks', 'spinner'])
-  if (spinner) reasons.push('busy-spinner')
-  const done = lines.slice(0, box.top).some(line => DONE.test(line.trim()))
-  const stable = previous && !previous.exited && previous.cursor.x === cursor.x && previous.cursor.y === cursor.y && JSON.stringify(previous.lines) === JSON.stringify(lines)
-  if (!spinner && !done && !stable) reasons.push('idle-not-positively-recognized')
+  // 'busy' and 'busy-spinner' label a running turn; delivery does not wait on them (D61: idle is the settled screen).
+  if (live(['hooks', 'spinner'])) reasons.push('busy-spinner')
   return { ready: reasons.length === 0, reasons, box }
 }
 
 // Reasons expected while our own paste sits in the input box.
-const PASTE_TOLERATED = new Set(['input-not-empty', 'idle-not-positively-recognized', 'cursor-not-in-input', 'cursor-not-at-start'])
+const PASTE_TOLERATED = new Set(['input-not-empty', 'cursor-not-in-input', 'cursor-not-at-start'])
 
 // Confirms the box holds our paste and nothing else, before Enter. This proves the format, not byte equality:
 // equality is proven only by the envelope in UserPromptSubmit (submitted).

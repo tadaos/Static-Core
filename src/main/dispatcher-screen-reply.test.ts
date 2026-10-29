@@ -54,7 +54,8 @@ for (const preset of ['claude','codex'] as const) {
       if(mode==='replaced') registry.revoke(target.id)
       if(mode==='timeout') vi.spyOn(Date,'now').mockReturnValue(JSON.parse(originalConfirmation!).at+3600000)
       await dispatcher.pump(target.id)
-      clock+=mode==='permission'?2000:500
+      // D61: the reply is the screen once its hash held for 2 s after the turn's change.
+      clock+=2000
       if(mode==='explicit-during') onInspect=()=>{requests.reply(target.id,row.id,'explicit answer')}
       await dispatcher.pump(target.id)
       const result=requests.get(row.id)
@@ -74,7 +75,7 @@ for (const preset of ['claude','codex'] as const) {
       }
       // Observation must not submit the queued successor, or approve a permission prompt.
       if(mode==='human') {
-        expect(requests.get(next.id).attempted_at).toBeNull() // Existing 15 s human quiet guard still applies.
+        expect(requests.get(next.id).attempted_at).toBeNull() // The human quiet guard (3 s, D61) still applies.
         clock+=15000
         await dispatcher.pump(target.id)
         expect(requests.get(next.id).attempted_at).not.toBeNull()

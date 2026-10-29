@@ -71,6 +71,8 @@ for (const provider of ['claude', 'codex'] as const) {
     expect(h.adapter.ready(deliveryScreen(raw, 0, null)).ready).toBe(true)
     raw.styled![row].runs[1].dim = false
     raw.styled![row].runs[1].italic = false
+    // Plain text a human typed (D61: with nobody having typed, Claude's box holds only its own suggestion).
+    raw.humanInputRevision = 1
     expect(h.adapter.ready(deliveryScreen(raw, 0, null)).ready).toBe(false)
   })
 

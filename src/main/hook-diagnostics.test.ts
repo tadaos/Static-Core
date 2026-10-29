@@ -45,12 +45,11 @@ it('records authenticated pipe contact, rejected SessionStart codes, acceptance 
   try {
     expect(dispatcher.deliveryStatus(agent.id).reason).toBe('binding_unavailable')
     await expect(rpcCall({ ...credentials, token: '0'.repeat(64) }, 'hook.event', {})).rejects.toThrow('Unauthorized')
-    expect(registry.missingHookReason(agent.id)).toBe('hook_auth_failed')
+    expect(registry.hookDiagnostics(agent.id).authFailures).toBe(1)
     expect(registry.hookDiagnostics(agent.id)).toMatchObject({ lastAuthFailureCode: 'auth', lastPipeAt: null })
     expect(registry.hookDiagnostics(other.id).authFailures).toBe(0)
     expect(agent.providerConfirmed).not.toBe(true)
     await expect(hook({ hook_event_name: 'Stop', session_id: randomUUID() })).rejects.toThrow('Hook event mismatch')
-    expect(registry.missingHookReason(agent.id)).toBe('hook_rejected')
     expect(registry.hookDiagnostics(agent.id)).toMatchObject({ sessionStart: 'rejected', rejection: 'event_mismatch', lastPipeAt: expect.any(Number), lastHookAt: expect.any(Number) })
     await expect(hook({ session_id: 'not-a-uuid' })).rejects.toThrow()
     expect(registry.hookDiagnostics(agent.id).rejection).toBe('invalid_payload')

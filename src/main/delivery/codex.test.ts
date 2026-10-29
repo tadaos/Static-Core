@@ -79,11 +79,15 @@ it('enables screen submission and recognizes only an empty, styled, idle compose
   for (const draft of ['human draft', '/model', '@file']) {
     expect(adapter.ready(deliveryScreen(codexInspection(draft), 0, null)).ready).toBe(false)
   }
-  for (const modal of ['Allow once', 'Enter to select', 'Working', 'Esc to cancel']) {
+  for (const modal of ['Allow once', 'Enter to select', 'Esc to cancel']) {
     const raw = codexInspection()
     raw.lines[0] = modal
     expect(adapter.ready(deliveryScreen(raw, 0, null)).ready).toBe(false)
   }
+  // D61: a running turn is a label, not a blocker; the settled screen (host.ts) decides when to paste.
+  const working = codexInspection()
+  working.lines[0] = '• Working (3s • esc to interrupt)'
+  expect(adapter.ready(deliveryScreen(working, 0, null)).ready).toBe(true)
   const overlay = codexInspection()
   overlay.styled![0].runs[0].inverse = true
   expect(adapter.ready(deliveryScreen(overlay, 0, null)).ready).toBe(false)

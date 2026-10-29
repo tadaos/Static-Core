@@ -143,7 +143,9 @@ describe('C. ocupado/ocioso pelo ciclo do turno (5.55 / D57)', () => {
     const text = codex164Inspection()
     text.lines[0] = 'Worked for 5s'; text.lines[1] = '  * Carregando dados...'
     expect(observer.observe('codex', deliveryScreen(text, 500, null))).toBeNull()
-    expect(observer.observe('codex', deliveryScreen(text, 700, null))).toBe(text.lines.join('\n'))
+    // D61 (5.59): a resposta sai quando a tela assenta (hash estável 2 s), não mais por reconhecer o "Worked for".
+    expect(observer.observe('codex', deliveryScreen(text, 2499, null))).toBeNull()
+    expect(observer.observe('codex', deliveryScreen(text, 2500, null))).toBe(text.lines.join('\n'))
   })
   it('C1 (Claude): a mesma linha, ou "esc to interrupt" citado no transcript, não bloqueia mais a COLAGEM', () => {
     const spinnerLike = inspection(); spinnerLike.lines[1] = '  * Carregando dados…'
@@ -161,13 +163,18 @@ describe('C. ocupado/ocioso pelo ciclo do turno (5.55 / D57)', () => {
     // Tela logo depois do Enter: caixa limpa, "Worked for" do turno ANTERIOR ainda visível, spinner ainda não desenhado.
     const after = codex164Inspection()
     after.lines[0] = 'Worked for 12s'; after.lines[1] = '  (resposta da tarefa anterior)'; after.lines[2] = '› Tarefa 2: faça Y'
+    // D61 (5.59): "nunca" virou "não antes de 10 s": uma tela que não muda nada depois do Enter volta pelo fallback de
+    // tempo, como o Maestri faz com o shell; qualquer mudança antes disso é a prova do turno.
     const observer = new ScreenReplyObserver()
-    for (const at of [0, 500, 3000, 60000]) expect(observer.observe('codex', deliveryScreen(after, at, null))).toBeNull()
+    for (const at of [0, 500, 3000, 9000]) expect(observer.observe('codex', deliveryScreen(after, at, null))).toBeNull()
     const working = codex164Inspection(); working.lines[1] = '• Working (1s • esc to interrupt)'
-    expect(observer.observe('codex', deliveryScreen(working, 60500, null))).toBeNull()
+    expect(observer.observe('codex', deliveryScreen(working, 9500, null))).toBeNull()
     const done = codex164Inspection(); done.lines[0] = 'Worked for 48s'; done.lines[1] = '  Resultado da tarefa 2'
-    expect(observer.observe('codex', deliveryScreen(done, 61000, null))).toBeNull()
-    expect(observer.observe('codex', deliveryScreen(done, 61200, null))).toBe(done.lines.join('\n'))
+    expect(observer.observe('codex', deliveryScreen(done, 10000, null))).toBeNull()
+    expect(observer.observe('codex', deliveryScreen(done, 12000, null))).toBe(done.lines.join('\n'))
+    const still = new ScreenReplyObserver()
+    expect(still.observe('codex', deliveryScreen(after, 0, null))).toBeNull()
+    expect(still.observe('codex', deliveryScreen(after, 10000, null))).toBe(after.lines.join('\n'))
   })
   it('C3 (Claude): um prompt de permissão parado não é resposta: o pedido fica esperando a decisão do usuário', () => {
     const raw = inspection()

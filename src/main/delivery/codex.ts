@@ -1,8 +1,7 @@
 import type { DeliveryAdapter, DeliveryScreen, PasteEvidence } from './adapter'
 import { pastedCounts, pasteProof, pastePrefix } from './paste-text'
-import { liveStatus } from './busy'
 
-function composer(screen: DeliveryScreen, confirming = false) {
+function composer(screen: DeliveryScreen) {
   // Synthetic negative fixture only. Recognition can stop an observer, never approve a hook.
   const title = screen.lines.findLastIndex(line => /^\s*(?:[╭│┃]\s*)?(?:review (?:your )?hooks|hooks? (?:review|require approval|need approval))\s*[.!?:]?\s*$/i.test(line))
   const panel = title < 0 ? [] : screen.lines.slice(title + 1, title + 9)
@@ -26,14 +25,9 @@ function composer(screen: DeliveryScreen, confirming = false) {
     const update = screen.lines.some(line => /^\s*(?:[✨•]\s*)?Update available\b/i.test(line)) && screen.lines.some(line => /\bUpdate now\b/i.test(line))
     return { row: -1, reason: update ? 'update_choice' : 'numbered_choice' }
   }
-  if (screen.styled.length !== screen.rows) return { row: -1, reason: 'styles_unavailable' }
-  if (screen.styled.some(row => row.cells.some(run => run.inverse || (run.bg !== -1 && run.text.trim())))) {
-    return { row: -1, reason: 'selection_or_overlay' }
-  }
-  // D57: a running turn only by a status where one is drawn, never by a reply or a prompt that quotes one (busy.ts).
-  const footer = composerRow < 0 ? undefined : Math.max(composerRow, screen.cursor.y) + 1
-  if (screen.lines.some(line => /esc to cancel|enter to (?:select|confirm)|^\s*(?:allow once|suggestions|autocomplete)\b/i.test(line)) ||
-      !confirming && liveStatus(screen.lines, composerRow, footer)) {
+  if (screen.styled.some(row => row.cells.some(run => run.inverse))) return { row: -1, reason: 'selection_or_overlay' }
+  // D61: a running turn (busy.ts) is a label, never a blocker; idle is the settled screen (settle.ts). A modal is one.
+  if (screen.lines.some(line => /esc to cancel|enter to (?:select|confirm)|^\s*(?:allow once|suggestions|autocomplete)\b/i.test(line))) {
     return { row: -1, reason: 'modal_or_busy' }
   }
   const candidates = screen.lines.flatMap((line, row) => /^› /.test(line) ? [row] : [])
@@ -104,7 +98,7 @@ export function createCodexAdapter(): DeliveryAdapter {
     },
     confirm(evidence, context) {
       if (evidence.kind === 'screen') {
-        const after = evidence.afterEnter, found = composer(after, true)
+        const after = evidence.afterEnter, found = composer(after)
         const text = found.row < 0 ? null : after.lines[found.row].slice(2).trim()
         const ok = after.seq > evidence.beforeEnter.seq && !after.exited && text !== null && (text === '' || text === 'Ask Codex to do anything') && !found.reason
         return { ok, reason: ok ? null : 'composer_not_cleared', seq: after.seq }

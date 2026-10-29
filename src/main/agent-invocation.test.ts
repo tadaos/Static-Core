@@ -98,6 +98,7 @@ function deps(over: Partial<PreparerDeps> = {}) {
   const value: PreparerDeps = {
     runtimeDir: mkdtempSync(join(tmpdir(), 'stcore-invocation-')),
     hookCommand: shell => `node stcore hook --shell ${shell}`,
+    claudeHooks: () => true,
     skill: () => 'unchanged',
     role: () => ({ name: 'revisor', hash: 'f'.repeat(64), source: 'project', path: 'C:\\repo\\.stcore\\roles\\revisor.md', instructions: 'ROLE' }),
     resolve: (_, args) => { resolved.push(args); return { file: BIN, args } },

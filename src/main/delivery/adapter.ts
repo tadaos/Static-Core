@@ -11,6 +11,7 @@ export type DeliveryScreen = {
   cursor: { x: number; y: number }; cols: number; rows: number
   bracketedPaste: boolean; altScreen: boolean; lastTypedAt: number | null; lastOutputAt?: number | null
   humanInputRevision: number; promptRevision: number; promptSeq: number; exited: boolean
+  hash?: string; hashChangedAt?: number | null; hashChanges?: number
 }
 export type AttemptContext = {
   binding: DeliveryBinding; requestId: string; attemptId: string; envelope: string; envelopeHash: string

@@ -229,7 +229,7 @@ describe('shared delivery host', () => {
   })
   for (const [label, change] of [
     ['modal', (raw: Inspection) => { raw.lines[0] = '❯ 1. Yes'; return raw }],
-    ['styles absent', (raw: Inspection) => ({ ...raw, styled: undefined })],
+    ['no output received yet', (raw: Inspection) => ({ ...raw, lastOutputAt: null })],
     ['exited', (raw: Inspection) => ({ ...raw, exited: true })],
     ['new shell prompt', (raw: Inspection) => ({ ...raw, promptRevision: 2 })],
     ['bracketed paste disabled', (raw: Inspection) => ({ ...raw, bracketedPaste: false })],
@@ -244,10 +244,23 @@ describe('shared delivery host', () => {
   }
   it('writes nothing while the target still writes output, though two samples look idle (D41)', async () => {
     const h = harness({ confirm: true, change: (raw, _stage, clock) => ({ ...raw, lastOutputAt: clock - 400 }) })
-    expect(await h.host.attempt(h.adapter, h.input)).toEqual({ state: 'not_ready', reason: 'output_active' })
+    expect(await h.host.attempt(h.adapter, h.input)).toEqual({ state: 'not_ready', reason: 'not_settled' })
     expect(h.log).toEqual([])
     const quiet = harness({ confirm: true, change: (raw, _stage, clock) => ({ ...raw, lastOutputAt: clock - 1200 }) })
     expect((await quiet.host.attempt(quiet.adapter, quiet.input)).state).toBe('confirmed')
+  })
+  // D61: idle = output quiet for 1 s and the visible screen's hash unchanged for 2 s; a Stop hook only speeds it up.
+  it('pastes only once the screen hash held for 2 s, or at once after a Stop with the screen unchanged since', async () => {
+    const at = (changed: number) => (raw: Inspection, stage: string, clock: number) => stage === 'empty' ? { ...raw, lastOutputAt: clock - 1200, hash: 'h', hashChangedAt: changed } : raw
+    const moving = harness({ confirm: true, change: (raw, stage, clock) => at(clock - 1500)(raw, stage, clock) })
+    expect(await moving.host.attempt(moving.adapter, moving.input)).toEqual({ state: 'not_ready', reason: 'not_settled' })
+    expect(moving.log).toEqual([])
+    const stable = harness({ confirm: true, change: (raw, stage, clock) => at(clock - 2500)(raw, stage, clock) })
+    expect((await stable.host.attempt(stable.adapter, stable.input)).state).toBe('confirmed')
+    const stopped = harness({ confirm: true, change: at(99000) })
+    stopped.host.stop(binding.agentId)
+    stopped.advance(100)
+    expect((await stopped.host.attempt(stopped.adapter, stopped.input)).state).toBe('confirmed')
   })
   it('revalidates a modal or human input appearing between stable samples', async () => {
     for (const typing of [false, true]) {

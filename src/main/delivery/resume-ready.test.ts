@@ -12,6 +12,7 @@ it('waits for started before inspecting and reports shutdown cancellation', asyn
   const adapter = createClaudeAdapter()
   const host = new DeliveryHost({
     write() {},
+    now: () => 100000, // long after the screens' last output (D61: settled)
     sleep: async () => { started = true },
     inspect: async () => {
       expect(started).toBe(true)
@@ -38,12 +39,12 @@ it('waits for started before inspecting and reports shutdown cancellation', asyn
 })
 
 it('observes two stable screens without typing quiet, bracketed paste, permissions or writes', async () => {
-  let time = 0
+  let time = 5000
   let writes = 0
   const adapter = createClaudeAdapter()
   const host = new DeliveryHost({ now: () => time, sleep: async ms => { time += ms }, write: () => { writes++ }, inspect: async () => inspection(undefined, { bracketedPaste: false, humanInputRevision: 10 }), resolveResume: () => ({ binding, adapter, launch: { promptRevision: 1, promptSeq: 1 } }) })
   expect(await host.observeResumeReady(binding, new AbortController().signal)).toEqual({ ready: true, reason: null, detailCode: null })
-  expect(time).toBe(150)
+  expect(time).toBe(5150)
   expect(writes).toBe(0)
 })
 it('waits through modals and changed human revisions and cancels without writing', async () => {
@@ -68,7 +69,7 @@ it('resets stability after typing and rechecks the binding after each asynchrono
   let samples = 0
   let sleeps = 0
   const adapter = createClaudeAdapter()
-  const host = new DeliveryHost({ write() {}, sleep: async () => { sleeps++ }, inspect: async () => {
+  const host = new DeliveryHost({ write() {}, now: () => 100000, sleep: async () => { sleeps++ }, inspect: async () => {
     samples++
     return inspection(undefined, { humanInputRevision: samples > 2 ? 1 : 0 })
   }, resolveResume: () => ({ binding, adapter, launch: { promptRevision: 1, promptSeq: 1 } }) })

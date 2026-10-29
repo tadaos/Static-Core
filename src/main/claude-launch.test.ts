@@ -11,7 +11,7 @@ const DISPATCHER = '"C:\\Program Files\\staticCore\\stcore.exe" hook'
 const roots: string[] = []
 const runtime = () => { const root = mkdtempSync(join(tmpdir(), 'stcore launch ')); roots.push(root); return root }
 afterEach(() => roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })))
-const input = (runtimeDir: string, over: Record<string, unknown> = {}) => ({ sessionId: randomUUID(), cwd: 'C:\\projeto com espaço', dispatcherCommand: DISPATCHER, runtimeDir, ...over })
+const input = (runtimeDir: string, over: Record<string, unknown> = {}) => ({ sessionId: randomUUID(), cwd: 'C:\\projeto com espaço', dispatcherCommand: DISPATCHER, hooks: true, runtimeDir, ...over })
 // Node stands in for the binary; "--" keeps the appended --version away from Node itself.
 const fake = (script: string) => ({ file: process.execPath, args: ['-e', script, '--'] })
 
@@ -59,6 +59,14 @@ describe('prepareClaudeLaunch', () => {
     const launch = await prepareClaudeLaunch(input(runtime(), { dispatcherCommand: null }), async () => null)
     expect(launch.args).toEqual(['--session-id', launch.providerId])
     expect(readdirSync(launch.directory)).toEqual([])
+  })
+  // D61: the preset's hooks are off by default; delivery needs none.
+  it('passes no --settings while the preset has hooks off', async () => {
+    for (const hooks of [false, undefined]) {
+      const launch = await prepareClaudeLaunch(input(runtime(), { hooks }), async () => null)
+      expect(launch.args).toEqual(['--session-id', launch.providerId])
+      expect(readdirSync(launch.directory)).toEqual([])
+    }
   })
   it('treats a failing version probe as unknown', async () => {
     const launch = await prepareClaudeLaunch(input(runtime()), async () => { throw new Error('boom') })

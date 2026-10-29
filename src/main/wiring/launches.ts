@@ -1,5 +1,5 @@
 import { app } from 'electron'
-import { existsSync } from 'node:fs'
+import { transportEnvironment } from '../transport'
 import { randomUUID } from 'node:crypto'
 import { resolveCommand } from '../terminals'
 import { detectClaudeVersion, prepareClaudeLaunch, releaseClaudeLaunch } from '../claude-launch'
@@ -52,13 +52,14 @@ export function createLaunches(core: Core) {
   }
   const noAutorun = process.env.STCORE_NO_AUTORUN === '1'
   const codexHooks = () => loadPresets(app.getPath('userData')).presets.find(preset => preset.id === 'codex')?.hooks ?? false
+  const claudeHooks = () => loadPresets(app.getPath('userData')).presets.find(preset => preset.id === 'claude')?.hooks ?? false
   const startup = startupLauncher({ terminals, noAutorun, presets: () => loadPresets(app.getPath('userData')).presets, lifecycle })
   const launchStartup: LaunchStartup = (card, command, options) => startup(card, command, options)
   // The shell prompt each agent started from (§6.2), by agent id: TUI delivery's deliveryLaunchBaseline.
   const baselines = launchBaselines(terminals)
   registry.onRevoke(id => baselines.forget(id))
   const invocations = new Invocations(registry, requests, baselines.preparer(invocationPreparer({
-    runtimeDir, hookCommand: env.hookCommand, codexHooks, skill: installStcoreSkill,
+    runtimeDir, hookCommand: env.hookCommand, codexHooks, claudeHooks, skill: installStcoreSkill,
     role: (workspaceId, provider) => {
       const name = preferredRole(store, workspaceId, provider)
       const role = name ? roleList(workspaceId).find(role => role.name === name) : undefined
@@ -103,7 +104,7 @@ export function createLaunches(core: Core) {
     try {
       if (program === 'claude') {
         installStcoreSkill('claude')
-        const claude = await prepareClaudeLaunch({ sessionId, cwd: workspace.cwd, roleText: role?.instructions, dispatcherCommand: env.hookCommand('bash'), runtimeDir, resume })
+        const claude = await prepareClaudeLaunch({ sessionId, cwd: workspace.cwd, roleText: role?.instructions, dispatcherCommand: env.hookCommand('bash'), hooks: claudeHooks(), runtimeDir, resume })
         prepared = true
         options = claude.args; launchEnv = claude.env; providerId = claude.providerId; version = claude.version
       } else if (program === 'codex') {
@@ -128,7 +129,8 @@ export function createLaunches(core: Core) {
       // A legacy direct card is its own agent, with no shell prompt before it runs; its cwd, set before the spawn, arms
       // the conversation discovery (5.10).
       else { baselines.direct(sessionId); registry.setExecutionCwd(session.id, session.generation, directory) }
-      terminals.launch(workspace.id, program, directory, { args: options, env: { ...launchEnv, ...registry.environment(sessionId) }, id: sessionId, generation: session.generation, pathPrepend: existsSync(env.cliDirectory) ? [env.cliDirectory] : [] })
+      const transportEnv = transportEnvironment(core.transport, registry.credentials(sessionId))
+      terminals.launch(workspace.id, program, directory, { args: options, env: { ...launchEnv, ...transportEnv }, id: sessionId, generation: session.generation })
       links.publishLive()
       return { id: sessionId, generation: session.generation, version, ...(role ? { role: { name: role.name, source: role.source, path: role.path, hash: role.hash } } : {}) }
     } catch (error) {

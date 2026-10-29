@@ -35,8 +35,17 @@ export const shellCommandOk = (text: string) => /^[^\p{Cc}\p{Cf}]{1,512}$/u.test
 export type WorkspaceName = { nodeId: string; title: string; type: 'terminal'|'note'|'portal'; sessionId?: string }
 export type DeliveryResult = { state: 'not_ready'|'attempted'|'unknown'|'failed'; reason?: string }
 export type Deliver = (input: { sessionId: string; generation: number; envelope: string; signal: AbortSignal; onAttempt: () => void }) => Promise<DeliveryResult>
+// Why an active agent that is not eligible gets nothing: its typed invocation has not started, or it left its shell.
+const notRunning = (agent: ManagedSession) => agent.shellId && agent.invocationState !== 'running' ? 'awaiting_invocation_start' : 'target_exited'
+// D61: an agent with no shell prompt to compare (none was taken at its launch) is delivered without that guard; its
+// invocation's own end still stops delivery (invocationEligible).
+const NO_BASELINE: LaunchBaseline = { promptRevision: 0, promptSeq: 0 }
 const HookSchema = z.object({ event: z.enum(['SessionStart','UserPromptSubmit','Stop']), payload: z.record(z.string(), z.unknown()) })
 export class Dispatcher {
+  private setDeliveryReason(session: ManagedSession, reason: string | null) {
+    if (session.deliveryReason !== reason) console.log(`[delivery] ${session.id} deliveryReason ${session.deliveryReason ?? 'null'} -> ${reason ?? 'null'}`)
+    session.deliveryReason = reason
+  }
   private busy = new Set<string>()
   private replyWaiting = new Map<string, 'user_permission' | 'user_choice'>()
   private timer?: ReturnType<typeof setInterval>
@@ -67,10 +76,9 @@ export class Dispatcher {
         if (!agent.active || !current || !sameBinding(current, binding)) return undefined
         if (agent.shellId && (!this.registry.get(agent.shellId).active || this.registry.activeInvocation(agent.shellId) !== agent)) return undefined
         const launch = agent.launchBaseline ?? deps.deliveryLaunchBaseline(agent.id)
-        if (!launch) return undefined
         const preset = deps.preset(agent)
         const adapter = preset?.detector ? deps.adapters?.[preset.detector] ?? builtins[preset.detector] ?? null : null
-        return { binding: current, adapter, launch, shellPromptGuard: !!agent.shellId || agent.provider === 'pwsh', state: agent.invocationState === 'reserved' ? 'not_started' : undefined }
+        return { binding: current, adapter, launch: launch ?? NO_BASELINE, shellPromptGuard: !!launch && (!!agent.shellId || agent.provider === 'pwsh'), state:agent.invocationState === 'reserved' ? 'not_started' : undefined }
       } catch {
         return undefined
       }
@@ -108,11 +116,11 @@ export class Dispatcher {
     if (!this.host || !this.tui) return {enabled:false,reason:'delivery_host_required'}
     if (agent.paused) return {enabled:false,reason:'paused'}
     if (agent.providerChanged) return {enabled:false,reason:'provider_session_changed'}
-    if (!this.registry.invocationEligible(agentId)) return {enabled:false,reason:agent.shellId && agent.invocationState !== 'running' ? 'awaiting_invocation_start' : this.registry.missingHookReason(agentId)}
+    // D61: no hook is required; the running PTY and its settled screen are enough (host.ts).
+    if (!this.registry.invocationEligible(agentId)) return {enabled:false,reason:notRunning(agent)}
     const preset = this.tui.preset(agent)
     if (preset?.delivery !== 'tui' || !preset.detector) return {enabled:false,reason:'delivery_disabled'}
     if (!this.tui.adapters?.[preset.detector] && !['claude','codex'].includes(preset.detector)) return {enabled:false,reason:'detector_unavailable'}
-    if (!(agent.launchBaseline ?? this.tui.deliveryLaunchBaseline(agentId))) return {enabled:false,reason:'launch_baseline_unavailable'}
     const binding = this.binding(agentId)
     if (!binding) return {enabled:false,reason:'binding_unavailable'}
     return {enabled:true,reason:null}
@@ -249,7 +257,7 @@ export class Dispatcher {
       return
     }
     if (!this.registry.invocationEligible(id)) {
-      s.deliveryReason = s.shellId && s.invocationState !== 'running' ? 'awaiting_invocation_start' : this.registry.missingHookReason(id)
+      this.setDeliveryReason(s, notRunning(s))
       return
     }
     const generation = s.generation
@@ -263,10 +271,10 @@ export class Dispatcher {
       const launch = s.launchBaseline ?? this.tui.deliveryLaunchBaseline(id)
       const preset = this.tui.preset(s)
       if (!sameBinding(readJson<DeliveryBinding>(confirmed.target_binding), binding)) { this.requests.stopScreenReply(confirmed.id, 'target_exited'); return }
-      if (!launch || !preset?.detector) return
+      if (!preset?.detector) return
       this.busy.add(id)
       try {
-        const result = await this.host.observeReply({ requestId: confirmed.id, binding, launch, shellPromptGuard: !!s.shellId || s.provider === 'pwsh', preset: preset.detector, signal: this.abort.signal,
+        const result = await this.host.observeReply({ requestId: confirmed.id, binding, launch: launch ?? NO_BASELINE, shellPromptGuard: !!launch && (!!s.shellId || s.provider === 'pwsh'), preset: preset.detector, signal: this.abort.signal,
           // D59: an observer recreated after the app restarted still finds the prompt's echo in the scrollback.
           envelope: renderEnvelope(confirmed, this.cardName(s, confirmed.origin)),
           waiting: reason => { if (reason) this.replyWaiting.set(confirmed.id, reason); else this.replyWaiting.delete(confirmed.id) },
@@ -304,13 +312,13 @@ export class Dispatcher {
         const adapter = preset?.delivery === 'tui' && preset.detector ?
           (this.tui.adapters?.[preset.detector] ?? (preset.detector === 'claude' ? createClaudeAdapter() : preset.detector === 'codex' ? createCodexAdapter() : undefined)) : undefined
         const launch = s.launchBaseline ?? this.tui.deliveryLaunchBaseline(id)
-        if (!binding || !adapter || !launch) {
-          s.deliveryReason ??= !binding ? 'binding_unavailable' : !adapter ? 'detector_unavailable' : 'launch_baseline_unavailable'
+        if (!binding || !adapter) {
+          if (s.deliveryReason == null) this.setDeliveryReason(s, !binding ? 'binding_unavailable' : 'detector_unavailable')
           return
         }
         if (!row.target_binding) this.requests.delivery.bind(row.id, binding)
         else if (!sameBinding(readJson<DeliveryBinding>(row.target_binding), binding)) {
-          s.deliveryReason = 'binding_changed'
+          this.setDeliveryReason(s, 'binding_changed')
           return
         }
         const eligible = () => {
@@ -328,9 +336,9 @@ export class Dispatcher {
           requestId: row.id,
           envelope: renderEnvelope(row, this.cardName(s, row.origin)),
           signal: this.abort.signal,
-          launch,
+          launch: launch ?? NO_BASELINE,
           hooks: preset!.hooks,
-          shellPromptGuard: !!s.shellId || s.provider === 'pwsh',
+          shellPromptGuard: !!launch && (!!s.shellId || s.provider === 'pwsh'),
           unverifiedEnter: () => { this.requests.unverifiedEnter(row.id) },
           eligible,
           // D53: an earlier paste to this agent that ended uncertain gets its late Enter only while still unresolved.
@@ -352,7 +360,7 @@ export class Dispatcher {
           },
           unknown: reason => { this.requests.uncertain(row.id, reason) }
         })
-        if (!s.providerChanged) s.deliveryReason = result.reason ?? null
+        if (!s.providerChanged) this.setDeliveryReason(s, result.reason ?? null)
         const current = this.requests.get(row.id)
         if (result.state === 'failed') this.requests.failDelivery(row.id, result.reason ?? 'delivery_failed')
         if (result.state === 'not_ready' && current.delivery_phase === 'attempting' && current.attempted_at === null) this.requests.delivery.transition(row.id, 'defer', result.reason)
@@ -365,7 +373,7 @@ export class Dispatcher {
         this.requests.attempted(row.id); attempted = true
       } })
       if(!s.active || s.generation!==generation || !this.registry.invocationEligible(id))return
-      if(!s.providerChanged)s.deliveryReason=result.reason??null
+      if(!s.providerChanged)this.setDeliveryReason(s,result.reason??null)
       if (result.state === 'failed') {
         if (attempted) this.requests.uncertain(row.id, result.reason ?? 'delivery_failed_after_attempt')
         else this.requests.failDelivery(row.id, result.reason ?? 'delivery_failed')
@@ -401,9 +409,9 @@ export class Dispatcher {
     const row = all.filter(r => r.delivery_phase === 'queued' && r.outcome === 'pending').sort((a, b) => a.created_at - b.created_at)[0]
     if (!row) return
     const binding = this.binding(id)
-    if (!binding) { s.deliveryReason ??= 'binding_unavailable'; return }
+    if (!binding) { if (s.deliveryReason == null) this.setDeliveryReason(s, 'binding_unavailable'); return }
     if (!row.target_binding) this.requests.delivery.bind(row.id, binding)
-    else if (!sameBinding(readJson<DeliveryBinding>(row.target_binding), binding)) { s.deliveryReason = 'binding_changed'; return }
+    else if (!sameBinding(readJson<DeliveryBinding>(row.target_binding), binding)) { this.setDeliveryReason(s, 'binding_changed'); return }
     const command = renderEnvelope(row)
     if (!shellCommandOk(command)) { this.requests.failDelivery(row.id, 'shell_command_unsupported'); return }
     this.busy.add(id)
@@ -416,7 +424,7 @@ export class Dispatcher {
       if (!prefilled.ok) {
         // busy/timeout: the shell is running something or the human is on the line; asked again on the next pump.
         this.requests.delivery.transition(row.id, 'defer', `shell_${prefilled.reason}`)
-        s.deliveryReason = `shell_${prefilled.reason}`
+        this.setDeliveryReason(s, `shell_${prefilled.reason}`)
         return
       }
       const beforeEnter = () => {
@@ -431,13 +439,13 @@ export class Dispatcher {
       if (result.submitted === true) {
         this.shellRuns.set(row.id, { promptRevision: prefilled.ticket.promptRevision, generation })
         this.requests.delivery.transition(row.id, 'confirm', 'shell_entered')
-        s.deliveryReason = null
+        this.setDeliveryReason(s, null)
       } else if (result.submitted === 'unknown') this.requests.uncertain(row.id, 'shell_enter_unknown')
       else {
         // The text may be sitting at the prompt without Enter: never retried by itself.
         if (!attempted) this.requests.delivery.transition(row.id, 'write')
         this.requests.uncertain(row.id, `shell_${result.reason}`)
-        s.deliveryReason = `shell_${result.reason}`
+        this.setDeliveryReason(s, `shell_${result.reason}`)
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'delivery_error'
@@ -471,15 +479,17 @@ export class Dispatcher {
       this.registry.bind(session.id, providerId)
     } else {
       if (!session.providerConfirmed) this.registry.bind(session.id, providerId)
-      else if (session.providerId !== providerId) {session.providerChanged=true;session.deliveryReason='provider_session_changed';throw new Error('Provider session mismatch')}
+      else if (session.providerId !== providerId) {session.providerChanged=true;this.setDeliveryReason(session,'provider_session_changed');throw new Error('Provider session mismatch')}
       const turn = session.provider === 'claude' ? payload.prompt_id : payload.turn_id
       if (event === 'UserPromptSubmit') {
         const prompt = z.string().max(196608).parse(payload.prompt)
         if (typeof turn === 'string' && this.requests.submit(session.id, session.provider, prompt, turn)) {
           this.host?.confirm({ kind: 'hook', event: 'UserPromptSubmit', agentId: session.id, generation: session.generation, providerId, turnId: turn, prompt })
         }
-      } else if (typeof turn === 'string') {
-        if (typeof payload.last_assistant_message === 'string') this.requests.stop(session.id, turn, payload.last_assistant_message)
+      } else {
+        // D61: an optional accelerator; the screen settles the turn by itself without it.
+        this.host?.stop(session.id)
+        if (typeof turn === 'string' && typeof payload.last_assistant_message === 'string') this.requests.stop(session.id, turn, payload.last_assistant_message)
       }
     }
     void this.pump(session.id); return { accepted: true }

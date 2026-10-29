@@ -7,11 +7,15 @@ import { existsSync } from 'node:fs'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import type { Snapshot, TerminalEvent } from '../../packages/protocol'
+import { transportEnvironment, type Transport } from './transport'
+import { SettleTracker } from './delivery/settle'
+import type { Credentials } from '../cli/client'
 
 // User configuration that selects the TUI's own login/config; everything else under these prefixes is a parent identity.
 const PRESERVED = new Set(['CODEX_HOME', 'CLAUDE_CONFIG_DIR'])
-export function agentEnvironment(source: NodeJS.ProcessEnv): Record<string, string> {
-  return Object.fromEntries(Object.entries(source).filter(([key, value]) => value !== undefined && (PRESERVED.has(key.toUpperCase()) || !/^(CLAUDE|MAESTRI_|CODEX_|STCORE_|ELECTRON_|NODE_OPTIONS$)/i.test(key)))) as Record<string, string>
+export function agentEnvironment(source: NodeJS.ProcessEnv, transport?: Transport, credentials?: Credentials): Record<string, string> {
+  const base = Object.fromEntries(Object.entries(source).filter(([key, value]) => value !== undefined && (PRESERVED.has(key.toUpperCase()) || !/^(CLAUDE|MAESTRI_|CODEX_|STCORE_|ELECTRON_|NODE_OPTIONS$)/i.test(key)))) as Record<string, string>
+  return transport && credentials ? { ...base, ...transportEnvironment(transport, credentials, base) } : base
 }
 export function resolveCommand(program: 'pwsh' | 'claude' | 'codex', source = process.env, extra: string[] = []): { file: string; args: string[] } {
   const paths = (source.Path || source.PATH || '').split(delimiter)
@@ -52,19 +56,22 @@ export type Inspection = {
   humanInputRevision: number; promptRevision: number; promptSeq: number
   styled?: { row: number; runs: StyledRun[] }[]
   history?: string[]
+  // D61 (delivery/settle.ts): the visible screen's hash, when it last changed and how many times.
+  // Optional only for inspections that track none (test doubles): those are judged by quiet output alone.
+  hash?: string; hashChangedAt?: number | null; hashChanges?: number
 }
 // The state a prefill wrote over (§6.1 §4); submit presses Enter only if nothing of it changed since.
 export type PrefillTicket = { generation: number; humanInputRevision: number; promptRevision: number; seq: number }
 export type PrefillResult = { ok: true; ticket: PrefillTicket } | { ok: false; reason: 'busy' | 'timeout' | 'exited' | 'rejected' | 'human_typed' | 'cancelled' }
 export type SubmitResult = { submitted: true; seq: number } | { submitted: false; reason: 'human_typed' | 'changed' | 'prompt_changed' | 'generation_changed' | 'exited' | 'reserve_failed' } | { submitted: 'unknown'; reason: 'write_failed' }
 export type ShellPrompt = { sessionId: string; generation: number; seq: number; promptRevision: number }
-type Session = { id: string; workspaceId: string; generation: number; pty: pty.IPty; terminal: InstanceType<typeof headless.Terminal>; serialize: InstanceType<typeof serializer.SerializeAddon>; seq: number; parsed: number; parsing: number; pending: Promise<void>; exited: boolean; exit: Promise<void>; ending: Promise<void> | null; queuedBytes: number; paused: boolean; lastOutputAt: number | null; lastHumanInputAt: number | null; lastTypedAt: number | null; program: 'pwsh' | 'claude' | 'codex'; prefilling: boolean; resizeHold: ReturnType<typeof setTimeout> | null; heldSize: { cols: number; rows: number } | null; atPrompt: boolean; humanInputRevision: number; promptRevision: number; promptSeq: number }
+type Session = { id: string; workspaceId: string; generation: number; pty: pty.IPty; terminal: InstanceType<typeof headless.Terminal>; serialize: InstanceType<typeof serializer.SerializeAddon>; seq: number; parsed: number; parsing: number; pending: Promise<void>; exited: boolean; exit: Promise<void>; ending: Promise<void> | null; queuedBytes: number; paused: boolean; lastOutputAt: number | null; lastHumanInputAt: number | null; lastTypedAt: number | null; program: 'pwsh' | 'claude' | 'codex'; prefilling: boolean; resizeHold: ReturnType<typeof setTimeout> | null; heldSize: { cols: number; rows: number } | null; atPrompt: boolean; humanInputRevision: number; promptRevision: number; promptSeq: number; settle: SettleTracker; scrolled: number }
 export class Terminals {
   private sessions = new Map<string, Session>()
   private promptListeners = new Set<(event: ShellPrompt) => void>()
   private retained: string[] = []
   private closing = false
-  constructor(private emit: (event: TerminalEvent) => void, private exited: (id: string) => void = () => {}, private limits = { live: 12, retainedExited: 20 }) {}
+  constructor(private emit: (event: TerminalEvent) => void, private exited: (id: string) => void = () => {}, private limits = { live: 12, retainedExited: 20 }, private transport?: Transport) {}
   launch(workspaceId: string, program: 'pwsh' | 'claude' | 'codex', cwd: string, options: string[] | LaunchOptions = {}) {
     const { args = [], env = {}, id = randomUUID(), generation = 1, pathPrepend = [] } = Array.isArray(options) ? { args: options } : options
     // A launch that resolves after close() (e.g. still detecting a version) would escape the shutdown.
@@ -79,16 +86,18 @@ export class Terminals {
     let child: pty.IPty
     try {
       const command = resolveCommand(program, process.env, args)
-      const base = agentEnvironment(process.env)
+      const base = agentEnvironment(process.env, this.transport, env.STCORE_TOKEN ? { pipe: this.transport?.pipe ?? '', sessionId: id, generation, token: env.STCORE_TOKEN } : undefined)
       const pathKey = Object.keys(base).find(key => key.toUpperCase() === 'PATH') ?? 'Path'
       if (pathPrepend.length) base[pathKey] = [...pathPrepend, base[pathKey] ?? ''].join(delimiter)
+      if (!base.STCORE_PIPE && !env.STCORE_PIPE) console.warn(`[pty] spawning ${id} without inter-agent transport; STCORE_PIPE unset`)
       child = pty.spawn(command.file, command.args, {
         name: 'xterm-256color', cwd, cols: 90, rows: 24, env: { ...base, ...env }
       })
     } catch (error) { terminal.dispose(); throw error }
     let exit!: () => void
-    const s: Session = { id, workspaceId, generation, pty: child, terminal, serialize, seq: 0, parsed: 0, parsing: 0, pending: Promise.resolve(), exited: false, exit: new Promise<void>(resolve => { exit = resolve }), ending: null, queuedBytes: 0, paused: false, lastOutputAt: null, lastHumanInputAt: null, lastTypedAt: null, program, prefilling: false, resizeHold: null, heldSize: null, atPrompt: false, humanInputRevision: 0, promptRevision: 0, promptSeq: 0 }
+    const s: Session = { id, workspaceId, generation, pty: child, terminal, serialize, seq: 0, parsed: 0, parsing: 0, pending: Promise.resolve(), exited: false, exit: new Promise<void>(resolve => { exit = resolve }), ending: null, queuedBytes: 0, paused: false, lastOutputAt: null, lastHumanInputAt: null, lastTypedAt: null, program, prefilling: false, resizeHold: null, heldSize: null, atPrompt: false, humanInputRevision: 0, promptRevision: 0, promptSeq: 0, settle: new SettleTracker(), scrolled: 0 }
     this.sessions.set(s.id, s)
+    terminal.onScroll(() => { s.scrolled++ })
     // The Terminal card's shell marks each prompt it draws (shell-launch PROMPT_MARK); Enter leaves it (input/write).
     // Counted while parsing, so the mark belongs to the output chunk that drew it (s.parsing).
     terminal.parser.registerOscHandler(633, data => {
@@ -106,7 +115,9 @@ export class Terminals {
       s.queuedBytes += size
       if (s.queuedBytes > 1048576 && !s.paused) { child.pause(); s.paused = true }
       s.pending = s.pending.then(() => new Promise<void>(resolve => { s.parsing = seq; terminal.write(data, resolve) })).then(() => {
-        s.parsed = seq; s.lastOutputAt = performance.now(); this.emit({ sessionId: s.id, seq, data })
+        s.parsed = seq; s.lastOutputAt = performance.now()
+        s.settle.output(s.lastOutputAt, viewport(terminal), s.scrolled)
+        this.emit({ sessionId: s.id, seq, data })
         s.queuedBytes -= size
         if (s.paused && s.queuedBytes < 262144 && !s.exited) { child.resume(); s.paused = false }
       })
@@ -141,8 +152,8 @@ export class Terminals {
   async inspect(id: string, { styled, history }: { styled?: number[]; history?: number } = {}): Promise<Inspection> {
     const s = this.get(id); await s.pending
     const buffer = s.terminal.buffer.active
-    const lines = Array.from({ length: s.terminal.rows }, (_, row) => buffer.getLine(buffer.baseY + row)?.translateToString(true) ?? '')
-    const rows = [...new Set(styled ?? [])].filter(row => Number.isInteger(row) && row >= 0 && row < s.terminal.rows)
+    const lines = viewport(s.terminal)
+    const rows =[...new Set(styled ?? [])].filter(row => Number.isInteger(row) && row >= 0 && row < s.terminal.rows)
     let past: string[] | undefined
     if (history && history > 0) {
       past = []
@@ -160,6 +171,7 @@ export class Terminals {
       bracketedPaste: s.terminal.modes.bracketedPasteMode, altScreen: buffer.type === 'alternate',
       lastOutputAt: s.lastOutputAt, lastHumanInputAt: s.lastHumanInputAt,
       humanInputRevision: s.humanInputRevision, promptRevision: s.promptRevision, promptSeq: s.promptSeq,
+      hash: s.settle.hash, hashChangedAt: s.settle.hashChangedAt, hashChanges: s.settle.hashChanges,
       ...(styled ? { styled: rows.map(row => ({ row, runs: styledRuns(s.terminal, row) })) } : {}),
       ...(past ? { history: past } : {})
     }
@@ -287,6 +299,11 @@ function idlePrompt(terminal: HeadlessTerminal) {
 function prefilledLine(terminal: HeadlessTerminal, text: string) {
   const line = cursorLine(terminal, { prediction: true }), prompt = line === null ? null : /^PS [^>]*> /.exec(line)
   return !!prompt && line!.slice(prompt[0].length) === text
+}
+// The visible rows as text, right-trimmed.
+function viewport(terminal: HeadlessTerminal): string[] {
+  const buffer = terminal.buffer.active
+  return Array.from({ length: terminal.rows }, (_, row) => buffer.getLine(buffer.baseY + row)?.translateToString(true) ?? '')
 }
 const color = (isDefault: boolean, isRGB: boolean, value: number) => isDefault ? -1 : isRGB ? 0x1000000 + value : value
 function styledRuns(terminal: HeadlessTerminal, row: number): StyledRun[] {
