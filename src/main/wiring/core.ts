@@ -45,7 +45,8 @@ export function createCore(env: Environment) {
   const state = { shuttingDown: false, closed: false }
   const links: Links = { publishLive() {}, persistCardData() {}, componentEvent() {}, componentCards() {}, componentHook() {} }
   const id = z.string().uuid()
-  const pipeName = instancePipe(env.instance)
+  const transport = { pipe: instancePipe(env.instance), cliDirectory: env.cliDirectory }
+  const pipeName = transport.pipe
   const registry = new SessionRegistry(pipeName)
   // A connection between two cards is the whole permission (5.34): every request check reads the saved layout.
   requests.connections = edgeConnections(store, registry).connected
@@ -55,7 +56,7 @@ export function createCore(env: Environment) {
     shellPrompts.delete(id)
     try { const session = registry.get(id); if (session.active) registry.revoke(id); if (session.provider === 'claude') releaseClaudeLaunch(runtimeDir, id) } catch {}
     links.publishLive()
-  })
+  }, undefined, transport)
   // Each shell's last prompt (OSC 633;A), registered before any launch: the baseline of a raw launch (§6.2 §7) and
   // the end of the raw agent running in it.
   const shellPrompts = new Map<string, LaunchBaseline & { generation: number }>()
@@ -78,6 +79,6 @@ export function createCore(env: Environment) {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Origem IPC recusada')
     return handler(...args)
   })
-  return { env, runtimeDir, store, requests, bootCards, window, state, links, id, pipeName, registry, terminals, shellPrompts, roleList, agentCommands, shellCwds, launchedProviders, handle }
+  return { env, runtimeDir, store, requests, bootCards, window, state, links, id, pipeName, transport, registry, terminals, shellPrompts, roleList, agentCommands, shellCwds, launchedProviders, handle }
 }
 export type Core = ReturnType<typeof createCore>

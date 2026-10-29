@@ -6,10 +6,15 @@ import { runCommand, commandExitCode, commandFailureMessage, commandOutput } fro
 import { errorExitCode } from './errors'
 import { commandHelp } from './help'
 import { runAgent } from './agent'
+import { debugTransport } from './debug'
 async function main() {
   const argv = process.argv.slice(2)
   const help=commandHelp(argv)
   if(help!==null){process.stdout.write(help);return}
+  if (argv[0] === 'debug') {
+    const result = await debugTransport(process.env)
+    process.stdout.write(result.output); process.exitCode = result.exitCode; return
+  }
   if (argv[0] === 'hook') {
     // Native hooks run as the launcher user (pipe owner). Keep their 2s budget independent of PowerShell startup.
     const direct=<T>(c:Credentials,m:string,p:unknown,o?:{timeoutMs?:number;signal?:AbortSignal})=>rpcCall<T>(c,m,p,{...o,allowWindowsHelper:false})

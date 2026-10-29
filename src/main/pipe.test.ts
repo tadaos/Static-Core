@@ -6,6 +6,48 @@ import { createConnection } from 'node:net'
 import { RpcApplicationError, errorExitCode } from '../cli/errors'
 import { runCommand } from '../cli/commands'
 describe('authenticated local pipe', () => {
+  it('keeps the instance address stable and validates instance names',()=>{
+    expect(instancePipe('dev')).toBe('\\\\.\\pipe\\stcore-dev')
+    expect(instancePipe('dev')).toBe(instancePipe('dev'))
+    expect(()=>instancePipe('../bad')).toThrow('Invalid instance')
+  })
+  it('retries an occupied address after two seconds without changing it',async()=>{
+    const pipe=instancePipe('retry-test'),registry=new SessionRegistry(pipe),session=registry.create('w','pwsh')
+    const first=await startPipe({pipe,registry,applyAcl:async()=>{},handler:()=>({})})
+    const log=vi.spyOn(console,'error').mockImplementation(()=>{})
+    const errors:(string|null)[]=[],started=Date.now()
+    const second=await startPipe({pipe,registry,applyAcl:async()=>{},handler:()=>({ok:true}),onBindError:error=>{errors.push(error);if(error)void first.close()}})
+    try {
+      expect(Date.now()-started).toBeGreaterThanOrEqual(1950)
+      expect(errors[0]).toContain(pipe);expect(errors.at(-1)).toBeNull()
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('retrying in 2 s'))
+      expect(await rpcCall(registry.credentials(session.id),'list',{})).toEqual({ok:true})
+    } finally {await second.close();log.mockRestore();registry.close()}
+  })
+  it('describes a live app even for previous-session credentials without authorizing operations',async()=>{
+    const pipe=instancePipe('describe-test'),registry=new SessionRegistry(pipe),session=registry.create('w','pwsh')
+    const handler=vi.fn(()=>({ok:true})),server=await startPipe({pipe,registry,applyAcl:async()=>{},handler,describe:{instance:'dev',version:'1.2.3'}})
+    try {
+      const credentials=registry.credentials(session.id)
+      const result=await rpcCall(credentials,'describe',{})
+      expect(result).toMatchObject({instance:'dev',version:'1.2.3',pid:process.pid,sessionKnown:true})
+      expect(JSON.stringify(result)).not.toContain(credentials.token)
+      const stale={...credentials,token:'0'.repeat(64)}
+      expect(await rpcCall(stale,'describe',{})).toMatchObject({sessionKnown:false})
+      expect(await rpcCall({...credentials,generation:credentials.generation+1},'describe',{})).toMatchObject({sessionKnown:false})
+      expect(await rpcCall({...credentials,sessionId:'previous-app'},'describe',{})).toMatchObject({sessionKnown:false})
+      await expect(rpcCall(stale,'list',{})).rejects.toThrow('Unauthorized')
+      expect(handler).not.toHaveBeenCalled()
+    } finally {await server.close();registry.close()}
+  })
+  it('cancels an occupied-pipe retry when the app shuts down',async()=>{
+    const pipe=instancePipe('retry-abort'),registry=new SessionRegistry(pipe),abort=new AbortController()
+    const first=await startPipe({pipe,registry,applyAcl:async()=>{},handler:()=>({})})
+    const log=vi.spyOn(console,'error').mockImplementation(()=>{})
+    try {
+      await expect(startPipe({pipe,registry,applyAcl:async()=>{},handler:()=>({}),signal:abort.signal,onBindError:error=>{if(error)abort.abort()}})).rejects.toMatchObject({name:'AbortError'})
+    } finally {await first.close();registry.close();log.mockRestore()}
+  })
   it('carries explicit app errors to send/ask without an unconfirmed warning; a missing pipe is pre-write',async()=>{
     const pipe=instancePipe('test'),registry=new SessionRegistry(pipe),session=registry.create('w','pwsh')
     const message='Sem permissão ask de Origem para Revisor. Peça ao usuário para ligar os dois cards no canvas e marcar Enviar pedidos (ask).'

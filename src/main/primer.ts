@@ -54,6 +54,7 @@ export function skillText(): string {
     'A message from another agent arrives as a plain prompt; the sender names itself. Answer normally; when you finish, your screen is returned to them. If asked to report back, run `stcore ask "Sender Name" "<result>"` when done, identifying yourself in the text. You do not need a request id to answer.',
     '',
     '## Connections',
+    'If any command fails with a connection error, run `stcore debug` FIRST before investigating or retrying.',
     '',
     'A connection on the canvas is the whole permission: you may ask, check, read, write and drive any card connected to yours, and nothing else. Nothing is granted per action and no dialog confirms anything. If a command is refused, tell the user which card you need connected; never work around it. Note writes use revision checks: on conflict, read again and redo. Never overwrite a note you have not read.',
     ''

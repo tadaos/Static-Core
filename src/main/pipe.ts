@@ -1,18 +1,18 @@
 import { createServer, type Socket } from 'node:net'
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { MAX_FRAME } from '../cli/client'
 import { PORTAL_RESPONSE_LIMIT } from '../../packages/protocol/portal'
 import type { ManagedSession, SessionRegistry } from './session-registry'
 import type { Invocations, InvocationConnection } from './invocations'
 export function instancePipe(instance: string) {
   if (!/^[\w-]{1,32}$/.test(instance)) throw new Error('Invalid instance')
-  return `\\\\.\\pipe\\stcore-${instance}-${process.pid}-${randomUUID()}`
+  return `\\\\.\\pipe\\stcore-${instance}`
 }
 export function applySandboxAcl(pipe: string, helper: string): Promise<string> {
   return new Promise((resolve, reject) => execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helper, '-PipePath', pipe], { windowsHide: true, timeout: 15000, maxBuffer: 16384 }, (error, stdout) => error ? reject(error) : resolve(stdout.trim())))
 }
-export async function startPipe(options: { pipe: string; registry: SessionRegistry; handler: (session: ManagedSession, method: string, params: unknown) => unknown|Promise<unknown>; applyAcl: () => Promise<unknown>; invocations?: Invocations }) {
+export async function startPipe(options: { pipe: string; registry: SessionRegistry; handler: (session: ManagedSession, method: string, params: unknown) => unknown|Promise<unknown>; applyAcl: () => Promise<unknown>; invocations?: Invocations; signal?: AbortSignal; onBindError?(error: string | null): void; describe?: { instance: string; version: string } }) {
   let ready = false
   const sockets = new Set<Socket>()
   const lifecycles = new Map<Socket, InvocationConnection>()
@@ -35,6 +35,17 @@ export async function startPipe(options: { pipe: string; registry: SessionRegist
         try {
           const frame = JSON.parse(raw); id = frame.id
           if (frame.jsonrpc !== '2.0' || frame.v !== 1 || typeof id !== 'string' || id.length > 100 || typeof frame.method !== 'string' || frame.method.length > 80) throw new Error('Invalid RPC frame')
+          if (frame.method === 'describe') {
+            // Public diagnostics only: never list sessions or tokens, and never grant access to other RPCs.
+            let sessionKnown = false
+            try { options.registry.authenticate(frame.auth); sessionKnown = true } catch { /* Prior app generation. */ }
+            handled = true
+            socket.end(JSON.stringify({ jsonrpc: '2.0', id, result: {
+              instance: options.describe?.instance ?? options.pipe.split('stcore-').at(-1), pid: process.pid,
+              version: options.describe?.version ?? 'unknown', uptime: process.uptime(), sessionKnown
+            } }) + '\n')
+            break
+          }
           let session: ManagedSession
           try { session = options.registry.authenticate(frame.auth) }
           catch (error) {
@@ -72,7 +83,25 @@ export async function startPipe(options: { pipe: string; registry: SessionRegist
       void processFrames()
     })
   })
-  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(options.pipe, resolve) })
+  for (let attempt = 1; ; attempt++) {
+    options.signal?.throwIfAborted()
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const failed = (error: Error) => { server.off('listening', listening); reject(error) }
+        const listening = () => { server.off('error', failed); resolve() }
+        server.once('error', failed); server.once('listening', listening); server.listen(options.pipe)
+      })
+      options.onBindError?.(null)
+      break
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'EADDRINUSE') throw error
+      const message = `bind attempt ${attempt}: ${options.pipe} occupied; retrying in 2 s (${code})`
+      console.error(`[stcore pipe] ${message}`)
+      options.onBindError?.(message)
+      await delay(2000, undefined, { signal: options.signal })
+    }
+  }
   let aclError: string | null = null
   for (let attempt = 1; attempt <= 3; attempt++) {
     try { await options.applyAcl(); aclError = null; break }
