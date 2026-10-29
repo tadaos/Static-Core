@@ -56,22 +56,23 @@ Correção: exigir prova de ciclo (ter visto ocupado após o confirm, ou "Worked
 
 ## Verificação por teste (2026-10-28, tarde)
 
-`src/main/verificacao-analise-2026-10-28.test.ts` (12/12 passam; cada teste documenta o comportamento ATUAL, com banco em memória e telas sintéticas, sem sessão paga). Os lotes de correção devem inverter as asserções correspondentes.
+`src/main/verificacao-analise-2026-10-28.test.ts` (12/12 passam; em 2026-10-28 cada teste documentava o comportamento de então; em 2026-10-29, com os lotes 5.53–5.57, as asserções foram invertidas e provam a correção). Os lotes inverteram as asserções correspondentes.
 
 | Item | Veredito | O que o teste mostra |
 |---|---|---|
-| 1 (A1) | **BUG confirmado** | depois do ask back, o segundo `send` B→A lança "Resposta tardia conflitante" e a linha nova não existe (rollback); volta a funcionar só depois de um pedido novo A→B |
-| 2 (A2) | **BUG confirmado** | resultado tardio do pedido 1 fecha o pedido 2 com `ask_back`; o 1 fica sem `late_result` |
-| 3 (A3) | **RISCO confirmado** | o ask back resolve o ask de A na hora; o pedido B→A fica `queued`; o ask seguinte de A não o resolve; na CLI, `ask` com status sempre `pending` só sai aos 600 s com `client_deadline` |
-| 4 (B1) | **BUG confirmado** | pedido único, colagem incerta, texto desenhado depois: 10 pumps e nenhum Enter; `deliveryReason` fica `paste_not_verified` |
-| 5 (B2) | **BUG confirmado** | o Enter só sai quando chega o pedido B; A continua `unknown`, sem `confirmation` nem `result`, mesmo depois de o alvo aceitar o Enter e B ser colado |
-| 6 (C1) | **BUG confirmado** | Codex: linha de resposta "* Carregando dados..." mantém o observer aberto até 899 s; Claude: a mesma linha dá `busy-spinner` e "esc to interrupt" citado dá `busy` (colagem bloqueada); Codex: `modal_or_busy` |
-| 7 (C2) | **RISCO confirmado (mecanismo)** | tela pós-Enter com "Worked for" antigo e sem spinner: duas amostras iguais (0 e 500 ms) devolvem a tela velha como resposta; se o Codex real demora mais que um pump para desenhar o spinner não foi medido |
-| 8 (C3) | **confirmado, por política** | prompt de permissão parado 2 s vira a resposta do ask (`replied`) |
-| 9 (D1) | **BUG confirmado** | aos 900 s o pedido vira `unknown`; `screenReply` e ask back posteriores não entram; o texto chega a A só como prompt novo |
-| 10 (D2) | **BUG confirmado** | `cancel` sem `expectedAgentId` lança `agent_changed` para agente em card pwsh; só passa com o id interno da invocação, que `list` não mostra |
-| 14 (D3) | **BUG confirmado** | corpo de 40 KB passa na validação do dispatcher e é recusado por `Requests.send` |
-| 11, 12, 18 e P3 | não testados | 11 e 12 dependem de captura real; 18 é evidente em `terminals.ts:141` |
+| 1 (A1) | **corrigido (5.54)** | o segundo `send` B→A entra pendente e o `late_result` anterior fica |
+| 2 (A2) | **corrigido (5.54)** | com dois asks em voo o ask back resolve o mais antigo (FIFO); limite inerente, igual ao Maestri: relato da tarefa 1 com o 1 já respondido por tela resolve o 2 |
+| 3 (A3) | **corrigido (5.54)** | o `send` que resolveu um ask do destinatário devolve `askBack`; a CLI `ask` volta na hora, exit 0, com a nota no molde do Maestri |
+| 4 (B1) | **corrigido (5.53)** | pedido único: o pump reavalia a colagem retida (`settleHeld`) e dá o Enter no pump seguinte ao desenho |
+| 5 (B2) | **corrigido (5.53)** | depois do Enter tardio aceito, o pedido confirma (`late_enter`), volta a pending, ganha observer e recebe a resposta; a CLI espera até 60 s por essa recuperação (5.53b) |
+| 6 (C1) | **corrigido (5.55)** | status só pela forma e pelo lugar (busy.ts): "* …" e "esc to interrupt" no transcript não seguram a resposta nem a colagem |
+| 7 (C2) | **corrigido (5.55)** | a resposta exige prova do ciclo do turno (status visto depois do Enter ou tela diferente da que o Enter deixou) |
+| 8 (C3) | **corrigido (5.55)** | prompt de permissão/picker não é resposta: `waiting = user_permission|user_choice`, status expõe, CLI avisa uma vez e segue esperando (5.55b) |
+| 9 (D1) | **corrigido (5.56)** | prazo do main = 1 h (máximo da CLI); tela e ask back entram até lá |
+| 10 (D2) | **corrigido (5.56)** | `stcore cancel <id>` cancela pelo id; a flag só é validada quando vem |
+| 14 (D3) | **corrigido (5.56)** | limite único de 32 KB UTF-8 (Requests, dispatcher, CLI, help, skill) |
+| 18 | **corrigido (5.57)** | resposta desde o último eco do prompt, lendo o scrollback (`inspect` com `history`), teto 64 KB |
+| 11, 12 e P3 | não testados | 11 e 12 dependem de captura real |
 
 ## Referência: os mesmos cenários no Maestri (2026-10-29)
 
