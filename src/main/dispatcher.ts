@@ -516,10 +516,12 @@ export class Dispatcher {
       if (!p.body || Buffer.byteLength(p.body) > 65536 || /[\x00-\x09\x0b-\x1f\x7f]/.test(p.body)) throw new Error('Text must be non-empty plain text up to 64 KB: no control characters other than line breaks (\\n)')
       if (!this.requests.connected(session.id, p.target)) throw this.missingAsk(session, p.target)
       const binding=this.binding(p.target)
+      const reverse = p.askBack ? this.requests.pendingTarget(session.id).find(row => row.origin === p.target && row.outcome === 'pending' && row.delivery_phase === 'confirmed') : undefined
       let row
       try { row = binding?this.requests.delivery.send(session.id,binding,p.body,p.requestId,p.askBack):this.requests.send(session.id, p.target, p.body, p.requestId,p.askBack) }
       catch(error) { if(error instanceof Error && error.message==='Cards não conectados') throw this.missingAsk(session,p.target); throw error }
-      void this.pump(p.target); return this.waitingRow(this.requests.get(row.id))
+      const askBack = reverse && this.requests.get(reverse.id).reason === 'ask_back' && this.requests.get(reverse.id).outcome === 'replied' ? reverse.id : undefined
+      void this.pump(p.target); return { ...this.waitingRow(this.requests.get(row.id)), ...(askBack ? { askBack } : {}) }
     }
     if (method === 'status') {
       const p = z.object({ requestId: z.string() }).parse(input), row = this.requests.authorize(session.id, p.requestId)

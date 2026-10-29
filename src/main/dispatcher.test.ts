@@ -15,7 +15,10 @@ it.each([false,true])('ask back resolves the reverse request and delivers a new 
   if(screenFirst) requests.screenReply(row.id,'short screen')
   origin.paused=true
   try {
-    const back=await dispatcher.rpc(target,'send',{target:'Claude Origin',body:'Codex Target here. Full result.\nSecond line.',requestId:'ask-back-test',askBack:true}) as {id:string}
+    const back=await dispatcher.rpc(target,'send',{target:'Claude Origin',body:'Codex Target here. Full result.\nSecond line.',requestId:'ask-back-test',askBack:true}) as {id:string;askBack?:string}
+    expect(back.askBack).toBe(screenFirst ? undefined : row.id)
+    const replay=await dispatcher.rpc(target,'send',{target:'Claude Origin',body:'Codex Target here. Full result.\nSecond line.',requestId:'ask-back-test',askBack:true}) as {askBack?:string}
+    expect(replay.askBack).toBeUndefined()
     expect(requests.get(row.id)).toMatchObject(screenFirst?{reason:'screen_reply',result:'short screen',late_result:'Codex Target here. Full result.\nSecond line.'}:{reason:'ask_back',result:'Codex Target here. Full result.\nSecond line.'})
     expect(requests.get(back.id)).toMatchObject({origin:target.id,target:origin.id,outcome:'pending'})
     expect(await dispatcher.rpc(target,'list',{})).toContainEqual(expect.objectContaining({title:'Codex Target',self:true}))

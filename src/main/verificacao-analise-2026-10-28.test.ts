@@ -1,12 +1,14 @@
 // Verificação dos achados de progress/v5/analise-conversa-2026-10-28.md contra o código real (banco em memória, telas
 // sintéticas, sem sessão paga). Cada teste DOCUMENTA o comportamento atual: um `expect` que passa aqui prova o achado.
+// Conforme os lotes 5.53–5.57 fecham, as asserções do grupo correspondente são invertidas e passam a provar a correção
+// (grupo A: 5.54, 2026-10-29).
 import { describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { Requests, renderEnvelope } from './requests'
 import { Dispatcher } from './dispatcher'
 import { SessionRegistry } from './session-registry'
-import { runCommand } from '../cli/commands'
+import { commandExitCode, commandOutput, runCommand } from '../cli/commands'
 import { ScreenReplyObserver } from './delivery/screen-reply'
 import { deliveryScreen } from './delivery/host'
 import { createCodexAdapter } from './delivery/codex'
@@ -25,32 +27,33 @@ function confirmed(requests: Requests, origin: string, target: string, body: str
   return requests.get(row.id)
 }
 
-describe('A. ask back casa por par origem/alvo, nunca por pedido', () => {
-  it('A1: o segundo ask B→A depois de reportar falha com "Resposta tardia conflitante" e o envio é desfeito', () => {
+describe('A. ask back por pedido (5.54 / D54+D55)', () => {
+  it('A1: o segundo ask B→A depois de reportar entra como prompt comum (como no Maestri) e o late_result anterior fica', () => {
     const requests = open()
     const ask = confirmed(requests, 'A', 'B', 'Tarefa 1: faça X e reporte com stcore ask A')
-    // B terminou antes da tela ser lida? Não: a tela de B foi devolvida primeiro (screen_reply), como no uso normal.
+    // A tela de B foi devolvida primeiro (screen_reply), como no uso normal.
     requests.screenReply(ask.id, 'tela de B')
-    // B reporta: ask back. Resolve como late_result e vira prompt novo em A.
+    // B reporta: ask back tardio. Vira late_result e prompt novo em A.
     const report = requests.send('B', 'A', 'Aqui é B. Tarefa 1 entregue.', randomUUID(), true)
     expect(requests.get(ask.id)).toMatchObject({ outcome: 'replied', reason: 'screen_reply', late_result: 'Aqui é B. Tarefa 1 entregue.' })
     expect(report.outcome).toBe('pending')
-    // B quer perguntar outra coisa a A: o send inteiro falha.
+    // B quer perguntar outra coisa a A: o send cria a linha, pendente, e não mexe no late_result já guardado.
     const questionId = randomUUID()
-    expect(() => requests.send('B', 'A', 'Aqui é B. Qual porta uso?', questionId, true)).toThrow('Resposta tardia conflitante')
-    expect(() => requests.get(questionId)).toThrow('Pedido inexistente')
-    // Só volta a funcionar quando A manda um pedido NOVO a B.
-    confirmed(requests, 'A', 'B', 'Tarefa 2')
-    expect(() => requests.send('B', 'A', 'Aqui é B. Qual porta uso?', randomUUID(), true)).not.toThrow()
+    expect(() => requests.send('B', 'A', 'Aqui é B. Qual porta uso?', questionId, true)).not.toThrow()
+    expect(requests.get(questionId)).toMatchObject({ outcome: 'pending', delivery_state: 'queued' })
+    expect(requests.get(ask.id).late_result).toBe('Aqui é B. Tarefa 1 entregue.')
   })
-  it('A2: o resultado tardio do pedido 1 fecha o pedido 2 (pendente tem prioridade)', () => {
+  it('A2: com dois asks em voo, o ask back resolve o mais ANTIGO (FIFO); o segundo espera o próximo', () => {
     const requests = open()
     const first = confirmed(requests, 'A', 'B', 'Tarefa 1')
-    requests.screenReply(first.id, 'tela do fim da tarefa 1')
     const second = confirmed(requests, 'A', 'B', 'Tarefa 2')
     requests.send('B', 'A', 'Aqui é B. Resultado da tarefa 1: ...', randomUUID(), true)
-    expect(requests.get(second.id)).toMatchObject({ outcome: 'replied', reason: 'ask_back', result: 'Aqui é B. Resultado da tarefa 1: ...' })
-    expect(requests.get(first.id).late_result).toBeNull()
+    expect(requests.get(first.id)).toMatchObject({ outcome: 'replied', reason: 'ask_back', result: 'Aqui é B. Resultado da tarefa 1: ...' })
+    expect(requests.get(second.id)).toMatchObject({ outcome: 'pending', result: null })
+    requests.send('B', 'A', 'Aqui é B. Resultado da tarefa 2: ...', randomUUID(), true)
+    expect(requests.get(second.id)).toMatchObject({ outcome: 'replied', reason: 'ask_back', result: 'Aqui é B. Resultado da tarefa 2: ...' })
+    // Limite inerente (igual no Maestri): se o pedido 1 já foi respondido por tela e o 2 está em voo, o relato da
+    // tarefa 1 resolve o 2, porque nada no texto identifica o pedido.
   })
   it('A3: o ask back resolve o ask de A na hora, mas o pedido B→A fica na fila e o ask seguinte de A não o resolve', () => {
     const requests = open()
@@ -64,21 +67,21 @@ describe('A. ask back casa por par origem/alvo, nunca por pedido', () => {
     expect(requests.get(report.id)).toMatchObject({ outcome: 'pending', delivery_state: 'queued' })
     expect(requests.get(next.id)).toMatchObject({ outcome: 'pending', delivery_state: 'queued' })
   })
-  it('A3 (CLI): o ask de B espera o prazo inteiro (600 s) quando A nunca fica ocioso, e sai com client_deadline', async () => {
+  it('A3 (CLI): quando o send resolveu um ask do destinatário, o ask de B volta na hora, exit 0, com a nota (como no Maestri)', async () => {
     let clock = 0
     const calls: string[] = []
-    const id = randomUUID()
+    const id = randomUUID(), resolved = randomUUID()
     const call = async <T,>(_c: unknown, method: string, _p: unknown) => {
       calls.push(method)
-      if (method === 'send') return { id, outcome: 'pending', delivery_state: 'queued', result: null } as T
-      if (method === 'status') return { id, outcome: 'pending', delivery_state: 'queued', result: null } as T
-      if (method === 'expire') return { id, outcome: 'pending', reason: 'client_deadline', result: null } as T
+      if (method === 'send') return { id, outcome: 'pending', delivery_state: 'queued', result: null, askBack: resolved } as T
       throw new Error(method)
     }
     const result = await runCommand(['ask', 'A', 'Aqui é B. Tarefa 1 entregue.'], { pipe: 'p', sessionId: 's', generation: 1, token: 't' }, call as never, { readStdin: async () => '', now: () => clock, sleep: async ms => { clock += ms } })
-    expect(result).toMatchObject({ outcome: 'pending', reason: 'client_deadline' })
-    expect(clock).toBeGreaterThanOrEqual(600000)
-    expect(calls.at(-1)).toBe('expire')
+    expect(result).toMatchObject({ outcome: 'pending', askBack: resolved })
+    expect(clock).toBe(0)
+    expect(calls).toEqual(['send'])
+    expect(commandExitCode('ask', result)).toBe(0)
+    expect(commandOutput('ask', result)).toMatch(/^OK: A had an ask waiting for you/)
   })
 })
 

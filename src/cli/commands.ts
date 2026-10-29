@@ -4,7 +4,7 @@ import type { RpcCall } from '../hooks/dispatch'
 import { RpcTransportError } from './errors'
 import { QueueStateInput, ResolveDelivery } from '../../packages/protocol/delivery'
 import { PortalCommandInput } from '../../packages/protocol/portal'
-type RequestStatus = { id: string; outcome: string; result: string|null }
+type RequestStatus = { id: string; outcome: string; result: string|null; askBack?: string; note?: string }
 export function commandOutput(command: string | undefined, result: unknown, args: readonly string[] = []): string {
   if (command === 'list' && Array.isArray(result)) {
     if (args.includes('--json')) return JSON.stringify(result) + '\n'
@@ -18,6 +18,7 @@ export function commandOutput(command: string | undefined, result: unknown, args
     }
     return lines.join('\n') + '\n'
   }
+  if (command === 'ask' && (result as RequestStatus | null)?.askBack) return ((result as RequestStatus).note ?? '') + '\n'
   if (command === 'ask' && (result as RequestStatus | null)?.outcome === 'replied') return ((result as RequestStatus).result ?? '') + '\n'
   return JSON.stringify(result) + '\n'
 }
@@ -33,6 +34,7 @@ export function commandFailureMessage(command: string | undefined, result: unkno
   return `stcore ${command ?? 'command'}: command failed\n`
 }
 export function commandExitCode(command: string|undefined, result: unknown): number {
+  if (command === 'ask' && (result as RequestStatus | null)?.askBack) return 0
   if (command === 'portal' && (result as { ok?: unknown } | null)?.ok === false) return 3
   if (command === 'send' && (result as { outcome?: unknown } | null)?.outcome === 'failed') return 3
   return command==='ask' && (result as {outcome?:unknown}|null)?.outcome!=='replied'?2:0
@@ -151,6 +153,7 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     }
     const now = io.now ?? Date.now, sleep = io.sleep ?? (ms => new Promise(resolve => setTimeout(resolve,ms)))
     if (command === 'send') return delivered(row, () => invoke<SendRow>('status',{requestId}), now, sleep)
+    if (row.askBack) return { ...row, note: `OK: ${target} had an ask waiting for you; your message resolved it and also arrives there as a new prompt` }
     if (row.outcome !== 'pending') return row
     const deadline = now()+timeout
     let told = false

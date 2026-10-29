@@ -46,6 +46,7 @@ export function skillText(): string {
     '',
     'For delegated or long work, tell the target to report back with `stcore ask "<Your name>" "<result>"` when finished, substituting your own exact title from `You:`. This resolves your pending confirmed ask with the full result and also delivers the result to you as a new ordinary prompt. A normal ask returns only the last screen, which may cut off long answers. An ask back arriving before screen capture wins; after a screen reply it is saved as late_result and still arrives as a new prompt. Do not resend it automatically.',
     '',
+    'When your ask back resolves a pending confirmed ask, the CLI returns immediately with an OK note; your report still arrives at the recipient as a new ordinary prompt.',
     '## Receiving a message',
     '',
     'A message from another agent arrives as a plain prompt; the sender names itself. Answer normally; when you finish, your screen is returned to them. If asked to report back, run `stcore ask "Sender Name" "<result>"` when done, identifying yourself in the text. You do not need a request id to answer.',

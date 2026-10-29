@@ -4,6 +4,15 @@ import type { RpcCall } from '../hooks/dispatch'
 import { RpcApplicationError, RpcTransportError } from './errors'
 import { commandHelp } from './help'
 const credentials={pipe:'pipe',sessionId:'session',generation:1,token:'secret'}
+it('returns immediately after resolving a reverse ask, leaving the report queued as a new prompt',async()=>{
+  const methods:string[]=[]
+  const call:RpcCall=async<T>(_c:unknown,method:string)=>{methods.push(method);return {id:'report-id',outcome:'pending',delivery_state:'queued',result:null,askBack:'original-id'} as T}
+  const result=await runCommand(['ask','Leader','done'],credentials,call,{readStdin:async()=>'',sleep:async()=>{throw new Error('must not wait')}})
+  expect(methods).toEqual(['send'])
+  expect(result).toMatchObject({outcome:'pending',askBack:'original-id'})
+  expect(commandExitCode('ask',result)).toBe(0)
+  expect(commandOutput('ask',result)).toBe('OK: Leader had an ask waiting for you; your message resolved it and also arrives there as a new prompt\n')
+})
 it('ask waits 600000 ms by default and returns exit 2 with check/status guidance, without resending', async () => {
   let clock = 0
   const methods: string[] = []

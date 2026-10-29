@@ -79,14 +79,25 @@ describe('request contract', () => {
     requests.send('A','B','duplicate');requests.send('A','B','duplicate')
     expect(requests.submit('B','codex','duplicate','ambiguous')).toBe(false)
   })
-  it('rolls back a conflicting late ask back and leaves both the prior answer and the queue unchanged',()=>{
+  it('keeps the first late answer and accepts a subsequent ordinary ask back',()=>{
     const requests=open(),row=requests.send('A','B','question')
     requests.attempted(row.id);requests.submit('B','codex',row.body,'turn')
     requests.screenReply(row.id,'screen')
     requests.send('B','A','first answer','first-back',true)
-    expect(()=>requests.send('B','A','conflicting answer','conflict-back',true)).toThrow('tardia conflitante')
-    expect(()=>requests.get('conflict-back')).toThrow('inexistente')
+    expect(requests.send('B','A','conflicting answer','conflict-back',true)).toMatchObject({id:'conflict-back',outcome:'pending'})
     expect(requests.get(row.id)).toMatchObject({result:'screen',late_result:'first answer'})
+  })
+  it('resolves confirmed pending asks FIFO and records a late result only when none remain',()=>{
+    const requests=open(),first=requests.send('A','B','first'),second=requests.send('A','B','second')
+    for(const row of [first,second]) { requests.attempted(row.id); requests.submit('B','codex',row.body,row.id) }
+    requests.send('B','A','answer first','back-first',true)
+    expect(requests.get(first.id)).toMatchObject({outcome:'replied',reason:'ask_back',result:'answer first'})
+    expect(requests.get(second.id).outcome).toBe('pending')
+    requests.screenReply(second.id,'screen')
+    requests.send('B','A','late second','back-second',true)
+    requests.send('B','A','new question','back-third',true)
+    expect(requests.get(second.id)).toMatchObject({result:'screen',late_result:'late second'})
+    expect(requests.get('back-third').outcome).toBe('pending')
   })
   it('a client deadline while queued keeps the request deliverable and records a late reply',()=>{
     const requests=open(),row=requests.send('A','B','queued')

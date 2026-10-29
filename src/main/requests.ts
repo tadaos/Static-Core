@@ -71,10 +71,15 @@ export class Requests {
   }
   private askBack(actor: string, recipient: string, result: string) {
     const row = this.db.prepare(`SELECT * FROM agent_requests WHERE target=? AND origin=? AND delivery_phase='confirmed'
-      AND (outcome='pending' OR (outcome='replied' AND reason=?))
-      ORDER BY CASE WHEN outcome='pending' THEN 0 ELSE 1 END,created_at DESC,rowid DESC LIMIT 1`).get(actor, recipient, SCREEN_REPLY_REASON) as Request | undefined
-    if (!row) return
-    if (row.reason === SCREEN_REPLY_REASON) { this.reply(actor, row.id, result); return }
+      AND outcome='pending'
+      ORDER BY created_at,rowid LIMIT 1`).get(actor, recipient) as Request | undefined
+    if (!row) {
+      // A later ordinary message must never overwrite a prior late answer or fail its own enqueue.
+      const late = this.db.prepare(`SELECT id FROM agent_requests WHERE target=? AND origin=? AND delivery_phase='confirmed'
+        AND outcome='replied' AND reason=? AND late_result IS NULL ORDER BY created_at DESC,rowid DESC LIMIT 1`).get(actor, recipient, SCREEN_REPLY_REASON) as { id: string } | undefined
+      if (late) this.db.prepare('UPDATE agent_requests SET late_result=? WHERE id=? AND late_result IS NULL').run(result, late.id)
+      return
+    }
     this.db.prepare("UPDATE agent_requests SET outcome='replied',result=?,reason=? WHERE id=? AND outcome='pending' AND delivery_phase='confirmed' AND result IS NULL AND resolution IS NULL AND operator_resolved_at IS NULL").run(result, ASK_BACK_REASON, row.id)
   }
   authorize(actor: string, id: string) { const row = this.get(id); if (row.origin !== actor && row.target !== actor) throw new Error('Pedido não pertence à sessão'); return row }
