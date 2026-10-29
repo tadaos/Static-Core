@@ -73,6 +73,25 @@ Correção: exigir prova de ciclo (ter visto ocupado após o confirm, ou "Worked
 | 14 (D3) | **BUG confirmado** | corpo de 40 KB passa na validação do dispatcher e é recusado por `Requests.send` |
 | 11, 12, 18 e P3 | não testados | 11 e 12 dependem de captura real; 18 é evidente em `terminals.ts:141` |
 
+## Referência: os mesmos cenários no Maestri (2026-10-29)
+
+Fable rodou os cenários no Maestri (permissão de maestro) com um terminal Shell recrutado ("Sonda", sem LLM) e, quando o cenário exigia TUI real, com as Cobaias (um turno curto cada). O que o Maestri faz é a referência de comportamento esperado; onde ele também falha, é limite do modelo, não só do staticCore.
+
+| Cenário | staticCore hoje | Maestri observado | Esperado para o staticCore |
+|---|---|---|---|
+| A3 ask back (B reporta enquanto o ask de A está em voo) | ask de A resolve na hora; pedido B→A fica `queued`; B preso até 600 s | ask de A resolveu em 6,6 s com a nota "OK: Claude Cobaia responded by messaging you directly… Their message arrives in your terminal as a new incoming prompt"; o texto chegou a A como prompt no meio do turno; o `maestri ask` de B continuou bloqueado (>1m30s) até A ficar ocioso | igual ao Maestri: resolver o ask de A e entregar o texto como prompt; o bloqueio de B é inerente (ask espera o alvo ocioso) e a skill deve dizer que o repórter só volta quando o líder responder |
+| A2 ask back tardio (ask de A já voltou) | fecha o pedido mais recente do par, mesmo errado | ask de A a Sonda voltou em 6 s (shell); o ask back 20 s depois chegou a A como prompt novo, sem fechar nada | ask back sem pedido em voo = só prompt novo; nunca fechar um pedido diferente |
+| A1 segundo ask B→A depois de reportar | lança "Resposta tardia conflitante" | pendente: PERGUNTA-T1 só sai quando o ask anterior da Cobaia destravar (A ocioso); resultado no próximo turno | tem de chegar como prompt comum |
+| Alvo ocupado quando o pedido chega (shell em `Start-Sleep 12`) | pedido `queued`, colado quando o alvo fica ocioso; `send` avisa `queued` | o texto foi digitado só depois que o shell voltou ao prompt (T4c-OK apareceu após o sleep); o `ask` do remetente voltou em 5 s com a tela VELHA, sem dizer que não entregou; com Ctrl-C antes do prompt o texto se perdeu | staticCore já faz melhor (fila + nota `queued`); manter |
+| C1 "esc to interrupt" / "* …" na resposta | observer nunca fecha (899 s); fila do alvo parada | batch às duas Cobaias voltou em 14,3 s com as duas linhas no corpo; "esc to interrupt" aparece literalmente na tela (no eco do prompt e na resposta) e não travou nada; Claude renderiza "* x" como "- x" e Codex como "• x", então o caso "* …" só vale para "*" literal | fechar pelo ciclo do turno (spinner visto e sumido / hook Stop), não por texto do transcript |
+| C2 resposta prematura | duas amostras iguais em 500 ms devolvem a tela velha | shell: `Start-Sleep 10; echo X` voltou em 6,1 s SEM o X (tela velha); com saída contínua (`tick` por segundo) voltou em 18,3 s com tudo: o Maestri usa ~5 s de silêncio para shell, e erra no silêncio | staticCore (prompt de shell de volta) já é melhor para Terminal; para TUI, exigir prova do ciclo do turno |
+| E resposta longa (300 linhas) | só a viewport | o `ask` devolveu as 300 linhas (scrollback incluído) | ler o scrollback desde o eco do prompt, não só a viewport |
+| D1 prazo | 15 min no main vs 1 h na skill | `maestri ask` não tem prazo próprio; o limite é o timeout da ferramenta do remetente; o ask back chega depois como prompt | sem prazo no main (ou ≥ o máximo da CLI); ask back tardio sempre vira prompt |
+| D2 cancel | sempre `agent_changed` | não existe `maestri cancel`; não há como cancelar | `cancel` funcionar pelo nome visível em `list` |
+| D3 tamanho | 64 KB anunciado, 32 KB aceito | 30 KB por argumento chegou (17 s digitando); 40 KB falhou ANTES do Maestri: o Windows não lança o processo com argv desse tamanho | 32 KB é coerente com o limite do argv; anunciar 32 KB e aceitar >32 KB só por stdin `-` |
+
+Não reproduzíveis no Maestri: B1/B2 (desenho atrasado da colagem, interno do host), C3 (Cobaias em auto mode, sem prompt de permissão), D5 e `output_active`.
+
 ## Ordem sugerida de correção
 
 1. Grupo B (4+5) num lote: fecha o D53 de verdade.
