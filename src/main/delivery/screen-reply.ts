@@ -68,7 +68,7 @@ export class ScreenReplyObserver {
     const footer = preset === 'claude' ? box && box.bottom + 1 : row < 0 ? null : Math.max(row, screen.cursor.y) + 1
     this.working = !!liveStatus(screen.lines, top, footer ?? undefined)
     const empty = preset === 'claude' ? !!box && screen.lines.slice(box.top + 1, box.bottom).every((line, i) =>
-      i === 0 ? /^❯\s*(?:Try ".*")?$/.test(line) : !line.trim()) :
+      i === 0 ? /^[❯>]\s*(?:Try ".*")?$/.test(line) : !line.trim()) :
       row >= 0 && /^›\s*(?:Ask Codex[^\n]*)?$/.test(screen.lines[row]) && screen.cursor.y === row && screen.cursor.x === 2
     this.waiting = null
     if (!empty) {

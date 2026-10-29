@@ -187,7 +187,9 @@ export class Terminals {
   // A focus report (the human focusing the card, with focus reporting on) is not typing: it does not cancel a prefill
   // nor count in humanInputRevision.
   input(id: string, data: string) {
-    const s = this.get(id); if (s.exited) throw new Error('Terminal encerrado')
+    // Keystrokes and focus reports to a terminal that already ended are dropped, not an error: closing a card makes
+    // xterm emit a focus-out at that very moment (D66, aceite 2026-10-29).
+    const s = this.get(id); if (s.exited) return
     s.lastHumanInputAt = performance.now()
     if (!terminalReport(data)) { s.lastTypedAt = s.lastHumanInputAt; s.humanInputRevision++ }
     if (data.includes('\r')) s.atPrompt = false

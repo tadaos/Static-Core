@@ -12,7 +12,7 @@ const RULE = /^─{20,}\s*$/
 const BLOCKERS: [RegExp, string][] = [
   [/Do you want to (proceed|make this edit|create|run)/i, 'permission'],
   // Permission and AskUserQuestion pickers. The permission dialog preselects "1. Yes": a blind Enter approves it.
-  [/^\s*❯\s*\d+\.\s/m, 'numbered-choice'],
+  [/^\s*[❯>]\s*\d+\.\s/m, 'numbered-choice'],
   [/Enter to (confirm|select)|↑\/↓ to (navigate|select)|Esc to cancel/i, 'picker'],
   // The folder trust dialog preselects "No, exit": a blind Enter ends the session.
   [/trust this folder|Quick safety check/i, 'trust-dialog'],
@@ -48,7 +48,8 @@ export function claudeLayoutReadiness(screen: ClaudeScreen, _previous?: ClaudeSc
   const inner = box.bottom - box.top - 1
   if (inner !== 1) reasons.push(`multiline-input(${inner})`)
   const row = box.top + 1, line = lines[row] ?? ''
-  if (!line.startsWith('❯')) reasons.push('no-prompt-glyph')
+  // The prompt glyph is "❯", or ASCII ">" when Claude Code decides the terminal has no Unicode (D65, aceite 2026-10-29).
+  if (!/^[❯>]/.test(line)) reasons.push('no-prompt-glyph')
   const content = line.slice(1).trim()
   // 2.1.305 draws the placeholder (Try "...") in plain color; the reliable signal is the cursor parked right after "❯ ".
   const placeholder = /^Try ".*"$/.test(content) && cursor.x === 2
@@ -72,7 +73,7 @@ export function claudePasteLanded(screen: ClaudeScreen, text: string, version: s
   const hard = verdict.reasons.filter(reason => !PASTE_TOLERATED.has(reason) && !reason.startsWith('multiline-input'))
   if (hard.length) return { ok: false, mode: null, reason: hard.join(',') }
   const { top, bottom } = verdict.box
-  const input = screen.lines.slice(top + 1, bottom).map(line => line.replace(/^❯\s?/, '').trimEnd()).filter(line => line.trim())
+  const input = screen.lines.slice(top + 1, bottom).map(line => line.replace(/^[❯>]\s?/, '').trimEnd()).filter(line => line.trim())
   const extra = text.split('\n').length - 1
   // Large multi-line pastes collapse to "[Pasted text #N +K lines]"; smaller ones render literally, soft-wrapped,
   // with an NBSP after ❯ and a 2-space continuation indent, so whitespace is presentation there.

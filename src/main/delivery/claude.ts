@@ -24,7 +24,7 @@ function composer(screen: DeliveryScreen, pasted: boolean) {
 
 function inputLines(screen: DeliveryScreen, top: number, bottom: number): string[] | null {
   const lines = screen.lines.slice(top + 1, bottom)
-  if (!/^❯(?:[ \u00a0]|$)/.test(lines[0] ?? '')) return null
+  if (!/^[❯>](?:[ \u00a0]|$)/.test(lines[0] ?? '')) return null
   return lines.map((line, index) => index === 0 ? line.slice(2) : line.startsWith('  ') ? line.slice(2) : line)
 }
 
@@ -41,7 +41,7 @@ export function createClaudeAdapter(): DeliveryAdapter {
         // Text in the box with nobody having typed in this terminal is Claude's own suggestion or placeholder (in
         // whatever style its theme draws it); a paste replaces it. Once a human typed, only dim or italic text is.
         const runs = screen.styled.filter(line => line.row > top && line.row < bottom).flatMap(line => line.cells)
-          .filter(run => run.text.trim() && !/^❯\s*$/.test(run.text))
+          .filter(run => run.text.trim() && !/^[❯>]\s*$/.test(run.text))
         const suggestion = runs.length > 0 && runs.every(run => (run.dim || run.italic) && !run.inverse)
         if (screen.humanInputRevision > 0 && !suggestion) return { ready: false, reason: 'human_draft' }
       }

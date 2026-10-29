@@ -105,7 +105,9 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
     try {
       input = forwardHumanInput(terminal, text => {
         if (!activeRef.current && text !== '\x1b[I' && text !== '\x1b[O') return
-        void api.input(sessionId, text).catch(error => onError(String(error))); if (text.includes('\r')) onEnter.current()
+        // A focus report that fails (the terminal gone while the card closes) is nothing to tell the user (D66).
+        const report = text === '\x1b[I' || text === '\x1b[O'
+        void api.input(sessionId, text).catch(error => { if (!report) onError(String(error)) }); if (text.includes('\r')) onEnter.current()
       })
     }
     catch (error) { onError(String(error)) }

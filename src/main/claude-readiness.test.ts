@@ -28,6 +28,17 @@ describe('claude 2.1.305 readiness (real M0 screens)', () => {
     expect(claudeLayoutReadiness(real('startupIdle'), real('startupIdle'))).toMatchObject({ ready: true, reasons: [] })
     expect(claudeReadiness(real('doneIdle'), V)).toMatchObject({ ready: true, reasons: [] })
   })
+  it('accepts the ASCII ">" prompt glyph Claude Code draws without Unicode (D65)', () => {
+    const screen = real('startupIdle')
+    const row = screen.lines.findIndex(line => line.startsWith('❯'))
+    expect(row).toBeGreaterThan(0)
+    screen.lines[row] = '>' + screen.lines[row].slice(1)
+    expect(claudeLayoutReadiness(screen)).toMatchObject({ ready: true, reasons: [] })
+    const typed = structuredClone(screen)
+    typed.lines[row] = '> hello'
+    typed.cursor = { x: 7, y: row }
+    expect(claudeLayoutReadiness(typed).reasons).toEqual(['input-not-empty'])
+  })
   it('never treats the empty box of a running turn as ready', () => {
     expect(claudeReadiness(real('busyEmptyBox'), V)).toMatchObject({ ready: false, reasons: ['busy-spinner'] })
   })

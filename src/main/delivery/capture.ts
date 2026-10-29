@@ -25,8 +25,8 @@ const placeholder = new Set(['Try "write a test for <filepath>"', 'Try "fix lint
 // Unknown Codex chrome deliberately fails capture_unrecognized_text; do not widen from guesses.
 function safeLine(text: string): boolean {
   const trimmed = text.trim()
-  return !trimmed || /^─{20,}$/.test(trimmed) || trimmed === '❯' || trimmed === '›' ||
-    /^❯[ \u00a0]/.test(text) && placeholder.has(text.slice(2)) ||
+  return !trimmed || /^─{20,}$/.test(trimmed) || trimmed === '❯' || trimmed === '>' || trimmed === '›' ||
+    /^[❯>][ \u00a0]/.test(text) && placeholder.has(text.slice(2)) ||
     trimmed === '? for shortcuts' || trimmed === '⏸ manual mode on · ← for agents' ||
     /^✻ (?:Worked|Cooked|Baked|Churned|Cogitated) for \d{1,4}[smh] · done(?: \d{1,2}:\d{2} (?:AM|PM))?$/.test(trimmed) ||
     /^(?:[▐▛███▜▝▀▘▚▞ ]+)?Claude Code v\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(trimmed)
