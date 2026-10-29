@@ -15,7 +15,9 @@ function setup(secondReady = false) {
     ? Promise.resolve(inspection(undefined, { sessionId: next }))
     : new Promise<ReturnType<typeof inspection>>(resolve => { if (id === binding.agentId) release = resolve }))
   const adapter = createClaudeAdapter()
-  const host = new DeliveryHost({ write: writes, inspect, resolveResume: target => ({ binding: target, adapter, launch: { promptRevision: 1, promptSeq: 1 } }) })
+  // The test's own clock: performance.now() of a fresh worker can be under the settle quiet window (settle.ts), and the
+  // fixture's lastOutputAt is 0, so the host must measure quiet with the faked Date.
+  const host = new DeliveryHost({ write: writes, inspect, now: () => Date.now(), resolveResume: target => ({ binding: target, adapter, launch: { promptRevision: 1, promptSeq: 1 } }) })
   const deps: AutoResumeDeps = {
     clock: { now: () => Date.now(), wallNow: () => Date.now() },
     deadline: (at, parent) => {

@@ -59,9 +59,7 @@ export function context(): AttemptContext {
     signal: new AbortController().signal,
     baseline: deliveryScreen(inspection(), 0, null),
     humanInputRevision: 0,
-    hooks: true,
-    writePaste() {},
-    writeEnter() {}
+    hooks: true
   }
 }
 export function hook(changes: Partial<Extract<ConfirmationInput, { kind: 'hook' }>> = {}): ConfirmationInput {

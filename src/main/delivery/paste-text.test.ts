@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pastePrefix, pasteProof } from './paste-text'
+import { pasteProof } from './paste-text'
 
 describe('paste proof (5.35: symbols a TUI drops)', () => {
   const envelope = 'This is Claude. Passo 3: o Portal muda de generation a cada navigate (2→3), e um read com a generation antiga falha. Também você corrigiria?'
@@ -20,16 +20,6 @@ describe('paste proof (5.35: symbols a TUI drops)', () => {
     expect(pasteProof([pad(short.replace('→', ''))], short)).toBe('symbols-dropped')
     expect(pasteProof([pad(envelope.slice(0, 70)), pad(envelope.slice(70))], envelope)).toBe('full-text')
     expect(pasteProof([pad('Quanto é 17*23?')], 'Quanto é 17*23? Responda só o número.')).toBeNull()
-    // A short envelope whose symbol was dropped is a whole prefix of itself.
-    expect(pastePrefix([pad(short.replace('→', ''))], short)).toBe(true)
-    expect(pastePrefix([pad('Quanto é 17*23?')], short)).toBe(false)
-  })
-  it('accepts the end of a long paste whose first rows scrolled out of the composer (live test 2026-10-28)', () => {
-    const long = 'Rodada 3. Argumento do Codex: ' + 'Sua única linha causal demonstra sucessão, não identidade. '.repeat(6) + 'Responda em até 100 palavras, em português.'
-    const rows = [long.slice(-150, -75), long.slice(-75)]
-    expect(pastePrefix(rows, long)).toBe(true)
-    expect(pastePrefix([long.slice(-150, -76), long.slice(-75)], long)).toBe(false)
-    expect(pastePrefix(['em português.'], long)).toBe(false)
   })
   it('also proves a paste whose dash Codex dropped, never one with a changed letter (D46)', () => {
     const sent = 'Aqui é o Sonnet. Tarefa 5 corrigida. Arquivo: public/views/lancamentos.js — reload() usa token incremental; “aspas” e reticências…'
@@ -38,10 +28,5 @@ describe('paste proof (5.35: symbols a TUI drops)', () => {
     expect(pasteProof([shown.replace('reticências', 'reticencias')], sent)).toBeNull()
     expect(pasteProof([shown.replace('5', '6')], sent)).toBeNull()
     expect(pasteProof([shown.replace('reload()', 'reload')], sent)).toBeNull()
-  })
-  it('accepts a prefix without the dropped symbol', () => {
-    const visible = envelope.replace('→', '').slice(0, 90)
-    expect(pastePrefix([visible], envelope)).toBe(true)
-    expect(pastePrefix([visible.replace('Passo', 'Paso')], envelope)).toBe(false)
   })
 })

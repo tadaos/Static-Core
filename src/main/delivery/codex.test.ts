@@ -2,6 +2,7 @@ import { expect, it } from 'vitest'
 import { createCodexAdapter } from './codex'
 import { DeliveryHost, deliveryScreen, type HostAttempt } from './host'
 import { context, hook } from './test-screens'
+import { tailBeforeCursor } from './plan'
 import { UPDATE_MENU, codex164Inspection, codexInspection, codexMenuInspection } from './codex.test-screens'
 import { renderEnvelope, type Request } from '../requests'
 import hooksReview from '../fixtures/delivery/codex/hooks-review.synthetic.json'
@@ -53,7 +54,7 @@ it.each(['wrapped', 'collapsed', 'no-footer', 'human-draft', 'human-edit'] as co
   let clock = 100000, stage: 'empty' | 'pasted' | 'entered' = 'empty'
   const writes: string[] = []
   const host = new DeliveryHost({
-    now: () => clock, sleep: async ms => { clock += ms }, pasteTimeoutMs: 300, confirmationTimeoutMs: 300,
+    now: () => clock, sleep: async ms => { clock += ms }, pasteTimeoutMs: 300,
     inspect: async () => {
       const raw = codex164Inspection(stage === 'pasted' ? mode === 'collapsed' ? collapsed : realEnvelope : mode === 'human-draft' ? 'texto humano antes do pedido' : undefined, { seq: stage === 'empty' ? 1 : stage === 'pasted' ? 2 : 3 })
       if (mode === 'human-edit' && stage === 'pasted') raw.humanInputRevision = 1
@@ -151,25 +152,14 @@ it('does not classify a human draft or historical review text as the hooks revie
   expect(adapter.ready(deliveryScreen(historical, 0, null)).reason).not.toBe('hooks_review')
 })
 
-it('proves the end of a long paste in a scrolled composer, past the dim ↑ Codex paints on its first visible row, never a changed text (D49)', () => {
-  const adapter = createCodexAdapter(), ctx = context()
-  ctx.envelope = scrolled.envelope; ctx.baseline = deliveryScreen(codex164Inspection(), 0, null)
-  const screen: DeliveryScreen = { ...scrolled, rows: scrolled.viewport.rows, cols: scrolled.viewport.cols, bracketedPaste: true, altScreen: true, parsedAt: 150, lastTypedAt: null, humanInputRevision: 0, promptRevision: 0, promptSeq: 0, exited: false }
-  expect(adapter.verifyPrefix!(screen, ctx)).toMatchObject({ ok: true, proof: 'prefix' })
-  // The same ↑ in the text's own style is text: it does not match the envelope.
-  const plain = structuredClone(screen)
-  plain.styled[11].cells[1].dim = false
-  expect(adapter.verifyPrefix!(plain, ctx).ok).toBe(false)
-  // Any changed character of what is visible, the first row's included, is another text.
-  for (const [row, from, to] of [[11, 'código', 'codigo'], [12, 'tadao', 'tadeu'], [23, 'aprovada', 'aprovado']] as const) {
-    const changed = structuredClone(screen)
-    changed.lines[row] = changed.lines[row].replace(from, to)
-    expect(adapter.verifyPrefix!(changed, ctx).ok).toBe(false)
-  }
-  // An arrow anywhere else on the row is not the indicator.
-  const moved = structuredClone(screen)
-  moved.lines[11] = moved.lines[11].replace('em C: ↑', 'em ↑ C:')
-  expect(adapter.verifyPrefix!(moved, ctx).ok).toBe(false)
+// D62: a long paste scrolls Codex's composer to its last rows (D49 capture); the Enter confirmation reads only the end
+// before the cursor, so the scrolled-out start does not matter, and a changed end is another text.
+it('finds the end of a long paste in a scrolled composer before the cursor, never a changed one (D49 capture)', () => {
+  const text = scrolled.envelope.trimEnd(), last = scrolled.lines[23].trimEnd()
+  expect(tailBeforeCursor(last, text)).toBe(true)
+  expect(tailBeforeCursor(last.replace('aprovada', 'aprovado'), text)).toBe(false)
+  // Once sent, the cursor's line is the empty composer.
+  expect(tailBeforeCursor('› ', text)).toBe(false)
 })
 
 it('proves a long paste Codex collapsed into "[Pasted Content N chars]", counted without the arrows it drops, only when new and alone on the composer row (D50)', () => {

@@ -1,6 +1,6 @@
 import { claudeLayoutReadiness } from '../claude-readiness'
 import { normalizePrompt } from '../requests'
-import { pasteProof, pastePrefix } from './paste-text'
+import { pasteProof } from './paste-text'
 import type { AttemptContext, ConfirmationInput, DeliveryAdapter, DeliveryScreen, Evidence, PasteEvidence } from './adapter'
 
 // A running turn is a label, not a blocker (D61: idle is the settled screen, settle.ts).
@@ -47,9 +47,6 @@ export function createClaudeAdapter(): DeliveryAdapter {
       }
       return { ready: true, reason: null }
     },
-    async paste(context) {
-      context.writePaste(context.envelope)
-    },
     verify(screen, context): PasteEvidence {
       const no = (reason: string): PasteEvidence => ({ ok: false, proof: null, reason, seq: screen.seq })
       const found = composer(screen, true)
@@ -71,16 +68,6 @@ export function createClaudeAdapter(): DeliveryAdapter {
         return { ok: true, proof: 'collapsed-marker', reason: null, seq: screen.seq }
       }
       return no('paste_mismatch')
-    },
-    verifyPrefix(screen, context) {
-      const found = composer(screen, true), box = found.box
-      const lines = box && inputLines(screen, box.top, box.bottom)
-      const ok = !found.reason && !!box && screen.cursor.y > box.top && screen.cursor.y < box.bottom &&
-        screen.seq > context.baseline.seq && screen.humanInputRevision === context.humanInputRevision && !!lines && pastePrefix(lines, context.envelope)
-      return { ok, proof: ok ? 'prefix' : null, reason: ok ? null : 'paste_prefix_mismatch', seq: screen.seq }
-    },
-    async submit(context) {
-      context.writeEnter()
     },
     confirm(evidence: ConfirmationInput, context: AttemptContext): Evidence {
       // Product policy: a newer, cleared composer is sufficient screen evidence.

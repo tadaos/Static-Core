@@ -42,11 +42,11 @@ for(const sample of cases) {
     const db=new DatabaseSync(':memory:'), requests=new Requests(db)
     const row=requests.send('origin',binding.agentId,sample.body,sample.id), envelope=renderEnvelope(row)
     expect(envelope).toBe(sample.body)
-    let clock=100000,stage:'empty'|'pasted'|'entered'='empty',prefixAt:number|undefined
+    let clock=100000,stage:'empty'|'pasted'|'entered'='empty'
     const writes:string[]=[]
     const base=captured(sample.preset,sample.version)
     const adapter=sample.preset==='claude'?createClaudeAdapter():createCodexAdapter()
-    const host=new DeliveryHost({now:()=>clock,sleep:async ms=>{clock+=ms},confirmationTimeoutMs:300,
+    const host=new DeliveryHost({now:()=>clock,sleep:async ms=>{clock+=ms},
       inspect:async()=>{
         const raw=structuredClone(base)
         raw.generation=binding.generation; raw.seq=stage==='empty'?1:stage==='pasted'?2:3
@@ -70,14 +70,16 @@ for(const sample of cases) {
       const result=await host.attempt(adapter,{binding,requestId:row.id,envelope,signal:new AbortController().signal,
         hooks:false,shellPromptGuard:mode==='shell',launch:{promptRevision:1,promptSeq:1},eligible:()=>null,
         prepare:()=>{requests.delivery.transition(row.id,'prepare')},written:()=>{requests.delivery.transition(row.id,'write')},
-        unverifiedEnter:()=>{prefixAt=clock;requests.unverifiedEnter(row.id)},
         confirmed:()=>{requests.delivery.transition(row.id,'confirm',requests.get(row.id).reason)},unknown:reason=>{requests.uncertain(row.id,reason)}
       })
-      if(mode==='wrapped'||mode==='prefix') {
+      // D62: only the text's start drawn, its end never before the cursor: no Enter, uncertain.
+      if(mode==='prefix') {
+        expect(writes).toEqual(['\x1b[200~'+envelope+'\x1b[201~'])
+        expect(result).toEqual({state:'unknown',reason:'paste_not_shown'})
+      } else if(mode==='wrapped') {
         expect(writes).toEqual(['\x1b[200~'+envelope+'\x1b[201~','\r'])
         expect(result.state).toBe('confirmed')
         expect(requests.get(row.id).delivery_phase).toBe('confirmed')
-        if(mode==='prefix') {expect(prefixAt!-100000).toBeGreaterThanOrEqual(3150);expect(requests.get(row.id).reason).toBe('paste_unverified_enter')}
         const stopped:string[]=[]
         await host.observeReply({binding,requestId:row.id,preset:sample.preset,launch:{promptRevision:1,promptSeq:1},signal:new AbortController().signal,eligible:()=>true,stopped:r=>{stopped.push(r)}})
         expect(stopped).toEqual([])

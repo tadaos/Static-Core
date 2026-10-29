@@ -22,7 +22,6 @@ function scenario(provider: 'claude' | 'codex', mutate: (screen: Inspection, sta
     sleep: async ms => {
       clock += ms
     },
-    confirmationTimeoutMs: 10000,
     pasteTimeoutMs: 450,
     inspect: async (_id, options) => {
       if (options.styled.length) sample++
@@ -115,14 +114,15 @@ for (const provider of ['claude', 'codex'] as const) {
   })
 
   it(`${provider}: wrong body and old-generation hooks cannot confirm an active attempt`, async () => {
-    const h = scenario(provider)
-    const submit = h.adapter.submit
-    h.adapter.submit = ctx => {
+    let checked = false
+    const h: ReturnType<typeof scenario> = scenario(provider, (_raw, stage) => {
+      if (stage !== 'entered' || checked) return
+      checked = true
       expect(h.host.confirm(hook({ prompt: envelope + ' changed' }))).toBe(false)
       expect(h.host.confirm(hook({ generation: binding.generation + 1 }))).toBe(false)
-      return submit(ctx)
-    }
+    })
     expect((await h.host.attempt(h.adapter, h.input)).state).toBe('confirmed')
+    expect(checked).toBe(true)
     expect(h.confirmations).toEqual([true])
   })
 

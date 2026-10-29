@@ -66,6 +66,15 @@ describe('terminal supervisor', () => {
       expect(screen.hashChangedAt).toBeLessThanOrEqual(screen.lastOutputAt!)
     } finally { terminals.close() }
   }, 20000)
+  // D62: the delivery's Enter confirmation reads the cursor's line up to the cursor, the rows the terminal wrapped joined.
+  it('reads the text before the cursor across a wrapped line', async () => {
+    const terminals = new Terminals(() => {})
+    try {
+      const { id } = terminals.launch(randomUUID(), 'pwsh', process.cwd(), { args: ['-NoProfile', '-Command', '[Console]::Write("W" + ("y" * 150) + "FIM"); Start-Sleep -Seconds 30'] })
+      await until(async () => /FIM$/.test((await terminals.inspect(id)).textBeforeCursor ?? ''))
+      expect((await terminals.inspect(id)).textBeforeCursor).toBe('W' + 'y'.repeat(150) + 'FIM')
+    } finally { terminals.close() }
+  }, 20000)
   it('never turns a passed-through terminal query into stray input', async () => {
     // ConPTY answers DSR/DA itself but passes XTVERSION, the kitty keyboard query and CSI 14t through.
     // The headless responder ignores those, and the renderer no longer answers, so no late reply lands

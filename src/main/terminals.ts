@@ -59,6 +59,8 @@ export type Inspection = {
   // D61 (delivery/settle.ts): the visible screen's hash, when it last changed and how many times.
   // Optional only for inspections that track none (test doubles): those are judged by quiet output alone.
   hash?: string; hashChangedAt?: number | null; hashChanges?: number
+  // D62: the cursor's line up to the cursor, wrapped rows joined (delivery's Enter confirmation).
+  textBeforeCursor?: string
 }
 // The state a prefill wrote over (§6.1 §4); submit presses Enter only if nothing of it changed since.
 export type PrefillTicket = { generation: number; humanInputRevision: number; promptRevision: number; seq: number }
@@ -169,7 +171,7 @@ export class Terminals {
       sessionId: id, generation: s.generation, seq: s.parsed, exited: s.exited,
       lines, cursor: { x: buffer.cursorX, y: buffer.cursorY }, cols: s.terminal.cols, rows: s.terminal.rows,
       bracketedPaste: s.terminal.modes.bracketedPasteMode, altScreen: buffer.type === 'alternate',
-      lastOutputAt: s.lastOutputAt, lastHumanInputAt: s.lastHumanInputAt,
+      lastOutputAt: s.lastOutputAt, lastHumanInputAt: s.lastHumanInputAt, textBeforeCursor: textBeforeCursor(s.terminal),
       humanInputRevision: s.humanInputRevision, promptRevision: s.promptRevision, promptSeq: s.promptSeq,
       hash: s.settle.hash, hashChangedAt: s.settle.hashChangedAt, hashChanges: s.settle.hashChanges,
       ...(styled ? { styled: rows.map(row => ({ row, runs: styledRuns(s.terminal, row) })) } : {}),
@@ -277,6 +279,15 @@ type HeadlessTerminal = InstanceType<typeof headless.Terminal>
 // The logical line up to the cursor (a long path wraps the prompt) on the main screen, or null when something is
 // written after the cursor. With `prediction`, dim cells after it (PSReadLine's inline prediction, which Enter does not
 // accept) do not count. The prompt's last space may be a cursor move, not a written cell.
+// D62: the text from the start of the cursor's line to the cursor, rows the terminal wrapped joined, in either buffer
+// (a TUI draws in the alternate one): the delivery's Enter confirmation reads whether its text still sits there.
+function textBeforeCursor(terminal: HeadlessTerminal) {
+  const buffer = terminal.buffer.active
+  let row = buffer.baseY + buffer.cursorY
+  let line = buffer.getLine(row)?.translateToString(false, 0, buffer.cursorX) ?? ''
+  while (row > 0 && buffer.getLine(row)?.isWrapped) line = (buffer.getLine(--row)?.translateToString(false) ?? '') + line
+  return line
+}
 function cursorLine(terminal: HeadlessTerminal, { prediction = false } = {}) {
   const buffer = terminal.buffer.active
   if (buffer.type !== 'normal') return null

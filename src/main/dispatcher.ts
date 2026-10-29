@@ -298,12 +298,7 @@ export class Dispatcher {
     // Only unknown is a non-blocking warning; pending writes still serialize turns.
     if (all.some(r => r.outcome === 'pending' && (r.attempted_at != null || ['attempting', 'attempted', 'confirmed'].includes(r.delivery_phase ?? '') || r.delivery_state === 'submitted'))) return
     const row = all.filter(r => r.delivery_phase === 'queued' && r.outcome === 'pending').sort((a,b) => a.created_at-b.created_at)[0]
-    if (!row) {
-      // D56: nothing to paste, but a paste held as uncertain may have been drawn late: give it its Enter now, under the
-      // first request's own guards, instead of waiting for another request to the same target.
-      if (this.host) { this.busy.add(id); try { await this.host.settleHeld(id) } catch { /* no write is retried */ } finally { this.busy.delete(id) } }
-      return
-    }
+    if (!row) return
     this.busy.add(id)
     let attempted = false
     try {
@@ -339,15 +334,7 @@ export class Dispatcher {
           launch: launch ?? NO_BASELINE,
           hooks: preset!.hooks,
           shellPromptGuard: !!launch && (!!s.shellId || s.provider === 'pwsh'),
-          unverifiedEnter: () => { this.requests.unverifiedEnter(row.id) },
           eligible,
-          // D53: an earlier paste to this agent that ended uncertain gets its late Enter only while still unresolved.
-          stillUncertain: requestId => {
-            try {
-              const earlier = this.requests.get(requestId)
-              return earlier.target === id && earlier.outcome === 'unknown' && earlier.delivery_phase === 'unknown' && !earlier.resolution && !earlier.operator_resolved_at
-            } catch { return false }
-          },
           isConfirmed: () => this.requests.get(row.id).delivery_phase === 'confirmed',
           prepare: () => { this.requests.delivery.transition(row.id, 'prepare') },
           written: () => {
@@ -355,7 +342,7 @@ export class Dispatcher {
             attempted = true
           },
           confirmed: evidence => {
-            if (evidence.kind === 'screen') this.requests.delivery.transition(row.id, 'confirm', this.requests.get(row.id).reason === 'paste_unverified_enter' ? 'paste_unverified_enter' : null)
+            if (evidence.kind === 'screen') this.requests.delivery.transition(row.id, 'confirm')
             // Exact hooks have already been persisted by Requests.submit, below.
           },
           unknown: reason => { this.requests.uncertain(row.id, reason) }

@@ -17,16 +17,17 @@ for (const preset of ['claude','codex'] as const) {
     const dispatcher = new Dispatcher(registry,requests,{},undefined,()=>[{nodeId,title:'Target',type:'terminal',sessionId:target.id}],{
       deliveryLaunchBaseline:()=>({promptRevision:1,promptSeq:1}),
       preset:()=>({delivery:'tui',detector:preset,hooks:false}),
-      terminal:{now:()=>clock,sleep:async ms=>{clock+=ms},confirmationTimeoutMs:300,
+      terminal:{now:()=>clock,sleep:async ms=>{clock+=ms},
         inspect:async()=>{
           onInspect?.(); onInspect=undefined
-          const raw = preset==='claude' ? content!==undefined && !entered ? pasted(content) : inspection() : codex164Inspection(entered?undefined:content)
+          // unknown: the text stays in the composer through every Enter (D62: uncertain, never pasted again).
+          const shown = !entered || mode==='unknown'
+          const raw = preset==='claude' ? content!==undefined && shown ? pasted(content) : inspection() : codex164Inspection(shown?content:undefined)
           raw.seq = entered ? 3 : content===undefined ? 1 : 2
           raw.humanInputRevision=human
           if (entered) {
             raw.lines[0]=capture ? mode==='permission' ? 'Do you want to run this command? Enter to confirm' : preset==='claude'?'✻ Cooked for 5s · done 10:46':'Worked for 5s' : 'Working… esc to interrupt'
             raw.lines[1]='answer kept local: sk-do-not-redact'
-            if(mode==='unknown') raw.lines[raw.cursor.y]+='draft remains'
             raw.styled=raw.lines.map((text,row)=>({row,runs:[{text,fg:-1,bg:-1,dim:false,italic:false,inverse:false}]}))
           }
           return raw
@@ -37,7 +38,7 @@ for (const preset of ['claude','codex'] as const) {
     const next=requests.send(origin.id,target.id,'next',randomUUID())
     try {
       await dispatcher.pump(target.id)
-      expect(writes).toHaveLength(2)
+      expect(writes).toHaveLength(mode==='unknown'?4:2)
       if(mode==='unknown') {
         expect(requests.get(row.id).outcome).toBe('unknown')
         await dispatcher.pump(target.id)

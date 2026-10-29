@@ -9,7 +9,7 @@ export type AutoResumeDetailCode = z.infer<typeof AutoResumeDetailCode>
 export const AUTO_RESUME_REASONS = AutoResumeReason.options
 export const AUTO_RESUME_DETAIL_CODES = AutoResumeDetailCode.options
 // Observational diagnostics, independent of launch/resume composition details. Never TUI text.
-export const AutoResumeReadinessReason = z.enum(['inspect_pending', 'not_started', 'styles_unavailable', 'screen_unstable', 'hooks_review', 'no_composer', 'unknown_footer', 'cursor_not_at_start', 'human_draft', 'selection_or_overlay', 'modal_or_busy', 'claude_layout_unrecognized', 'placeholder_style_unrecognized', 'readiness_unrecognized'])
+export const AutoResumeReadinessReason = z.enum(['inspect_pending', 'not_started', 'screen_unstable', 'hooks_review', 'no_composer', 'unknown_footer', 'cursor_not_at_start', 'human_draft', 'selection_or_overlay', 'modal_or_busy'])
 export type AutoResumeReadinessReason = z.infer<typeof AutoResumeReadinessReason>
 export const AutoResumeProgress = z.object({
   bootId: z.string().uuid(),

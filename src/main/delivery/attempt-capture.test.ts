@@ -13,7 +13,7 @@ describe('delivery captures (D41)', () => {
     let clock = 100000, stage = 'empty'
     const captured: CaptureEntry[] = []
     const host = new DeliveryHost({
-      now: () => clock, sleep: async ms => { clock += ms }, pasteTimeoutMs: 450, confirmationTimeoutMs: 450,
+      now: () => clock, sleep: async ms => { clock += ms }, pasteTimeoutMs: 450,
       // What lands is not the envelope: the paste cannot be proven.
       inspect: async () => stage === 'empty' ? inspection() : pasted('something else'),
       write: () => { stage = 'pasted' },
@@ -23,9 +23,9 @@ describe('delivery captures (D41)', () => {
       binding, requestId: 'r1', envelope, signal: new AbortController().signal, launch: { promptRevision: 1, promptSeq: 1 }, hooks: true,
       eligible: () => null, prepare() {}, written() {}, confirmed() {}, unknown() {}
     })
-    expect(result).toEqual({ state: 'unknown', reason: 'paste_not_verified' })
+    expect(result).toEqual({ state: 'unknown', reason: 'paste_not_shown' })
     expect(captured).toHaveLength(1)
-    expect(captured[0]).toMatchObject({ requestId: 'r1', preset: 'claude', reason: 'paste_not_verified', envelope })
+    expect(captured[0]).toMatchObject({ requestId: 'r1', preset: 'claude', reason: 'paste_not_shown', envelope })
     expect(captured[0].screen.lines.join('\n')).toContain('something else')
   })
   it('writes one JSON file per capture and keeps only the newest 30', () => {

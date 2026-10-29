@@ -1,5 +1,5 @@
 import type { DeliveryAdapter, DeliveryScreen, PasteEvidence } from './adapter'
-import { pastedCounts, pasteProof, pastePrefix } from './paste-text'
+import { pastedCounts, pasteProof } from './paste-text'
 
 function composer(screen: DeliveryScreen) {
   // Synthetic negative fixture only. Recognition can stop an observer, never approve a hook.
@@ -62,9 +62,6 @@ export function createCodexAdapter(): DeliveryAdapter {
       }
       return { ready: true, reason: null }
     },
-    async paste(context) {
-      context.writePaste(context.envelope)
-    },
     verify(screen, context): PasteEvidence {
       const no = (reason: string): PasteEvidence => ({ ok: false, proof: null, reason, seq: screen.seq })
       const found = composer(screen)
@@ -86,15 +83,6 @@ export function createCodexAdapter(): DeliveryAdapter {
         return { ok: true, proof: 'collapsed-marker', reason: null, seq: screen.seq }
       }
       return no('paste_mismatch')
-    },
-    verifyPrefix(screen, context) {
-      const found = composer(screen)
-      const ok = !found.reason && screen.seq > context.baseline.seq && screen.humanInputRevision === context.humanInputRevision &&
-        this.ready(context.baseline).ready && pastePrefix(input(screen, found.row), context.envelope)
-      return { ok, proof: ok ? 'prefix' : null, reason: ok ? null : 'paste_prefix_mismatch', seq: screen.seq }
-    },
-    async submit(context) {
-      context.writeEnter()
     },
     confirm(evidence, context) {
       if (evidence.kind === 'screen') {

@@ -189,8 +189,8 @@ describe('C. ocupado/ocioso pelo ciclo do turno (5.55 / D57)', () => {
   })
 })
 
-describe('B. Enter atrasado do D53 (host + dispatcher), 5.53 / D56', () => {
-  it('B1/B2: com um único pedido, o texto desenhado depois recebe o Enter no pump seguinte e o pedido volta a pending, confirma e recebe a resposta', async () => {
+describe('B. Enter atrasado do D53 (host + dispatcher), 5.53 / D56; desde o 5.60 (D62) pelo laço de confirmação', () => {
+  it('B1/B2: com um único pedido, o texto desenhado depois recebe o Enter na mesma tentativa, o pedido confirma e recebe a resposta', async () => {
     const db = new DatabaseSync(':memory:'), registry = new SessionRegistry('pipe'), requests = new Requests(db)
     const workspace = randomUUID(), origin = registry.create(workspace, 'claude'), shell = registry.create(workspace, 'pwsh')
     const target = registry.reserveInvocation(shell.id, 'codex', process.cwd())
@@ -203,26 +203,25 @@ describe('B. Enter atrasado do D53 (host + dispatcher), 5.53 / D56', () => {
     const dispatcher = new Dispatcher(registry, requests, {}, undefined, () => [{ nodeId, title: 'GPT-Sol', type: 'terminal', sessionId: shell.id }], {
       deliveryLaunchBaseline: () => ({ promptRevision: 1, promptSeq: 1 }), preset: () => ({ delivery: 'tui', detector: 'codex', hooks: false }), adapters: { codex: createCodexAdapter() },
       terminal: {
-        now: () => clock, async sleep(ms) { clock += ms }, pasteTimeoutMs: 450, confirmationTimeoutMs: 450, settleMs: 5000,
-        async inspect() { return screen },
-        // A colagem NÃO é desenhada durante a tentativa (D53); o Enter também não muda a tela sozinho.
-        write(_id, text) { writes.push(text === '\r' ? 'enter' : text.includes('Tarefa 10') ? 'paste B' : 'paste A') }
+        now: () => clock, async sleep(ms) { clock += ms },
+        // D62 (5.60): a colagem é desenhada só 900 ms depois (Codex 0.164 desenha atrasado, D53); o Enter espera o texto
+        // aparecer antes do cursor e a caixa limpa depois dele confirma A, na mesma tentativa.
+        async inspect() {
+          if (pastedAt !== null && !writes.includes('enter') && clock - pastedAt >= 900) screen = codexInspection(A)
+          return screen
+        },
+        write(_id, text) {
+          writes.push(text === '\r' ? 'enter' : text.includes('Tarefa 10') ? 'paste B' : 'paste A')
+          if (text === '\r') screen = codexInspection(undefined, { seq: 3 }); else pastedAt = clock
+        }
       }
     })
+    let pastedAt: number | null = null
     const drain = async (done: () => boolean) => { for (let i = 0; i < 200 && !done(); i++) await new Promise(resolve => setTimeout(resolve, 5)) }
     try {
       const a = await dispatcher.rpc(origin, 'send', { target: 'GPT-Sol', body: A, requestId: randomUUID() }) as { id: string }
-      await drain(() => requests.get(a.id).outcome === 'unknown')
-      expect({ row: requests.get(a.id), reason: target.deliveryReason, writes }).toMatchObject({ row: { outcome: 'unknown', delivery_phase: 'unknown', reason: 'paste_not_verified' } })
-      expect(writes).toEqual(['paste A'])
-      // Agora o Codex desenha o texto de A inteiro na caixa. O pump seguinte (timer de 500 ms do app), sem outro pedido,
-      // reavalia a colagem retida e dá o Enter de A.
-      screen = codexInspection(A)
-      for (let i = 0; i < 10 && !writes.includes('enter'); i++) { clock += 500; await dispatcher.pump(target.id) }
+      await drain(() => requests.get(a.id).delivery_phase === 'confirmed' || requests.get(a.id).outcome === 'unknown')
       expect(writes).toEqual(['paste A', 'enter'])
-      // O Codex aceitou o Enter (caixa limpa): A é confirmado e volta a pending, com observador de resposta.
-      screen = codexInspection(undefined, { seq: 3 })
-      for (let i = 0; i < 10 && requests.get(a.id).delivery_phase !== 'confirmed'; i++) { clock += 500; await dispatcher.pump(target.id) }
       expect(requests.get(a.id)).toMatchObject({ outcome: 'pending', delivery_phase: 'confirmed' })
       expect(requests.get(a.id).confirmation).not.toBeNull()
       // O turno roda (status visto) e termina: a tela ociosa estável vira a resposta de A; o Opus recebe a tarefa 9.

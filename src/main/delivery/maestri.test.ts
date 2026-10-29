@@ -35,7 +35,7 @@ it.each([['claude', true], ['codex', true], ['claude', false]] as const)('%s (do
   const writes: string[] = []
   const dispatcher = new Dispatcher(registry, requests, {}, undefined, () => [{ nodeId, title: 'target', type: 'terminal', sessionId: shell.id }], {
     preset: () => ({ delivery: 'tui', detector: provider, hooks: false }), deliveryLaunchBaseline: () => ({ promptRevision: 1, promptSeq: 1 }),
-    terminal: { now: () => clock, sleep: async ms => { clock += ms }, pasteTimeoutMs: 300, confirmationTimeoutMs: 300,
+    terminal: { now: () => clock, sleep: async ms => { clock += ms }, pasteTimeoutMs: 300,
       inspect: async () => {
         const raw = provider === 'claude' ? content === undefined ? inspection(undefined, { seq }) : pasted(content, { seq }) : codexInspection(content, { seq })
         if (!doneMarker) {
@@ -50,7 +50,8 @@ it.each([['claude', true], ['codex', true], ['claude', false]] as const)('%s (do
   try {
     const first = requests.send(origin.id, target.id, 'first')
     await dispatcher.pump(target.id)
-    expect(requests.get(first.id)).toMatchObject({ delivery_phase: 'unknown', reason: 'confirmation_timeout' })
+    // D62: three Enters, the text still there: uncertain, never pasted again.
+    expect(requests.get(first.id)).toMatchObject({ delivery_phase: 'unknown', reason: 'enter_not_confirmed' })
     expect(dispatcher.queueState({ workspaceId, nodeId }).delivery).toMatchObject({ enabled: true, blockedBy: [] })
     content = undefined; seq++; clears = true
     const second = requests.send(origin.id, target.id, 'second')
@@ -60,12 +61,12 @@ it.each([['claude', true], ['codex', true], ['claude', false]] as const)('%s (do
     const third = requests.send(origin.id, target.id, 'third')
     await dispatcher.pump(target.id)
     expect(requests.get(third.id).delivery_phase).toBe('queued')
-    expect(writes).toHaveLength(4)
-    expect(writes.filter(text => text === '\r')).toHaveLength(2)
+    expect(writes).toHaveLength(6)
+    expect(writes.filter(text => text === '\r')).toHaveLength(4)
     requests.reply(target.id, second.id, 'done')
     await dispatcher.pump(target.id)
     expect(requests.get(third.id).delivery_phase).toBe('confirmed')
-    expect(writes).toHaveLength(6)
+    expect(writes).toHaveLength(8)
     expect(target.providerConfirmed).not.toBe(true)
   } finally { registry.close(); await dispatcher.close(); db.close() }
 })

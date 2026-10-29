@@ -12,12 +12,12 @@ export type DeliveryScreen = {
   bracketedPaste: boolean; altScreen: boolean; lastTypedAt: number | null; lastOutputAt?: number | null
   humanInputRevision: number; promptRevision: number; promptSeq: number; exited: boolean
   hash?: string; hashChangedAt?: number | null; hashChanges?: number
+  textBeforeCursor?: string
 }
 export type AttemptContext = {
   binding: DeliveryBinding; requestId: string; attemptId: string; envelope: string; envelopeHash: string
   signal: AbortSignal; baseline: DeliveryScreen; humanInputRevision: number
   hooks: boolean
-  writePaste(text: string): void; writeEnter(): void
 }
 export type ConfirmationInput =
   | { kind: 'hook'; event: 'UserPromptSubmit'; agentId: string; generation: number; providerId: string; turnId: string; prompt: string }
@@ -25,9 +25,8 @@ export type ConfirmationInput =
 export interface DeliveryAdapter {
   readonly preset: Preset
   ready(screen: DeliveryScreen): Verdict
-  paste(ctx: AttemptContext): Promise<void>
+  // D62: the host writes the plan (plan.ts) and confirms the Enter by the text before the cursor; verify only reads
+  // whether a screen shows the envelope in the composer (diagnostics, captures).
   verify(screen: DeliveryScreen, ctx: AttemptContext): PasteEvidence
-  verifyPrefix?(screen: DeliveryScreen, ctx: AttemptContext): PasteEvidence
-  submit(ctx: AttemptContext): Promise<void>
   confirm(evidence: ConfirmationInput, ctx: AttemptContext): Evidence
 }

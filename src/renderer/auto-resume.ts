@@ -44,7 +44,6 @@ export const DETAILS: Record<AutoResumeDetailCode, string> = {
 export const READINESS: Record<AutoResumeReadinessReason, string> = {
   inspect_pending: 'lendo a tela',
   not_started: 'o agente ainda não começou',
-  styles_unavailable: 'tela sem estilos legíveis',
   screen_unstable: 'tela ainda mudando',
   hooks_review: 'o agente pede que você revise os hooks no terminal; nada é aprovado automaticamente',
   no_composer: 'caixa de mensagem não encontrada',
@@ -52,10 +51,7 @@ export const READINESS: Record<AutoResumeReadinessReason, string> = {
   cursor_not_at_start: 'cursor fora do início da caixa',
   human_draft: 'há texto seu na caixa',
   selection_or_overlay: 'seleção ou menu aberto na tela',
-  modal_or_busy: 'o agente está ocupado ou com um diálogo aberto',
-  claude_layout_unrecognized: 'tela do Claude não reconhecida',
-  placeholder_style_unrecognized: 'dica da caixa não reconhecida',
-  readiness_unrecognized: 'prontidão não reconhecida'
+  modal_or_busy: 'o agente está ocupado ou com um diálogo aberto'
 }
 // Why a resume was left out: the detail when there is one, else the reason.
 export function resumeWhy(reason: AutoResumeReason | null | undefined, detailCode?: AutoResumeDetailCode | null): string {
