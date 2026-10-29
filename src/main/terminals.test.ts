@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { Terminals, agentEnvironment, resolveCommand, terminalReport, type ShellPrompt } from './terminals'
+import { Terminals, agentEnvironment, resolveCommand, terminalIdentity, terminalReport, type ShellPrompt } from './terminals'
+
+describe('terminal identity (5.65, as the Maestri does)', () => {
+  it('presents a Unicode truecolor terminal: WT_SESSION of its own on Windows, TERM_PROGRAM elsewhere, LANG kept or defaulted', () => {
+    expect(terminalIdentity('11111111-1111-4111-8111-111111111111', 'win32', 'pt_BR.UTF-8')).toEqual({ TERM: 'xterm-256color', COLORTERM: 'truecolor', LANG: 'pt_BR.UTF-8', WT_SESSION: '11111111-1111-4111-8111-111111111111' })
+    expect(terminalIdentity('x', 'linux')).toEqual({ TERM: 'xterm-256color', COLORTERM: 'truecolor', LANG: 'en_US.UTF-8', TERM_PROGRAM: 'staticCore' })
+  })
+})
 import { ISOLATED_SHELL } from './test-shell'
 import { randomUUID } from 'node:crypto'
 import { Store } from './store'

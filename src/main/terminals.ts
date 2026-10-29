@@ -17,6 +17,12 @@ export function agentEnvironment(source: NodeJS.ProcessEnv, transport?: Transpor
   const base = Object.fromEntries(Object.entries(source).filter(([key, value]) => value !== undefined && (PRESERVED.has(key.toUpperCase()) || !/^(CLAUDE|MAESTRI_|CODEX_|STCORE_|ELECTRON_|NODE_OPTIONS$)/i.test(key)))) as Record<string, string>
   return transport && credentials ? { ...base, ...transportEnvironment(transport, credentials, base) } : base
 }
+// As the Maestri does (5.65, progress/v5/maestri-referencia-2026-10-29.md): every PTY presents itself as a modern Unicode
+// terminal. Claude Code reads only these signals (WT_SESSION, TERM, TERM_PROGRAM) and otherwise draws the ASCII ">"
+// prompt and plain glyphs (D65); the WT_SESSION id is the app's own, one per run, and TERM_PROGRAM is dropped on Windows.
+export function terminalIdentity(wtSessionId: string, platform = process.platform, lang?: string): Record<string, string> {
+  return { TERM: 'xterm-256color', COLORTERM: 'truecolor', LANG: lang ?? 'en_US.UTF-8', ...(platform === 'win32' ? { WT_SESSION: wtSessionId } : { TERM_PROGRAM: 'staticCore' }) }
+}
 export function resolveCommand(program: 'pwsh' | 'claude' | 'codex', source = process.env, extra: string[] = []): { file: string; args: string[] } {
   const paths = (source.Path || source.PATH || '').split(delimiter)
   for (const extension of ['.exe', '.cmd']) for (const directory of paths) {
@@ -73,6 +79,8 @@ export class Terminals {
   private promptListeners = new Set<(event: ShellPrompt) => void>()
   private retained: string[] = []
   private closing = false
+  // The WT_SESSION every PTY of this run presents (terminalIdentity).
+  private wtSessionId = randomUUID()
   constructor(private emit: (event: TerminalEvent) => void, private exited: (id: string) => void = () => {}, private limits = { live: 12, retainedExited: 20 }, private transport?: Transport) {}
   launch(workspaceId: string, program: 'pwsh' | 'claude' | 'codex', cwd: string, options: string[] | LaunchOptions = {}) {
     const { args = [], env = {}, id = randomUUID(), generation = 1, pathPrepend = [] } = Array.isArray(options) ? { args: options } : options
@@ -89,6 +97,8 @@ export class Terminals {
     try {
       const command = resolveCommand(program, process.env, args)
       const base = agentEnvironment(process.env, this.transport, env.STCORE_TOKEN ? { pipe: this.transport?.pipe ?? '', sessionId: id, generation, token: env.STCORE_TOKEN } : undefined)
+      for (const key of Object.keys(base)) if (['TERM', 'COLORTERM', 'TERM_PROGRAM', 'WT_SESSION'].includes(key.toUpperCase())) delete base[key]
+      Object.assign(base, terminalIdentity(this.wtSessionId, process.platform, process.env.LANG))
       const pathKey = Object.keys(base).find(key => key.toUpperCase() === 'PATH') ?? 'Path'
       if (pathPrepend.length) base[pathKey] = [...pathPrepend, base[pathKey] ?? ''].join(delimiter)
       if (!base.STCORE_PIPE && !env.STCORE_PIPE) console.warn(`[pty] spawning ${id} without inter-agent transport; STCORE_PIPE unset`)

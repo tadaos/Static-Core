@@ -30,6 +30,11 @@ it('injects the core transport at PTY spawn and warns when no transport was supp
     expect(spawnEnv.STCORE_TOKEN).toBe(session.token)
     const pathKey=Object.keys(spawnEnv).find(key=>key.toUpperCase()==='PATH')!
     expect(spawnEnv[pathKey]).toMatch(/^C:\\stcore\\cli;/)
+    // 5.65: the PTY presents itself as a modern Unicode terminal, as the Maestri does.
+    expect(spawnEnv).toMatchObject({TERM:'xterm-256color',COLORTERM:'truecolor'})
+    expect(spawnEnv.LANG).toBeTruthy()
+    if (process.platform==='win32') { expect(spawnEnv.WT_SESSION).toMatch(/^[0-9a-f-]{36}$/); expect(spawnEnv).not.toHaveProperty('TERM_PROGRAM') }
+    else expect(spawnEnv.TERM_PROGRAM).toBe('staticCore')
     expect(warn).not.toHaveBeenCalled()
     expect(()=>new Terminals(()=>{}).launch('w','pwsh',process.cwd(),{id:session.id})).toThrow('spawn probe')
     expect(warn).toHaveBeenCalledWith(`[pty] spawning ${session.id} without inter-agent transport; STCORE_PIPE unset`)
