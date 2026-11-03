@@ -1,5 +1,30 @@
 import { describe, expect, it } from 'vitest'
-import { Terminals, agentEnvironment, resolveCommand, terminalIdentity, terminalReport, type ShellPrompt } from './terminals'
+import { Terminals, agentEnvironment, headlessOptions, resizeSteps, resolveCommand, terminalIdentity, terminalReport, type ShellPrompt } from './terminals'
+
+describe('the screen the delivery reads is the screen the card shows (D71)', () => {
+  it('builds the headless emulator with the ConPTY compatibility of the renderer (D14), on Windows only', () => {
+    expect(headlessOptions('win32')).toEqual({ cols: 90, rows: 24, scrollback: 2000, allowProposedApi: true, windowsPty: { backend: 'conpty' } })
+    expect(headlessOptions('linux')).toEqual({ cols: 90, rows: 24, scrollback: 2000, allowProposedApi: true })
+  })
+  it('follows a width change with a height-only step on Windows, which makes ConPTY repaint the whole screen clean', () => {
+    // Reproduced with Codex 0.166 in a ConPTY (2026-11-03): 116x24 -> 101x24 leaves the first eight columns of every
+    // row blank, the composer's "›" among them; the next resize that changes only the height repaints everything.
+    expect(resizeSteps({ cols: 116, rows: 24 }, { cols: 101, rows: 24 }, 'win32')).toEqual([{ cols: 101, rows: 25 }, { cols: 101, rows: 24 }])
+    expect(resizeSteps({ cols: 116, rows: 24 }, { cols: 101, rows: 30 }, 'win32')).toEqual([{ cols: 101, rows: 31 }, { cols: 101, rows: 30 }])
+    expect(resizeSteps({ cols: 101, rows: 24 }, { cols: 101, rows: 20 }, 'win32')).toEqual([{ cols: 101, rows: 20 }])
+    expect(resizeSteps({ cols: 116, rows: 24 }, { cols: 101, rows: 24 }, 'linux')).toEqual([{ cols: 101, rows: 24 }])
+  })
+  it('resizes a live PTY through the steps and ends at the size asked for', async () => {
+    const terminals = new Terminals(() => {})
+    try {
+      const { id } = terminals.launch(randomUUID(), 'pwsh', process.cwd(), { args: ['-NoProfile', '-Command', 'Start-Sleep 20'], env: {}, generation: 0 })
+      await terminals.resize(id, 101, 24)
+      expect(await terminals.snapshot(id)).toMatchObject({ cols: 101, rows: 24 })
+      await terminals.resize(id, 101, 20)
+      expect(await terminals.snapshot(id)).toMatchObject({ cols: 101, rows: 20 })
+    } finally { terminals.close() }
+  }, 20000)
+})
 
 describe('terminal identity (5.65, as the Maestri does)', () => {
   it('presents a Unicode truecolor terminal: WT_SESSION of its own on Windows, TERM_PROGRAM elsewhere, LANG kept or defaulted', () => {

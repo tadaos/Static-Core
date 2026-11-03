@@ -45,6 +45,19 @@ export function resolveCommand(program: 'pwsh' | 'claude' | 'codex', source = pr
 const LAUNCH_SWITCHES = new Set(['DISABLE_AUTOUPDATER'])
 // The longest a prefill holds the PTY's resizes for its submit (the launcher waits 3 s for the echo).
 const RESIZE_HOLD = 5000
+// The emulator the delivery reads is built like the card's xterm (D71): on Windows the PTY is a ConPTY, and the
+// renderer has declared it since D14 (4efd781) so that both grow rows the way ConPTY repaints. Same bytes, same rules.
+export function headlessOptions(platform: NodeJS.Platform = process.platform) {
+  return { cols: 90, rows: 24, scrollback: 2000, allowProposedApi: true, ...(platform === 'win32' ? { windowsPty: { backend: 'conpty' as const } } : {}) }
+}
+// D71 (user test 2026-11-03, reproduced with Codex 0.166 in a ConPTY): after a resize that changes the width, ConPTY
+// hands over a repaint with the first eight columns of every row blank ("nAI Codex", "dex to do anything"): the card
+// shows it and the delivery's emulator reads it, so the composer's "›" is gone and a request waits on no_composer
+// until the TUI redraws everything. The next height-only resize gets a clean repaint, so a width change here is
+// followed at once by one: one extra row, then the size asked for (back to back is enough; also clean for a shell).
+export function resizeSteps(current: { cols: number; rows: number }, next: { cols: number; rows: number }, platform: NodeJS.Platform = process.platform) {
+  return platform === 'win32' && next.cols !== current.cols ? [{ cols: next.cols, rows: next.rows + 1 }, next] : [next]
+}
 // What the renderer's xterm sends by itself, never a person typing: focus reports, and its answers to a TUI's queries
 // (device attributes, cursor position, mode reports, OSC colors, DCS replies). Counted as typing, they stopped a
 // delivery's reply as human_input with nobody at the keyboard (D44, live test 2026-10-28).
@@ -93,7 +106,7 @@ export class Terminals {
     for (const [key, value] of Object.entries(env)) if (!(/^STCORE_[A-Z0-9_]{1,64}$/.test(key) || LAUNCH_SWITCHES.has(key)) || typeof value !== 'string' || value.includes('\0') || value.length > 4096) throw new Error(`Variável interna recusada: ${key}`)
     for (const directory of pathPrepend) if (!isAbsolute(directory) || directory.includes(delimiter) || /[\0"]/.test(directory)) throw new Error('Diretório de PATH recusado')
     if ([...this.sessions.values()].filter(s => !s.exited).length >= this.limits.live) throw new Error('Limite de terminais por instância atingido')
-    const terminal = new headless.Terminal({ cols: 90, rows: 24, scrollback: 2000, allowProposedApi: true })
+    const terminal = new headless.Terminal(headlessOptions())
     const serialize = new serializer.SerializeAddon(); terminal.loadAddon(serialize)
     let child: pty.IPty
     try {
@@ -269,7 +282,7 @@ export class Terminals {
     if (s.resizeHold) { s.heldSize = { cols, rows }; return }
     s.pending = s.pending.then(() => {
       if (s.exited) return
-      s.pty.resize(cols, rows); s.terminal.resize(cols, rows)
+      for (const size of resizeSteps({ cols: s.terminal.cols, rows: s.terminal.rows }, { cols, rows })) { s.pty.resize(size.cols, size.rows); s.terminal.resize(size.cols, size.rows) }
     })
     await s.pending
   }
