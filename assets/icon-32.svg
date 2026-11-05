@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><!-- 24/32 px variant: same geometry, solid nodes, no prompt glyphs -->
+<rect width="32" height="32" rx="7" fill="#090c10"/>
+<path d="M16 5L25 11V21L16 27L7 21V11Z" fill="none" stroke="#4fd1c5" stroke-width="2"/>
+<path d="M16 16L16 5M16 16L25 11M16 16L25 21M16 16L16 27M16 16L7 21M16 16L7 11" stroke="#e6d94c" stroke-width="1.5"/>
+<path d="M16 11.5L20.5 16L16 20.5L11.5 16Z" fill="#e6d94c" stroke="#090c10" stroke-width="1.5"/>
+<g fill="#4fd1c5"><rect x="13" y="3" width="6" height="4" rx="1"/><rect x="22" y="9" width="6" height="4" rx="1"/><rect x="22" y="19" width="6" height="4" rx="1"/><rect x="13" y="25" width="6" height="4" rx="1"/><rect x="4" y="19" width="6" height="4" rx="1"/><rect x="4" y="9" width="6" height="4" rx="1"/></g>
+</svg>
