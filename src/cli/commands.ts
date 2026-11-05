@@ -14,7 +14,7 @@ export function commandOutput(command: string | undefined, result: unknown, args
       lines.push('', `Connected ${heading}:`)
       const cards = result.filter(row => row.type === type && row.self !== true)
       if (!cards.length) lines.push('  (none)')
-      for (const card of cards) lines.push(`  - name: ${JSON.stringify(card.title)}; state: ${JSON.stringify(card.state)}${card.deferred ? `; ${card.deferred}` : ''}`)
+      for (const card of cards) lines.push(`  - name: ${JSON.stringify(card.title)}; state: ${JSON.stringify(card.state)}${card.reported ? `; reports: ${JSON.stringify(card.reported.state + (card.reported.kind ? ':' + card.reported.kind : ''))}` : ''}${card.deferred ? `; ${card.deferred}` : ''}`)
     }
     return lines.join('\n') + '\n'
   }

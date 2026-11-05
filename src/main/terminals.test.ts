@@ -1,5 +1,58 @@
 import { describe, expect, it } from 'vitest'
-import { Terminals, agentEnvironment, headlessOptions, resizeSteps, resolveCommand, terminalIdentity, terminalReport, type ShellPrompt } from './terminals'
+import { PROGRAM_STATUS_REPLY, Terminals, agentEnvironment, bundledConpty, headlessOptions, parseProgramStatus, resizeSteps, resolveCommand, terminalIdentity, terminalReport, type ShellPrompt } from './terminals'
+
+describe('program status by OSC 7501 (D73)', () => {
+  it('parses probes, states with app, kind and message, and clear; ignores what it does not know', () => {
+    expect(parseProgramStatus('?')).toEqual({ probe: true })
+    expect(parseProgramStatus('state=clear')).toEqual({ clear: true })
+    expect(parseProgramStatus('state=idle')).toEqual({ state: 'idle' })
+    expect(parseProgramStatus('state=working:app=claude-code')).toEqual({ state: 'working', app: 'claude-code' })
+    expect(parseProgramStatus(`state=blocked:kind=permission:msg=${Buffer.from('Allow Bash?\n').toString('base64')}`)).toEqual({ state: 'blocked', kind: 'permission', message: 'Allow Bash?' })
+    expect(parseProgramStatus('state=done:kind=other:app=a b')).toEqual({ state: 'done' })
+    for (const data of ['', 'state=sleeping', 'kind=permission', 'idle', '?x']) expect(parseProgramStatus(data)).toBe(null)
+    expect(PROGRAM_STATUS_REPLY).toBe('\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\')
+  })
+  it('spawns with the bundled ConPTY on Windows, unless STCORE_SYSTEM_CONPTY=1', () => {
+    expect(bundledConpty('win32', {})).toBe(true)
+    expect(bundledConpty('win32', { STCORE_SYSTEM_CONPTY: '1' })).toBe(false)
+    expect(bundledConpty('linux', {})).toBe(false)
+  })
+  it('answers the probe before the DA1 that follows it, and keeps, sends and withdraws each declared state', async () => {
+    // A fake program as Claude Code asks: the probe, then a DA1, reading raw what the terminal answers, in order.
+    const script = join(mkdtempSync(join(tmpdir(), 'stcore-7501-')), 'fake.js')
+    writeFileSync(script, [
+      "const ESC = '\\x1b', ST = ESC + '\\\\'",
+      "process.stdin.setRawMode(true); process.stdin.resume()",
+      "let got = ''; process.stdin.on('data', data => { got += data.toString('latin1') })",
+      "process.stdout.write(ESC + ']7501;?' + ST + ESC + '[c')",
+      "const report = data => process.stdout.write(ESC + ']7501;' + data + ST)",
+      "setTimeout(() => {",
+      "  process.stdout.write('ORDER probe=' + got.indexOf(']7501;?:states=') + ' da=' + got.indexOf('[?') + '\\r\\n')",
+      "  report('state=working:app=fake'); report('state=working:app=fake')",
+      "  report('state=blocked:kind=permission:msg=' + Buffer.from('Allow?').toString('base64'))",
+      "  process.stdout.write('BLOCKED\\r\\n')",
+      "  setTimeout(() => { report('state=clear'); process.stdout.write('CLEARED\\r\\n') }, 1500)",
+      "}, 2000)",
+      "setTimeout(() => {}, 20000)"
+    ].join('\n'))
+    const events: any[] = []
+    const terminals = new Terminals(event => events.push(event))
+    try {
+      const { id } = terminals.launch(randomUUID(), 'pwsh', process.cwd(), { args: ['-NoProfile', '-Command', `& '${process.execPath}' '${script}'`] })
+      await until(async () => (await terminals.inspect(id)).lines.some(line => line === 'BLOCKED'), 15000)
+      const order = /ORDER probe=(-?\d+) da=(-?\d+)/.exec((await terminals.inspect(id)).lines.join('\n'))!
+      expect(Number(order[1])).toBeGreaterThanOrEqual(0)
+      expect(Number(order[2])).toBeGreaterThan(Number(order[1]))
+      const blocked = await terminals.inspect(id)
+      expect(blocked.reported).toMatchObject({ state: 'blocked', kind: 'permission', message: 'Allow?', at: expect.any(Number) })
+      expect((await terminals.snapshot(id)).reported).toMatchObject({ state: 'blocked' })
+      await until(async () => (await terminals.inspect(id)).lines.some(line => line === 'CLEARED'))
+      expect((await terminals.inspect(id)).reported).toBe(null)
+      // The same state twice is one change.
+      expect(events.filter(event => 'reported' in event).map(event => event.reported?.state ?? null)).toEqual(['working', 'blocked', null])
+    } finally { await terminals.close() }
+  }, 30000)
+})
 
 describe('the screen the delivery reads is the screen the card shows (D71)', () => {
   it('builds the headless emulator with the ConPTY compatibility of the renderer (D14), on Windows only', () => {

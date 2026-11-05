@@ -33,6 +33,11 @@ it('adds live state and queued deferral reasons to list/status/send without over
     expect(await project('list',[{id:agent.id,type:'terminal',state:'ready'},{id:'note',type:'note',state:'available'}])).toEqual([
       expect.objectContaining({id:agent.id,state:'idle',deferred:'adiado: human_control',inFlight:0}),{id:'note',type:'note',state:'available'}
     ])
+    // D73: the card's declared OSC 7501 state goes beside the screen's, only when there is one.
+    expect(await project('list',[{id:agent.id,type:'terminal',state:'ready'}])).toEqual([expect.not.objectContaining({reported:expect.anything()})])
+    const reported={state:'blocked' as const,kind:'permission' as const,at:1}
+    const declaring=cliVisibility(registry,requests,async()=>({...screen,reported}))
+    expect(await declaring('list',[{id:agent.id,type:'terminal',state:'ready'}])).toEqual([expect.objectContaining({state:'idle',reported})])
     requests.attempted(row.id);requests.submit(agent.id,'codex','task','turn')
     expect(await project('status',{...requests.get(row.id),waiting:'user_choice'})).toMatchObject({state:'waiting',waiting:'user_choice'})
     expect(await project('status',requests.get(row.id))).not.toHaveProperty('deferred')

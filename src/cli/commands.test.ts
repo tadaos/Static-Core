@@ -184,6 +184,10 @@ it('prints a readable list with own title first, separate sections and one line 
   expect(commandOutput('list',rows)).toBe('You: "Codex #2"\n\nConnected agents:\n  - name: "Other"; state: "ready"\n\nConnected notes:\n  - name: "Plan"; state: "available"\n\nConnected portals:\n  - name: "Browser"; state: "available"\n')
   expect(JSON.parse(commandOutput('list',rows,['--json']))).toEqual(rows)
   expect(commandOutput('list',rows,['--json'])).toBe(JSON.stringify(rows)+'\n')
+  // D73: the state the program declares by OSC 7501, when it declares one (--json carries the whole object).
+  const declaring=[{title:'Claude',type:'terminal',state:'idle',reported:{state:'blocked',kind:'permission',at:1}},{title:'Codex',type:'terminal',state:'working',reported:{state:'working',at:2},deferred:'adiado: busy'}]
+  expect(commandOutput('list',declaring)).toContain('  - name: "Claude"; state: "idle"; reports: "blocked:permission"\n  - name: "Codex"; state: "working"; reports: "working"; adiado: busy\n')
+  expect(JSON.parse(commandOutput('list',declaring,['--json']))[0].reported).toEqual({state:'blocked',kind:'permission',at:1})
   expect(commandOutput('ask',{outcome:'replied',result:'first\nsecond'})).toBe('first\nsecond\n')
   expect(commandOutput('send',{id:'request'})).toBe('{"id":"request"}\n')
 })

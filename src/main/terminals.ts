@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { performance } from 'node:perf_hooks'
-import type { Snapshot, TerminalEvent } from '../../packages/protocol'
+import type { ProgramStatus, Snapshot, TerminalEvent } from '../../packages/protocol'
 import { transportEnvironment, type Transport } from './transport'
 import { SettleTracker } from './delivery/settle'
 import type { Credentials } from '../cli/client'
@@ -63,6 +63,37 @@ export function resizeSteps(current: { cols: number; rows: number }, next: { col
 // delivery's reply as human_input with nobody at the keyboard (D44, live test 2026-10-28).
 // Mouse reports (SGR "\x1b[<b;x;yM"/"m" and X10 "\x1b[Mbxy") are the wheel or a click over the card while a TUI tracks
 // the mouse: looking at a card is not typing either (D69, aceite 2026-10-29: an ask ended as human_input that way).
+// D73 (5.69): the program-status protocol, OSC 7501 (https://www.superlogical.com/rex/docs/build/program-status).
+// A program asks "ESC]7501;?ST" and reports only once a terminal answered with what it understands; Claude Code sends
+// the probe before a DA1 and reports only if this answer comes first (Codex reports without asking). It reports
+// "state=<s>[:app=<a>][:kind=<k>][:msg=<base64>]", and "state=clear" withdraws the report.
+export const PROGRAM_STATUS_REPLY = '\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\'
+const STATES = new Set<ProgramStatus['state']>(['idle', 'working', 'blocked', 'done', 'error'])
+const KINDS = new Set<NonNullable<ProgramStatus['kind']>>(['permission', 'question', 'auth'])
+export type ProgramStatusReport = { probe: true } | { clear: true } | Omit<ProgramStatus, 'at'>
+// The OSC's payload after "7501;"; null for anything malformed or unknown (ignored, nothing withdrawn).
+export function parseProgramStatus(data: string): ProgramStatusReport | null {
+  if (data === '?') return { probe: true }
+  const fields = new Map<string, string>()
+  for (const field of data.split(':')) { const at = field.indexOf('='); if (at > 0 && !fields.has(field.slice(0, at))) fields.set(field.slice(0, at), field.slice(at + 1)) }
+  const state = fields.get('state'), kind = fields.get('kind'), app = fields.get('app'), msg = fields.get('msg')
+  if (state === 'clear') return { clear: true }
+  if (!STATES.has(state as ProgramStatus['state'])) return null
+  const report: Omit<ProgramStatus, 'at'> = { state: state as ProgramStatus['state'] }
+  if (KINDS.has(kind as NonNullable<ProgramStatus['kind']>)) report.kind = kind as ProgramStatus['kind']
+  if (app && /^[\w.-]{1,40}$/.test(app)) report.app = app
+  if (msg && /^[A-Za-z0-9+/=_-]{1,4096}$/.test(msg)) {
+    const message = Buffer.from(msg, 'base64').toString('utf8').replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim().slice(0, 200)
+    if (message) report.message = message
+  }
+  return report
+}
+// The bundled ConPTY (conpty.dll + OpenConsole.exe of node-pty, as the Maestri spawns): the inbox one answers DA1 and
+// CPR itself, before the headless emulator, so Claude Code never reports (D73). It passes the queries through to the
+// headless emulator, the single responder. STCORE_SYSTEM_CONPTY=1 keeps Windows' own, to compare.
+export function bundledConpty(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env) {
+  return platform === 'win32' && env.STCORE_SYSTEM_CONPTY !== '1'
+}
 const REPORT = /^(?:\x1b\[[IO]|\x1b\[[?>]?[\d;]*c|\x1b\[\??\d+;\d+R|\x1b\[\??[\d;]+\$y|\x1b\][\d;]+[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\|\x1b\[<[\d;]+[Mm]|\x1b\[M[\s\S]{3})+$/
 export const terminalReport = (data: string) => REPORT.test(data)
 // pathPrepend: absolute directories placed first on PATH (the stcore CLI); env: internal STCORE_* variables and LAUNCH_SWITCHES only.
@@ -82,13 +113,15 @@ export type Inspection = {
   hash?: string; hashChangedAt?: number | null; hashChanges?: number
   // D62: the cursor's line up to the cursor, wrapped rows joined (delivery's Enter confirmation).
   textBeforeCursor?: string
+  // D73: what the program declared by OSC 7501, null when nothing (or clear); known only, never a delivery input yet.
+  reported?: ProgramStatus | null
 }
 // The state a prefill wrote over (§6.1 §4); submit presses Enter only if nothing of it changed since.
 export type PrefillTicket = { generation: number; humanInputRevision: number; promptRevision: number; seq: number }
 export type PrefillResult = { ok: true; ticket: PrefillTicket } | { ok: false; reason: 'busy' | 'timeout' | 'exited' | 'rejected' | 'human_typed' | 'cancelled' }
 export type SubmitResult = { submitted: true; seq: number } | { submitted: false; reason: 'human_typed' | 'changed' | 'prompt_changed' | 'generation_changed' | 'exited' | 'reserve_failed' } | { submitted: 'unknown'; reason: 'write_failed' }
 export type ShellPrompt = { sessionId: string; generation: number; seq: number; promptRevision: number }
-type Session = { id: string; workspaceId: string; generation: number; pty: pty.IPty; terminal: InstanceType<typeof headless.Terminal>; serialize: InstanceType<typeof serializer.SerializeAddon>; seq: number; parsed: number; parsing: number; pending: Promise<void>; exited: boolean; exit: Promise<void>; ending: Promise<void> | null; queuedBytes: number; paused: boolean; lastOutputAt: number | null; lastHumanInputAt: number | null; lastTypedAt: number | null; program: 'pwsh' | 'claude' | 'codex'; prefilling: boolean; resizeHold: ReturnType<typeof setTimeout> | null; heldSize: { cols: number; rows: number } | null; atPrompt: boolean; humanInputRevision: number; promptRevision: number; promptSeq: number; settle: SettleTracker; scrolled: number }
+type Session = { id: string; workspaceId: string; generation: number; pty: pty.IPty; terminal: InstanceType<typeof headless.Terminal>; serialize: InstanceType<typeof serializer.SerializeAddon>; seq: number; parsed: number; parsing: number; pending: Promise<void>; exited: boolean; exit: Promise<void>; ending: Promise<void> | null; queuedBytes: number; paused: boolean; lastOutputAt: number | null; lastHumanInputAt: number | null; lastTypedAt: number | null; program: 'pwsh' | 'claude' | 'codex'; prefilling: boolean; resizeHold: ReturnType<typeof setTimeout> | null; heldSize: { cols: number; rows: number } | null; atPrompt: boolean; humanInputRevision: number; promptRevision: number; promptSeq: number; settle: SettleTracker; scrolled: number; reported: ProgramStatus | null }
 export class Terminals {
   private sessions = new Map<string, Session>()
   private promptListeners = new Set<(event: ShellPrompt) => void>()
@@ -118,11 +151,11 @@ export class Terminals {
       if (pathPrepend.length) base[pathKey] = [...pathPrepend, base[pathKey] ?? ''].join(delimiter)
       if (!base.STCORE_PIPE && !env.STCORE_PIPE) console.warn(`[pty] spawning ${id} without inter-agent transport; STCORE_PIPE unset`)
       child = pty.spawn(command.file, command.args, {
-        name: 'xterm-256color', cwd, cols: 90, rows: 24, env: { ...base, ...env }
+        name: 'xterm-256color', cwd, cols: 90, rows: 24, env: { ...base, ...env }, useConptyDll: bundledConpty()
       })
     } catch (error) { terminal.dispose(); throw error }
     let exit!: () => void
-    const s: Session = { id, workspaceId, generation, pty: child, terminal, serialize, seq: 0, parsed: 0, parsing: 0, pending: Promise.resolve(), exited: false, exit: new Promise<void>(resolve => { exit = resolve }), ending: null, queuedBytes: 0, paused: false, lastOutputAt: null, lastHumanInputAt: null, lastTypedAt: null, program, prefilling: false, resizeHold: null, heldSize: null, atPrompt: false, humanInputRevision: 0, promptRevision: 0, promptSeq: 0, settle: new SettleTracker(), scrolled: 0 }
+    const s: Session = { id, workspaceId, generation, pty: child, terminal, serialize, seq: 0, parsed: 0, parsing: 0, pending: Promise.resolve(), exited: false, exit: new Promise<void>(resolve => { exit = resolve }), ending: null, queuedBytes: 0, paused: false, lastOutputAt: null, lastHumanInputAt: null, lastTypedAt: null, program, prefilling: false, resizeHold: null, heldSize: null, atPrompt: false, humanInputRevision: 0, promptRevision: 0, promptSeq: 0, settle: new SettleTracker(), scrolled: 0, reported: null }
     this.sessions.set(s.id, s)
     terminal.onScroll(() => { s.scrolled++ })
     // The Terminal card's shell marks each prompt it draws (shell-launch PROMPT_MARK); Enter leaves it (input/write).
@@ -132,6 +165,20 @@ export class Terminals {
       s.atPrompt = true; s.promptRevision++; s.promptSeq = s.parsing
       const event = { sessionId: s.id, generation: s.generation, seq: s.parsing, promptRevision: s.promptRevision }
       for (const listener of this.promptListeners) { try { listener(event) } catch {} }
+      return true
+    })
+    // D73: the probe is answered while parsed, so the answer is written before the emulator's to the DA1 that follows
+    // it (Claude Code waits for that order). Each change of the declared state is kept, sent to the card and logged.
+    terminal.parser.registerOscHandler(7501, data => {
+      const report = parseProgramStatus(data)
+      if (!report) return true
+      if ('probe' in report) { if (!s.exited) { try { child.write(PROGRAM_STATUS_REPLY) } catch {} } return true }
+      const next = 'clear' in report ? null : { ...report, at: Date.now() }
+      const previous = s.reported
+      s.reported = next
+      if (JSON.stringify(previous && { ...previous, at: 0 }) === JSON.stringify(next && { ...next, at: 0 })) return true
+      console.log(`[7501] ${s.id} ${s.program} ${next ? `${next.state}${next.kind ? ':' + next.kind : ''}${next.app ? ' app=' + next.app : ''}${next.message ? ' msg=' + JSON.stringify(next.message) : ''}` : 'clear'} seq=${s.parsing}`)
+      this.emit({ sessionId: s.id, reported: next })
       return true
     })
     // The headless emulator is the single responder to terminal queries; the renderer forwards only human input.
@@ -170,7 +217,7 @@ export class Terminals {
   private get(id: string) { const s = this.sessions.get(id); if (!s) throw new Error('Terminal não existe nesta execução'); return s }
   async snapshot(id: string): Promise<Snapshot> {
     const s = this.get(id); await s.pending
-    return { sessionId: id, data: s.serialize.serialize({ scrollback: 2000 }), seq: s.parsed, cols: s.terminal.cols, rows: s.terminal.rows, exited: s.exited }
+    return { sessionId: id, data: s.serialize.serialize({ scrollback: 2000 }), seq: s.parsed, cols: s.terminal.cols, rows: s.terminal.rows, exited: s.exited, reported: s.reported }
   }
   // styled: viewport rows (0-based, as `lines`) to return as runs of cells with the same style; out-of-range rows are
   // skipped. Placeholders and predictions are told from typed text by these styles (§6.2).
@@ -198,7 +245,7 @@ export class Terminals {
       bracketedPaste: s.terminal.modes.bracketedPasteMode, altScreen: buffer.type === 'alternate',
       lastOutputAt: s.lastOutputAt, lastHumanInputAt: s.lastHumanInputAt, textBeforeCursor: textBeforeCursor(s.terminal),
       humanInputRevision: s.humanInputRevision, promptRevision: s.promptRevision, promptSeq: s.promptSeq,
-      hash: s.settle.hash, hashChangedAt: s.settle.hashChangedAt, hashChanges: s.settle.hashChanges,
+      hash: s.settle.hash, hashChangedAt: s.settle.hashChangedAt, hashChanges: s.settle.hashChanges, reported: s.reported,
       ...(styled ? { styled: rows.map(row => ({ row, runs: styledRuns(s.terminal, row) })) } : {}),
       ...(past ? { history: past } : {})
     }

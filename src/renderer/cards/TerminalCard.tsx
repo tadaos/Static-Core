@@ -24,7 +24,7 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
   // A hidden workspace's canvas keeps its selection (A4), and a card off the grid stays mounted (B1): it takes no keys
   // there (an IME or paste still pending when the user switched never reaches the PTY); focus reports still pass.
   const visible = useVisible(id)
-  const { container, xterm, state, ended, onEnter, onMenu, clipboard } = useTerminalView(sessionId, context.error, active && visible)
+  const { container, xterm, state, ended, reported, onEnter, onMenu, clipboard } = useTerminalView(sessionId, context.error, active && visible)
   const role = data.role as RoleInfo | undefined
   // Cards from before titles were editable carry the program only in the title.
   const program = String(data.program ?? data.title)
@@ -121,7 +121,7 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
     {capturing && agent && <CaptureDialog binding={agent.binding} diagnostic={capturing === 'diagnostic'} onClose={() => setCapturing(false)}/>}
     <header><span className="card-icon" aria-hidden>{preset === 'shell' ? '$_' : '>_'}</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
       {role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}
-      <small className="card-state"><i className={`state-dot tone-${stateTone}`} aria-hidden/>{state}</small>{actions}{(queue.snapshot?.inFlight??0)>0 && <small className="agent-badge">{queue.snapshot!.inFlight} em voo</small>}<Notices notices={notices}/>{fila}</header>
+      <small className="card-state"><i className={`state-dot tone-${stateTone}`} aria-hidden/>{state}</small>{reported && !ended && <small className="card-reported" title={`O programa declara (OSC 7501): ${reported.state}${reported.kind ? ' / ' + reported.kind : ''}${reported.message ? ' — ' + reported.message : ''}`}>{reported.state}{reported.kind ? `:${reported.kind}` : ''}</small>}{actions}{(queue.snapshot?.inFlight??0)>0 && <small className="agent-badge">{queue.snapshot!.inFlight} em voo</small>}<Notices notices={notices}/>{fila}</header>
     {hint && !ended && !agent && <p className="card-hint" role="status">{hint}</p>}
     {resumeStatus?.running && <p className="card-hint auto-resume" role="status">{resumeStatus.text}<button className="nodrag" onClick={() => void context.cancelAutoResume(id)}>Parar</button></p>}
     {ports}<div className="card-body"><div className="terminal-body nodrag nowheel" ref={container}/><Shield active={active}/></div>

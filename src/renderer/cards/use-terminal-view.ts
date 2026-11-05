@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import type { Snapshot, TerminalEvent } from '../../../packages/protocol'
+import type { ProgramStatus, Snapshot, TerminalEvent } from '../../../packages/protocol'
 import { api } from '../api'
 import { forwardHumanInput } from '../human-input'
 
@@ -24,8 +24,10 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
   }, [active])
   const [state, setState] = useState('Conectando…')
   const [ended, setEnded] = useState(false)
+  // D73: what the card's program declares by OSC 7501 (main keeps it; snapshot and events carry it).
+  const [reported, setReported] = useState<ProgramStatus | null>(null)
   useEffect(() => {
-    setState('Conectando…'); setEnded(false)
+    setState('Conectando…'); setEnded(false); setReported(null)
     // ConPTY repaints the screen itself after a resize; xterm must not reflow it again (duplicated, broken lines).
     const terminal = new Terminal({ fontSize: 13, scrollback: 2000, windowsPty: { backend: 'conpty' }, theme: { background: '#06080b', foreground: '#e6f9f7', cursor: '#e6d94c', selectionBackground: '#4fd1c555' } }) // xterm takes resolved colors: --sc-sunken, --sc-text, --sc-accent, --sc-accent2
     xterm.current = terminal
@@ -69,7 +71,8 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
     let work = Promise.resolve()
     const write = (text: string) => new Promise<void>(resolve => terminal.write(text, resolve))
     const consume = (event: TerminalEvent) => {
-      if ('exited' in event) { setState(`Encerrado (${event.exitCode})`); setEnded(true); return }
+      if ('reported' in event) { setReported(event.reported); return }
+      if ('exited' in event) { setState(`Encerrado (${event.exitCode})`); setEnded(true); setReported(null); return }
       if (event.seq <= seq) return
       if (event.seq !== seq + 1) { buffer.push(event); void attach(); return }
       seq = event.seq; work = work.then(() => { if (!disposed) return write(event.data) })
@@ -82,7 +85,7 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
         if (disposed) return
         await work
         terminal.reset(); terminal.resize(snapshot.cols, snapshot.rows); await write(snapshot.data); seq = snapshot.seq
-        attached = true; setState(snapshot.exited ? 'Encerrado' : 'Ativo'); setEnded(snapshot.exited)
+        attached = true; setState(snapshot.exited ? 'Encerrado' : 'Ativo'); setEnded(snapshot.exited); setReported(snapshot.exited ? null : snapshot.reported ?? null)
         const pending = buffer; buffer = []; syncing = false
         for (const event of pending) consume(event)
         resize()
@@ -114,5 +117,5 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
     void attach()
     return () => { disposed = true; xterm.current = null; clearTimeout(resizeTimer); observer.disconnect(); input.dispose(); unsubscribe(); element.removeEventListener('mousemove', hover, true); element.removeEventListener('mousedown', press, true); element.removeEventListener('contextmenu', menu, true); terminal.dispose() }
   }, [sessionId])
-  return { container, xterm, state, ended, onEnter, onMenu, clipboard }
+  return { container, xterm, state, ended, reported, onEnter, onMenu, clipboard }
 }

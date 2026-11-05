@@ -77,7 +77,10 @@ export type Layout = z.infer<typeof LayoutSchema>
 export type Workspace = { id: string; name: string; cwd: string; closed: boolean; layout: Layout }
 export const WorkspaceNameSchema = z.string().trim().min(1).max(80).regex(/^[^\p{Cc}\p{Cf}]*$/u)
 export type RoleInfo = { name: string; source: 'global' | 'project'; path: string; hash: string }
-export type Snapshot = { sessionId: string; data: string; seq: number; cols: number; rows: number; exited: boolean }
+// What the program in a terminal declares about itself by OSC 7501 (D73, 5.69): Claude Code and Codex report it in band.
+// Known only; the delivery still decides by the screen. at: epoch ms of the report; message: its decoded msg, if any.
+export type ProgramStatus = { state: 'idle' | 'working' | 'blocked' | 'done' | 'error'; kind?: 'permission' | 'question' | 'auth'; app?: string; message?: string; at: number }
+export type Snapshot = { sessionId: string; data: string; seq: number; cols: number; rows: number; exited: boolean; reported?: ProgramStatus | null }
 export type QueueRequest = { id: string; origin: string; target: string; deliveryState: 'queued' | 'injected_unconfirmed' | 'submitted'; outcome: 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'; reason: string | null; createdAt: number; result: string | null; lateResult: string | null; candidate: string | null; operatorResolvedAt?: number | null }
 // The card's current agent (L4.4 F3): the invocation typed in its shell, or a legacy agent card itself (invocationId =
 // its session id). starting until the agent started and its SessionStart confirmed it; active does not mean delivery.
@@ -112,7 +115,7 @@ export type ComponentCredentialInfo = { ref: string; label: string; origin: stri
 export type ComponentCredentialInput = { label: string; origin: string; kind: 'jira-cloud' | 'jira-dc'; email?: string; token: string }
 export type ComponentStatus = { proof: ComponentProof; name: string; grants: ComponentGrant[]; credentials: ComponentCredentialInfo[]; credential: string | null }
 export const CardAreaSchema = z.object({ x: z.number().finite(), y: z.number().finite(), width: z.number().finite().min(1).max(20000), height: z.number().finite().min(1).max(20000) })
-export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number }
+export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number } | { sessionId: string; reported: ProgramStatus | null }
 export interface DesktopApi {
   // Every workspace, closed ones included. createWorkspace: the folder's project, opened again if it was closed.
   workspaces(): Promise<Workspace[]>

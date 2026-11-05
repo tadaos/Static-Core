@@ -41,7 +41,9 @@ export function cliVisibility(registry:SessionRegistry, requests:Requests, inspe
       const status=await visibility(agent.id)
       const queued=requests.pendingTarget(agent.id).some(request=>request.outcome==='pending'&&request.delivery_phase==='queued')
       const actors=registry.list(card.workspaceId).filter(session=>session.id===card.id||session.shellId===card.id).map(session=>session.id)
-      return {...row,...status,inFlight:requests.inFlight(actors),...(queued&&status.deliveryReason?{deferred:`adiado: ${status.deliveryReason}`}:{})}
+      // D73: what the card's program declares by OSC 7501, shown beside the state the screen gives; never decides.
+      const reported=card.active?await abortableResumeStep(AbortSignal.timeout(1000),()=>inspect(card.id)).then(screen=>screen.reported??null,()=>null):null
+      return {...row,...status,...(reported?{reported}:{}),inFlight:requests.inFlight(actors),...(queued&&status.deliveryReason?{deferred:`adiado: ${status.deliveryReason}`}:{})}
     }))
     if(['send','status','expire'].includes(method) && result && typeof result==='object' && 'target' in result) {
       const row=result as Request & {waiting?:string}
