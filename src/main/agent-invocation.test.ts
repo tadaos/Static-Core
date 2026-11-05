@@ -152,7 +152,8 @@ describe('preparing the reserved invocation', () => {
   it('Codex: primer and role, hooks, user argv without bootstrap; resume; null hash', async () => {
     const { value, resolved } = deps(), { sessions, shell } = registry()
     const fresh = await invocationPreparer(value)({ shell, invocation: sessions.reserveInvocation(shell.id, 'codex', 'C:\\repo'), input: { provider: 'codex', argv: ['-m', 'o3'], cwd: 'C:\\repo' } })
-    expect(resolved[0].slice(0, 2)).toEqual(['-c', 'developer_instructions=' + JSON.stringify('ROLE')])
+    // --no-daemon: the shared app-server daemon would run the card's shell with its own environment, without STCORE_*.
+    expect(resolved[0].slice(0, 3)).toEqual(['--no-daemon', '-c', 'developer_instructions=' + JSON.stringify('ROLE')])
     expect(resolved[0].slice(-2)).toEqual(['-m', 'o3'])
     expect(fresh).not.toHaveProperty('bootstrapPrompt')
     expect(fresh.launch).toMatchObject({ env: {}, preparedFiles: [], version: '0.163.0', sha256: null })
@@ -162,6 +163,9 @@ describe('preparing the reserved invocation', () => {
     expect(resolved[1].slice(-3)).toEqual(['resume', ID, 'continue'])
     expect(resumed).toMatchObject({ providerId: ID })
     expect(resumed).not.toHaveProperty('bootstrapPrompt')
+    sessions.revoke(sessions.activeInvocation(shell.id)!.id)
+    await invocationPreparer(value)({ shell, invocation: sessions.reserveInvocation(shell.id, 'codex', 'C:\\repo'), input: { provider: 'codex', argv: ['--no-daemon'], cwd: 'C:\\repo' } })
+    expect(resolved[2].filter(arg => arg === '--no-daemon')).toHaveLength(1)
   })
   it('answers a real reservation through the invocation service: valid result, metadata installed, conflict passed on', async () => {
     const { value } = deps(), { sessions, shell } = registry()

@@ -180,7 +180,10 @@ async function codex(deps: PreparerDeps, input: InvocationInput, role: Role | un
   const plan = planCodex(input.argv)
   // Only the role (the stcore skill replaces the primer, D16); delivery needs neither a bootstrap nor a human turn.
   const prepared = prepareCodexLaunch({ roleText: role?.instructions, dispatcherCommand: deps.hookCommand('powershell'), hooks: deps.codexHooks?.() ?? false, resume: plan.resume })
-  const command = deps.resolve('codex', [...prepared.args, ...plan.args])
+  // Codex 0.166 runs its tools in a shared app-server daemon that outlives the card and keeps the environment of whoever
+  // started it, so the shell would lack STCORE_* (user test 2026-11-05). --no-daemon keeps the card's own environment.
+  const noDaemon = plan.args.includes('--no-daemon') ? [] : ['--no-daemon']
+  const command = deps.resolve('codex', [...noDaemon, ...prepared.args, ...plan.args])
   const version = await deps.codexVersion()
   const launch: InvocationLaunch = { file: command.file, args: command.args, env: {}, preparedFiles: [], version, sha256: null }
   return { launch, ...(plan.resume ? { providerId: plan.resume } : {}), role: frozen, release: () => {} }
