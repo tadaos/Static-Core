@@ -9,6 +9,22 @@ import { deliveryScreen } from './host'
 import { binding, envelope, inspection, pasted } from './test-screens'
 
 describe('delivery captures (D41)', () => {
+  it('preserves blocked screens from simultaneous terminals without overwriting them (D72)', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'captures-'))
+    try {
+      const save = deliveryCaptures(directory, () => new Date('2026-11-05T12:00:00Z'))
+      const screen = deliveryScreen(inspection(), 0, null)
+      for (const terminalId of ['terminal-a', 'terminal-b']) save({
+        requestId: `request-${terminalId}`, terminalId, preset: 'codex', reason: 'no_composer', envelope: '', screen
+      })
+      const files = readdirSync(directory)
+      expect(files).toHaveLength(2)
+      const entries = files.map(file => JSON.parse(readFileSync(join(directory, file), 'utf8')))
+      expect(entries.map(entry => entry.terminalId).sort()).toEqual(['terminal-a', 'terminal-b'])
+      for (const entry of entries) expect(entry).toMatchObject({ reason: 'no_composer', envelope: '',
+        viewport: { cols: screen.cols, rows: screen.rows }, cursor: screen.cursor, lines: screen.lines })
+    } finally { rmSync(directory, { recursive: true, force: true }) }
+  })
   it('an attempt that pasted and could not prove it hands its last screen to capture once', async () => {
     let clock = 100000, stage = 'empty'
     const captured: CaptureEntry[] = []

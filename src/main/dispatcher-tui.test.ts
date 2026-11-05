@@ -8,6 +8,50 @@ import { createClaudeAdapter } from './delivery/claude'
 import { createCodexAdapter } from './delivery/codex'
 import { inspection, pasted } from './delivery/test-screens'
 import { codexInspection, codexMenuInspection } from './delivery/codex.test-screens'
+import type { CaptureEntry } from './delivery/attempt-capture'
+
+it('captures not-ready reason transitions once per terminal, including a changed reason (D72)', async () => {
+  const db = new DatabaseSync(':memory:')
+  const registry = new SessionRegistry('pipe')
+  const requests = new Requests(db)
+  const workspace = randomUUID()
+  const origin = registry.create(workspace, 'claude')
+  const target = registry.create(workspace, 'codex')
+  const nodeId = randomUUID()
+  let clock = 100000
+  let reason = 'no_composer'
+  const captured: CaptureEntry[] = []
+  const raw = codexInspection()
+  const dispatcher = new Dispatcher(registry, requests, {}, undefined,
+    () => [{ nodeId, title: 'target', type: 'terminal', sessionId: target.id }], {
+      deliveryLaunchBaseline: () => ({ promptRevision: 1, promptSeq: 1 }),
+      preset: () => ({ delivery: 'tui', detector: 'codex', hooks: true }),
+      adapters: { codex: { ...createCodexAdapter(), ready: () => ({ ready: false, reason }) } },
+      terminal: {
+        now: () => clock, sleep: async ms => { clock += ms },
+        inspect: async () => raw,
+        write: () => { throw new Error('must not write while blocked') },
+        capture: entry => captured.push(entry)
+      }
+    })
+  registry.bind(target.id, randomUUID())
+  const row = requests.send(origin.id, target.id, 'private request body')
+  try {
+    await dispatcher.pump(target.id)
+    expect(captured).toHaveLength(1)
+    expect(captured[0]).toMatchObject({ requestId: row.id, terminalId: target.id, reason, envelope: '',
+      screen: { lines: raw.lines, cursor: raw.cursor, cols: raw.cols, rows: raw.rows } })
+    await dispatcher.pump(target.id)
+    expect(captured).toHaveLength(1)
+    reason = 'cursor_not_at_start'
+    await dispatcher.pump(target.id)
+    expect(captured.map(entry => entry.reason)).toEqual(['no_composer', 'cursor_not_at_start'])
+    expect(requests.get(row.id).delivery_phase).toBe('queued')
+  } finally {
+    await dispatcher.close()
+    db.close()
+  }
+})
 
 for (const provider of ['claude','codex'] as const) {
   it(`${provider}: a new card delivers without a human turn; only the exact root hook confirms`, async () => {

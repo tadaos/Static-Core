@@ -3,10 +3,11 @@ import { renderEnvelope, type Request, type Requests } from './requests'
 import type { ManagedSession, SessionRegistry } from './session-registry'
 import { DeliveryBinding, QueueStateInput, ResolveDelivery, awaitingUserChoice } from '../../packages/protocol/delivery'
 import { deliveryQueueState } from './agent-queue'
-import { DeliveryHost, type HostDependencies, type LaunchBaseline } from './delivery/host'
+import { DeliveryHost, deliveryScreen, type HostDependencies, type LaunchBaseline } from './delivery/host'
 import { createClaudeAdapter } from './delivery/claude'
 import { createCodexAdapter } from './delivery/codex'
 import type { DeliveryAdapter } from './delivery/adapter'
+import type { CaptureEntry } from './delivery/attempt-capture'
 import { readJson, sameBinding } from './delivery/records'
 import type { Inspection, PrefillResult, PrefillTicket, SubmitResult } from './terminals'
 import type { AutoResumeReadyResult, AutoResumeReadinessReason } from '../../packages/protocol/auto-resume'
@@ -43,8 +44,20 @@ const NO_BASELINE: LaunchBaseline = { promptRevision: 0, promptSeq: 0 }
 const HookSchema = z.object({ event: z.enum(['SessionStart','UserPromptSubmit','Stop']), payload: z.record(z.string(), z.unknown()) })
 export class Dispatcher {
   private setDeliveryReason(session: ManagedSession, reason: string | null) {
-    if (session.deliveryReason !== reason) console.log(`[delivery] ${session.id} deliveryReason ${session.deliveryReason ?? 'null'} -> ${reason ?? 'null'}`)
+    const changed = session.deliveryReason !== reason
+    if (changed) console.log(`[delivery] ${session.id} deliveryReason ${session.deliveryReason ?? 'null'} -> ${reason ?? 'null'}`)
     session.deliveryReason = reason
+    return changed
+  }
+  private async captureNotReady(session: ManagedSession, requestId: string, preset: string, reason: string) {
+    const terminal = this.tui?.terminal
+    if (!terminal?.capture) return
+    try {
+      const raw = await terminal.inspect(session.id, { styled: [] })
+      const entry: CaptureEntry = { requestId, preset, reason, envelope: '', terminalId: session.shellId ?? session.id,
+        screen: deliveryScreen(raw, terminal.now?.() ?? Date.now(), null) }
+      terminal.capture(entry)
+    } catch { /* Diagnostics must never change delivery or cause a retry. */ }
   }
   private busy = new Set<string>()
   private replyWaiting = new Map<string, 'user_permission' | 'user_choice'>()
@@ -350,7 +363,10 @@ export class Dispatcher {
           },
           unknown: reason => { this.requests.uncertain(row.id, reason) }
         })
-        if (!s.providerChanged) this.setDeliveryReason(s, result.reason ?? null)
+        if (!s.providerChanged) {
+          const changed = this.setDeliveryReason(s, result.reason ?? null)
+          if (changed && result.state === 'not_ready' && result.reason) await this.captureNotReady(s, row.id, adapter.preset, result.reason)
+        }
         const current = this.requests.get(row.id)
         if (result.state === 'failed') this.requests.failDelivery(row.id, result.reason ?? 'delivery_failed')
         if (result.state === 'not_ready' && current.delivery_phase === 'attempting' && current.attempted_at === null) this.requests.delivery.transition(row.id, 'defer', result.reason)
