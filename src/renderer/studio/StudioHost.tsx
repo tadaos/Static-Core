@@ -14,7 +14,8 @@ export type StudioRequest = { kind: 'new' } | { kind: 'pick' } | { kind: 'edit';
 const EVENT = 'stcore:studio'
 export function openStudio(request: StudioRequest) { window.dispatchEvent(new CustomEvent<StudioRequest>(EVENT, { detail: request })) }
 
-export function StudioHost({ componentOf }: { componentOf(workspaceId: string, nodeId: string): string | undefined }) {
+// workspaceId: the active project, where the preview runs (none open: no preview).
+export function StudioHost({ workspaceId, componentOf }: { workspaceId: string | undefined; componentOf(workspaceId: string, nodeId: string): string | undefined }) {
   const [request, setRequest] = useState<StudioRequest | null>(null)
   const [target, setTarget] = useState<StudioTarget | null>(null)
   const open = useRef(false); open.current = Boolean(target)
@@ -37,7 +38,7 @@ export function StudioHost({ componentOf }: { componentOf(workspaceId: string, n
       {request.kind === 'edit' && <DuplicateFactory component={request.component} onClose={() => setRequest(null)} onDuplicated={start}/>}
     </div>}
     {target && <Suspense fallback={<div className="studio studio-loading" role="status">Carregando o estúdio…</div>}>
-      <Studio key={target.componentId} target={target} componentOf={componentOf} onClose={() => setTarget(null)}/>
+      <Studio key={target.componentId} target={target} workspaceId={workspaceId} componentOf={componentOf} onClose={() => setTarget(null)}/>
     </Suspense>}
   </>
 }

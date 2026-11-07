@@ -1,0 +1,242 @@
+import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { ComponentEventName, ComponentHandshake, ComponentManifest, ComponentReady, type ComponentLogLevel } from '../../../packages/protocol/components'
+import type { StudioPreviewStatus } from '../../../packages/protocol'
+import { ComponentTheme } from '../../main/components/theme'
+import { api } from '../api'
+import { loadTheme } from '../theme'
+import { MANIFEST } from './files'
+import { manifestErrors } from './manifest'
+import {
+  LEVELS, NO_CONSOLE, SDK_EVENTS, SDK_METHODS, SIZE_MAX, SIZE_MIN, SIZE_PRESETS, clampSize, consoleReducer, filterLines, lineTime,
+  manifestReference, presetSize, requestItems, requestSummary, sizeLabel, tokenSample, type RequestItem, type Size, type SizePreset
+} from './preview'
+
+// The studio's preview, part (b) (plan T6, §6.4 §12): the package as saved, in a sandboxed iframe of its own instance
+// (kind preview, one per window), with the card's handshake (ready → hello → echo, the hello carrying preview: true).
+// A change in the package (files or manifest, by the studio's save or the watcher) reserves again: the same pair keeps
+// the session, so its grants survive. Its grants are the session's (memory only): the bar asks, nothing persisted is
+// touched. Below it, the console (the SDK's relay) and the reference (SDK, tokens, the manifest's keys).
+type Phase = 'none' | 'reserving' | 'loading' | 'connected' | 'error' | 'disconnected'
+const PHASES: Record<Phase, string> = { none: 'Sem projeto', reserving: 'Abrindo…', loading: 'Conectando…', connected: 'Conectado', error: 'Falhou', disconnected: 'Desconectado' }
+const TONES: Record<Phase, string> = { none: 'muted', reserving: 'progress', loading: 'progress', connected: 'ok', error: 'error', disconnected: 'muted' }
+const clean = (error: unknown) => String(error instanceof Error ? error.message : error)
+const ERRORS: Record<string, string> = {
+  component_not_found: 'Componente não encontrado.',
+  component_manifest_invalid: 'O manifesto salvo é inválido: corrija o component.json e salve para abrir a prévia.',
+  component_handshake_failed: 'A página não completou a conexão com o app a tempo.',
+  component_document_changed: 'O pacote mudou durante a conexão; recarregue.',
+  component_transport_failed: 'A conexão com a prévia falhou.',
+  component_permission_denied: 'O manifesto atual não pede isso.'
+}
+const message = (error: unknown) => ERRORS[clean(error).match(/\bcomponent_[a-z_]+/)?.[0] ?? ''] ?? 'A prévia não pôde ser aberta.'
+const parseManifest = (text: string | undefined) => {
+  if (text === undefined) return null
+  try { const result = ComponentManifest.safeParse(JSON.parse(text)); return result.success ? result.data : null } catch { return null }
+}
+
+export function StudioPreview({ workspaceId, componentId, name, manifestText }: {
+  workspaceId: string | undefined; componentId: string; name: string
+  // The manifest as the editor has it (unsaved edits included), for the reference; undefined when it is not open.
+  manifestText: string | undefined
+}) {
+  const [attempt, setAttempt] = useState(0)
+  const [reservation, setReservation] = useState<{ instance: string; src: string } | null>(null)
+  const [phase, setPhase] = useState<Phase>('reserving')
+  const [problem, setProblem] = useState('')
+  const [saved, setSaved] = useState<string | undefined>(undefined)
+  const [status, setStatus] = useState<StudioPreviewStatus | null>(null)
+  const [grantError, setGrantError] = useState('')
+  const [preset, setPreset] = useState<SizePreset>('default')
+  const [free, setFree] = useState<Size>({ width: 320, height: 240 })
+  const [resizing, setResizing] = useState(false)
+  const [lines, dispatch] = useReducer(consoleReducer, NO_CONSOLE)
+  const [shown, setShown] = useState<ReadonlySet<ComponentLogLevel>>(new Set(LEVELS))
+  const [tab, setTab] = useState<'console' | 'reference'>('console')
+  const frame = useRef<HTMLIFrameElement>(null)
+  const reservationRef = useRef(reservation); reservationRef.current = reservation
+  const panel = useRef<HTMLElement>(null)
+  const reload = () => setAttempt(value => value + 1)
+
+  // Reserve (again at each attempt: the same pair keeps the session) and read the saved manifest for its defaultSize.
+  useEffect(() => {
+    let alive = true
+    setReservation(null); setStatus(null); setProblem('')
+    if (!workspaceId) { setPhase('none'); return }
+    setPhase('reserving')
+    void api.studioFileRead(componentId, MANIFEST).then(content => { if (alive && content.encoding === 'utf8') setSaved(content.data) }, () => {})
+    void api.studioPreviewReserve(workspaceId, componentId).then(reserved => {
+      if (alive) { setReservation(reserved); setPhase('loading') }
+    }, error => { if (alive) { setPhase('error'); setProblem(message(error)) } })
+    return () => { alive = false }
+  }, [workspaceId, componentId, attempt])
+  // A session is per project: leaving this one (another project, the studio closing) ends it.
+  useEffect(() => () => { void api.studioPreviewDestroy().catch(() => {}) }, [workspaceId])
+
+  // The handshake, relayed only from this iframe (opaque origin) and only for its instance.
+  useEffect(() => {
+    if (!reservation) return
+    let alive = true
+    const current = () => alive && frame.current?.dataset.componentInstance === reservation.instance
+    const failed = (error: unknown) => { if (current()) { setPhase('error'); setProblem(message(error)) } }
+    const relay = (event: MessageEvent) => {
+      const view = frame.current?.contentWindow
+      if (!view || event.source !== view || event.origin !== 'null') return
+      if (ComponentReady.safeParse(event.data).success) {
+        void api.studioPreviewHello(reservation.instance).then(hello => { if (current() && frame.current?.contentWindow === view) view.postMessage(hello, '*') }, failed)
+        return
+      }
+      const echo = ComponentHandshake.safeParse(event.data)
+      if (echo.success && echo.data.instance === reservation.instance) void api.studioPreviewEcho(echo.data).then(() => {
+        if (!current()) return
+        setPhase(phase => phase === 'loading' ? 'connected' : phase)
+        void api.studioPreviewStatus().then(next => { if (current() && next.instance === reservation.instance) setStatus(next) }, () => {})
+      }, failed)
+    }
+    window.addEventListener('message', relay)
+    return () => { alive = false; window.removeEventListener('message', relay) }
+  }, [reservation])
+
+  // Main's events for this window's preview: a package change reloads (files and manifest alike: the grants are the
+  // session's, kept by the new reservation); an end outside the studio leaves the page cut off; Esc gives the focus back.
+  useEffect(() => {
+    const mine = (instance: string) => instance === reservationRef.current?.instance
+    const changed = api.onStudioPreviewChanged(event => { if (mine(event.instance)) reload() })
+    const revoked = api.onStudioPreviewRevoked(event => {
+      if (!mine(event.instance)) return
+      setPhase('disconnected'); setProblem('A prévia foi desconectada: a página tentou trocar de endereço, saiu do protocolo da ponte ou o projeto fechou.')
+    })
+    const escape = api.onStudioPreviewEscape(event => {
+      // Only while the page has the focus: an escape() called with the focus elsewhere (the editor) moves nothing.
+      if (!mine(event.instance) || document.activeElement !== frame.current) return
+      frame.current?.blur()
+      panel.current?.focus()
+    })
+    const log = api.onStudioPreviewLog(line => dispatch({ type: 'add', line }))
+    return () => { changed(); revoked(); escape(); log() }
+  }, [])
+
+  const items = status ? requestItems(status.grants) : []
+  const grant = (item: RequestItem, allowed: boolean) => {
+    setGrantError('')
+    void api.studioPreviewGrant(item.capability, allowed).then(next => { if (next.instance === reservationRef.current?.instance) setStatus(next) },
+      error => setGrantError(`${item.label}: ${message(error)}`))
+  }
+
+  const savedManifest = useMemo(() => parseManifest(saved), [saved])
+  const size = presetSize(preset, savedManifest?.defaultSize, free)
+  // Livre: the handle drags the frame's size; the page lets the pointer go meanwhile (it would swallow the moves).
+  const drag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    const start = { x: event.clientX, y: event.clientY }, from = size
+    setPreset('free'); setResizing(true)
+    const move = (next: PointerEvent) => setFree(clampSize({ width: from.width + next.clientX - start.x, height: from.height + next.clientY - start.y }))
+    const up = () => { setResizing(false); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up)
+  }
+  const nudge = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 64 : 16
+    const delta = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[event.key]
+    if (!delta) return
+    event.preventDefault()
+    setPreset('free'); setFree(clampSize({ width: size.width + delta[0], height: size.height + delta[1] }))
+  }
+
+  // Esc then (focus on the panel, outside the editor) closes the studio, as anywhere else in it.
+  return <section ref={panel} className="studio-preview" aria-label="Prévia" tabIndex={-1}>
+    <div className="studio-preview-bar">
+      <h3>Prévia</h3>
+      <small className="card-state"><i className={`state-dot tone-${TONES[phase]}`} aria-hidden/>{PHASES[phase]}</small>
+      <button type="button" onClick={reload} disabled={!workspaceId}>Recarregar</button>
+    </div>
+    <div className="studio-preview-bar" role="group" aria-label="Tamanho da prévia">
+      {SIZE_PRESETS.map(each => <button key={each.id} type="button" aria-pressed={preset === each.id} onClick={() => { if (each.id === 'free' && preset !== 'free') setFree(size); setPreset(each.id) }}>{each.label}</button>)}
+      <span className="studio-preview-size" aria-live="polite">{sizeLabel(size)}</span>
+    </div>
+    {items.length > 0 && <div className="studio-requests" role="group" aria-label="Pedidos da prévia nesta sessão">
+      <p>{requestSummary(items)} <small>(só nesta sessão do estúdio; as permissões dos cards não mudam)</small></p>
+      <ul>{items.map(item => <li key={item.capability}>
+        <code>{item.label}</code>
+        {item.secret
+          ? <label><input type="checkbox" checked={item.decision === 'allowed'} onChange={event => grant(item, event.target.checked)}/> usar chave nesta sessão</label>
+          : <span role="group" aria-label={item.label}>
+            <button type="button" aria-pressed={item.decision === 'allowed'} onClick={() => grant(item, true)}>Permitir</button>
+            <button type="button" aria-pressed={item.decision === 'denied'} onClick={() => grant(item, false)}>Negar</button>
+          </span>}
+      </li>)}</ul>
+      {grantError && <p className="studio-requests-error" role="alert">{grantError}</p>}
+    </div>}
+    {problem && <p className="card-hint" role="status">{problem}</p>}
+    {phase === 'none' && <p className="studio-muted">Abra um projeto para ver a prévia: ela roda no projeto ativo.</p>}
+    <div className="studio-stage">
+      {reservation && <div className="studio-frame" style={{ width: size.width, height: size.height }} data-resizing={resizing || undefined}>
+        <iframe key={reservation.instance} ref={frame} className="component-view" title={`Prévia: ${name}`} sandbox="allow-scripts" allow="" referrerPolicy="no-referrer" src={reservation.src} data-component-instance={reservation.instance}/>
+        <div className="studio-frame-handle" role="slider" tabIndex={0} aria-label="Tamanho livre da prévia (setas)" aria-valuemin={SIZE_MIN} aria-valuemax={SIZE_MAX} aria-valuenow={size.width} aria-valuetext={sizeLabel(size)} onPointerDown={drag} onKeyDown={nudge}/>
+      </div>}
+    </div>
+    <div className="studio-dock">
+      <div role="tablist" aria-label="Console e referência" className="studio-dock-tabs">
+        <button type="button" role="tab" aria-selected={tab === 'console'} onClick={() => setTab('console')}>Console{lines.lines.length ? ` (${lines.lines.length})` : ''}</button>
+        <button type="button" role="tab" aria-selected={tab === 'reference'} onClick={() => setTab('reference')}>Referência</button>
+        {tab === 'console' && <span className="studio-dock-tools">
+          {LEVELS.map(level => <label key={level}><input type="checkbox" checked={shown.has(level)} onChange={event => setShown(current => {
+            const next = new Set(current); if (event.target.checked) next.add(level); else next.delete(level); return next
+          })}/> {level}</label>)}
+          <button type="button" onClick={() => dispatch({ type: 'clear' })}>Limpar</button>
+        </span>}
+      </div>
+      {tab === 'console' ? <Console lines={filterLines(lines.lines, shown)}/> : <Reference componentId={componentId} manifestText={manifestText ?? saved}/>}
+    </div>
+  </section>
+}
+
+function Console({ lines }: { lines: ReturnType<typeof filterLines> }) {
+  const list = useRef<HTMLOListElement>(null)
+  // Follows the newest line while the view is at the bottom.
+  const last = lines[lines.length - 1]?.id
+  useEffect(() => {
+    const element = list.current
+    if (element && element.scrollHeight - element.scrollTop - element.clientHeight < 48) element.scrollTop = element.scrollHeight
+  }, [last])
+  if (!lines.length) return <p className="studio-muted">Nada no console. console.log, erros e rejeições da página aparecem aqui.</p>
+  return <ol ref={list} className="studio-console" aria-label="Console da prévia">
+    {lines.map(line => <li key={line.id} data-level={line.level}><time>{lineTime(line.at)}</time><b>{line.level}</b><span>{line.text}</span></li>)}
+  </ol>
+}
+
+function Reference({ componentId, manifestText }: { componentId: string; manifestText: string | undefined }) {
+  // The same derivation main serves as theme.css, from the theme this renderer applied.
+  const tokens = useMemo(() => {
+    const { name: _name, ...input } = loadTheme()
+    const theme = new ComponentTheme(); theme.set(input)
+    return Object.entries(theme.tokens())
+  }, [])
+  const manifest = parseManifest(manifestText)
+  const errors = manifestText === undefined ? [] : manifestErrors(manifestText, componentId)
+  const declared = manifestReference(manifest)
+  return <div className="studio-reference">
+    <h4>Manifesto</h4>
+    {manifestText === undefined ? <p className="studio-muted">Lendo…</p> : errors.length
+      ? <ul className="studio-reference-errors">{errors.map((item, at) => <li key={at}><code>{item.path}</code> {item.message}</li>)}</ul>
+      : <p className="studio-reference-ok">Manifesto válido.</p>}
+    <h4>Configurações (settings)</h4>
+    {declared.settings.length ? <dl>{declared.settings.map(setting => <div key={setting.key}><dt><code>{setting.key}</code></dt><dd>{setting.type} · {setting.label}</dd></div>)}</dl>
+      : <p className="studio-muted">Nenhuma declarada.</p>}
+    <h4>Chaves (secrets)</h4>
+    {declared.secrets.length ? <dl>{declared.secrets.map(secret => <div key={secret.key}><dt><code>{secret.key}</code></dt><dd>{secret.header} · {secret.label} · {secret.origins.join(', ')}</dd></div>)}</dl>
+      : <p className="studio-muted">Nenhuma declarada.</p>}
+    <h4>SDK v1 (window.staticcore)</h4>
+    <dl>{SDK_METHODS.map(([call, text]) => <div key={call}><dt><code>{call}</code></dt><dd>{text}</dd></div>)}</dl>
+    <h4>Eventos (on)</h4>
+    <dl>{ComponentEventName.options.map(event => <div key={event}><dt><code>{event}</code></dt><dd>{SDK_EVENTS[event]}</dd></div>)}</dl>
+    <h4>Tokens (/__sdk/theme.css)</h4>
+    <dl className="studio-tokens">{tokens.map(([token, value]) => {
+      const kind = tokenSample(token, value)
+      return <div key={token}><dt><code>{token}</code></dt><dd>
+        {kind === 'color' && <i className="studio-swatch" style={{ background: value }} aria-hidden/>}
+        {kind === 'radius' && <i className="studio-swatch" style={{ borderRadius: value, background: 'transparent' }} aria-hidden/>}
+        {kind === 'font' && <span style={{ fontFamily: value }} aria-hidden>Aa </span>}
+        <code>{value}</code></dd></div>
+    })}</dl>
+  </div>
+}

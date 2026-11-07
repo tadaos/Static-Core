@@ -1,0 +1,93 @@
+import { ComponentEventName, type ComponentLogLevel, type ComponentManifest, type StudioPreviewLogEvent } from '../../../packages/protocol/components'
+import type { ComponentGrant } from '../../../packages/protocol'
+
+// The studio's preview, part (b) (plan T6): what it shows that needs no DOM, kept here to be tested.
+
+// Size presets: the manifest's defaultSize, two fixed ones and Livre (the handle's size, kept between switches).
+export type SizePreset = 'default' | 'small' | 'large' | 'free'
+export type Size = { width: number; height: number }
+export const SIZE_PRESETS: { id: SizePreset; label: string }[] = [
+  { id: 'default', label: 'Padrão' }, { id: 'small', label: 'Pequeno' }, { id: 'large', label: 'Grande' }, { id: 'free', label: 'Livre' }
+]
+// The manifest's bounds (defaultSize: 160..2048), also the handle's.
+export const SIZE_MIN = 160, SIZE_MAX = 2048
+// Before the manifest is read (or when it is invalid).
+export const FALLBACK_SIZE: Size = { width: 320, height: 240 }
+const SMALL: Size = { width: 240, height: 180 }, LARGE: Size = { width: 640, height: 480 }
+const bound = (value: number) => Math.round(Math.min(SIZE_MAX, Math.max(SIZE_MIN, Number.isFinite(value) ? value : SIZE_MIN)))
+export const clampSize = (size: Size): Size => ({ width: bound(size.width), height: bound(size.height) })
+export function presetSize(preset: SizePreset, defaultSize: Size | undefined, free: Size): Size {
+  if (preset === 'small') return SMALL
+  if (preset === 'large') return LARGE
+  if (preset === 'free') return clampSize(free)
+  return defaultSize ? clampSize(defaultSize) : FALLBACK_SIZE
+}
+export const sizeLabel = (size: Size) => `${size.width} × ${size.height}`
+
+// The console: the newest CONSOLE_LIMIT lines in memory, Limpar, a filter by level.
+export const CONSOLE_LIMIT = 500
+export const LEVELS: readonly ComponentLogLevel[] = ['log', 'info', 'warn', 'error']
+export type ConsoleLine = { id: number; level: ComponentLogLevel; text: string; at: number }
+export type ConsoleState = { lines: ConsoleLine[]; next: number }
+export type ConsoleAction = { type: 'add'; line: Pick<StudioPreviewLogEvent, 'level' | 'text' | 'at'> } | { type: 'clear' }
+export const NO_CONSOLE: ConsoleState = { lines: [], next: 1 }
+export function consoleReducer(state: ConsoleState, action: ConsoleAction): ConsoleState {
+  if (action.type === 'clear') return { lines: [], next: state.next }
+  const line: ConsoleLine = { id: state.next, level: action.line.level, text: action.line.text, at: action.line.at }
+  const lines = state.lines.length >= CONSOLE_LIMIT ? [...state.lines.slice(state.lines.length - CONSOLE_LIMIT + 1), line] : [...state.lines, line]
+  return { lines, next: state.next + 1 }
+}
+export const filterLines = (lines: ConsoleLine[], shown: ReadonlySet<ComponentLogLevel>) => lines.filter(line => shown.has(line.level))
+export const lineTime = (at: number) => { const d = new Date(at); return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':') }
+
+// The bar of the session's requests: "A prévia pede: agents, http: <origem>, secret:<chave>". Secrets are a checkbox,
+// unchecked until the user checks it (undecided and denied both read as unchecked).
+export type RequestItem = { capability: string; label: string; secret: boolean; decision: ComponentGrant['decision'] }
+export function requestLabel(capability: string) {
+  if (capability.startsWith('http:')) return `http: ${capability.slice(5)}`
+  return capability
+}
+export function requestItems(grants: readonly ComponentGrant[]): RequestItem[] {
+  return grants.map(grant => ({ capability: grant.capability, label: requestLabel(grant.capability), secret: grant.capability.startsWith('secret:'), decision: grant.decision }))
+}
+export const requestSummary = (items: readonly RequestItem[]) => items.length ? `A prévia pede: ${items.map(item => item.label).join(', ')}` : ''
+
+// The Referência tab: the SDK v1 (window.staticcore), its events, and the manifest's settings and secrets (keys and types
+// only: the panel never has a value).
+export const SDK_METHODS: readonly [string, string][] = [
+  ['workspace.info()', 'O projeto: id, nome e pasta (a pasta só com a concessão git).'],
+  ['agents.list()', 'Os terminais do projeto: nome, preset e estado (concessão agents).'],
+  ['agents.status(id)', 'O estado de um terminal (concessão agents).'],
+  ['agents.context(id)', 'O estado de contexto de um agente (concessão context).'],
+  ['git.log(opts)', 'Os commits recentes do projeto (concessão git).'],
+  ['storage.get(key)', 'Lê um valor guardado por este componente neste projeto (concessão storage).'],
+  ['storage.set(key, value)', 'Guarda um valor (até 64 KiB; 1 MiB e 256 chaves no total).'],
+  ['storage.remove(key)', 'Apaga um valor guardado.'],
+  ['http.request(options)', 'Requisição a uma origem de requests.http concedida, sem cookies; injeta a chave só com secret:<chave>.'],
+  ['jira.search(options)', 'Receita Jira com o perfil de credencial escolhido (na prévia: indisponível).'],
+  ['settings.get()', 'Os valores das configurações do manifesto neste projeto.'],
+  ['theme.get()', 'Os tokens --stcore-* atuais.'],
+  ['secrets.status()', 'Cada chave do manifesto: se está preenchida e se pode ser usada.'],
+  ['escape()', 'Devolve o foco ao app (o mesmo que host.escape).'],
+  ['on(event, listener)', 'Assina um evento; devolve a função que cancela.']
+]
+export const SDK_EVENTS: Record<(typeof ComponentEventName.options)[number], string> = {
+  theme: 'O tema mudou (tokens novos).',
+  agents: 'A lista ou o estado dos terminais mudou.',
+  workspace: 'O projeto mudou (nome, pasta).',
+  settings: 'Os valores das configurações mudaram.'
+}
+export type ManifestReference = { settings: { key: string; label: string; type: string }[]; secrets: { key: string; label: string; header: string; origins: string[] }[] }
+export function manifestReference(manifest: ComponentManifest | null): ManifestReference {
+  return {
+    settings: (manifest?.settings ?? []).map(setting => ({ key: setting.key, label: setting.label, type: setting.type === 'select' ? `select (${setting.options.join(', ')})` : setting.type })),
+    secrets: (manifest?.secrets ?? []).map(secret => ({ key: secret.key, label: secret.label, header: secret.inject.header, origins: [...secret.origins] }))
+  }
+}
+// What a token's sample is: a color swatch, a corner, a font, or only its value.
+export function tokenSample(name: string, value: string): 'color' | 'radius' | 'font' | 'value' {
+  if (/^#[0-9a-f]{6}$/i.test(value)) return 'color'
+  if (name === '--stcore-radius') return 'radius'
+  if (name === '--stcore-font' || name === '--stcore-mono') return 'font'
+  return 'value'
+}

@@ -5,6 +5,7 @@ import { Modal } from '../menus/Modal'
 import type { StudioEditor } from './editor'
 import { MANIFEST, fileNameError, imageType, isBinary, studioErrorCode, studioErrorMessage, toBase64 } from './files'
 import { manifestErrors, type ManifestError } from './manifest'
+import { StudioPreview } from './PreviewPanel'
 import { NO_TABS, dirty, dirtyTabs, tabsReducer } from './tabs'
 
 // The component studio, part (a) (plan T5): a full-screen modal over the app with the package's files on the left, the
@@ -17,7 +18,7 @@ const FOCUSABLE = 'button:not([disabled]),input:not([disabled]),select:not([disa
 const LIMITS = { left: [140, 480], right: [200, 900] } as const
 const size = (bytes: number) => bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / 1024 / 1024).toFixed(1)} MiB`
 
-export default function Studio({ target, componentOf, onClose }: { target: StudioTarget; componentOf(workspaceId: string, nodeId: string): string | undefined; onClose(): void }) {
+export default function Studio({ target, workspaceId, componentOf, onClose }: { target: StudioTarget; workspaceId: string | undefined; componentOf(workspaceId: string, nodeId: string): string | undefined; onClose(): void }) {
   const { componentId } = target
   const [files, setFiles] = useState<StudioFileInfo[] | null>(null)
   const [state, dispatch] = useReducer(tabsReducer, NO_TABS)
@@ -28,7 +29,7 @@ export default function Studio({ target, componentOf, onClose }: { target: Studi
   const dialogRef = useRef(dialog); dialogRef.current = dialog
   const [error, setError] = useState('')
   const [notice, setNotice] = useState(target.notice ?? '')
-  const [widths, setWidths] = useState({ left: 220, right: 340 })
+  const [widths, setWidths] = useState({ left: 220, right: 420 })
   const [errors, setErrors] = useState<ManifestError[]>([])
   const [editorError, setEditorError] = useState('')
   const [ready, setReady] = useState(false)
@@ -126,11 +127,11 @@ export default function Studio({ target, componentOf, onClose }: { target: Studi
   const latest = useRef({ save, requestClose, search: () => {} })
   latest.current = { save, requestClose, search: () => { if (stateRef.current.active) editor.current?.search() } }
 
-  // Open: no preview may outlive another studio session (T6 reserves its own), the package is read and its page (or
-  // else its manifest) opens. Close: the preview again, and the focus goes back where it was.
+  // Open: the package is read and its page (or else its manifest) opens; the preview reserves its own instance (its
+  // reservation ends any other of this window, so no destroy here: it would run after the child's reserve). Close: the
+  // preview ends, and the focus goes back where it was.
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    void api.studioPreviewDestroy().catch(() => {})
     void refresh().then(list => {
       const first = list?.find(file => file.name === 'index.html') ?? list?.find(file => file.name === MANIFEST)
       if (first) void openFile(first, false)
@@ -293,7 +294,7 @@ export default function Studio({ target, componentOf, onClose }: { target: Studi
         </div>}
       </section>
       <div className="studio-split" role="separator" aria-orientation="vertical" aria-label="Largura da prévia" tabIndex={0} onPointerDown={drag('right')} onKeyDown={nudge('right')}/>
-      <section className="studio-preview" aria-label="Prévia"><h3>Prévia</h3></section>
+      <StudioPreview workspaceId={workspaceId} componentId={componentId} name={target.name} manifestText={manifestText}/>
     </div>
     {dialog?.kind === 'new' && <FileName label="Novo arquivo" initial="" existing={names} onClose={() => setDialog(null)} submit={async name => {
       if (isBinary(name)) return 'Imagens e fontes entram por Adicionar arquivo.'

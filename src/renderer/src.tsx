@@ -246,7 +246,7 @@ function App() {
       onConnectionsChanged={(workspaceId, layout) => replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout } : w))}/>}
     {credentials && <div className="nokey nodrag nowheel"><CredentialManager back="Fechar" onBack={() => setCredentials(false)}/></div>}
     {/* The component studio (T5): which package a card shows, so a change on disk reaches the studio editing it. */}
-    <StudioHost componentOf={(workspaceId, nodeId) => {
+    <StudioHost workspaceId={current?.id} componentOf={(workspaceId, nodeId) => {
       const data = workspacesRef.current.find(w => w.id === workspaceId)?.layout.nodes.find(node => node.id === nodeId)?.data as { componentId?: unknown } | undefined
       return typeof data?.componentId === 'string' ? data.componentId : undefined
     }}/>
