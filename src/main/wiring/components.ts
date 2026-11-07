@@ -2,6 +2,7 @@ import { app, MessageChannelMain, protocol, webContents, type MessagePortMain } 
 import { join } from 'node:path'
 import { z } from 'zod'
 import { ComponentCredentialRef, ComponentCredentialUnselect, ComponentHandshake, ComponentId } from '../../../packages/protocol/components'
+import { componentSettingsHandlers } from '../components/settings'
 import type { ComponentStatus } from '../../../packages/protocol'
 import { ComponentBridge, type ComponentInstance, type ComponentPort } from '../components/bridge'
 import { componentProtocol, componentScheme } from '../components/protocol'
@@ -162,6 +163,18 @@ export function wireComponents(core: Core) {
     host.credentials.unselect(binding)
     return status(value!)
   })
+  // Settings (§6.4 §9): by component and workspace, no proof (the user fills them even while the card fails). Only for an
+  // installed or factory package whose manifest is valid now; values are checked against that manifest. Saving tells
+  // the component's live instances in that workspace (event settings).
+  const settingsIpc = componentSettingsHandlers({
+    settings: host.settings,
+    workspace: workspaceId => store.workspace(workspaceId),
+    load: async componentId => (await loadInstalledPackage(directory, componentId, factory)).manifest,
+    changed: (workspaceId, componentId) => host.router.settingsChanged(workspaceId, componentId),
+    closed: () => closed
+  })
+  handle('component:settings-get', input => settingsIpc.get(input))
+  handle('component:settings-set', input => settingsIpc.set(input))
   return {
     close() {
       closed = true

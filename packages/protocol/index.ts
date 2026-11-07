@@ -3,7 +3,7 @@ import type { AutoResumeCancelResult, AutoResumeDetailCode, AutoResumeProgress, 
 import type { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, DeliveryCaptureSaveResult } from './delivery-capture'
 import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } from './delivery'
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
-import type { ComponentBinding, ComponentChanged, ComponentHandshake, ComponentThemeInput } from './components'
+import type { ComponentBinding, ComponentChanged, ComponentHandshake, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput } from './components'
 import type { HookDiagnostics } from './hook-diagnostics'
 export * from './invocations'
 export * from './delivery'
@@ -201,6 +201,11 @@ export interface DesktopApi {
   componentRevoke(workspace: string, node: string, proof: ComponentProof, capability: string): Promise<ComponentStatus>
   componentCredential(workspace: string, node: string, proof: ComponentProof, ref: string): Promise<ComponentStatus>
   componentCredentialUnselect(workspace: string, node: string, proof: ComponentProof): Promise<ComponentStatus>
+  // A component's settings for a project (§6.4 §9), no proof: the declared fields and the saved values still valid for
+  // the installed manifest. Set replaces the whole set (a key left out goes back to its default) and tells the live
+  // instances. Errors: component_manifest_invalid, component_settings_invalid, component_settings_quota (4 KiB).
+  componentSettingsGet(workspace: string, componentId: string): Promise<ComponentSettingsState>
+  componentSettingsSet(workspace: string, componentId: string, values: ComponentSettingValues): Promise<ComponentSettingsState>
   credentialsList(): Promise<ComponentCredentialInfo[]>
   credentialsCreate(input: ComponentCredentialInput): Promise<ComponentCredentialInfo>
   credentialsDelete(ref: string): Promise<void>

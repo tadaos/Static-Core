@@ -2,7 +2,7 @@ import { ComponentReadError, ComponentRequest, type ComponentBinding, type Compo
 import type { ComponentManifest } from '../../../packages/protocol/components'
 import type { ComponentReadApi } from './api'
 
-type Topic = 'theme' | 'agents' | 'workspace'
+type Topic = 'theme' | 'agents' | 'workspace' | 'settings'
 type Connection = {
   binding: ComponentBinding
   manifest: ComponentManifest
@@ -105,7 +105,7 @@ export class ComponentRouter {
       } else {
         invoked = true
         value = await Promise.race([
-          this.api.invoke(connection.binding, request, signal),
+          this.api.invoke(connection.binding, request, signal, connection.manifest),
           new Promise<never>((_resolve, reject) => {
             onAbort = () => reject(new Error(signal.reason === 'component_permission_denied' ? 'component_permission_denied' : 'component_document_changed'))
             if (signal.aborted) onAbort()
@@ -129,7 +129,7 @@ export class ComponentRouter {
         value = { id: workspace.id, name: workspace.name.slice(0, 128) }
       }
       respond({ ok: true, value, ...(mutable ? { mayHaveActed: true } : {}) }, request.method === 'http.request' ? 7 * 1024 * 1024 : request.method === 'git.log' ? 1024 * 1024 : request.method === 'storage.get' ? 270336 : 65536)
-      if (request.method === 'on') this.notify(connection.binding.workspaceId, request.params.event)
+      if (request.method === 'on') this.notify(connection.binding.workspaceId, request.params.event, request.params.event === 'settings' ? connection.binding.componentId : undefined)
     } catch (error) {
       const code = ComponentReadError.safeParse((error as Error)?.message)
       try {
@@ -145,12 +145,18 @@ export class ComponentRouter {
     }
     return true
   }
-  notify(workspaceId: string, topic: Topic) {
+  // componentId narrows to one component's instances (settings are per component and workspace).
+  notify(workspaceId: string, topic: Topic, componentId?: string) {
     for (const connection of this.connections.values()) {
       if (connection.binding.workspaceId !== workspaceId || !connection.subscriptions.has(topic)) continue
+      if (componentId !== undefined && connection.binding.componentId !== componentId) continue
       clearTimeout(connection.timers.get(topic))
       connection.timers.set(topic, setTimeout(() => { void this.emit(connection, topic) }, 100))
     }
+  }
+  // The user saved this component's settings in this workspace (host IPC): its instances there get a fresh snapshot.
+  settingsChanged(workspaceId: string, componentId: string) {
+    this.notify(workspaceId, 'settings', componentId)
   }
   themeChanged() {
     // One process-wide theme, including live instances in hidden workspaces.
@@ -173,7 +179,7 @@ export class ComponentRouter {
     const capability = topic === 'agents' ? 'agents' : undefined
     try {
       if (!this.active(connection) || !connection.subscriptions.has(topic) || !this.allowed(connection, capability)) return
-      let value = await this.api.snapshot(connection.binding, topic)
+      let value = await this.api.snapshot(connection.binding, topic, connection.manifest)
       if (!this.active(connection) || !connection.subscriptions.has(topic) || !this.allowed(connection, capability)) return
       if (topic === 'workspace' && !this.allowed(connection, 'git')) {
         const workspace = this.api.workspace(connection.binding)

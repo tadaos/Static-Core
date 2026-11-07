@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { migrateDelivery } from './delivery/states'
 export function migrate(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as {user_version:number}).user_version
-  if(version>9) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
+  if(version>10) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
   db.exec('PRAGMA foreign_keys=ON')
   if(version<5) migrateV5(db)
   // v6 (A4): a closed workspace keeps its data, off the sidebar and the boot.
@@ -39,6 +39,14 @@ export function migrate(db: DatabaseSync) {
       const columns=db.prepare('PRAGMA table_info(agent_requests)').all() as {name:string}[]
       if(!columns.some(c=>c.name==='restart_hold')) db.exec('ALTER TABLE agent_requests ADD COLUMN restart_hold TEXT')
       db.exec('PRAGMA user_version=9; COMMIT;')
+    } catch (error) { db.exec('ROLLBACK'); throw error }
+  }
+  // v10 (T1 do estúdio, §6.4 §9): a component's settings, one JSON row per (component, workspace), filled by the user.
+  if (version < 10) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS component_settings(component_id TEXT NOT NULL,workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,value TEXT NOT NULL,bytes INTEGER NOT NULL,PRIMARY KEY(component_id,workspace_id));
+        PRAGMA user_version=10; COMMIT;`)
     } catch (error) { db.exec('ROLLBACK'); throw error }
   }
 }

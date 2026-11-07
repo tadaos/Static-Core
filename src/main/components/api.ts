@@ -1,8 +1,9 @@
-import type { ComponentBinding, ComponentRequest } from '../../../packages/protocol/components'
+import type { ComponentBinding, ComponentManifest, ComponentRequest } from '../../../packages/protocol/components'
 import type { ComponentAgents } from './agents'
 import { ComponentGit } from './git'
 import type { ComponentStorage } from './storage'
 import type { ComponentHttp } from './http'
+import type { ComponentSettings } from './settings'
 
 export type ComponentDecision = Pick<ComponentBinding, 'componentId' | 'manifestHash' | 'workspaceId'> & { capability: string }
 export type ComponentWorkspace = { id: string, name: string, cwd: string, closed?: boolean }
@@ -16,6 +17,7 @@ export class ComponentReadApi {
     theme: () => Record<string, string>
     storage?: ComponentStorage
     http?: ComponentHttp
+    settings?: ComponentSettings
   }) {}
   permits(binding: ComponentBinding, capability: string) {
     return this.deps.decision({ componentId: binding.componentId, manifestHash: binding.manifestHash, workspaceId: binding.workspaceId, capability }) === true
@@ -25,11 +27,22 @@ export class ComponentReadApi {
     if (!value || value.closed || value.id !== binding.workspaceId) throw new Error('component_not_found')
     return value
   }
-  async invoke(binding: ComponentBinding, request: ComponentRequest, signal?: AbortSignal): Promise<unknown> {
+  // The manifest is the live instance's (the router's connection), never one the iframe names.
+  settings(binding: ComponentBinding, manifest?: ComponentManifest) {
+    if (!manifest || manifest.id !== binding.componentId) throw new Error('component_protocol_invalid')
+    if (!this.deps.settings) return Object.fromEntries((manifest.settings ?? []).map(setting => [setting.key, setting.default ?? null]))
+    return this.deps.settings.resolved(manifest, binding.workspaceId)
+  }
+  async invoke(binding: ComponentBinding, request: ComponentRequest, signal?: AbortSignal, manifest?: ComponentManifest): Promise<unknown> {
     const workspace = this.workspace(binding)
     switch (request.method) {
       case 'workspace.info':
         return { id: workspace.id, name: workspace.name.slice(0, 128), ...(this.permits(binding, 'git') ? { cwd: workspace.cwd } : {}) }
+      // Basic, no grant (§6.4 §9): the user's own values for this component and the host's current theme tokens.
+      case 'settings.get':
+        return this.settings(binding, manifest)
+      case 'theme.get':
+        return this.deps.theme()
       case 'agents.list':
         return this.deps.agents.list(workspace.id)
       case 'agents.status':
@@ -57,9 +70,10 @@ export class ComponentReadApi {
         throw new Error('component_protocol_invalid')
     }
   }
-  async snapshot(binding: ComponentBinding, event: 'theme' | 'agents' | 'workspace') {
+  async snapshot(binding: ComponentBinding, event: 'theme' | 'agents' | 'workspace' | 'settings', manifest?: ComponentManifest) {
     this.workspace(binding)
     if (event === 'theme') return this.deps.theme()
+    if (event === 'settings') return this.settings(binding, manifest)
     if (event === 'agents') return this.deps.agents.list(binding.workspaceId)
     return this.invoke(binding, { version: 1, kind: 'request', requestId: binding.instance, method: 'workspace.info', params: {} })
   }

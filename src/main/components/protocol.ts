@@ -65,9 +65,11 @@ addEventListener('message', e => {
     storage: Object.freeze({get: key => call('storage.get', {key}), set: (key, value) => call('storage.set', {key, value}), remove: key => call('storage.remove', {key})}),
     http: Object.freeze({request: options => call('http.request', options)}),
     jira: Object.freeze({search: options => call('jira.search', options)}),
+    settings: Object.freeze({get: () => call('settings.get')}),
+    theme: Object.freeze({get: () => call('theme.get')}),
     escape: () => port.postMessage({version:1, kind:'host.escape'}),
     on: (event, listener) => {
-      if (!['theme','agents','workspace'].includes(event) || typeof listener !== 'function') throw new Error('component_protocol_invalid');
+      if (!['theme','agents','workspace','settings'].includes(event) || typeof listener !== 'function') throw new Error('component_protocol_invalid');
       const set = listeners.get(event) || new Set();
       const first = set.size === 0;
       set.add(listener);

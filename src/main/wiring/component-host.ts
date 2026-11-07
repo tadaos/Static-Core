@@ -9,6 +9,7 @@ import { ComponentDecisions } from '../components/decisions'
 import { ComponentHttp, type ComponentFetch } from '../components/http'
 import { ComponentRouter } from '../components/router'
 import { ComponentStorage } from '../components/storage'
+import { ComponentSettings } from '../components/settings'
 import { watchAgents } from './component-events'
 import { decisionKey, sameInstance } from './component-grants'
 import type { Core } from './core'
@@ -67,10 +68,11 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
     cards: workspaceId => store.workspace(workspaceId).layout.nodes.filter(node => node.type === 'terminal' && typeof node.data.sessionId === 'string')
       .map(node => ({ sessionId: node.data.sessionId!, name: String(node.data.title), preset: typeof node.data.preset === 'string' ? node.data.preset : undefined }))
   })
+  const settings = new ComponentSettings(store.db)
   const api = new ComponentReadApi({
     workspace: workspaceId => { const saved = store.workspace(workspaceId); return { id: saved.id, name: saved.name, cwd: saved.cwd, closed: saved.closed } },
     decision: key => decisions.permits(key),
-    agents, theme, http,
+    agents, theme, http, settings,
     storage: new ComponentStorage(store.db)
   })
   const router = new ComponentRouter(api)
@@ -88,5 +90,5 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
     else if (!agents.hook(session, event, payload)) return
     router.notify(session.workspaceId, 'agents')
   }
-  return { decisions, credentials, router, close() { for (const each of unsubscribe) each(); router.close() } }
+  return { decisions, credentials, settings, router, close() { for (const each of unsubscribe) each(); router.close() } }
 }

@@ -19,6 +19,43 @@ export const ComponentOrigin = z.string().max(2048).refine(value => {
     return false
   }
 })
+// v1.1 (compatible: schemaVersion stays 1, settings is optional): values the user fills per (component, workspace) in
+// the host, never by the component; the iframe only reads them (settings.get, on('settings')).
+export const ComponentSettingKey = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/)
+const settingBase = { key: ComponentSettingKey, label: z.string().min(1).max(80) }
+export const ComponentSettingText = z.string().max(1024).regex(/^[^\x00-\x08\x0b-\x1f\x7f]*$/)
+export const ComponentSetting = z.discriminatedUnion('type', [
+  z.object({ ...settingBase, type: z.literal('text'), default: ComponentSettingText.optional() }).strict(),
+  z.object({ ...settingBase, type: z.literal('number'), default: z.number().finite().optional() }).strict(),
+  z.object({ ...settingBase, type: z.literal('boolean'), default: z.boolean().optional() }).strict(),
+  z.object({ ...settingBase, type: z.literal('select'), options: z.array(z.string().min(1).max(80).regex(/^[^\x00-\x1f\x7f]+$/)).min(1).max(32), default: z.string().max(80).optional() }).strict()
+    .refine(value => new Set(value.options).size === value.options.length && (value.default === undefined || value.options.includes(value.default)))
+])
+export type ComponentSetting = z.infer<typeof ComponentSetting>
+export const ComponentSettingValue = z.union([ComponentSettingText, z.number().finite(), z.boolean()])
+export type ComponentSettingValue = z.infer<typeof ComponentSettingValue>
+// The values saved for one (component, workspace): only filled keys; a key left out uses the manifest's default.
+export const ComponentSettingValues = z.record(ComponentSettingKey, ComponentSettingValue)
+export type ComponentSettingValues = z.infer<typeof ComponentSettingValues>
+export const COMPONENT_SETTINGS_BYTES = 4096
+export function componentSettingValid(setting: ComponentSetting, value: unknown): value is ComponentSettingValue {
+  switch (setting.type) {
+    case 'text': return ComponentSettingText.safeParse(value).success
+    case 'number': return typeof value === 'number' && Number.isFinite(value)
+    case 'boolean': return typeof value === 'boolean'
+    case 'select': return typeof value === 'string' && setting.options.includes(value)
+  }
+}
+// What settings.get gives the component: every declared key, the saved value when it is still valid for this manifest,
+// else the default, else null. Saved values for keys the manifest no longer declares are not exposed.
+export function componentSettingsResolved(settings: ComponentSetting[] | undefined, saved: Record<string, unknown>): Record<string, ComponentSettingValue | null> {
+  const result: Record<string, ComponentSettingValue | null> = {}
+  for (const setting of settings ?? []) {
+    const value = Object.hasOwn(saved, setting.key) ? saved[setting.key] : undefined
+    result[setting.key] = value !== undefined && componentSettingValid(setting, value) ? value : setting.default ?? null
+  }
+  return result
+}
 export const ComponentManifest = z.object({
   schemaVersion: z.literal(1),
   id: ComponentId,
@@ -31,8 +68,10 @@ export const ComponentManifest = z.object({
     git: z.boolean().optional(),
     storage: z.boolean().optional(),
     http: z.array(ComponentOrigin).max(16).optional()
-  }).strict()
+  }).strict(),
+  settings: z.array(ComponentSetting).max(16).optional()
 }).strict().refine(value => !value.requests.context || value.requests.agents === true)
+  .refine(value => !value.settings || new Set(value.settings.map(setting => setting.key)).size === value.settings.length, { message: 'settings keys must be unique', path: ['settings'] })
 export type ComponentManifest = z.infer<typeof ComponentManifest>
 export const ComponentBinding = z.object({
   workspaceId: z.string().uuid(),
@@ -69,7 +108,18 @@ export const ComponentContext = z.object({ state: z.literal('unknown') }).strict
 export const ComponentWorkspaceInfo = z.object({
   id: z.string().uuid(), name: z.string().max(128), cwd: z.string().optional()
 }).strict()
-export const ComponentEventName = z.enum(['theme', 'agents', 'workspace'])
+export const ComponentEventName = z.enum(['theme', 'agents', 'workspace', 'settings'])
+// The host's settings IPC (main frame only, core.handle), no proof: by component and workspace, so the user can fill
+// them even while the card fails. The component must be an installed or factory package with a valid manifest.
+export const ComponentSettingsTarget = z.object({ workspaceId: z.string().uuid(), componentId: ComponentId }).strict()
+export const ComponentSettingsSet = ComponentSettingsTarget.extend({ values: ComponentSettingValues }).strict()
+export const ComponentSettingsState = z.object({
+  componentId: ComponentId,
+  settings: z.array(ComponentSetting),
+  // Saved values still valid for the installed manifest (filled keys only).
+  values: ComponentSettingValues
+}).strict()
+export type ComponentSettingsState = z.infer<typeof ComponentSettingsState>
 export const ComponentReadCapability = z.enum(['agents', 'context', 'git', 'storage'])
 export type ComponentReadCapability = z.infer<typeof ComponentReadCapability>
 const empty = z.object({}).strict()
@@ -131,6 +181,8 @@ export type ComponentGitInput = z.input<typeof ComponentGitInput>
 const request = z.object({ version: z.literal(1), kind: z.literal('request'), requestId: z.string().uuid() })
 export const ComponentRequest = z.discriminatedUnion('method', [
   request.extend({ method: z.literal('workspace.info'), params: empty }).strict(),
+  request.extend({ method: z.literal('settings.get'), params: empty }).strict(),
+  request.extend({ method: z.literal('theme.get'), params: empty }).strict(),
   request.extend({ method: z.literal('agents.list'), params: empty }).strict(),
   request.extend({ method: z.literal('agents.status'), params: agentParams }).strict(),
   request.extend({ method: z.literal('agents.context'), params: agentParams }).strict(),
