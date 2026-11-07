@@ -40,6 +40,16 @@ describe('authenticated local pipe', () => {
       expect(handler).not.toHaveBeenCalled()
     } finally {await server.close();registry.close()}
   })
+  it('carries a component.read answer up to 512 KiB, while other methods keep the common frame limit',async()=>{
+    const pipe=instancePipe('component-read-limit'),registry=new SessionRegistry(pipe),session=registry.create('w','pwsh')
+    const big={values:'x'.repeat(500*1024)}
+    const server=await startPipe({pipe,registry,applyAcl:async()=>{},handler:()=>big})
+    try {
+      const credentials=registry.credentials(session.id)
+      expect(await rpcCall(credentials,'component.read',{})).toEqual(big)
+      await expect(rpcCall(credentials,'component.list',{})).rejects.toThrow('Response too large')
+    } finally {await server.close();registry.close()}
+  })
   it('cancels an occupied-pipe retry when the app shuts down',async()=>{
     const pipe=instancePipe('retry-abort'),registry=new SessionRegistry(pipe),abort=new AbortController()
     const first=await startPipe({pipe,registry,applyAcl:async()=>{},handler:()=>({})})

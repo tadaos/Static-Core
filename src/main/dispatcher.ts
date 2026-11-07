@@ -16,6 +16,7 @@ import { PortalCommandInput } from '../../packages/protocol/portal'
 import type { PortalBroker } from './portal/broker'
 import type { PortalLifecycle } from './portal/lifecycle'
 import { publicPortalUrl } from './portal/navigation'
+import type { ComponentReads } from './components/agent-reads'
 export type TuiDelivery = {
   terminal: HostDependencies
   deliveryLaunchBaseline(agentId:string): LaunchBaseline | undefined
@@ -71,6 +72,13 @@ export class Dispatcher {
     if (this.portal) throw new Error('portal_already_started')
     this.portal = service
   }
+  // v1.2 §13: what connected components expose (stcore component list|read); wired once the components start.
+  private components?: ComponentReads
+  useComponents(reads: ComponentReads): void {
+    if (this.components) throw new Error('components_already_started')
+    this.components = reads
+  }
+  private componentActor(session: ManagedSession) { return { workspaceId: session.workspaceId, agentId: session.id, generation: session.generation } }
   constructor(readonly registry: SessionRegistry, readonly requests: Requests, private delivery: Partial<Record<'claude'|'codex', Deliver>> = {}, private services?: (session: ManagedSession, method: string, params: unknown) => unknown|Promise<unknown>, private names?: (workspaceId: string) => WorkspaceName[], tui?:TuiDelivery) {
     if (tui) this.useTuiDelivery(tui)
     registry.onRevoke(id => {
@@ -243,7 +251,9 @@ export class Dispatcher {
           return permitted ? [{id:n.nodeId,nodeId:n.nodeId,title:n.title,type:'portal',state:'available',binding:snapshot.binding}] : []
         } catch { return [] }
       }),
-      ...nodes.filter(n=>n.type==='note' && this.requests.connected(session.id,n.nodeId)).map(n=>({id:n.nodeId,nodeId:n.nodeId,title:n.title,type:'note',state:'available'}))
+      ...nodes.filter(n=>n.type==='note' && this.requests.connected(session.id,n.nodeId)).map(n=>({id:n.nodeId,nodeId:n.nodeId,title:n.title,type:'note',state:'available'})),
+      // The same rule as component.list (decision 5): only for a live actor, only the nodes connected to it.
+      ...(this.components?.summary(this.componentActor(session)) ?? [])
     ]
   }
   start() { if (!this.timer) { this.timer = setInterval(() => { for (const s of this.registry.list()) if (s.active) void this.pump(s.id) }, 500); this.timer.unref() } }
@@ -530,6 +540,14 @@ export class Dispatcher {
         binding: { workspaceId: session.workspaceId, portalId: parsed.portalId, instance: parsed.instance, generation: parsed.generation },
         operation: parsed.operation
       })
+    }
+    if (method === 'component.list') {
+      z.object({}).strict().parse(input ?? {})
+      return this.components?.list(this.componentActor(session)) ?? []
+    }
+    if (method === 'component.read') {
+      if (!this.components) throw new Error('component_not_connected')
+      return this.components.read(this.componentActor(session), input)
     }
     if(method==='queue:state') {
       const p=QueueStateInput.parse(input)

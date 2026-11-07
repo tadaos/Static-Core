@@ -17,6 +17,10 @@ import { asked, decisionKey, grants, proofOf, proven } from './component-grants'
 import { createComponentHost } from './component-host'
 import { cardProjections } from './component-events'
 import type { Core } from './core'
+import type { Launches } from './launches'
+import type { Services } from './dispatcher'
+import { liveAgent } from './portal'
+import { ComponentReads } from '../components/agent-reads'
 
 // Before the app is ready: stcore-component is a standard, secure scheme with fetch and CORS (never bypassCSP).
 export function registerComponentScheme() { protocol.registerSchemesAsPrivileged([componentScheme]) }
@@ -31,7 +35,7 @@ const theme = componentTheme.tokens
 // navigation, and the handshake through the window's main frame. The port goes from main to the preload, which hands
 // it only to the iframe of that instance; the router answers it. A change in the package's files invalidates the
 // instance at once and tells the card (reload for files; the manifest asks for review).
-export function wireComponents(core: Core) {
+export function wireComponents(core: Core, launches: Launches, services: Services) {
   const { store, window, id, handle } = core
   const directory = join(app.getPath('userData'), 'components')
   const factory = app.isPackaged ? join(process.resourcesPath, 'components') : join(app.getAppPath(), 'components')
@@ -72,6 +76,25 @@ export function wireComponents(core: Core) {
     router: host.router
   })
   bridge.bindWindow(window.webContents)
+  // v1.2 §13: the agents connected to a component card read what it exposes (stcore component list|read). Only the
+  // component nodes of an open workspace's current layout, only the bridge's card instances, the Portal's live rule.
+  services.dispatcher.useComponents(new ComponentReads({
+    nodes: workspaceId => {
+      try {
+        const saved = store.workspace(workspaceId)
+        if (saved.closed) return []
+        return saved.layout.nodes.flatMap(each => {
+          if (each.type !== 'component') return []
+          const componentId = ComponentId.safeParse(each.data.componentId)
+          return componentId.success ? [{ nodeId: each.id, title: typeof each.data.title === 'string' && each.data.title ? each.data.title : componentId.data, componentId: componentId.data }] : []
+        })
+      } catch { return [] }
+    },
+    cards: () => bridge.cards().map(value => ({ binding: value.binding, exposes: value.pkg.manifest.exposes ?? [] })),
+    exposed: host.router.exposed,
+    live: liveAgent(core, launches),
+    connected: (agentId, nodeId) => core.requests.connected(agentId, nodeId)
+  }))
   protocol.handle(componentScheme.scheme, componentProtocol(bridge, theme))
   const stopTheme = componentTheme.onChange(() => host.router.themeChanged())
   handle('component:theme:set', input => { componentTheme.set(input) })

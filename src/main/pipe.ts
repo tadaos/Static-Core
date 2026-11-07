@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { MAX_FRAME } from '../cli/client'
 import { PORTAL_RESPONSE_LIMIT } from '../../packages/protocol/portal'
+import { COMPONENT_READ_FRAME_LIMIT } from '../../packages/protocol/components'
 import type { ManagedSession, SessionRegistry } from './session-registry'
 import type { Invocations, InvocationConnection } from './invocations'
 export function instancePipe(instance: string) {
@@ -65,7 +66,7 @@ export async function startPipe(options: { pipe: string; registry: SessionRegist
           clearTimeout(prepareDeadline); prepareDeadline = undefined
           if(socket.destroyed)break
           const response = JSON.stringify({ jsonrpc: '2.0', id, result: result ?? null }) + '\n'
-          const responseLimit = frame.method === 'portal.command' && frame.params?.operation?.command === 'screenshot' ? PORTAL_RESPONSE_LIMIT : MAX_FRAME
+          const responseLimit = frame.method === 'portal.command' && frame.params?.operation?.command === 'screenshot' ? PORTAL_RESPONSE_LIMIT : frame.method === 'component.read' ? COMPONENT_READ_FRAME_LIMIT : MAX_FRAME
           if (Buffer.byteLength(response) > responseLimit) throw new Error('Response too large')
           if(lifecycle) { socket.setTimeout(0); socket.write(response) }
           else { handled = true; socket.end(response) }

@@ -4,10 +4,13 @@ import type { RpcCall } from '../hooks/dispatch'
 import { RpcTransportError } from './errors'
 import { QueueStateInput, ResolveDelivery } from '../../packages/protocol/delivery'
 import { PortalCommandInput } from '../../packages/protocol/portal'
+import { componentSafeText } from '../../packages/protocol/components'
+import { componentOutput, runComponent } from './component'
 type RequestStatus = { id: string; outcome: string; result: string|null; askBack?: string; note?: string }
 export function commandOutput(command: string | undefined, result: unknown, args: readonly string[] = []): string {
   if (command === 'list' && Array.isArray(result)) {
-    if (args.includes('--json')) return JSON.stringify(result) + '\n'
+    // Escaped like a component read: a component's title is component-provided text (still valid JSON).
+    if (args.includes('--json')) return componentSafeText(JSON.stringify(result)) + '\n'
     const self = result.find(row => row.self === true)
     const lines = [`You: ${JSON.stringify(self?.title ?? '')}`]
     for (const [type, heading] of [['terminal','agents'],['note','notes'],['portal','portals']]) {
@@ -16,8 +19,14 @@ export function commandOutput(command: string | undefined, result: unknown, args
       if (!cards.length) lines.push('  (none)')
       for (const card of cards) lines.push(`  - name: ${JSON.stringify(card.title)}; state: ${JSON.stringify(card.state)}${card.reported ? `; reports: ${JSON.stringify(card.reported.state + (card.reported.kind ? ':' + card.reported.kind : ''))}` : ''}${card.deferred ? `; ${card.deferred}` : ''}`)
     }
+    // v1.2 §13: the component cards connected to yours; their name is component-provided text, escaped.
+    lines.push('', 'Connected components:')
+    const components = result.filter(row => row.type === 'component')
+    if (!components.length) lines.push('  (none)')
+    for (const row of components) lines.push(`  - ${componentSafeText(String(row.title))} (${componentSafeText(String(row.componentId))}) — ${row.state} — ${row.keys} keys`)
     return lines.join('\n') + '\n'
   }
+  if (command === 'component') return componentOutput(args, result)
   if ((command === 'note' || command === 'notify') && typeof result === 'string') return result + '\n'
   if (command === 'ask' && (result as RequestStatus | null)?.askBack) return ((result as RequestStatus).note ?? '') + '\n'
   if (command === 'ask' && (result as RequestStatus | null)?.outcome === 'replied') return ((result as RequestStatus).result ?? '') + '\n'
@@ -115,6 +124,7 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     const input = PortalCommandInput.parse({ portalId: options.get('--portal'), instance: options.get('--instance'), generation: Number(options.get('--generation')), operation })
     return call(credentials, 'portal.command', input, { timeoutMs: 18000 })
   }
+  if (command === 'component') return runComponent(args, invoke)
   if(command==='queue') {
     if(args.length!==2)throw new Error('Usage: stcore queue <workspaceId> <nodeId>')
     return invoke('queue:state',QueueStateInput.parse({workspaceId:args[0],nodeId:args[1]}))
@@ -250,5 +260,5 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
   }
   if (command === 'role' && args[0] === 'show') return invoke('role.show',{})
   if (command === 'role' && args[0] === 'set') return invoke('role.set',{name:required(args[1],'role name')})
-  throw new Error('Usage: stcore list|send|ask|reply|status|check|cancel|pause|resume|note|notify|role|hook; target/note: workspace id or unique exact name (quote names with spaces); use - for stdin body')
+  throw new Error('Usage: stcore list|send|ask|reply|status|check|cancel|pause|resume|note|notify|role|portal|component|hook; target/note: workspace id or unique exact name (quote names with spaces); use - for stdin body')
 }

@@ -181,7 +181,7 @@ it('ask expires without reexecuting send; preserves explicit request id and stdi
 it('prints a readable list with own title first, separate sections and one line per connected card',()=>{
   const rows=[{title:'Other',type:'terminal',state:'ready'},{title:'Codex #2',type:'terminal',self:true},
     {title:'Plan',type:'note',state:'available'},{title:'Browser',type:'portal',state:'available'}]
-  expect(commandOutput('list',rows)).toBe('You: "Codex #2"\n\nConnected agents:\n  - name: "Other"; state: "ready"\n\nConnected notes:\n  - name: "Plan"; state: "available"\n\nConnected portals:\n  - name: "Browser"; state: "available"\n')
+  expect(commandOutput('list',rows)).toBe('You: "Codex #2"\n\nConnected agents:\n  - name: "Other"; state: "ready"\n\nConnected notes:\n  - name: "Plan"; state: "available"\n\nConnected portals:\n  - name: "Browser"; state: "available"\n\nConnected components:\n  (none)\n')
   expect(JSON.parse(commandOutput('list',rows,['--json']))).toEqual(rows)
   expect(commandOutput('list',rows,['--json'])).toBe(JSON.stringify(rows)+'\n')
   // D73: the state the program declares by OSC 7501, when it declares one (--json carries the whole object).
@@ -200,7 +200,7 @@ it('validates list flags locally and leaves the list RPC unchanged for scripts',
   for(const args of [['--invalid'],['--json','--json'],['extra'],['--json','extra']]) await expect(runCommand(['list',...args],credentials,call,io)).rejects.toThrow('stcore list [--json]')
   expect(calls).toHaveLength(1)
   expect(commandHelp(['help','list'])).toContain('--json')
-  expect(commandOutput('list',[])).toBe('You: ""\n\nConnected agents:\n  (none)\n\nConnected notes:\n  (none)\n\nConnected portals:\n  (none)\n')
+  expect(commandOutput('list',[])).toBe('You: ""\n\nConnected agents:\n  (none)\n\nConnected notes:\n  (none)\n\nConnected portals:\n  (none)\n\nConnected components:\n  (none)\n')
 })
 it('note verbs as the Maestri\'s (5.62): create, read with line numbers and range, write, edit, delete, notify', async () => {
   const calls:{m:string;p:unknown}[]=[]

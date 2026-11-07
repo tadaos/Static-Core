@@ -41,7 +41,7 @@ else void app.whenReady().then(() => {
   const { reopen } = wireTerminals(core, launches, cards, creating, boot)
   autoResume = wireBoot(core, launches, services, reopen)
   wireDelivery(core, services, pipe)
-  const components = wireComponents(core)
+  const components = wireComponents(core, launches, services)
   wireShutdown(core, launches, services, autoResume, pipe, components)
 })
 app.on('window-all-closed', () => app.quit())

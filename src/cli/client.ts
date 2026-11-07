@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { windowsExchange } from './windows-client'
 import { RpcApplicationError, RpcTransportError } from './errors'
 import { PORTAL_RESPONSE_LIMIT } from '../../packages/protocol/portal'
+import { COMPONENT_READ_FRAME_LIMIT } from '../../packages/protocol/components'
 export type Credentials = { pipe: string; sessionId: string; generation: number; token: string }
 export const MAX_FRAME = 262144
 function nodeExchange(pipe:string,frame:string,timeoutMs:number,signal?:AbortSignal,responseLimit=MAX_FRAME):Promise<string> {
@@ -22,7 +23,7 @@ export async function rpcCall<T>(credentials:Credentials,method:string,params:un
   if(Buffer.byteLength(frame)>MAX_FRAME)throw new RpcTransportError('RPC frame too large',false)
   const timeoutMs=options.timeoutMs??3000
   const started=performance.now()
-  const responseLimit = method === 'portal.command' && (params as {operation?:{command?:string}})?.operation?.command === 'screenshot' ? PORTAL_RESPONSE_LIMIT : MAX_FRAME
+  const responseLimit = method === 'portal.command' && (params as {operation?:{command?:string}})?.operation?.command === 'screenshot' ? PORTAL_RESPONSE_LIMIT : method === 'component.read' ? COMPONENT_READ_FRAME_LIMIT : MAX_FRAME
   let raw:string
   try {raw=await nodeExchange(credentials.pipe,frame,timeoutMs,options.signal,responseLimit)}catch(error){
     const denied=error as NodeJS.ErrnoException & {beforeWrite?:boolean}

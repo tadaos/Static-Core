@@ -80,6 +80,10 @@ export class ComponentBridge {
   card(instance: string) {
     return this.instances.get(instance)
   }
+  // The live card instances (never a preview): what the agents' component reads start from.
+  cards() {
+    return [...this.instances.values()]
+  }
   preview(instance: string) {
     return this.previews.get(instance)
   }

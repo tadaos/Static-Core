@@ -92,6 +92,33 @@ export const ComponentExpose = z.object({
   description: z.string().max(280).regex(exposeText).optional()
 }).strict()
 export type ComponentExpose = z.infer<typeof ComponentExpose>
+// v1.2 §13: what the agents connected to a component card read (stcore component list|read, through the pipe). The
+// read's result is at most COMPONENT_READ_RESPONSE_BYTES with its envelope; the pipe frame adds the JSON-RPC wrapper.
+export const COMPONENT_READ_RESPONSE_BYTES = 524288
+export const COMPONENT_READ_FRAME_LIMIT = COMPONENT_READ_RESPONSE_BYTES + 4096
+export const ComponentReadInput = z.object({
+  nodeId: z.string().uuid(),
+  instance: z.string().uuid(),
+  generation: z.number().int().positive(),
+  key: ComponentExposeKey.optional()
+}).strict()
+export type ComponentReadInput = z.infer<typeof ComponentReadInput>
+export type ComponentListedKey = { key: string, label: string | null, description: string | null, declared: boolean, bytes: number | null, updatedAt: number | null }
+export type ComponentListed = { nodeId: string, name: string, componentId: string, instance: string | null, generation: number | null, state: 'connected' | 'disconnected', keys: ComponentListedKey[] }
+export type ComponentReadValue = { value: unknown, updatedAt: number, declared: boolean, label?: string }
+export type ComponentReadResult = {
+  component: { workspaceId: string, nodeId: string, name: string, componentId: string, instance: string, generation: number }
+  untrusted: true
+  revision: number
+  values: Record<string, ComponentReadValue>
+}
+// Component-provided text shown to an agent: every control, format (bidi), line/paragraph separator, ESC/ANSI/OSC and C1
+// character becomes a \uXXXX escape, so it can never forge a line, a header or a terminal sequence. Applied to JSON text
+// it stays valid JSON (those characters only occur inside strings there).
+export function componentSafeText(text: string) {
+  // A character outside the BMP (a tag character is Cf) is written as its two UTF-16 escapes.
+  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => Array.from({ length: char.length }, (_, index) => `\\u${char.charCodeAt(index).toString(16).padStart(4, '0')}`).join(''))
+}
 export const ComponentManifest = z.object({
   schemaVersion: z.literal(1),
   id: ComponentId,

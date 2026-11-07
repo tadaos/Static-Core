@@ -9,7 +9,16 @@ import type { Core } from './core'
 import type { Launches } from './launches'
 import type { Services } from './dispatcher'
 
-const samePortal = (a: PortalBinding, b: PortalBinding) => a.workspaceId === b.workspaceId && a.portalId === b.portalId && a.instance === b.instance && a.generation === b.generation
+// The live, current agent of its card: same workspace and generation, an invocation still its shell's active one, its
+// workspace open and not closing. The Portal's broker and the components' reads (v1.2 §13) judge an actor by it.
+export const liveAgent = ({ registry, store }: Core, launches: Launches) => (actor: { workspaceId: string; agentId: string; generation: number }) => {
+  try {
+    const agent = registry.get(actor.agentId), workspace = store.workspace(actor.workspaceId)
+    const current = !agent.shellId || registry.activeInvocation(agent.shellId)?.id === agent.id
+    return agent.active && current && agent.workspaceId === actor.workspaceId && agent.generation === actor.generation && !workspace.closed && !launches.closing.has(actor.workspaceId)
+  } catch { return false }
+}
+const samePortal =(a: PortalBinding, b: PortalBinding) => a.workspaceId === b.workspaceId && a.portalId === b.portalId && a.instance === b.instance && a.generation === b.generation
 
 // Portal cards (§6.3). An agent drives a Portal while its card is connected to the Portal's (5.34): no grant, no
 // confirmation; the edge is the permission.
@@ -47,13 +56,7 @@ export function wirePortalAndEdges(core: Core, launches: Launches, { dispatcher 
       const current = currentPortal({ workspaceId: binding.workspaceId, portalId: binding.portalId })
       return !!current && samePortal(current.binding, binding) && actor.workspaceId === binding.workspaceId && requests.connected(actor.agentId, binding.portalId)
     },
-    live: actor => {
-      try {
-        const agent = registry.get(actor.agentId), workspace = store.workspace(actor.workspaceId)
-        const current = !agent.shellId || registry.activeInvocation(agent.shellId)?.id === agent.id
-        return agent.active && current && agent.workspaceId === actor.workspaceId && agent.generation === actor.generation && !workspace.closed && !launches.closing.has(actor.workspaceId)
-      } catch { return false }
-    },
+    live: liveAgent(core, launches),
     // Nothing to revoke: Interromper cancels the queue; the connection stays and the agent may command again.
     revokeNode: () => {}
   })
