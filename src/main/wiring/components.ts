@@ -10,6 +10,7 @@ import { componentProtocol, componentScheme } from '../components/protocol'
 import { componentTheme } from '../components/theme'
 import { listPackages, loadInstalledPackage } from '../components/packages'
 import { watchComponent } from '../components/watch'
+import { ComponentReservationGate, ComponentStudio, forgetComponentGrants, studioHandlers } from '../components/studio'
 import { asked, decisionKey, grants, proofOf, proven } from './component-grants'
 import { createComponentHost } from './component-host'
 import { cardProjections } from './component-events'
@@ -61,7 +62,7 @@ export function wireComponents(core: Core) {
   const stopTheme = componentTheme.onChange(() => host.router.themeChanged())
   handle('component:theme:set', input => { componentTheme.set(input) })
   // Each card's watcher and its current instance; the watcher lives as long as the card is mounted.
-  const cards = new Map<string, { instance: string; stop(): void }>()
+  const cards = new Map<string, { instance: string; componentId: string; workspaceId: string; nodeId: string; stop(): void }>()
   const key = (workspaceId: string, nodeId: string) => `${workspaceId}:${nodeId}`
   const owned = (target: ReturnType<typeof node>, instance: unknown) => {
     const value = typeof instance === 'string' ? bridge.get(instance) : undefined
@@ -78,18 +79,23 @@ export function wireComponents(core: Core) {
   const epochs = new Map<string, number>()
   const epoch = (at: string) => { const next = (epochs.get(at) ?? 0) + 1; epochs.set(at, next); return next }
   let closed = false
+  // Studio transactions per component (below): hold ends that component's cards (invalidate) and blocks its reservations.
+  const gate = new ComponentReservationGate(componentId => invalidate(componentId))
   handle('component:reserve', async (workspace, nodeId) => {
     const target = node(workspace, nodeId), at = key(target.workspaceId, target.nodeId), mine = epoch(at)
+    // The component's ticket before the package is read: a studio transaction running (refused now) or begun or ended
+    // since (refused after the read) means the package read may be the old one or a half swap.
+    const ticket = gate.ticket(target.componentId)
     const pkg = await loadInstalledPackage(directory, target.componentId, factory).catch(() => { throw new Error('component_manifest_invalid') })
-    if (closed || epochs.get(at) !== mine || node(workspace, nodeId).componentId !== target.componentId) throw new Error('component_document_changed')
+    if (closed || epochs.get(at) !== mine || !gate.valid(target.componentId, ticket) || node(workspace, nodeId).componentId !== target.componentId) throw new Error('component_document_changed')
     const card = cards.get(at)
     // reserve ends the card's previous instance itself: an end the card asked for.
     if (card) expected.add(card.instance)
     let reservation
     try { reservation = bridge.reserve(target.workspaceId, target.nodeId, pkg, window.webContents.id) } finally { if (card) expected.delete(card.instance) }
-    if (card) card.instance = reservation.binding.instance
+    if (card) { card.instance = reservation.binding.instance; card.componentId = target.componentId }
     else {
-      const entry = { instance: reservation.binding.instance, stop: () => {} }
+      const entry = { instance: reservation.binding.instance, componentId: target.componentId, workspaceId: target.workspaceId, nodeId: target.nodeId, stop: () => {} }
       entry.stop = watchComponent(pkg.root, { workspaceId: target.workspaceId, nodeId: target.nodeId }, changed => send('component:changed', changed), () => end(entry.instance))
       cards.set(at, entry)
     }
@@ -187,6 +193,20 @@ export function wireComponents(core: Core) {
   handle('component:secrets-state', input => secretsIpc.state(input))
   handle('component:secret-set', input => secretsIpc.set(input))
   handle('component:secret-remove', input => secretsIpc.remove(input))
+  // The studio (§6.4 §11): files of the user's packages only (factory ones are read only and duplicated to edit),
+  // the template, export and import. Before an import swaps a package or a delete removes it, every card of that
+  // component loses its instance and its watcher (the folder moves) and is told the manifest changed, so it reserves
+  // again. Reservations of that component are held by the gate for the whole transaction: one already reading the
+  // package (with or without a card yet) is refused after its read, and none starts until the release.
+  function invalidate(componentId: string) {
+    for (const [at, card] of cards) {
+      if (card.componentId !== componentId) continue
+      cards.delete(at); epoch(at); card.stop(); end(card.instance)
+      send('component:changed', { node: { workspaceId: card.workspaceId, nodeId: card.nodeId }, reason: 'manifest' })
+    }
+  }
+  const studio = new ComponentStudio({ directory, factory, hold: componentId => gate.hold(componentId), forget: componentId => forgetComponentGrants(store.db, componentId) })
+  for (const [name, handler] of Object.entries(studioHandlers(studio, () => closed))) handle(name, handler)
   return {
     close() {
       closed = true

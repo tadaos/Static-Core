@@ -52,7 +52,8 @@ export async function loadInstalledPackage(directory: string, id: string, factor
   }
   return loadPackage(directory, id)
 }
-const types: Record<string, string> = {
+// What the host serves (readContained); the studio edits exactly these plus component.json.
+export const types: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',

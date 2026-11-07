@@ -267,3 +267,42 @@ export const ComponentResponse = z.object({
 export const ComponentEvent = z.object({
   version: z.literal(1), kind: z.literal('event'), seq: z.number().int().positive(), event: ComponentEventName, value: z.unknown()
 }).strict()
+
+// The studio (§6.4 §11): the host's file IPC on the user's packages (main frame only, no proof). Flat names only:
+// component.json plus exactly the extensions the host serves; the main checks every name and every quota itself.
+export const STUDIO_FILES = 64
+export const STUDIO_FILE_BYTES = 2 * 1024 * 1024
+export const STUDIO_PACKAGE_BYTES = 16 * 1024 * 1024
+// The raw import text, before JSON.parse.
+export const STUDIO_IMPORT_BYTES = 24 * 1024 * 1024
+export const StudioEncoding = z.enum(['utf8', 'base64'])
+export type StudioEncoding = z.infer<typeof StudioEncoding>
+export const StudioFileKind = z.enum(['text', 'binary'])
+export const StudioFileName = z.string().min(1).max(128)
+export const StudioFileInfo = z.object({ name: StudioFileName, bytes: z.number().int().nonnegative(), kind: StudioFileKind }).strict()
+export type StudioFileInfo = z.infer<typeof StudioFileInfo>
+export const StudioFileContent = z.object({ name: StudioFileName, kind: StudioFileKind, encoding: StudioEncoding, data: z.string() }).strict()
+export type StudioFileContent = z.infer<typeof StudioFileContent>
+export const StudioTarget = z.object({ componentId: ComponentId }).strict()
+export const StudioFileTarget = StudioTarget.extend({ name: StudioFileName }).strict()
+export const StudioFileWrite = StudioFileTarget.extend({ encoding: StudioEncoding, data: z.string() }).strict()
+export const StudioFileCreate = StudioFileTarget.extend({ encoding: StudioEncoding.default('utf8'), data: z.string().default('') }).strict()
+export const StudioFileRename = StudioTarget.extend({ from: StudioFileName, to: StudioFileName }).strict()
+export const StudioCreate = z.object({ id: ComponentId, name: z.string().min(1).max(80) }).strict()
+export const StudioImport = z.object({ text: z.string(), replace: z.boolean().default(false) }).strict()
+// The exported file: manifest is the only authority (the main writes component.json from it); files never carry
+// component.json, settings, secrets or decisions.
+export const StudioExportFile = z.object({ encoding: StudioEncoding, data: z.string() }).strict()
+export const StudioPackage = z.object({
+  format: z.literal('stcore-component'),
+  version: z.literal(1),
+  manifest: ComponentManifest,
+  files: z.record(z.string(), StudioExportFile)
+}).strict()
+export type StudioPackage = z.infer<typeof StudioPackage>
+export const StudioImportPreview = z.object({
+  manifest: ComponentManifest,
+  files: z.array(z.object({ name: StudioFileName, bytes: z.number().int().nonnegative() }).strict()),
+  replaces: z.boolean()
+}).strict()
+export type StudioImportPreview = z.infer<typeof StudioImportPreview>

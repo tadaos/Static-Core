@@ -3,7 +3,7 @@ import type { AutoResumeCancelResult, AutoResumeDetailCode, AutoResumeProgress, 
 import type { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, DeliveryCaptureSaveResult } from './delivery-capture'
 import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } from './delivery'
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
-import type { ComponentBinding, ComponentChanged, ComponentHandshake, ComponentSecretsState, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput } from './components'
+import type { ComponentBinding, ComponentChanged, ComponentHandshake, ComponentSecretsState, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview } from './components'
 import type { HookDiagnostics } from './hook-diagnostics'
 export * from './invocations'
 export * from './delivery'
@@ -213,6 +213,26 @@ export interface DesktopApi {
   componentSecretsState(workspace: string, componentId: string): Promise<ComponentSecretsState>
   componentSecretSet(workspace: string, componentId: string, key: string, value: string): Promise<ComponentSecretsState>
   componentSecretRemove(workspace: string, componentId: string, key: string): Promise<ComponentSecretsState>
+  // The studio (§6.4 §11), main frame only, no proof. Files of the user's packages (factory ones list and read only):
+  // flat names, component.json plus the extensions the host serves, ≤64 files, ≤2 MiB each, ≤16 MiB in all; text as
+  // utf8, binaries as base64; writes are atomic; component.json is never created, renamed or deleted. Duplicate copies
+  // a package (a factory one to edit it) to <id>-copy[-n]; create starts from the Olá template. Export gives the share
+  // file (no settings, secrets or decisions); inspect validates one without installing; import installs it (replace
+  // for an existing id), forgetting that id's decisions and credential profiles. Errors: component_forbidden (a name),
+  // component_readonly, component_exists, component_not_found, component_limit_exceeded, component_import_invalid,
+  // component_manifest_invalid, component_protocol_invalid.
+  studioFilesList(componentId: string): Promise<StudioFileInfo[]>
+  studioFileRead(componentId: string, name: string): Promise<StudioFileContent>
+  studioFileWrite(componentId: string, name: string, encoding: StudioEncoding, data: string): Promise<StudioFileInfo>
+  studioFileCreate(componentId: string, name: string, encoding?: StudioEncoding, data?: string): Promise<StudioFileInfo>
+  studioFileRename(componentId: string, from: string, to: string): Promise<StudioFileInfo>
+  studioFileDelete(componentId: string, name: string): Promise<void>
+  studioDuplicate(componentId: string): Promise<{ id: string; replaced: boolean }>
+  studioCreate(id: string, name: string): Promise<{ id: string; replaced: boolean }>
+  studioExport(componentId: string): Promise<string>
+  studioImportInspect(text: string): Promise<StudioImportPreview>
+  studioImport(text: string, replace: boolean): Promise<{ id: string; replaced: boolean }>
+  studioDelete(componentId: string): Promise<void>
   credentialsList(): Promise<ComponentCredentialInfo[]>
   credentialsCreate(input: ComponentCredentialInput): Promise<ComponentCredentialInfo>
   credentialsDelete(ref: string): Promise<void>
