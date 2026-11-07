@@ -10,6 +10,7 @@ import { componentProtocol, componentScheme } from '../components/protocol'
 import { componentTheme } from '../components/theme'
 import { listPackages, loadInstalledPackage } from '../components/packages'
 import { watchComponent } from '../components/watch'
+import { ComponentPreviews, previewHandlers } from '../components/preview'
 import { ComponentReservationGate, ComponentStudio, forgetComponentGrants, studioHandlers } from '../components/studio'
 import { asked, decisionKey, grants, proofOf, proven } from './component-grants'
 import { createComponentHost } from './component-host'
@@ -45,7 +46,12 @@ export function wireComponents(core: Core) {
   // card: it shows Desconectado.
   const expected = new Set<string>()
   const end = (instance: string) => { expected.add(instance); bridge.destroy(instance); expected.delete(instance) }
-  const host = createComponentHost(core, instance => bridge.get(instance), theme)
+  // The studio preview's sessions (§6.4 §12), created below the bridge; the host judges a preview binding by them.
+  const host = createComponentHost(core, instance => bridge.get(instance), theme, {
+    is: binding => previews.is(binding),
+    permits: (binding, capability) => previews.permits(binding, capability),
+    storage: binding => previews.storage(binding)
+  })
   const bridge = new ComponentBridge({
     channel: () => new MessageChannelMain() as unknown as { port1: ComponentPort; port2: ComponentPort },
     transfer: (embedder, message, port) => {
@@ -53,8 +59,15 @@ export function wireComponents(core: Core) {
       if (!contents || contents.isDestroyed()) throw new Error('component_transport_failed')
       contents.postMessage('component:port', message, [port as unknown as MessagePortMain])
     },
-    escape: binding => send('component:escape', { workspaceId: binding.workspaceId, nodeId: binding.nodeId }),
-    destroyed: binding => { if (!expected.has(binding.instance)) send('component:revoked', { node: { workspaceId: binding.workspaceId, nodeId: binding.nodeId }, instance: binding.instance }) },
+    escape: (binding, kind) => {
+      if (kind === 'preview') previews.escape(binding)
+      else send('component:escape', { workspaceId: binding.workspaceId, nodeId: binding.nodeId })
+    },
+    destroyed: (binding, kind) => {
+      if (kind === 'preview') previews.destroyed(binding)
+      else if (!expected.has(binding.instance)) send('component:revoked', { node: { workspaceId: binding.workspaceId, nodeId: binding.nodeId }, instance: binding.instance })
+    },
+    log: (binding, level, text) => previews.log(binding, level, text),
     router: host.router
   })
   bridge.bindWindow(window.webContents)
@@ -64,8 +77,9 @@ export function wireComponents(core: Core) {
   // Each card's watcher and its current instance; the watcher lives as long as the card is mounted.
   const cards = new Map<string, { instance: string; componentId: string; workspaceId: string; nodeId: string; stop(): void }>()
   const key = (workspaceId: string, nodeId: string) => `${workspaceId}:${nodeId}`
+  // A card's instance only: a preview instance is never owned by a node (its nodeId is no card's).
   const owned = (target: ReturnType<typeof node>, instance: unknown) => {
-    const value = typeof instance === 'string' ? bridge.get(instance) : undefined
+    const value = typeof instance === 'string' ? bridge.card(instance) : undefined
     if (!value || value.binding.workspaceId !== target.workspaceId || value.binding.nodeId !== target.nodeId) throw new Error('component_handshake_failed')
     return value
   }
@@ -120,6 +134,7 @@ export function wireComponents(core: Core) {
   core.links.componentEvent = (workspaceId, topic) => {
     if (topic === 'workspace' && !store.list().some(each => each.id === workspaceId && !each.closed)) {
       for (const [at, card] of cards) if (at.startsWith(`${workspaceId}:`)) { cards.delete(at); epoch(at); card.stop(); end(card.instance) }
+      previews.workspaceClosed(workspaceId)
     }
     host.router.notify(workspaceId, topic)
   }
@@ -128,7 +143,7 @@ export function wireComponents(core: Core) {
   // dialog froze; a decision is saved under the projected tuple only, and only for a capability its manifest asks for.
   const current = (workspace: unknown, nodeId: unknown) => {
     const target = node(workspace, nodeId), instance = cards.get(key(target.workspaceId, target.nodeId))?.instance
-    return { target, value: instance ? bridge.get(instance) : undefined }
+    return { target, value: instance ? bridge.card(instance) : undefined }
   }
   const status = ({ binding, pkg }: ComponentInstance): ComponentStatus => {
     const origins = pkg.manifest.requests.http ?? []
@@ -204,13 +219,34 @@ export function wireComponents(core: Core) {
       cards.delete(at); epoch(at); card.stop(); end(card.instance)
       send('component:changed', { node: { workspaceId: card.workspaceId, nodeId: card.nodeId }, reason: 'manifest' })
     }
+    previews.componentInvalidated(componentId)
   }
   const studio = new ComponentStudio({ directory, factory, hold: componentId => gate.hold(componentId), forget: componentId => forgetComponentGrants(store.db, componentId) })
   for (const [name, handler] of Object.entries(studioHandlers(studio, () => closed))) handle(name, handler)
+  // The studio's preview (§6.4 §12): one instance per window for a valid user or factory package in an open project,
+  // the same host, CSP, token, frame binding and handshake as a card; grants and storage of its session in memory only.
+  // It ends with studio:preview-destroy, the project closing, the window closing, or the component replaced or deleted
+  // (invalidate above); the studio ends it itself when it switches project. Its files' watcher ends the instance and
+  // tells studio:preview-changed (the studio reserves again; the session stays).
+  const previews = new ComponentPreviews({
+    bridge,
+    embedder: () => window.webContents.id,
+    workspace: workspaceId => { const saved = store.workspace(id.parse(workspaceId)); if (!saved || saved.closed) throw new Error('component_not_found') },
+    load: componentId => loadInstalledPackage(directory, componentId, factory),
+    gate,
+    watch: watchComponent,
+    send,
+    router: host.router,
+    http: host.http,
+    closed: () => closed
+  })
+  window.webContents.once('destroyed', () => previews.close())
+  for (const [name, handler] of Object.entries(previewHandlers(previews))) handle(name, handler)
   return {
     close() {
       closed = true
       for (const card of cards.values()) { card.stop(); expected.add(card.instance) }
+      previews.close()
       stopTheme(); cards.clear(); host.close(); bridge.close()
     }
   }

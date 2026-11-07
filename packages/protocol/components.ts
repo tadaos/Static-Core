@@ -112,8 +112,17 @@ export const ComponentHandshake = z.object({
   version: z.literal(1),
   kind: z.literal('hello'),
   instance: z.string().uuid(),
-  nonce: z.string().regex(/^[a-f0-9]{64}$/)
+  nonce: z.string().regex(/^[a-f0-9]{64}$/),
+  // §6.4 §12: only the studio's preview instance; a card's hello never carries it, and the echo must match.
+  preview: z.literal(true).optional()
 }).strict()
+// §6.4 §12: the preview's console (console.*, window error, unhandledrejection), sent by the SDK only in preview mode.
+// The host accepts it only from a preview instance, truncates to COMPONENT_LOG_BYTES and drops above COMPONENT_LOG_RATE/s.
+export const COMPONENT_LOG_BYTES = 2048
+export const COMPONENT_LOG_RATE = 50
+export const ComponentLogLevel = z.enum(['log', 'info', 'warn', 'error'])
+export type ComponentLogLevel = z.infer<typeof ComponentLogLevel>
+export const ComponentLog = z.object({ version: z.literal(1), kind: z.literal('log'), level: ComponentLogLevel, text: z.string().max(65536) }).strict()
 export const ComponentReady = z.object({ version: z.literal(1), kind: z.literal('ready') }).strict()
 export const ComponentChanged = z.object({
   node: z.object({ workspaceId: z.string().uuid(), nodeId: z.string().uuid() }).strict(),
@@ -306,3 +315,13 @@ export const StudioImportPreview = z.object({
   replaces: z.boolean()
 }).strict()
 export type StudioImportPreview = z.infer<typeof StudioImportPreview>
+
+// The studio's preview (§6.4 §12): one ephemeral instance per window, for a valid user or factory package, in an open
+// project. Its grants are the preview session's (memory only, never SQLite); grant takes a capability the live
+// instance's manifest asks for (asked: the closed ones, http:<origin>, secret:<key>).
+export const StudioPreviewReserve = z.object({ workspaceId: z.string().uuid(), componentId: ComponentId }).strict()
+export const StudioPreviewHello = z.object({ instance: z.string().uuid() }).strict()
+export const StudioPreviewGrant = z.object({ capability: z.string().min(1).max(2100), allowed: z.boolean() }).strict()
+// What the studio receives: at is the host's epoch milliseconds when it accepted the line.
+export const StudioPreviewLogEvent = z.object({ instance: z.string().uuid(), level: ComponentLogLevel, text: z.string(), at: z.number().int() }).strict()
+export type StudioPreviewLogEvent = z.infer<typeof StudioPreviewLogEvent>

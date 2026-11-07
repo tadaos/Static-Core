@@ -1,7 +1,7 @@
 import type { ComponentBinding, ComponentManifest, ComponentRequest } from '../../../packages/protocol/components'
 import type { ComponentAgents } from './agents'
 import { ComponentGit } from './git'
-import type { ComponentStorage } from './storage'
+import type { ComponentStorage, ComponentStorageLike } from './storage'
 import type { ComponentHttp } from './http'
 import type { ComponentSettings } from './settings'
 import type { ComponentSecrets } from './secrets'
@@ -20,9 +20,26 @@ export class ComponentReadApi {
     http?: ComponentHttp
     settings?: ComponentSettings
     secrets?: Pick<ComponentSecrets, 'isSet'>
+    // §6.4 §12: a studio preview's binding is judged by its session (grants and storage in memory), never by the
+    // persisted decisions or namespace, also once the session is gone (then nothing is allowed).
+    preview?: {
+      is: (binding: ComponentBinding) => boolean
+      permits: (binding: ComponentBinding, capability: string) => boolean
+      storage: (binding: ComponentBinding) => ComponentStorageLike | undefined
+    }
   }) {}
   permits(binding: ComponentBinding, capability: string) {
+    if (this.deps.preview?.is(binding)) return this.deps.preview.permits(binding, capability) === true
     return this.deps.decision({ componentId: binding.componentId, manifestHash: binding.manifestHash, workspaceId: binding.workspaceId, capability }) === true
+  }
+  private storage(binding: ComponentBinding) {
+    if (this.deps.preview?.is(binding)) {
+      const storage = this.deps.preview.storage(binding)
+      if (!storage) throw new Error('component_document_changed')
+      return storage
+    }
+    if (!this.deps.storage) throw new Error('component_permission_denied')
+    return this.deps.storage
   }
   workspace(binding: ComponentBinding) {
     const value = this.deps.workspace(binding.workspaceId)
@@ -66,10 +83,10 @@ export class ComponentReadApi {
       case 'storage.get':
       case 'storage.set':
       case 'storage.remove': {
-        if (!this.deps.storage) throw new Error('component_permission_denied')
-        if (request.method === 'storage.get') return this.deps.storage.get(binding, request.params.key)
-        if (request.method === 'storage.remove') return this.deps.storage.remove(binding, request.params.key)
-        return this.deps.storage.set(binding, request.params.key, request.params.value)
+        const storage = this.storage(binding)
+        if (request.method === 'storage.get') return storage.get(binding, request.params.key)
+        if (request.method === 'storage.remove') return storage.remove(binding, request.params.key)
+        return storage.set(binding, request.params.key, request.params.value)
       }
       case 'http.request':
         if (!this.deps.http) throw new Error('component_permission_denied')

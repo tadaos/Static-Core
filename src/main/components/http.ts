@@ -24,14 +24,14 @@ function abortError(signal: AbortSignal) {
   return new Error(['component_permission_denied', 'component_cancelled'].includes(signal.reason) ? signal.reason : 'component_timeout')
 }
 // A call in flight carrying secrets: what cancelSecret matches (the tuple and the keys injected).
-type SecretFlight = { componentId: string, workspaceId: string, manifestHash: string, keys: Set<string>, controller: AbortController }
+type SecretFlight = { componentId: string, workspaceId: string, manifestHash: string, instance: string, keys: Set<string>, controller: AbortController }
 export class ComponentHttp {
   private flights = new Set<SecretFlight>()
   constructor(private deps: {
     fetch: ComponentFetch
     origins: (binding: ComponentBinding) => readonly string[]
     permits: (binding: ComponentBinding, capability: string) => boolean
-    credentials?: ComponentCredentials
+    credentials?: Pick<ComponentCredentials, 'selected' | 'authorization'>
     resolve?: (hostname: string) => Promise<string[]>
     // §6.4 §10: the live instance's declared secrets (its manifest, never the iframe's word) and the host-only value.
     secrets?: {
@@ -41,10 +41,12 @@ export class ComponentHttp {
   }) {}
   // A key changed or was removed (component_cancelled), or its decision was revoked (component_permission_denied): the
   // calls in flight that carry it end. manifestHash narrows to one hash (a decision); a value is shared by every hash.
-  cancelSecret(target: { componentId: string, workspaceId: string, manifestHash?: string }, key: string, reason: 'component_cancelled' | 'component_permission_denied') {
+  // instance narrows to one instance (a studio preview session's grant, §6.4 §12).
+  cancelSecret(target: { componentId: string, workspaceId: string, manifestHash?: string, instance?: string }, key: string, reason: 'component_cancelled' | 'component_permission_denied') {
     for (const flight of this.flights) {
       if (flight.componentId !== target.componentId || flight.workspaceId !== target.workspaceId || !flight.keys.has(key)) continue
       if (target.manifestHash !== undefined && flight.manifestHash !== target.manifestHash) continue
+      if (target.instance !== undefined && flight.instance !== target.instance) continue
       flight.controller.abort(reason)
     }
   }
@@ -98,7 +100,7 @@ export class ComponentHttp {
         injected.push(secret)
       }
       if (injected.length) {
-        flight = { componentId: binding.componentId, workspaceId: binding.workspaceId, manifestHash: binding.manifestHash, keys: new Set(injected.map(secret => secret.key)), controller: own }
+        flight = { componentId: binding.componentId, workspaceId: binding.workspaceId, manifestHash: binding.manifestHash, instance: binding.instance, keys: new Set(injected.map(secret => secret.key)), controller: own }
         this.flights.add(flight)
         // Already settled (aborted while authorize awaited): the finally below has run, so leave nothing behind.
         if (signal.aborted) { this.flights.delete(flight); throw abortError(signal) }

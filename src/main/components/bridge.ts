@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { ComponentBinding, ComponentHandshake, ComponentEscape } from '../../../packages/protocol/components'
+import { COMPONENT_LOG_BYTES, COMPONENT_LOG_RATE, ComponentBinding, ComponentHandshake, ComponentEscape, ComponentLog, type ComponentLogLevel } from '../../../packages/protocol/components'
 import type { ComponentPackage } from './packages'
 import type { WebContents } from 'electron'
 import type { ComponentRouter } from './router'
@@ -11,7 +11,11 @@ export interface ComponentPort {
   close(): void
 }
 export type ComponentFrame = { frameTreeNodeId: number, processId: number, routingId: number }
+// card: a canvas card's instance; preview: the studio's (§6.4 §12), one per window, its nodeId a random UUID that is no
+// card's node. Both are served, bound and handshaken the same way; every caller that resolves an instance says which.
+export type ComponentInstanceKind = 'card' | 'preview'
 export type ComponentInstance = {
+  kind: ComponentInstanceKind
   binding: ComponentBinding
   pkg: ComponentPackage
   token: string
@@ -23,33 +27,67 @@ export type ComponentInstance = {
   connected: boolean
   port?: ComponentPort
   bytes: number
+  // preview only: the console lines accepted in the current second.
+  logs: { window: number, count: number }
+}
+// UTF-8 safe truncation to a byte budget.
+export function truncateBytes(text: string, max: number) {
+  if (Buffer.byteLength(text) <= max) return text
+  let out = text.slice(0, max)
+  while (Buffer.byteLength(out) > max) out = out.slice(0, -1)
+  // Never end on half a surrogate pair.
+  if (/[\uD800-\uDBFF]$/.test(out)) out = out.slice(0, -1)
+  return out
 }
 export class ComponentBridge {
   private instances = new Map<string, ComponentInstance>()
+  private previews = new Map<string, ComponentInstance>()
   private generations = new Map<string, number>()
   constructor(private deps: {
     now?: () => number
     channel: () => { port1: ComponentPort, port2: ComponentPort }
     transfer: (embedder: number, message: { kind: 'component:port', binding: ComponentBinding, frame: ComponentFrame }, port: ComponentPort) => void
-    escape: (binding: ComponentBinding) => void
-    destroyed?: (binding: ComponentBinding) => void
+    escape: (binding: ComponentBinding, kind: ComponentInstanceKind) => void
+    destroyed?: (binding: ComponentBinding, kind: ComponentInstanceKind) => void
+    // A preview's console line, already truncated and rate limited.
+    log?: (binding: ComponentBinding, level: ComponentLogLevel, text: string) => void
     router?: ComponentRouter
   }) {}
+  private create(kind: ComponentInstanceKind, workspaceId: string, nodeId: string, generationKey: string, pkg: ComponentPackage, embedder: number) {
+    const generation = (this.generations.get(generationKey) ?? 0) + 1
+    this.generations.set(generationKey, generation)
+    const binding = ComponentBinding.parse({ workspaceId, nodeId, componentId: pkg.manifest.id, manifestHash: pkg.manifestHash, instance: randomUUID(), generation })
+    const token = randomBytes(32).toString('hex')
+    const value: ComponentInstance = { kind, binding, pkg, token, nonce: randomBytes(32).toString('hex'), expires: this.now() + 5000, embedder, loaded: false, connected: false, bytes: 0, logs: { window: this.now(), count: 0 } }
+    ;(kind === 'card' ? this.instances : this.previews).set(binding.instance, value)
+    return { binding, src: `stcore-component://${binding.instance}/index.html?token=${token}` }
+  }
   reserve(workspaceId: string, nodeId: string, pkg: ComponentPackage, embedder: number) {
     for (const value of this.instances.values()) {
       if (value.binding.workspaceId === workspaceId && value.binding.nodeId === nodeId) this.destroy(value.binding.instance)
     }
-    const key = `${workspaceId}:${nodeId}`
-    const generation = (this.generations.get(key) ?? 0) + 1
-    this.generations.set(key, generation)
-    const binding = ComponentBinding.parse({ workspaceId, nodeId, componentId: pkg.manifest.id, manifestHash: pkg.manifestHash, instance: randomUUID(), generation })
-    const token = randomBytes(32).toString('hex')
-    const value: ComponentInstance = { binding, pkg, token, nonce: randomBytes(32).toString('hex'), expires: this.now() + 5000, embedder, loaded: false, connected: false, bytes: 0 }
-    this.instances.set(binding.instance, value)
-    return { binding, src: `stcore-component://${binding.instance}/index.html?token=${token}` }
+    return this.create('card', workspaceId, nodeId, `${workspaceId}:${nodeId}`, pkg, embedder)
   }
+  // At most one preview per window: a new reservation ends the window's previous one first.
+  reservePreview(workspaceId: string, pkg: ComponentPackage, embedder: number) {
+    for (const value of this.previews.values()) if (value.embedder === embedder) this.destroy(value.binding.instance)
+    return this.create('preview', workspaceId, randomUUID(), `preview:${embedder}`, pkg, embedder)
+  }
+  // Any live instance, card or preview (the protocol serves both the same way; the router answers both).
   get(instance: string) {
+    return this.instances.get(instance) ?? this.previews.get(instance)
+  }
+  card(instance: string) {
     return this.instances.get(instance)
+  }
+  preview(instance: string) {
+    return this.previews.get(instance)
+  }
+  previewOf(embedder: number) {
+    for (const value of this.previews.values()) if (value.embedder === embedder) return value
+  }
+  private all() {
+    return [...this.instances.values(), ...this.previews.values()]
   }
   bindWindow(contents: WebContents) {
     const navigate = (event: Electron.Event<Electron.WebContentsWillFrameNavigateEventParams>) => {
@@ -62,7 +100,7 @@ export class ComponentBridge {
       if (!this.navigate(contents.id, identity, event.url)) event.preventDefault()
     }
     const destroyed = () => {
-      for (const value of this.instances.values()) {
+      for (const value of this.all()) {
         if (value.embedder === contents.id) this.destroy(value.binding.instance)
       }
     }
@@ -79,7 +117,7 @@ export class ComponentBridge {
   }
   // Called synchronously from the window's will-frame-navigate listener.
   navigate(embedder: number, frame: ComponentFrame, url: string) {
-    for (const value of this.instances.values()) {
+    for (const value of this.all()) {
       if (value.embedder === embedder && value.frame?.frameTreeNodeId === frame.frameTreeNodeId) {
         this.destroy(value.binding.instance)
         return false
@@ -100,12 +138,14 @@ export class ComponentBridge {
   hello(embedder: number, instance: string) {
     const value = this.get(instance)
     if (!value || value.embedder !== embedder || !value.frame || !value.loaded || value.connected || this.now() > value.expires) throw new Error('component_handshake_failed')
-    return { version: 1 as const, kind: 'hello' as const, instance, nonce: value.nonce }
+    return { version: 1 as const, kind: 'hello' as const, instance, nonce: value.nonce, ...(value.kind === 'preview' ? { preview: true as const } : {}) }
   }
   echo(embedder: number, frame: ComponentFrame, input: unknown) {
     const message = ComponentHandshake.parse(input)
     const value = this.get(message.instance)
     if (!value || value.embedder !== embedder || !value.loaded || value.connected || this.now() > value.expires || message.nonce !== value.nonce) throw new Error('component_handshake_failed')
+    // The SDK echoes the hello as it came: preview exactly for a preview instance.
+    if ((message.preview === true) !== (value.kind === 'preview')) throw new Error('component_handshake_failed')
     if (!value.frame || Object.keys(frame).some(key => frame[key as keyof ComponentFrame] !== value.frame![key as keyof ComponentFrame])) throw new Error('component_document_changed')
     const { port1, port2 } = this.deps.channel()
     value.connected = true
@@ -119,8 +159,11 @@ export class ComponentBridge {
         this.destroy(message.instance)
         return
       }
-      if (ComponentEscape.safeParse(event.data).success) this.deps.escape(value.binding)
-      else if (this.deps.router) {
+      if (ComponentEscape.safeParse(event.data).success) this.deps.escape(value.binding, value.kind)
+      else if ((event.data as { kind?: unknown } | null)?.kind === 'log' && ComponentLog.safeParse(event.data).success) {
+        // Only a preview's console reaches the studio; a card's log line is ignored (its SDK never sends one).
+        if (value.kind === 'preview') this.log(value, event.data as { level: ComponentLogLevel, text: string })
+      } else if (this.deps.router) {
         void this.deps.router.receive(message.instance, event.data).then(accepted => {
           if (accepted === false) this.destroy(message.instance)
         }).catch(() => this.destroy(message.instance))
@@ -135,15 +178,22 @@ export class ComponentBridge {
       throw new Error('component_transport_failed')
     }
   }
+  // At most COMPONENT_LOG_RATE lines per second, each at most COMPONENT_LOG_BYTES; the rest is dropped silently.
+  private log(value: ComponentInstance, line: { level: ComponentLogLevel, text: string }) {
+    if (this.now() - value.logs.window >= 1000) value.logs = { window: this.now(), count: 0 }
+    if (++value.logs.count > COMPONENT_LOG_RATE) return
+    this.deps.log?.(value.binding, line.level, truncateBytes(line.text, COMPONENT_LOG_BYTES))
+  }
   destroy(instance: string) {
     const value = this.get(instance)
     if (!value) return
     this.instances.delete(instance)
+    this.previews.delete(instance)
     this.deps.router?.detach(instance)
     value.port?.close()
-    this.deps.destroyed?.(value.binding)
+    this.deps.destroyed?.(value.binding, value.kind)
   }
   close() {
-    for (const instance of this.instances.keys()) this.destroy(instance)
+    for (const instance of [...this.instances.keys(), ...this.previews.keys()]) this.destroy(instance)
   }
 }

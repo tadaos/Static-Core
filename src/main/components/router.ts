@@ -166,14 +166,26 @@ export class ComponentRouter {
     for (const connection of this.connections.values()) {
       const binding = connection.binding
       if (binding.workspaceId !== key.workspaceId || binding.componentId !== key.componentId || binding.manifestHash !== key.manifestHash) continue
-      if (this.api.permits(binding, key.capability)) continue
-      const capability = key.capability.startsWith('http:') ? 'http:*' : key.capability
-      for (const request of connection.inflight.values()) {
-        if (request.capability === capability) request.controller.abort('component_permission_denied')
-      }
+      this.cut(connection, key.capability)
     }
     this.notify(key.workspaceId, 'agents')
     this.notify(key.workspaceId, 'workspace')
+  }
+  // §6.4 §12: a studio preview session's grant changed (memory only): the same cut and notifications, for that instance.
+  grantChanged(instance: string, capability: string) {
+    const connection = this.connections.get(instance)
+    if (!connection) return
+    this.cut(connection, capability)
+    this.notify(connection.binding.workspaceId, 'agents')
+    this.notify(connection.binding.workspaceId, 'workspace')
+  }
+  // A capability no longer allowed ends this connection's calls of that class (http:<origin> → every http call).
+  private cut(connection: Connection, asked: string) {
+    if (this.api.permits(connection.binding, asked)) return
+    const capability = asked.startsWith('http:') ? 'http:*' : asked
+    for (const request of connection.inflight.values()) {
+      if (request.capability === capability) request.controller.abort('component_permission_denied')
+    }
   }
   private async emit(connection: Connection, topic: Topic) {
     const capability = topic === 'agents' ? 'agents' : undefined

@@ -18,12 +18,59 @@ const requestId = () => {
   const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
   return hex.slice(0,8) + '-' + hex.slice(8,12) + '-' + hex.slice(12,16) + '-' + hex.slice(16,20) + '-' + hex.slice(20);
 };
+const describe = value => {
+  try {
+    if (value instanceof Error) return String(value.stack || value.message || value);
+    if (typeof value === 'string') return value;
+    const json = JSON.stringify(value);
+    return json === undefined ? String(value) : json;
+  } catch {
+    try { return String(value); } catch { return '[unprintable]'; }
+  }
+};
+const describeError = e => describe(e.error ?? e.message) + (e.filename ? ' (' + e.filename + ':' + e.lineno + ':' + e.colno + ')' : '');
+// Errors of the component's first run happen before the hello: kept here (20 at most, never sent) until the hello says
+// whether this is the studio's preview; anything else drops them and stops listening.
+const early = [];
+const earlyError = e => { if (early.length < 20) early.push(['error', describeError(e)]); };
+const earlyRejection = e => { if (early.length < 20) early.push(['error', 'Unhandled rejection: ' + describe(e.reason)]); };
+addEventListener('error', earlyError);
+addEventListener('unhandledrejection', earlyRejection);
+const stopEarly = () => {
+  try {
+    removeEventListener('error', earlyError);
+    removeEventListener('unhandledrejection', earlyRejection);
+  } catch {}
+};
+// Preview mode only (hello.preview === true): console.*, window error and unhandledrejection go through the port,
+// 2 KiB a line at most, 50 lines a second at most (the rest dropped silently).
+const relayConsole = port => {
+  let windowStart = 0, count = 0;
+  const send = (level, text) => {
+    const now = Date.now();
+    if (now - windowStart >= 1000) { windowStart = now; count = 0; }
+    if (++count > 50) return;
+    try { port.postMessage({version:1, kind:'log', level, text: String(text).slice(0, 2048)}); } catch {}
+  };
+  for (const level of ['log', 'info', 'warn', 'error']) {
+    const original = console[level];
+    console[level] = function (...args) {
+      send(level, args.map(describe).join(' '));
+      return original.apply(this, args);
+    };
+  }
+  stopEarly();
+  addEventListener('error', e => send('error', describeError(e)));
+  addEventListener('unhandledrejection', e => send('error', 'Unhandled rejection: ' + describe(e.reason)));
+  for (const [level, text] of early.splice(0)) send(level, text);
+};
 addEventListener('message', e => {
   if (e.source !== parentWindow) return;
   const m = e.data;
   if (m?.version !== 1) return;
   if (m.kind === 'hello' && !hello) {
     hello = m;
+    if (hello.preview !== true) { stopEarly(); early.length = 0; }
     parentWindow.postMessage(m, '*');
   }
   if (m.kind !== 'component:port' || !hello || m.instance !== hello.instance || e.ports.length !== 1 || connected) return;
@@ -83,6 +130,7 @@ addEventListener('message', e => {
     }
   }) });
   port.start();
+  if (hello.preview === true) relayConsole(port);
   const applyTheme = value => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return;
     for (const [key, text] of Object.entries(value)) {

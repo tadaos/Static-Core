@@ -38,3 +38,37 @@ export class ComponentStorage {
     return null
   }
 }
+export type ComponentStorageLike = Pick<ComponentStorage, 'get' | 'set' | 'remove'>
+// The studio preview's storage (§6.4 §12): the same keys, values and quotas as ComponentStorage (64 KiB a value, 1 MiB
+// and 256 keys in all), in memory for one preview session and gone with it; never the persisted namespace.
+export class ComponentMemoryStorage implements ComponentStorageLike {
+  private values = new Map<string, { text: string, bytes: number }>()
+  private scope(key: string) {
+    if (!ComponentStorageKey.safeParse(key).success) throw new Error('component_storage_key')
+  }
+  get(_binding: ComponentBinding, key: string): unknown {
+    this.scope(key)
+    const row = this.values.get(key)
+    return row ? JSON.parse(row.text) : null
+  }
+  set(_binding: ComponentBinding, key: string, value: unknown) {
+    this.scope(key)
+    let text: string
+    try { text = JSON.stringify(z.json().parse(value)) } catch { throw new Error('component_protocol_invalid') }
+    const bytes = Buffer.byteLength(text)
+    if (bytes > 65536) throw new Error('component_storage_quota')
+    let total = 0, count = 0
+    for (const [each, row] of this.values) if (each !== key) { total += row.bytes; count++ }
+    if (total + bytes > 1048576 || count >= 256) throw new Error('component_storage_quota')
+    this.values.set(key, { text, bytes })
+    return null
+  }
+  remove(_binding: ComponentBinding, key: string) {
+    this.scope(key)
+    this.values.delete(key)
+    return null
+  }
+  clear() {
+    this.values.clear()
+  }
+}

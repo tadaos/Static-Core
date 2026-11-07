@@ -3,7 +3,7 @@ import type { AutoResumeCancelResult, AutoResumeDetailCode, AutoResumeProgress, 
 import type { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, DeliveryCaptureSaveResult } from './delivery-capture'
 import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } from './delivery'
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
-import type { ComponentBinding, ComponentChanged, ComponentHandshake, ComponentSecretsState, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview } from './components'
+import type { ComponentBinding, ComponentChanged, ComponentHandshake, ComponentSecretsState, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewLogEvent } from './components'
 import type { HookDiagnostics } from './hook-diagnostics'
 export * from './invocations'
 export * from './delivery'
@@ -113,6 +113,8 @@ export type ComponentProof = { componentId: string; manifestHash: string; instan
 export type ComponentGrant = { capability: string; decision: 'allowed' | 'denied' | 'undecided' }
 export type ComponentCredentialInfo = { ref: string; label: string; origin: string; kind: 'jira-cloud' | 'jira-dc' }
 export type ComponentCredentialInput = { label: string; origin: string; kind: 'jira-cloud' | 'jira-dc'; email?: string; token: string }
+// The studio preview session's grants (§6.4 §12), for its live instance.
+export type StudioPreviewStatus = { instance: string; workspaceId: string; componentId: string; name: string; grants: ComponentGrant[] }
 export type ComponentStatus = { proof: ComponentProof; name: string; grants: ComponentGrant[]; credentials: ComponentCredentialInfo[]; credential: string | null }
 export const CardAreaSchema = z.object({ x: z.number().finite(), y: z.number().finite(), width: z.number().finite().min(1).max(20000), height: z.number().finite().min(1).max(20000) })
 export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number } | { sessionId: string; reported: ProgramStatus | null }
@@ -233,6 +235,22 @@ export interface DesktopApi {
   studioImportInspect(text: string): Promise<StudioImportPreview>
   studioImport(text: string, replace: boolean): Promise<{ id: string; replaced: boolean }>
   studioDelete(componentId: string): Promise<void>
+  // The studio's preview (§6.4 §12), main frame only, no proof: one instance per window (a new reservation ends the
+  // previous one), its iframe marked data-component-instance like a card's (the port goes the same way). Handshake by
+  // hello/echo of that instance (the hello carries preview: true). Grants are the preview session's, memory only:
+  // grant a capability the manifest asks for (secrets stay off without secret:<key>); status lists them. Destroy ends
+  // the session (grants, storage). Events: a console line, the package's files changed (reserve again), an end outside
+  // the studio's flow (project closed, navigation; a replaced or deleted component comes as changed/manifest), Esc.
+  studioPreviewReserve(workspaceId: string, componentId: string): Promise<{ instance: string; src: string }>
+  studioPreviewHello(instance: string): Promise<z.infer<typeof ComponentHandshake>>
+  studioPreviewEcho(message: z.infer<typeof ComponentHandshake>): Promise<void>
+  studioPreviewDestroy(): Promise<void>
+  studioPreviewGrant(capability: string, allowed: boolean): Promise<StudioPreviewStatus>
+  studioPreviewStatus(): Promise<StudioPreviewStatus>
+  onStudioPreviewLog(callback: (line: StudioPreviewLogEvent) => void): () => void
+  onStudioPreviewChanged(callback: (event: { instance: string; reason: 'files' | 'manifest' }) => void): () => void
+  onStudioPreviewRevoked(callback: (event: { instance: string }) => void): () => void
+  onStudioPreviewEscape(callback: (event: { instance: string }) => void): () => void
   credentialsList(): Promise<ComponentCredentialInfo[]>
   credentialsCreate(input: ComponentCredentialInput): Promise<ComponentCredentialInfo>
   credentialsDelete(ref: string): Promise<void>
