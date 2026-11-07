@@ -2,7 +2,8 @@ import { app, dialog, MessageChannelMain, protocol, webContents, type MessagePor
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
-import { ComponentCredentialRef, ComponentCredentialUnselect, ComponentHandshake, ComponentId } from '../../../packages/protocol/components'
+import { ComponentCredentialRef, ComponentCredentialUnselect, ComponentExposedTarget, ComponentHandshake, ComponentId, type ComponentExposedView, type StudioPreviewExposed } from '../../../packages/protocol/components'
+import { ExposedCardWatch, exposedKeys, exposedReaders, throttled } from '../components/exposed-view'
 import { componentSettingsHandlers } from '../components/settings'
 import { componentSecretsHandlers } from '../components/secrets'
 import type { ComponentStatus } from '../../../packages/protocol'
@@ -233,6 +234,37 @@ export function wireComponents(core: Core, launches: Launches, services: Service
   handle('component:secrets-state', input => secretsIpc.state(input))
   handle('component:secret-set', input => secretsIpc.set(input))
   handle('component:secret-remove', input => secretsIpc.remove(input))
+  // v1.2 §13 (plan decisions 8 and 9): what an instance exposes, shown to the user. The card's dialog asks for its node's
+  // view (component:exposed-get) and, while it stays open, gets the new view at most twice a second
+  // (component:exposed-changed) when its instance's exposed state changes or its workspace's layout is saved (Quem lê);
+  // nothing goes out while no dialog watches, and only for the watched node. The studio's panel gets this window's
+  // preview's view (studio:preview-exposed). Values are never logged.
+  const cardExposed = (workspace: unknown, nodeId: unknown): ComponentExposedView => {
+    const target = node(workspace, nodeId)
+    const instance = cards.get(key(target.workspaceId, target.nodeId))?.instance
+    const value = instance ? bridge.card(instance) : undefined
+    const snapshot = value ? host.router.exposed.snapshot(value.binding.instance) : undefined
+    // Attached (its state is open only between attach and detach) and still this very connection.
+    const live = value && snapshot?.kind === 'card' && snapshot.binding.generation === value.binding.generation ? { value, snapshot } : undefined
+    return {
+      workspaceId: target.workspaceId, nodeId: target.nodeId, instance: live ? live.value.binding.instance : null, revision: live?.snapshot.revision ?? 0,
+      readers: exposedReaders(store.workspace(target.workspaceId).layout, target.nodeId), keys: live ? exposedKeys(live.value.pkg.manifest.exposes ?? [], live.snapshot) : []
+    }
+  }
+  const cardWatch = new ExposedCardWatch({ view: target => cardExposed(target.workspaceId, target.nodeId), send: view => send('component:exposed-changed', view) })
+  const previewPush = throttled(() => {
+    const value = bridge.previewOf(window.webContents.id), snapshot = value ? host.router.exposed.snapshot(value.binding.instance) : undefined
+    if (!value || snapshot?.kind !== 'preview' || snapshot.binding.generation !== value.binding.generation) return
+    const view: StudioPreviewExposed = { instance: value.binding.instance, revision: snapshot.revision, keys: exposedKeys(value.pkg.manifest.exposes ?? [], snapshot) }
+    send('studio:preview-exposed', view)
+  })
+  const stopExposed = host.onExposedChanged((binding, kind) => {
+    if (kind === 'preview') previewPush.trigger()
+    else cardWatch.exposedChanged(binding, kind)
+  })
+  const stopLayout = store.onLayoutSaved(workspaceId => cardWatch.layoutSaved(workspaceId))
+  handle('component:exposed-get', input => cardWatch.get(ComponentExposedTarget.parse(input)))
+  handle('component:exposed-unwatch', () => { cardWatch.unwatch() })
   // The studio (§6.4 §11): files of the user's packages only (factory ones are read only and duplicated to edit),
   // the template, export and import. Before an import swaps a package or a delete removes it, every card of that
   // component loses its instance and its watcher (the folder moves) and is told the manifest changed, so it reserves
@@ -282,6 +314,7 @@ export function wireComponents(core: Core, launches: Launches, services: Service
       closed = true
       for (const card of cards.values()) { card.stop(); expected.add(card.instance) }
       previews.close()
+      stopExposed(); stopLayout(); cardWatch.unwatch(); previewPush.cancel()
       stopTheme(); cards.clear(); host.close(); bridge.close()
     }
   }

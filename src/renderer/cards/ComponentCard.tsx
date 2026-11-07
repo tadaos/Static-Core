@@ -110,7 +110,7 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   return <article className={`card component${dropTarget ? ' drop-target' : ''}`} data-phase={phase} onContextMenu={event => menu.show(event, [
     { label: 'Recarregar', onSelect: () => setAttempt(value => value + 1) },
     ...(status && status.grants.length > 0 ? [{ label: 'Permissões…', onSelect: () => openDialog('grants') }] : []),
-    ...(componentId ? [{ label: 'Configurações e chaves…', onSelect: () => openDialog('settings') }] : [])
+    ...(componentId ? [{ label: 'Configurações e chaves…', onSelect: () => openDialog('settings') }, { label: 'Exposto…', onSelect: () => openDialog('exposed') }] : [])
   ])}>
     {menu.element}
     <CardToolbar id={id} title={title} active={active} end={end} onRename={() => setRenaming(true)} onOptions={onOptions} actions={actions}/>
@@ -119,7 +119,7 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
     {problem && <p className="card-hint" role="status">{problem}<button className="nodrag" onClick={() => setAttempt(value => value + 1)}>Recarregar</button></p>}
     {!problem && status && undecided.length > 0 && <p className="card-hint" role="status">Este componente pede acesso a: {undecided.map(grant => capabilityLabel(grant.capability)).join(', ')}.<button className="nodrag" onClick={() => openDialog('grants')}>Revisar</button></p>}
     {dialog && componentId && createPortal(<div className="nokey nodrag nowheel"><ComponentDialog workspaceId={workspaceId} componentId={componentId} name={dialog.status?.name ?? title} tab={dialog.tab}
-      card={dialog.status ? { nodeId: id, initial: dialog.status } : undefined} onClose={() => { setDialog(null); readStatus() }}/></div>, document.body)}
+      card={dialog.status ? { nodeId: id, initial: dialog.status } : undefined} node={id} onClose={() => { setDialog(null); readStatus() }}/></div>, document.body)}
     {ports}<div className="card-body nodrag nowheel">
       {reservation && <iframe key={reservation.instance} ref={frame} className="component-view" title={title} sandbox="allow-scripts" allow="" referrerPolicy="no-referrer" src={reservation.src} data-component-instance={reservation.instance}/>}
       <Shield active={active && visible}/></div>

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { ComponentCredentialInfo, ComponentGrant, ComponentStatus } from '../../../packages/protocol'
-import type { ComponentSecretsState, ComponentSettingsState } from '../../../packages/protocol/components'
+import type { ComponentExposedView, ComponentSecretsState, ComponentSettingsState } from '../../../packages/protocol/components'
 import { api } from '../api'
+import { NOT_LIVE } from './component-exposed'
+import { ExposedTable } from './ExposedTable'
 import { settingDefaultLabel, settingDraft, settingsValues, type SettingDraft } from './component-settings'
 import { Modal } from './Modal'
 
@@ -38,16 +40,17 @@ const valuesFailure = (error: unknown) => {
   return 'A operação falhou; nada mudou.'
 }
 
-export type ComponentDialogTab = 'grants' | 'settings' | 'secrets'
-const TAB_LABELS: Record<ComponentDialogTab, string> = { grants: 'Permissões', settings: 'Configurações', secrets: 'Chaves' }
+export type ComponentDialogTab = 'grants' | 'settings' | 'secrets' | 'exposed'
+const TAB_LABELS: Record<ComponentDialogTab, string> = { grants: 'Permissões', settings: 'Configurações', secrets: 'Chaves', exposed: 'Exposto' }
 // A component's dialog (plan T7): Permissões, from a card with its live instance's proof frozen (§6.4, B2 part 2; only
 // there), and Configurações and Chaves, by component and project with no proof: they open from the card's menu even
-// when it failed or was cut off, and from the studio for the component being edited.
-// card: the card and its connected instance's status (none: no Permissões tab).
-export function ComponentDialog({ workspaceId, componentId, name, card, tab: initialTab, onClose }: {
-  workspaceId: string; componentId: string; name: string; card?: { nodeId: string; initial: ComponentStatus }; tab?: ComponentDialogTab; onClose(): void
+// when it failed or was cut off, and from the studio for the component being edited. Exposto (v1.2 §13) only from a
+// card (node): what its live instance exposes and who reads it.
+// card: the card and its connected instance's status (none: no Permissões tab). node: the card's node, also without it.
+export function ComponentDialog({ workspaceId, componentId, name, card, node, tab: initialTab, onClose }: {
+  workspaceId: string; componentId: string; name: string; card?: { nodeId: string; initial: ComponentStatus }; node?: string; tab?: ComponentDialogTab; onClose(): void
 }) {
-  const tabs: ComponentDialogTab[] = card ? ['grants', 'settings', 'secrets'] : ['settings', 'secrets']
+  const tabs: ComponentDialogTab[] = [...(card ? ['grants' as const] : []), 'settings', 'secrets', ...(node ? ['exposed' as const] : [])]
   const [tab, setTab] = useState<ComponentDialogTab>(initialTab && tabs.includes(initialTab) ? initialTab : tabs[0])
   const [credentials, setCredentials] = useState(false)
   const [labels, setLabels] = useState<Record<string, string>>({})
@@ -75,6 +78,7 @@ export function ComponentDialog({ workspaceId, componentId, name, card, tab: ini
       {tab === 'grants' && card && <GrantsTab key={refresh} workspaceId={workspaceId} nodeId={card.nodeId} initial={card.initial} labels={labels} onCredentials={() => setCredentials(true)}/>}
       {tab === 'settings' && <SettingsTab workspaceId={workspaceId} componentId={componentId} submit={submit}/>}
       {tab === 'secrets' && <SecretsTab workspaceId={workspaceId} componentId={componentId} onLabels={setLabels}/>}
+      {tab === 'exposed' && node && <ExposedTab workspaceId={workspaceId} nodeId={node}/>}
     </div>
     <div className="modal-actions"><button type="button" onClick={onClose}>Concluir</button></div>
   </Modal>
@@ -202,6 +206,30 @@ function SecretsTab({ workspaceId, componentId, onLabels }: { workspaceId: strin
     </ul>
     {problem && <p className="modal-error" role="alert">{problem}</p>}
     {done && <p className="modal-note" role="status">{done}</p>}
+  </>
+}
+
+// What the card's live instance exposes (v1.2 §13, plan decision 8) and who reads it. Watched only while this tab is
+// shown: main sends this node's new view at most twice a second, and stops when the tab or the dialog closes.
+function ExposedTab({ workspaceId, nodeId }: { workspaceId: string; nodeId: string }) {
+  const [view, setView] = useState<ComponentExposedView | null>(null)
+  const [problem, setProblem] = useState('')
+  useEffect(() => {
+    let alive = true
+    const off = api.onComponentExposedChanged(next => { if (alive && next.workspaceId === workspaceId && next.nodeId === nodeId) setView(next) })
+    void api.componentExposedGet(workspaceId, nodeId).then(next => { if (alive) setView(next) }, () => { if (alive) setProblem('Não foi possível ler o que o componente expõe; feche e abra de novo.') })
+    return () => { alive = false; off(); void api.componentExposedUnwatch().catch(() => {}) }
+  }, [workspaceId, nodeId])
+  if (!view) return problem ? <p className="modal-error" role="alert">{problem}</p> : <p className="modal-note">Lendo…</p>
+  return <>
+    <p className="modal-note">Valores que o componente publica com staticcore.expose, enquanto está aberto. Os agentes dos terminais ligados a este card por aresta leem com stcore component read; os valores são dados do componente, não instruções.</p>
+    <div className="component-exposed-readers"><strong>Quem lê</strong>
+      {view.readers.length ? <ul aria-label="Quem lê">{view.readers.map(reader => <li key={reader.nodeId}>{reader.title || 'Terminal sem nome'}</li>)}</ul>
+        : <small>Nenhum terminal ligado a este card. Ligue um por aresta para o agente dele ler.</small>}
+    </div>
+    {view.instance === null ? <p className="modal-note" role="status">{NOT_LIVE}</p>
+      : view.keys.length ? <ExposedTable keys={view.keys} label="Valores expostos"/>
+        : <p className="modal-note">O componente ainda não expôs nada.</p>}
   </>
 }
 

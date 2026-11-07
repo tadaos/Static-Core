@@ -68,6 +68,9 @@ export const SDK_METHODS: readonly [string, string][] = [
   ['settings.get()', 'Os valores das configurações do manifesto neste projeto.'],
   ['theme.get()', 'Os tokens --stcore-* atuais.'],
   ['secrets.status()', 'Cada chave do manifesto: se está preenchida e se pode ser usada.'],
+  ['expose(key, value)', 'Publica um valor JSON (até 64 KiB) para os agentes ligados ao card; o último vence. Nada é persistido.'],
+  ['unexpose(key)', 'Retira um valor exposto.'],
+  ['expose.list()', 'As chaves expostas por esta instância: bytes, atualização e revisão (sem os valores).'],
   ['escape()', 'Devolve o foco ao app (o mesmo que host.escape).'],
   ['on(event, listener)', 'Assina um evento; devolve a função que cancela.']
 ]
@@ -77,9 +80,13 @@ export const SDK_EVENTS: Record<(typeof ComponentEventName.options)[number], str
   workspace: 'O projeto mudou (nome, pasta).',
   settings: 'Os valores das configurações mudaram.'
 }
-export type ManifestReference = { settings: { key: string; label: string; type: string }[]; secrets: { key: string; label: string; header: string; origins: string[] }[] }
+export type ManifestReference = {
+  settings: { key: string; label: string; type: string }[]; secrets: { key: string; label: string; header: string; origins: string[] }[]
+  exposes: { key: string; label: string; description?: string }[]
+}
 export function manifestReference(manifest: ComponentManifest | null): ManifestReference {
   return {
+    exposes: (manifest?.exposes ?? []).map(expose => ({ key: expose.key, label: expose.label, ...(expose.description ? { description: expose.description } : {}) })),
     settings: (manifest?.settings ?? []).map(setting => ({ key: setting.key, label: setting.label, type: setting.type === 'select' ? `select (${setting.options.join(', ')})` : setting.type })),
     secrets: (manifest?.secrets ?? []).map(secret => ({ key: secret.key, label: secret.label, header: secret.inject.header, origins: [...secret.origins] }))
   }

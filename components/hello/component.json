@@ -3,10 +3,14 @@
   "id": "hello",
   "name": "Olá",
   "icon": "component",
-  "defaultSize": { "width": 320, "height": 200 },
+  "defaultSize": { "width": 320, "height": 220 },
   "requests": {},
   "settings": [
     { "key": "saudacao", "label": "Saudação", "type": "text", "default": "Olá" },
     { "key": "mostrarTema", "label": "Mostrar a cor do tema", "type": "boolean", "default": true }
+  ],
+  "exposes": [
+    { "key": "contador", "label": "Cliques", "description": "Quantas vezes o botão Contar foi clicado desde que a página abriu." },
+    { "key": "saudacao", "label": "Saudação", "description": "A saudação mostrada, vinda de Configurações." }
   ]
 }

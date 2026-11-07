@@ -62,6 +62,12 @@ describe('studio reference', () => {
     for (const [call] of SDK_METHODS) {
       const [path] = call.split('(')
       const [first, second] = path.split('.')
+      // expose and unexpose are shorthand members; expose.list hangs on the expose function itself.
+      if (first === 'expose' || first === 'unexpose') {
+        expect(componentSdk).toContain(`    ${first},\n`)
+        if (second) expect(componentSdk).toContain(`${first}.${second} = `)
+        continue
+      }
       expect(componentSdk).toContain(second ? `${second}: ` : `${first}: `)
       if (second) expect(componentSdk).toContain(`${first}: Object.freeze`)
     }
@@ -71,12 +77,14 @@ describe('studio reference', () => {
     const reference = manifestReference({
       schemaVersion: 1, id: 'x', name: 'X', icon: 'component', defaultSize: { width: 300, height: 200 }, requests: { http: ['https://api.example.com'] },
       settings: [{ key: 'mode', label: 'Modo', type: 'select', options: ['a', 'b'], default: 'a' }, { key: 'n', label: 'N', type: 'number', default: 3 }],
-      secrets: [{ key: 'token', label: 'Token', origins: ['https://api.example.com'], inject: { header: 'Authorization', format: 'Bearer {value}' } }]
+      secrets: [{ key: 'token', label: 'Token', origins: ['https://api.example.com'], inject: { header: 'Authorization', format: 'Bearer {value}' } }],
+      exposes: [{ key: 'contador', label: 'Cliques', description: 'Quantos cliques' }, { key: 'nome', label: 'Nome' }]
     })
+    expect(reference.exposes).toEqual([{ key: 'contador', label: 'Cliques', description: 'Quantos cliques' }, { key: 'nome', label: 'Nome' }])
     expect(reference.settings).toEqual([{ key: 'mode', label: 'Modo', type: 'select (a, b)' }, { key: 'n', label: 'N', type: 'number' }])
     expect(reference.secrets).toEqual([{ key: 'token', label: 'Token', header: 'Authorization', origins: ['https://api.example.com'] }])
     expect(JSON.stringify(reference)).not.toContain('Bearer')
-    expect(manifestReference(null)).toEqual({ settings: [], secrets: [] })
+    expect(manifestReference(null)).toEqual({ settings: [], secrets: [], exposes: [] })
   })
   it('samples each theme token', () => {
     const tokens = new ComponentTheme().tokens()

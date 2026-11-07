@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { ComponentEventName, ComponentHandshake, ComponentManifest, ComponentReady, type ComponentLogLevel } from '../../../packages/protocol/components'
 import type { StudioPreviewStatus } from '../../../packages/protocol'
+import type { StudioPreviewExposed } from '../../../packages/protocol/components'
+import { NOT_LIVE } from '../menus/component-exposed'
+import { ExposedTable } from '../menus/ExposedTable'
 import { ComponentTheme } from '../../main/components/theme'
 import { api } from '../api'
 import { loadTheme } from '../theme'
@@ -51,7 +54,9 @@ export function StudioPreview({ workspaceId, componentId, name, manifestText }: 
   const [resizing, setResizing] = useState(false)
   const [lines, dispatch] = useReducer(consoleReducer, NO_CONSOLE)
   const [shown, setShown] = useState<ReadonlySet<ComponentLogLevel>>(new Set(LEVELS))
-  const [tab, setTab] = useState<'console' | 'reference'>('console')
+  const [tab, setTab] = useState<'console' | 'exposed' | 'reference'>('console')
+  // What this preview's instance exposes (plan decision 9): main's view, kept here only; no agent reads a preview.
+  const [exposed, setExposed] = useState<StudioPreviewExposed | null>(null)
   const frame = useRef<HTMLIFrameElement>(null)
   const reservationRef = useRef(reservation); reservationRef.current = reservation
   const panel = useRef<HTMLElement>(null)
@@ -60,7 +65,7 @@ export function StudioPreview({ workspaceId, componentId, name, manifestText }: 
   // Reserve (again at each attempt: the same pair keeps the session) and read the saved manifest for its defaultSize.
   useEffect(() => {
     let alive = true
-    setReservation(null); setStatus(null); setProblem('')
+    setReservation(null); setStatus(null); setProblem(''); setExposed(null)
     if (!workspaceId) { setPhase('none'); return }
     setPhase('reserving')
     void api.studioFileRead(componentId, MANIFEST).then(content => { if (alive && content.encoding === 'utf8') setSaved(content.data) }, () => {})
@@ -112,7 +117,8 @@ export function StudioPreview({ workspaceId, componentId, name, manifestText }: 
       panel.current?.focus()
     })
     const log = api.onStudioPreviewLog(line => dispatch({ type: 'add', line }))
-    return () => { changed(); revoked(); escape(); log() }
+    const exposes = api.onStudioPreviewExposed(view => { if (mine(view.instance)) setExposed(view) })
+    return () => { changed(); revoked(); escape(); log(); exposes() }
   }, [])
 
   const items = status ? requestItems(status.grants) : []
@@ -177,6 +183,7 @@ export function StudioPreview({ workspaceId, componentId, name, manifestText }: 
     <div className="studio-dock">
       <div role="tablist" aria-label="Console e referência" className="studio-dock-tabs">
         <button type="button" role="tab" aria-selected={tab === 'console'} onClick={() => setTab('console')}>Console{lines.lines.length ? ` (${lines.lines.length})` : ''}</button>
+        <button type="button" role="tab" aria-selected={tab === 'exposed'} onClick={() => setTab('exposed')}>Exposto{phase === 'connected' && exposed?.keys.length ? ` (${exposed.keys.filter(item => item.value !== null).length})` : ''}</button>
         <button type="button" role="tab" aria-selected={tab === 'reference'} onClick={() => setTab('reference')}>Referência</button>
         {tab === 'console' && <span className="studio-dock-tools">
           {LEVELS.map(level => <label key={level}><input type="checkbox" checked={shown.has(level)} onChange={event => setShown(current => {
@@ -185,7 +192,9 @@ export function StudioPreview({ workspaceId, componentId, name, manifestText }: 
           <button type="button" onClick={() => dispatch({ type: 'clear' })}>Limpar</button>
         </span>}
       </div>
-      {tab === 'console' ? <Console lines={filterLines(lines.lines, shown)}/> : <Reference componentId={componentId} manifestText={manifestText ?? saved}/>}
+      {tab === 'console' ? <Console lines={filterLines(lines.lines, shown)}/>
+        : tab === 'exposed' ? <Exposed view={phase === 'connected' ? exposed : null}/>
+          : <Reference componentId={componentId} manifestText={manifestText ?? saved}/>}
     </div>
   </section>
 }
@@ -202,6 +211,16 @@ function Console({ lines }: { lines: ReturnType<typeof filterLines> }) {
   return <ol ref={list} className="studio-console" aria-label="Console da prévia">
     {lines.map(line => <li key={line.id} data-level={line.level}><time>{lineTime(line.at)}</time><b>{line.level}</b><span>{line.text}</span></li>)}
   </ol>
+}
+
+// view: the connected preview's (null: no live instance).
+function Exposed({ view }: { view: StudioPreviewExposed | null }) {
+  return <div className="studio-exposed">
+    <p className="studio-muted">O que a prévia publica com staticcore.expose. Fica neste estúdio: nenhum agente lê a prévia (ela não tem card).</p>
+    {!view ? <p className="studio-muted">{NOT_LIVE}</p>
+      : view.keys.length ? <ExposedTable keys={view.keys} label="Valores expostos pela prévia"/>
+        : <p className="studio-muted">A prévia ainda não expôs nada.</p>}
+  </div>
 }
 
 function Reference({ componentId, manifestText }: { componentId: string; manifestText: string | undefined }) {
@@ -225,6 +244,9 @@ function Reference({ componentId, manifestText }: { componentId: string; manifes
     <h4>Chaves (secrets)</h4>
     {declared.secrets.length ? <dl>{declared.secrets.map(secret => <div key={secret.key}><dt><code>{secret.key}</code></dt><dd>{secret.header} · {secret.label} · {secret.origins.join(', ')}</dd></div>)}</dl>
       : <p className="studio-muted">Nenhuma declarada.</p>}
+    <h4>Exposes</h4>
+    {declared.exposes.length ? <dl>{declared.exposes.map(expose => <div key={expose.key}><dt><code>{expose.key}</code></dt><dd>{expose.label}{expose.description ? ` · ${expose.description}` : ''}</dd></div>)}</dl>
+      : <p className="studio-muted">Nenhum declarado (staticcore.expose aceita chaves não declaradas).</p>}
     <h4>SDK v1 (window.staticcore)</h4>
     <dl>{SDK_METHODS.map(([call, text]) => <div key={call}><dt><code>{call}</code></dt><dd>{text}</dd></div>)}</dl>
     <h4>Eventos (on)</h4>

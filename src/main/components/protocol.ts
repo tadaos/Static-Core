@@ -132,19 +132,40 @@ addEventListener('message', e => {
   };
   const exposing = new Map();
   let exposeQueued = false;
+  // Last value wins also past the host's rate: an update the host dropped (dropped: true) is kept here, in the iframe
+  // only, and sent once more ~100 ms later (one timer for every key), unless a newer update of that key came since.
+  // seq: the newest update queued per key; a dropped answer of an older one is never resent.
+  const exposeSeq = new Map();
+  const exposeRetry = new Map();
+  let exposeRetryTimer = 0;
+  const exposeRetryFlush = () => {
+    exposeRetryTimer = 0;
+    const batch = [...exposeRetry.entries()];
+    exposeRetry.clear();
+    for (const [key, item] of batch) if (exposeSeq.get(key) === item.seq) call(item.method, item.params, 80).catch(() => {});
+  };
   const exposeFlush = () => {
     exposeQueued = false;
-    const batch = [...exposing.values()];
+    const batch = [...exposing.entries()];
     exposing.clear();
-    for (const item of batch) {
-      call(item.method, item.params, 80).then(value => { for (const waiter of item.waiters) waiter.resolve(value); }, error => { for (const waiter of item.waiters) waiter.reject(error); });
+    for (const [key, item] of batch) {
+      call(item.method, item.params, 80).then(value => {
+        if (value && value.dropped === true && exposeSeq.get(key) === item.seq) {
+          exposeRetry.set(key, item);
+          if (!exposeRetryTimer) exposeRetryTimer = setTimeout(exposeRetryFlush, 100);
+        }
+        for (const waiter of item.waiters) waiter.resolve(value);
+      }, error => { for (const waiter of item.waiters) waiter.reject(error); });
     }
   };
   const exposeQueue = (key, method, params) => new Promise((resolve, reject) => {
     const waiters = exposing.get(key)?.waiters || [];
     waiters.push({ resolve, reject });
+    const seq = (exposeSeq.get(key) || 0) + 1;
+    exposeSeq.set(key, seq);
+    exposeRetry.delete(key);
     exposing.delete(key);
-    exposing.set(key, { method, params, waiters });
+    exposing.set(key, { method, params, waiters, seq });
     if (!exposeQueued) { exposeQueued = true; queueMicrotask(exposeFlush); }
   });
   const expose = (key, value) => {

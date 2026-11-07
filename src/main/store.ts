@@ -19,6 +19,12 @@ export class Store {
     this.cardListeners.add(listener)
     return () => { this.cardListeners.delete(listener) }
   }
+  // A workspace's layout was written (any writer: the canvas, notes, Portals, card sync). Only the id; listeners read it.
+  private layoutListeners = new Set<(workspaceId: string) => void>()
+  onLayoutSaved(listener: (workspaceId: string) => void) {
+    this.layoutListeners.add(listener)
+    return () => { this.layoutListeners.delete(listener) }
+  }
   readonly db: DatabaseSync
   constructor(filename: string) {
     this.db = new DatabaseSync(filename)
@@ -81,6 +87,9 @@ export class Store {
     // Notes live in their own CAS records; layout saves never overwrite text.
     for (const node of layout.nodes) if (node.type === 'note') { delete node.data.content; delete node.data.revision }
     if (!this.db.prepare('UPDATE workspaces SET layout=? WHERE id=?').run(JSON.stringify(layout), id).changes) throw new Error('Workspace inexistente')
+    for (const listener of this.layoutListeners) {
+      try { listener(id) } catch { /* A saved layout must not appear to fail because a view closed. */ }
+    }
   }
   saveNote(workspace: string, id: string, content: string, revision: number) {
     this.workspace(workspace)

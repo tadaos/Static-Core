@@ -3,7 +3,7 @@ import type { AutoResumeCancelResult, AutoResumeDetailCode, AutoResumeProgress, 
 import type { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, DeliveryCaptureSaveResult } from './delivery-capture'
 import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } from './delivery'
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
-import type { ComponentBinding, ComponentChanged, ComponentHandshake, ComponentSecretsState, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewLogEvent } from './components'
+import type { ComponentBinding, ComponentChanged, ComponentExposedView, ComponentHandshake, ComponentSecretsState, StudioPreviewExposed, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewLogEvent } from './components'
 import type { HookDiagnostics } from './hook-diagnostics'
 export * from './invocations'
 export * from './delivery'
@@ -215,6 +215,11 @@ export interface DesktopApi {
   componentSecretsState(workspace: string, componentId: string): Promise<ComponentSecretsState>
   componentSecretSet(workspace: string, componentId: string, key: string, value: string): Promise<ComponentSecretsState>
   componentSecretRemove(workspace: string, componentId: string, key: string): Promise<ComponentSecretsState>
+  // v1.2 §13, Exposto (plan decision 8): the card's view (instance null: nothing live); asking also watches that node,
+  // and while watched main sends its new view at most twice a second; unwatch when the dialog closes.
+  componentExposedGet(workspaceId: string, nodeId: string): Promise<ComponentExposedView>
+  componentExposedUnwatch(): Promise<void>
+  onComponentExposedChanged(callback: (view: ComponentExposedView) => void): () => void
   // The studio (§6.4 §11), main frame only, no proof. Files of the user's packages (factory ones list and read only):
   // flat names, component.json plus the extensions the host serves, ≤64 files, ≤2 MiB each, ≤16 MiB in all; text as
   // utf8, binaries as base64; writes are atomic; component.json is never created, renamed or deleted. Duplicate copies
@@ -256,6 +261,8 @@ export interface DesktopApi {
   onStudioPreviewChanged(callback: (event: { instance: string; reason: 'files' | 'manifest' }) => void): () => void
   onStudioPreviewRevoked(callback: (event: { instance: string }) => void): () => void
   onStudioPreviewEscape(callback: (event: { instance: string }) => void): () => void
+  // What this window's preview exposes (plan decision 9), at most twice a second; it stays in the studio.
+  onStudioPreviewExposed(callback: (view: StudioPreviewExposed) => void): () => void
   credentialsList(): Promise<ComponentCredentialInfo[]>
   credentialsCreate(input: ComponentCredentialInput): Promise<ComponentCredentialInfo>
   credentialsDelete(ref: string): Promise<void>

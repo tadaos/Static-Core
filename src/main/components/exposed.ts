@@ -69,7 +69,7 @@ export class ComponentExposed {
   private states = new Map<string, State>()
   constructor(private deps: {
     now?: () => number
-    // An instance's exposed state changed (applied update, removal or cleanup). Never carries values.
+    // An instance's exposed state changed (opened, applied update, removal or closed). Never carries values.
     changed?: (binding: ComponentBinding, kind: ComponentInstanceKind) => void
   } = {}) {}
   private now() {
@@ -79,12 +79,13 @@ export class ComponentExposed {
   open(binding: ComponentBinding, kind: ComponentInstanceKind) {
     this.close(binding.instance)
     this.states.set(binding.instance, { binding, kind, entries: new Map(), bytes: 0, revision: 0, window: this.now(), count: 0 })
+    this.deps.changed?.(binding, kind)
   }
   close(instance: string) {
     const state = this.states.get(instance)
     if (!state) return
     this.states.delete(instance)
-    if (state.entries.size) this.deps.changed?.(state.binding, state.kind)
+    this.deps.changed?.(state.binding, state.kind)
   }
   private state(binding: ComponentBinding) {
     const state = this.states.get(binding.instance)

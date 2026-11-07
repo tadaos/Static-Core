@@ -306,6 +306,45 @@ describe('SDK expose (v1.2)', () => {
     void t.staticcore.expose.list()
     expect(t.sent('expose.list')).toHaveLength(1)
   })
+  it('resends once, ~100 ms later, an update the host dropped, unless a newer one of that key came since', async () => {
+    const t = sdk()
+    const wait = (ms: number) => new Promise(done => setTimeout(done, ms))
+    void t.staticcore.expose('contador', 1)
+    void t.staticcore.expose('outro', 'a')
+    await Promise.resolve()
+    const [first, other] = t.sent('expose')
+    t.answer(first, { key: 'contador', bytes: 1, revision: 20, dropped: true })
+    t.answer(other, { key: 'outro', bytes: 3, revision: 20, dropped: true })
+    await Promise.resolve()
+    expect(t.sent('expose')).toHaveLength(2)
+    await wait(150)
+    // Both retained keys go out together, once.
+    const resent = t.sent('expose').slice(2)
+    expect(resent.map(message => message.params)).toEqual([{ key: 'contador', value: 1 }, { key: 'outro', value: 'a' }])
+    // A resend dropped again is not retried.
+    t.answer(resent[0], { key: 'contador', bytes: 1, revision: 20, dropped: true })
+    await wait(150)
+    expect(t.sent('expose')).toHaveLength(4)
+    // Superseded: a newer update of the key queued before the timer cancels the retained one.
+    void t.staticcore.expose('contador', 2)
+    await Promise.resolve()
+    const second = t.sent('expose')[4]
+    t.answer(second, { key: 'contador', bytes: 1, revision: 21, dropped: true })
+    await Promise.resolve()
+    void t.staticcore.expose('contador', 3)
+    await Promise.resolve()
+    await wait(150)
+    expect(t.sent('expose').slice(4).map(message => message.params.value)).toEqual([2, 3])
+    // An older update's late dropped answer never resends it over a newer one in flight.
+    void t.staticcore.expose('k', 'old')
+    await Promise.resolve()
+    const old = t.sent('expose').at(-1)
+    void t.staticcore.expose('k', 'new')
+    await Promise.resolve()
+    t.answer(old, { key: 'k', bytes: 5, revision: 22, dropped: true })
+    await wait(150)
+    expect(t.sent('expose').filter(message => message.params.key === 'k').map(message => message.params.value)).toEqual(['old', 'new'])
+  })
   it('rejects non-JSON values and bad keys locally, before sending; null is a value; 32 keys fit in one tick', async () => {
     const t = sdk()
     const cyclic: Record<string, unknown> = {}

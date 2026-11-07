@@ -3,7 +3,8 @@ import { Readable } from 'node:stream'
 import type { ComponentBinding } from '../../../packages/protocol/components'
 import { ComponentAgents } from '../components/agents'
 import { ComponentReadApi } from '../components/api'
-import type { ComponentInstance } from '../components/bridge'
+import type { ComponentInstance, ComponentInstanceKind } from '../components/bridge'
+import { ComponentExposed } from '../components/exposed'
 import { ComponentCredentials, componentCredentialHandlers } from '../components/credentials'
 import { ComponentDecisions } from '../components/decisions'
 import { ComponentHttp, type ComponentFetch } from '../components/http'
@@ -86,7 +87,9 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
     agents, theme, http, settings, secrets, preview,
     storage: new ComponentStorage(store.db)
   })
-  const router = new ComponentRouter(api)
+  // v1.2 §13: who watches what an instance exposes (the open dialog, the studio); told without values.
+  const exposedListeners = new Set<(binding: ComponentBinding, kind: ComponentInstanceKind) => void>()
+  const router = new ComponentRouter(api, Date.now, new ComponentExposed({ changed: (binding, kind) => { for (const listener of exposedListeners) listener(binding, kind) } }))
   const unsubscribe = [
     decisions.onChange(key => router.decisionChanged(key)),
     // §6.4 §10: revoking secret:<key>, or changing/removing the key, ends the calls in flight carrying it.
@@ -103,5 +106,6 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
     else if (!agents.hook(session, event, payload)) return
     router.notify(session.workspaceId, 'agents')
   }
-  return { decisions, credentials, settings, secrets, router, http, close() { for (const each of unsubscribe) each(); router.close() } }
+  const onExposedChanged = (listener: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) => { exposedListeners.add(listener); return () => { exposedListeners.delete(listener) } }
+  return { decisions, credentials, settings, secrets, router, http, onExposedChanged, close() { for (const each of unsubscribe) each(); router.close() } }
 }

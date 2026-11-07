@@ -112,6 +112,21 @@ export type ComponentReadResult = {
   revision: number
   values: Record<string, ComponentReadValue>
 }
+// v1.2 §13, the user's view (plan decision 8): what an instance exposes, for the card's dialog (Exposto) and the studio's
+// preview panel. Each value is its pretty JSON text cut at COMPONENT_EXPOSED_VIEW_BYTES (UTF-8); the renderer shows it
+// as text, never as HTML. Readers: the terminal cards linked to the component card by an edge.
+export const COMPONENT_EXPOSED_VIEW_BYTES = 4096
+export const ComponentExposedTarget = z.object({ workspaceId: z.string().uuid(), nodeId: z.string().uuid() }).strict()
+export type ComponentExposedKey = ComponentListedKey & { value: string | null, truncated: boolean }
+export type ComponentExposedView = {
+  workspaceId: string, nodeId: string
+  // null: no live instance (the card is not connected): nothing exposed.
+  instance: string | null
+  revision: number
+  readers: { nodeId: string, title: string }[]
+  keys: ComponentExposedKey[]
+}
+export type StudioPreviewExposed = { instance: string, revision: number, keys: ComponentExposedKey[] }
 // Component-provided text shown to an agent: every control, format (bidi), line/paragraph separator, ESC/ANSI/OSC and C1
 // character becomes a \uXXXX escape, so it can never forge a line, a header or a terminal sequence. Applied to JSON text
 // it stays valid JSON (those characters only occur inside strings there).
