@@ -16,6 +16,7 @@ import { CommandPalette } from './menus/CommandPalette'
 import { CredentialManager } from './menus/ComponentGrants'
 import { ThemeEditor } from './menus/ThemeEditor'
 import { Settings } from './menus/Settings'
+import { StudioHost } from './studio/StudioHost'
 import { setVisibleWorkspace } from './agent-count'
 import { applyTheme, loadTheme } from './theme'
 import '@xyflow/react/dist/style.css'
@@ -244,6 +245,11 @@ function App() {
     {settings && <Settings workspace={current} onClose={() => setSettings(false)} onThemeEditor={() => { setSettings(false); setThemeEditor(true) }} onCredentials={() => { setSettings(false); setCredentials(true) }}
       onConnectionsChanged={(workspaceId, layout) => replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout } : w))}/>}
     {credentials && <div className="nokey nodrag nowheel"><CredentialManager back="Fechar" onBack={() => setCredentials(false)}/></div>}
+    {/* The component studio (T5): which package a card shows, so a change on disk reaches the studio editing it. */}
+    <StudioHost componentOf={(workspaceId, nodeId) => {
+      const data = workspacesRef.current.find(w => w.id === workspaceId)?.layout.nodes.find(node => node.id === nodeId)?.data as { componentId?: unknown } | undefined
+      return typeof data?.componentId === 'string' ? data.componentId : undefined
+    }}/>
   </main></div>
 }
 applyTheme(loadTheme(), false)

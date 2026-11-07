@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import type { ComponentListing } from '../../../packages/protocol'
 import { api } from '../api'
 import type { ToolKind } from '../canvas/DrawLayer'
+import { openStudio } from '../studio/StudioHost'
 import { CredentialManager } from './ComponentGrants'
 
 // The floating menu of components (A1a): choosing a type turns the canvas into its drawing tool. Custom components
@@ -33,8 +34,13 @@ export function ComponentMenu({ tool, disabled, choose }: { tool: ToolKind | nul
       <p>Customizados</p>
       {custom === null ? <p className="component-menu-empty">Lendo…</p>
         : !custom.length ? <p className="component-menu-empty">Nenhum instalado</p>
-        : custom.map(item => <button role="menuitem" key={item.id} disabled={Boolean(item.error)} title={item.error ? 'Pacote recusado: manifesto inválido ou id repetido' : undefined}
-          onClick={() => pick(`component:${item.id}`)}>{item.name}{item.error && <small>indisponível</small>}</button>)}
+        : custom.map(item => <div className="component-menu-row" key={item.id}>
+          <button role="menuitem" disabled={Boolean(item.error)} title={item.error ? 'Pacote recusado: manifesto inválido ou id repetido' : undefined}
+            onClick={() => pick(`component:${item.id}`)}>{item.name}{item.error && <small>indisponível</small>}</button>
+          {!item.error && <button role="menuitem" className="component-menu-edit" aria-label={`Editar ${item.name}`} title={item.factory ? 'De fábrica: edita uma cópia' : 'Abrir no estúdio'}
+            onClick={() => { setOpen(false); openStudio({ kind: 'edit', component: item }) }}>Editar</button>}
+        </div>)}
+      <button role="menuitem" onClick={() => { setOpen(false); openStudio({ kind: 'new' }) }}>Novo componente…</button>
       <button role="menuitem" onClick={() => { setOpen(false); setCredentials(true) }}>Credenciais…</button>
     </div>}
     {credentials && createPortal(<div className="nokey nodrag nowheel"><CredentialManager back="Fechar" onBack={() => setCredentials(false)}/></div>, document.body)}

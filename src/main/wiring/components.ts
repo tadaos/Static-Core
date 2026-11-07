@@ -1,5 +1,5 @@
 import { app, MessageChannelMain, protocol, webContents, type MessagePortMain } from 'electron'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import { ComponentCredentialRef, ComponentCredentialUnselect, ComponentHandshake, ComponentId } from '../../../packages/protocol/components'
 import { componentSettingsHandlers } from '../components/settings'
@@ -85,7 +85,8 @@ export function wireComponents(core: Core) {
   }
   handle('components:list', async () => {
     const { packages, rejected } = await listPackages([directory], factory)
-    return [...packages.map(pkg => ({ id: pkg.manifest.id, name: pkg.manifest.name, icon: pkg.manifest.icon })), ...rejected.map(id => ({ id, name: id, icon: 'component', error: 'component_manifest_invalid' }))]
+    // factory: read only, the studio's Editar duplicates it (plan decision 9).
+    return [...packages.map(pkg => ({ id: pkg.manifest.id, name: pkg.manifest.name, icon: pkg.manifest.icon, factory: dirname(pkg.root) === resolve(factory) })),...rejected.map(id => ({ id, name: id, icon: 'component', error: 'component_manifest_invalid' }))]
   })
   // Each card's epoch: a reservation is valid only while no later reservation or end of the card happened. The package
   // is read with an await; anything since (the card removed, unmounted, its project closed, another reservation) makes

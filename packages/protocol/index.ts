@@ -104,7 +104,7 @@ export type ResumeInfo = { resume: 'exact' | 'none' | 'indeterminate'; reason?: 
 export type ReopenResult = { session: { id: string; generation: number; version?: string | null; role?: RoleInfo }; program: 'pwsh' | 'claude' | 'codex'; startup: StartupResult; resume?: ResumeInfo }
 export type CardArea = { x: number; y: number; width: number; height: number }
 // An installed component for the menu (§6.4): error when its package was refused (invalid manifest, duplicate id).
-export type ComponentListing = { id: string; name: string; icon: string; error?: string }
+export type ComponentListing = { id: string; name: string; icon: string; error?: string; factory?: boolean }
 // A component card's permissions (§6.4, B2 part 2). The proof is what the dialog froze when it opened: main grants only
 // while the card's live instance still has exactly this identity. grants: each capability the manifest asks for (http one
 // per origin, 'http:<origin>') with its persisted decision for this component, manifest and project (undecided: none

@@ -3,6 +3,7 @@ import type { ComponentListing } from '../../../packages/protocol'
 import { api } from '../api'
 import type { ToolKind } from '../canvas/DrawLayer'
 import { rank, type Command } from '../palette-search'
+import { openStudio } from '../studio/StudioHost'
 import { PRESETS, applyTheme } from '../theme'
 
 // The command palette (prototype §9, ctrl/cmd+K): only actions the app already has. The visible workspace's canvas
@@ -30,6 +31,8 @@ export function CommandPalette({ workspaces, onSelect, onCreate, onCredentials, 
       if (!canvas.grid) list.push({ id: 'fit', group: 'Ações', label: 'Ajustar zoom', run: canvas.fit })
       list.push({ id: 'view', group: 'Ações', label: canvas.grid ? 'Alternar para canvas' : 'Alternar para grade', run: canvas.toggleView })
     }
+    list.push({ id: 'studio:new', group: 'Componentes', label: 'Novo componente…', run: () => openStudio({ kind: 'new' }) })
+    list.push({ id: 'studio:edit', group: 'Componentes', label: 'Editar componente…', run: () => openStudio({ kind: 'pick' }) })
     list.push({ id: 'credentials', group: 'Ações', label: 'Credenciais…', run: onCredentials })
     list.push({ id: 'settings', group: 'Configurações', label: 'Configurações…', run: onSettings })
     for (const theme of PRESETS) list.push({ id: `theme:${theme.name}`, group: 'Temas', label: `Tema ${theme.name}`, run: () => applyTheme(theme) })
@@ -41,7 +44,8 @@ export function CommandPalette({ workspaces, onSelect, onCreate, onCredentials, 
     // Ctrl/Cmd+K, except in a terminal or a text field (the shell's kill-line, the note's own keys); Ctrl/Cmd+Shift+P
     // anywhere, the terminal included.
     const key = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      // The studio (T5) keeps its keys: no palette over it.
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || document.querySelector('.studio')) return
       const letter = event.key.toLowerCase(), focused = document.activeElement
       const typing = focused instanceof Element && !focused.closest('.palette') && Boolean(focused.closest('.xterm, textarea, input'))
       if (!(letter === 'p' && event.shiftKey) && !(letter === 'k' && !event.shiftKey && !typing)) return
