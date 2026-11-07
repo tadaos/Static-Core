@@ -22,6 +22,18 @@ Terminais gerenciados recebem `stcore` no PATH e credenciais da própria sessão
 
 Hooks são configurados por invocação. O Codex pode exigir revisão de trust para o comando exato; o aplicativo não o aceita automaticamente. Versões Claude não reconhecidas ficam sem entrega automática por padrão. Abrir um agente pode consumir sua assinatura/créditos; os smokes atuais usam apenas PowerShell.
 
+## Componentes customizados e Estúdio
+
+Componentes são páginas HTML/CSS/JS que rodam num card, num iframe isolado (`sandbox="allow-scripts"`, CSP sem rede nem script remoto), e falam com o app só pela ponte `window.staticcore` (SDK `/__sdk/v1.js`). Os seus ficam em `%APPDATA%/staticCore/<instância>/components/<id>/`; os de fábrica (Olá, Tarefas, Status do GitHub) vêm de `components/` e não são editáveis. Contrato completo em [6.4-componentes.md](progress/v5/contratos/6.4-componentes.md) (§9–§12 e o índice do Estúdio).
+
+**Criar e editar.** No menu **Componentes ▸ Customizados**, **Novo componente…** pede nome e id e abre o Estúdio a partir do modelo Olá (`component.json`, `index.html`, `style.css`, `hello.js`, um exemplo comentado de settings, `theme.get()` e eventos). **Editar** abre um componente seu; num de fábrica, cria uma cópia `<id>-copy` (os cards existentes continuam no original). O Estúdio tem a lista de arquivos, o editor (Ctrl+S salva, Ctrl+F busca, Esc fora do editor fecha) e a prévia ao lado, que recarrega a cada salvamento e mostra o console da página e uma Referência do SDK. A prévia roda no projeto aberto; as permissões que ela pede valem só para aquela sessão do Estúdio e o armazenamento dela é descartado ao fechar.
+
+**Variáveis expostas.** Tema: lista fechada de variáveis CSS `--stcore-bg`, `--stcore-surface`, `--stcore-border`, `--stcore-fg`, `--stcore-muted`, `--stcore-accent`, `--stcore-accent2`, `--stcore-warn`, `--stcore-danger`, `--stcore-radius`, `--stcore-scan`, `--stcore-font`, `--stcore-mono` (em `/__sdk/theme.css`, `staticcore.theme.get()` e `on('theme')`, sem recarregar). Configurações: `settings` no manifesto (até 16, text/number/boolean/select), preenchidas pelo usuário por projeto no diálogo do componente e lidas com `staticcore.settings.get()`/`on('settings')`; não são lugar de segredo. Chaves: `secrets` no manifesto (até 8), guardadas cifradas e injetadas pelo app como header (Authorization ou X-API-Key) só nas origens declaradas e concedidas, com autorização por chave; `staticcore.secrets.status()` diz só se cada uma está definida. **O app não entrega a chave ao componente; o servidor da origem pode refleti-la na resposta**: conceda uma chave apenas a origens em que você confia.
+
+**Exportar e importar.** **Exportar** (no Estúdio ou no card) salva um `.json` com o manifesto e os arquivos gravados, nunca configurações, chaves, permissões ou credenciais. **Importar componente…** (menu ou um `.json` solto no canvas) mostra uma revisão (nome, id, pedidos de acesso, chaves, arquivos) antes de instalar; substituir um id existente apaga as permissões dele. Nada é concedido ao instalar: cada acesso é permitido no card, em Permissões.
+
+**Limites.** Arquivos sem pastas, com as extensões que o host serve (.html, .js, .css, .svg como texto; .png, .jpg, .webp, .woff2 por Adicionar arquivo); até 64 arquivos, 2 MiB por arquivo, 16 MiB por pacote e 24 MiB por arquivo de importação. Uma página por componente (`index.html`), sem build/TypeScript, sem rascunho fora do disco e sem galeria ou OAuth nesta versão.
+
 ```powershell
 npm run typecheck
 npm test

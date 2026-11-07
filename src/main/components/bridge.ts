@@ -99,21 +99,38 @@ export class ComponentBridge {
       const identity = { frameTreeNodeId: frame.frameTreeNodeId, processId: frame.processId, routingId: frame.routingId }
       if (!this.navigate(contents.id, identity, event.url)) event.preventDefault()
     }
+    // will-frame-navigate does not fire for about:blank (Electron 44, the T8 gate): did-start-navigation does, for every
+    // cross-document navigation. It cannot be prevented, so a bound frame starting one revokes its instance (the
+    // document is gone, the protocol stops serving it); the navigations will-frame-navigate sees are still blocked.
+    const started = (event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => {
+      const frame = event.frame
+      if (!frame || event.isSameDocument || event.isMainFrame) return
+      this.started(contents.id, { frameTreeNodeId: frame.frameTreeNodeId, processId: frame.processId, routingId: frame.routingId })
+    }
     const destroyed = () => {
       for (const value of this.all()) {
         if (value.embedder === contents.id) this.destroy(value.binding.instance)
       }
     }
     contents.on('will-frame-navigate', navigate)
+    contents.on('did-start-navigation', started)
     contents.on('destroyed', destroyed)
     return () => {
       contents.removeListener('will-frame-navigate', navigate)
+      contents.removeListener('did-start-navigation', started)
       contents.removeListener('destroyed', destroyed)
       destroyed()
     }
   }
   private now() {
     return (this.deps.now ?? Date.now)()
+  }
+  // A cross-document navigation started in a frame: the instance already bound to it ends. The first, authorized
+  // navigation starts before its frame is bound (will-frame-navigate binds it), so it never matches.
+  started(embedder: number, frame: ComponentFrame) {
+    for (const value of this.all()) {
+      if (value.embedder === embedder && value.frame?.frameTreeNodeId === frame.frameTreeNodeId) this.destroy(value.binding.instance)
+    }
   }
   // Called synchronously from the window's will-frame-navigate listener.
   navigate(embedder: number, frame: ComponentFrame, url: string) {

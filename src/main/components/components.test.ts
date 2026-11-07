@@ -94,6 +94,23 @@ describe('component isolation', () => {
       }
     }
   })
+  it('revokes the instance whose bound frame starts another document (about:blank skips will-frame-navigate)', async () => {
+    const s = await setup()
+    try {
+      s.bridge.started(10, frame)
+      expect(s.bridge.navigate(10, frame, s.reservation.src)).toBe(true)
+      s.bridge.started(10, { ...frame, frameTreeNodeId: 99 })
+      s.bridge.started(11, frame)
+      expect((await s.handler(new Request(s.reservation.src))).status).toBe(200)
+      const css = () => s.handler(new Request(`stcore-component://${s.reservation.binding.instance}/__sdk/theme.css`)).then(response => response.status)
+      expect(await css()).toBe(200)
+      s.bridge.started(10, frame)
+      expect(await css()).not.toBe(200)
+      expect(() => s.bridge.hello(10, s.reservation.binding.instance)).toThrow('component_handshake_failed')
+    } finally {
+      await s.cleanup()
+    }
+  })
   it('invalidates handshake on reload before echo and replaces reservations', async () => {
     const s = await setup()
     try {

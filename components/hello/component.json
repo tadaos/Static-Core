@@ -4,5 +4,9 @@
   "name": "Olá",
   "icon": "component",
   "defaultSize": { "width": 320, "height": 200 },
-  "requests": {}
+  "requests": {},
+  "settings": [
+    { "key": "saudacao", "label": "Saudação", "type": "text", "default": "Olá" },
+    { "key": "mostrarTema", "label": "Mostrar a cor do tema", "type": "boolean", "default": true }
+  ]
 }

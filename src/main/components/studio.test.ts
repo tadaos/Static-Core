@@ -11,7 +11,8 @@ import { listPackages, loadPackage } from './packages'
 
 const factory = path.join(__dirname, '..', '..', '..', 'components')
 const temps: string[] = []
-afterEach(async () => { for (const dir of temps.splice(0)) await rm(dir, { recursive: true, force: true }) })
+// Retries: on Windows a reader (an antivirus) can hold a just-written file for a moment (ENOTEMPTY/EBUSY).
+afterEach(async () => { for (const dir of temps.splice(0)) await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) })
 async function setup(options: { rename?: typeof rename, forget?: (db: DatabaseSync, id: string) => void } = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), 'stcore-studio-'))
   temps.push(directory)
@@ -69,8 +70,11 @@ describe('studio: files of a user package', () => {
     expect(pkg.manifest).toMatchObject({ id: 'mine', name: 'Meu' })
     const listed = await studio.list('mine')
     expect(listed[0].name).toBe('component.json')
-    expect(listed.map(file => file.name)).toEqual(expect.arrayContaining(['index.html', 'hello.js', 'style.css', 'a.svg']))
-    expect(listed.find(file => file.name === 'a.svg')?.kind).toBe('text')
+    expect(listed.map(file => file.name).sort()).toEqual(['component.json', 'hello.js', 'index.html', 'style.css'])
+    // The template's settings come along; only id and name change.
+    expect(pkg.manifest.settings?.map(setting => [setting.key, setting.type])).toEqual([['saudacao', 'text'], ['mostrarTema', 'boolean']])
+    await studio.createFile({ componentId: 'mine', name: 'a.svg', encoding: 'utf8', data: '<svg xmlns="http://www.w3.org/2000/svg"/>' })
+    expect((await studio.list('mine')).find(file => file.name === 'a.svg')?.kind).toBe('text')
     await studio.writeFile({ componentId: 'mine', name: 'index.html', encoding: 'utf8', data: '<p>novo</p>' })
     expect(await studio.readFile({ componentId: 'mine', name: 'index.html' })).toEqual({ name: 'index.html', kind: 'text', encoding: 'utf8', data: '<p>novo</p>' })
     await studio.createFile({ componentId: 'mine', name: 'logo.png', encoding: 'base64', data: Buffer.from([0x89, 0x50, 0, 1]).toString('base64') })

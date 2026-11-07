@@ -1,3 +1,5 @@
+/* Só variáveis --stcore-*: o componente acompanha o tema do app sem recarregar. */
 body { margin: 0; padding: 16px; background: var(--stcore-bg, #090c10); color: var(--stcore-fg, #e6f9f7); font-family: var(--stcore-font, IBM Plex Sans, Segoe UI, system-ui, sans-serif); }
 h1 { margin: 0 0 8px; font-size: 18px; color: var(--stcore-accent, #e6d94c); }
-p { margin: 0; color: var(--stcore-muted, #778283); }
+p { margin: 0 0 4px; color: var(--stcore-muted, #778283); }
+code { font-family: var(--stcore-mono, Consolas, monospace); color: var(--stcore-accent2, #5ee6d8); }

@@ -3,13 +3,16 @@
 <head>
   <meta charset="utf-8">
   <title>Olá</title>
+  <!-- Tokens --stcore-* do tema do app (cores, fonte, raio), servidos pelo host. -->
   <link rel="stylesheet" href="/__sdk/theme.css">
   <link rel="stylesheet" href="style.css">
+  <!-- O SDK cria window.staticcore depois do handshake com o app. -->
   <script src="/__sdk/v1.js"></script>
   <script src="hello.js"></script>
 </head>
 <body>
-  <h1>Olá</h1>
+  <h1 id="greeting">Olá</h1>
   <p id="state">Aguardando a ponte…</p>
+  <p id="theme" hidden>Cor de destaque: <code id="accent"></code></p>
 </body>
 </html>

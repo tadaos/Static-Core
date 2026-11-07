@@ -11,10 +11,10 @@ const hits = { '/': 0, '/b': 0, '/form': 0 }
 const FORM = '<!doctype html><title>Fixture Form</title><p id="msg">Aguardando</p><input id="name" aria-label="Nome"><button id="go" onclick="document.getElementById(\'msg\').textContent = \'Enviado por \' + document.getElementById(\'name\').value">Enviar</button>'
 // B2 part 2: what a component's http.request reaches (the smoke's own origin, never the real network): a JSON answer,
 // a redirect to it (main follows it, authorizing the hop) and one that never answers (cut by a revocation).
-const componentHits = { slow: 0 }
+const componentHits = { slow: 0, data: 0 }
 const fixture = createServer((request, response) => {
   const path = new URL(request.url ?? '/', 'http://localhost').pathname
-  if (path === '/component-data') { response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"smoke":"ok"}'); return }
+  if (path === '/component-data') { componentHits.data++; response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"smoke":"ok"}'); return }
   if (path === '/component-redirect') { response.writeHead(307, { location: '/component-data' }); response.end(); return }
   if (path === '/component-slow') { componentHits.slow++; return }
   if (path in hits) hits[path]++
@@ -33,6 +33,8 @@ const fixtureOrigin = `http://127.0.0.1:${fixturePort}`
 const userComponent = (id, name, requests) => {
   cpSync(resolve('components', 'hello'), resolve(directory, 'components', id), { recursive: true })
   writeFileSync(resolve(directory, 'components', id, 'component.json'), JSON.stringify({ schemaVersion: 1, id, name, icon: 'component', defaultSize: { width: 320, height: 200 }, requests }))
+  // Two images the smoke loads from inside the component (a.svg before a revocation, b.svg after it).
+  for (const image of ['a.svg', 'b.svg']) writeFileSync(resolve(directory, 'components', id, image), '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>')
 }
 userComponent('smoke', 'Smoke', { storage: true, http: [fixtureOrigin] })
 userComponent('hello', 'Falso', {})
@@ -873,6 +875,95 @@ try {
   const cutShort = await (await componentFrame()).evaluate(() => window.smokeSlow)
   if (cutShort.ok || cutShort.code !== 'component_permission_denied') throw new Error('A revogação não cortou a requisição em voo: ' + JSON.stringify(cutShort))
   await expectCode('http.request depois da revogação', sdk('http.request', { url: `${fixtureOrigin}/component-data` }), 'component_permission_denied')
+  // T8: the studio, driven as a user. Novo componente… (Customizados menu) creates smoke-studio from the Olá template;
+  // the preview connects (its own instance, the card's handshake) and relays the template's console.log; typing in the
+  // editor is real keyboard input on CodeMirror's .cm-content (data-studio-file names the open file; no test hook in
+  // the app), Ctrl+S saves and the preview reloads with the new text.
+  await page.getByRole('button', { name: 'Componentes', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Novo componente…', exact: true }).click()
+  const newComponent = page.getByRole('dialog', { name: 'Novo componente' })
+  await newComponent.getByRole('textbox', { name: 'Nome' }).fill('Smoke Studio')
+  await newComponent.getByRole('textbox', { name: 'Id' }).fill('smoke-studio')
+  await newComponent.getByRole('button', { name: 'Criar e editar', exact: true }).click()
+  const studio = page.getByRole('dialog', { name: 'Estúdio: Smoke Studio' })
+  await studio.waitFor({ timeout: 20000 })
+  const previewState = studio.locator('.studio-preview .card-state')
+  const previewFrame = page.frameLocator('.studio-preview iframe.component-view')
+  const previewInstance = () => studio.locator('.studio-preview iframe.component-view').getAttribute('data-component-instance').catch(() => null)
+  const previewConnected = async () => {
+    await previewState.filter({ hasText: /^Conectado$/ }).waitFor({ timeout: 20000 }).catch(async error => { throw new Error(`${error.message}: ${await studio.locator('.studio-preview').innerText().catch(() => '')}`) })
+    await previewFrame.locator('#state', { hasText: 'Conectado' }).waitFor()
+  }
+  await previewConnected()
+  // The template's settings (defaults) and theme.get(): the greeting and the accent token.
+  await previewFrame.locator('#greeting', { hasText: 'Olá' }).waitFor()
+  await previewFrame.locator('#accent', { hasText: /^#[0-9a-f]{3,8}$/i }).waitFor()
+  await studio.locator('.studio-console li', { hasText: 'Olá conectado' }).first().waitFor()
+  const editor = studio.locator('.cm-content[data-studio-file="index.html"]')
+  await editor.waitFor()
+  const savedInstance = await previewInstance()
+  await editor.click()
+  await page.keyboard.press('Control+End')
+  // insertText: one input, so the HTML language's tag auto-close (on a typed ">") does not add a second </p>.
+  await page.keyboard.insertText('\n<p id="smoke-edit">Editado no smoke</p>\n')
+  await studio.locator('.studio-tab .studio-dirty').waitFor()
+  await page.keyboard.press('Control+S')
+  await studio.locator('.studio-tab .studio-dirty').waitFor({ state: 'detached' })
+  await until('prévia recarregada depois de salvar', async () => { const now = await previewInstance(); return !!now && now !== savedInstance }, 20000)
+  await previewConnected()
+  await previewFrame.locator('#smoke-edit', { hasText: 'Editado no smoke' }).waitFor()
+  // The Electron gate of the preview: its CSP refuses a fetch to an outside origin (nothing reaches the server), and
+  // the page navigating itself (location.href to its own index.html) is refused: the same document stays (its mark)
+  // in the same instance, which is revoked (Desconectado); Recarregar opens a new one. about:blank never reaches
+  // will-frame-navigate (Electron 44): it cannot be refused, so it must at least revoke (did-start-navigation).
+  const gatedInstance = await previewInstance()
+  const gated = page.frames().find(frame => frame.url().startsWith(`stcore-component://${gatedInstance}/`))
+  if (!gated) throw new Error('Frame da prévia não encontrado')
+  const dataHits = componentHits.data
+  const outside = await gated.evaluate(url => fetch(url).then(() => 'ok', error => `blocked:${error.name}`), `${fixtureOrigin}/component-data`)
+  if (!outside.startsWith('blocked:') || componentHits.data !== dataHits) throw new Error(`A CSP da prévia deixou o fetch externo passar: ${outside}`)
+  await gated.evaluate(() => { window.smokeMark = true; location.href = '/index.html' }).catch(() => {})
+  await page.waitForTimeout(500)
+  const stayed = await gated.evaluate(() => window.smokeMark).catch(error => String(error))
+  if (stayed !== true || !gated.url().startsWith(`stcore-component://${gatedInstance}/`)) throw new Error(`A prévia navegou para fora do próprio documento: ${stayed} ${gated.url()}`)
+  if (await previewInstance() !== gatedInstance) throw new Error('A navegação recusada trocou a instância da prévia')
+  await previewState.filter({ hasText: /^Desconectado$/ }).waitFor()
+  const reconnect = async () => {
+    await studio.locator('.studio-preview-bar').getByRole('button', { name: 'Recarregar', exact: true }).click()
+    await previewConnected()
+  }
+  await reconnect()
+  const blankInstance = await previewInstance()
+  const blank = page.frames().find(frame => frame.url().startsWith(`stcore-component://${blankInstance}/`))
+  if (!blank) throw new Error('Frame da prévia não encontrado')
+  await blank.evaluate(() => { location.href = 'about:blank' }).catch(() => {})
+  await previewState.filter({ hasText: /^Desconectado$/ }).waitFor()
+  const blankStatus = await page.evaluate(() => window.stcore.studioPreviewStatus().then(value => `alive:${value.instance}`, error => String(error.message)))
+  if (!blankStatus.includes('component_not_found')) throw new Error('about:blank na prévia não revogou a instância: ' + blankStatus)
+  await reconnect()
+  // Exportar by the IPC itself (the button opens a native save dialog): the files as saved, no component.json.
+  const shared = JSON.parse(await page.evaluate(() => window.stcore.studioExport('smoke-studio')))
+  if (shared.format !== 'stcore-component' || shared.manifest.id !== 'smoke-studio' || 'component.json' in shared.files || !shared.files['index.html']?.data.includes('Editado no smoke')) throw new Error('Exportação do estúdio inconsistente: ' + JSON.stringify(Object.keys(shared.files)))
+  // Fechar ends the preview (studio:preview-destroy): status has no instance and its frame is gone.
+  const lastPreview = await previewInstance()
+  await studio.getByRole('button', { name: 'Fechar', exact: true }).click()
+  await studio.waitFor({ state: 'detached' })
+  const status = await page.evaluate(() => window.stcore.studioPreviewStatus().then(value => `alive:${value.instance}`, error => String(error.message)))
+  if (!status.includes('component_not_found')) throw new Error('A prévia continuou viva depois de fechar o estúdio: ' + status)
+  if (page.frames().some(frame => frame.url().startsWith(`stcore-component://${lastPreview}/`))) throw new Error('O frame da prévia ficou depois de fechar o estúdio')
+  // Importar under another id, through the review screen: the same event a .json dropped on the canvas sends
+  // (stcore:import with the file's text; the menu entry opens a native dialog instead).
+  shared.manifest.id = 'smoke-studio-import'; shared.manifest.name = 'Smoke Importado'
+  await page.evaluate(text => window.dispatchEvent(new CustomEvent('stcore:import', { detail: { kind: 'file', name: 'smoke-studio.json', text } })), JSON.stringify(shared))
+  const review = page.getByRole('dialog', { name: 'Importar componente' })
+  await review.getByText('smoke-studio-import', { exact: true }).waitFor()
+  await review.getByRole('button', { name: 'Instalar', exact: true }).click()
+  const installed = page.getByRole('dialog', { name: 'Componente instalado' })
+  await installed.waitFor()
+  await installed.getByRole('button', { name: 'Fechar', exact: true }).click()
+  const components = await page.evaluate(() => window.stcore.componentsList())
+  if (!components.some(each => each.id === 'smoke-studio-import' && !each.error) || !components.some(each => each.id === 'smoke-studio' && !each.error)) throw new Error('Importação pelo estúdio não instalou o componente: ' + JSON.stringify(components.map(each => each.id)))
+  if (!readFileSync(resolve(directory, 'components', 'smoke-studio-import', 'index.html'), 'utf8').includes('Editado no smoke')) throw new Error('O componente importado não trouxe o arquivo editado')
   await page.getByRole('button', { name: 'Projeto…', exact: true }).click()
   const projectDialog = page.getByRole('dialog', { name: 'Opções do projeto' })
   await projectDialog.getByRole('textbox', { name: 'Nome do projeto' }).fill('Projeto Beta')
@@ -906,5 +997,5 @@ try {
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close(); fixture.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, granted on connecting with no dialog, band, Interromper revokes, new agent in the same card inherits (B3.3b, 5.30b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight, credential manager from the menu creates, lists and deletes a profile without showing the token, credential chosen and unselected (Nenhuma) for jira (B2 part 2)','real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, granted on connecting with no dialog, band, Interromper revokes, new agent in the same card inherits (B3.3b, 5.30b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight, credential manager from the menu creates, lists and deletes a profile without showing the token, credential chosen and unselected (Nenhuma) for jira (B2 part 2)', 'studio: Novo componente from the Olá template, preview connected with settings and theme.get, console relay, CodeMirror typing + Ctrl+S reloads the preview, preview CSP blocks an outside fetch and its self-navigation is refused (same instance, revoked), export by IPC, import under another id through the review screen, closing ends the preview (T8)', 'real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)
