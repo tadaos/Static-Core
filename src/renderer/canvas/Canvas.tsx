@@ -13,9 +13,12 @@ import { TerminalNode } from '../cards/TerminalCard'
 import { PortalNode } from '../cards/PortalCard'
 import { ComponentNode } from '../cards/ComponentCard'
 import { api } from '../api'
+import { importDropped } from '../studio/StudioHost'
 import { ActivityContext, CapabilityEdge } from './CapabilityEdge'
 import { SPLITS, cellRect, gridPlacement, placeInGrid, splitOf, withSlots } from './grid'
 
+const fileDrag = (event: { dataTransfer: DataTransfer; target: EventTarget }) =>
+  event.dataTransfer.types.includes('Files') && !(event.target instanceof Element && event.target.closest('.react-flow__node'))
 function UnknownNode({ data }: NodeProps) { return <article className="card"><header>{String(data.title)}</header><p>Módulo indisponível. Configuração preservada.</p><Ports/></article> }
 // D9: every card resizes on the canvas from its edges and corners, down to its kind's minimum; the new size is saved
 // with the layout like a move. In the grid the size is the cell's, so the handles are off.
@@ -161,6 +164,11 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
   return <GridMode.Provider value={grid}><OffGrid.Provider value={off}><ActivityContext.Provider value={activity}><ReactFlow ariaLabelConfig={ARIA} minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: grid }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
     panOnDrag={!tool && !grid} zoomOnScroll={false} panOnScroll={!grid}zoomOnPinch={!grid} zoomOnDoubleClick={!grid} nodesDraggable={!grid} nodesConnectable={!grid}
     multiSelectionKeyCode={null} selectionKeyCode={null} onPaneClick={() => setActive(null)} className={grid ? 'grid-mode' : undefined}
+    // T7: a component file dropped on the canvas's empty area opens the import review. Only an OS file drag (the
+    // connection drag is React Flow's pointer events, not HTML drag and drop) and never over a card, whose body
+    // (a terminal, a note, a component's own page) keeps the drop to itself.
+    onDragOver={event => { if (!fileDrag(event)) return; event.preventDefault(); event.dataTransfer.dropEffect = 'copy' }}
+    onDrop={event => { if (!fileDrag(event)) return; event.preventDefault(); void importDropped(event.dataTransfer.files) }}
     onPaneContextMenu={event => { if (grid || tool) event.preventDefault(); else openPane(event) }}
     onKeyDownCapture={event => {
       // §11: the focused card itself (not a terminal or field inside it) moves by arrows, 8 px or 32 with Shift, and

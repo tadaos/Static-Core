@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { migrate } from '../database'
 import { STUDIO_FILE_BYTES, STUDIO_IMPORT_BYTES } from '../../../packages/protocol/components'
-import { ComponentReservationGate, ComponentStudio, forgetComponentGrants, strictBase64, studioFileName, studioHandlers } from './studio'
+import { ComponentReservationGate, ComponentStudio, forgetComponentGrants, strictBase64, studioDialogHandlers, studioFileName, studioHandlers, type StudioDialogs } from './studio'
 import { listPackages, loadPackage } from './packages'
 
 const factory = path.join(__dirname, '..', '..', '..', 'components')
@@ -427,5 +427,38 @@ describe('studio: delete and IPC', () => {
     expect(await code(ipc['studio:file-read']({ componentId: 'hello', name: 'missing.js' }))).toBe('component_not_found')
     closed = true
     expect(await code(ipc['studio:files-list']({ componentId: 'hello' }))).toBe('component_shutdown')
+  })
+})
+
+describe('studio: native file dialogs (T7)', () => {
+  const dialogs = (over: Partial<StudioDialogs> = {}): StudioDialogs & { written: Map<string, string> } => {
+    const written = new Map<string, string>()
+    return { written, save: async () => 'C:/out/x.json', open: async () => 'C:/in/demo.stcore-component.json', size: async () => 10, read: async () => '{}', write: async (name, text) => { written.set(name, text) }, ...over }
+  }
+  it('exports to the chosen file with the suggested name, and does nothing when canceled', async () => {
+    const { studio } = await setup()
+    await studio.import({ text: pack('demo'), replace: false })
+    const suggested: string[] = []
+    const fake = dialogs({ save: async name => { suggested.push(name); return 'C:/out/demo.json' } })
+    const ipc = studioDialogHandlers(studio, fake, () => false)
+    expect(await ipc['studio:export-save']({ componentId: 'demo' })).toEqual({ saved: true })
+    expect(suggested).toEqual(['demo.stcore-component.json'])
+    expect(fake.written.get('C:/out/demo.json')).toBe(await studio.export('demo'))
+    const canceled = dialogs({ save: async () => null })
+    expect(await studioDialogHandlers(studio, canceled, () => false)['studio:export-save']({ componentId: 'demo' })).toEqual({ saved: false })
+    expect(canceled.written.size).toBe(0)
+    expect(await code(ipc['studio:export-save']({ componentId: '../x' }))).toBe('component_protocol_invalid')
+    expect(await code(studioDialogHandlers(studio, dialogs({ write: async () => { throw new Error('EACCES C:/secret/path') } }), () => false)['studio:export-save']({ componentId: 'demo' }))).toBe('component_file_failed')
+  })
+  it('reads the picked import file within the raw limit, without a BOM; null when canceled', async () => {
+    const { studio } = await setup()
+    const ipc = studioDialogHandlers(studio, dialogs({ read: async () => '\uFEFF{"a":1}' }), () => false)
+    expect(await ipc['studio:import-open']()).toEqual({ name: 'demo.stcore-component.json', text: '{"a":1}' })
+    expect(await studioDialogHandlers(studio, dialogs({ open: async () => null }), () => false)['studio:import-open']()).toBeNull()
+    const read = vi.fn(async () => '{}')
+    expect(await code(studioDialogHandlers(studio, dialogs({ size: async () => STUDIO_IMPORT_BYTES + 1, read }), () => false)['studio:import-open']())).toBe('component_limit_exceeded')
+    expect(read).not.toHaveBeenCalled()
+    expect(await code(studioDialogHandlers(studio, dialogs({ read: async () => { throw new Error('ENOENT') } }), () => false)['studio:import-open']())).toBe('component_file_failed')
+    expect(await code(studioDialogHandlers(studio, dialogs(), () => true)['studio:import-open']())).toBe('component_shutdown')
   })
 })

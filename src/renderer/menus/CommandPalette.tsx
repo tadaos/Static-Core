@@ -3,7 +3,7 @@ import type { ComponentListing } from '../../../packages/protocol'
 import { api } from '../api'
 import type { ToolKind } from '../canvas/DrawLayer'
 import { rank, type Command } from '../palette-search'
-import { openStudio } from '../studio/StudioHost'
+import { openImport, openStudio } from '../studio/StudioHost'
 import { PRESETS, applyTheme } from '../theme'
 
 // The command palette (prototype §9, ctrl/cmd+K): only actions the app already has. The visible workspace's canvas
@@ -33,6 +33,7 @@ export function CommandPalette({ workspaces, onSelect, onCreate, onCredentials, 
     }
     list.push({ id: 'studio:new', group: 'Componentes', label: 'Novo componente…', run: () => openStudio({ kind: 'new' }) })
     list.push({ id: 'studio:edit', group: 'Componentes', label: 'Editar componente…', run: () => openStudio({ kind: 'pick' }) })
+    list.push({ id: 'studio:import', group: 'Componentes', label: 'Importar componente…', run: () => openImport() })
     list.push({ id: 'credentials', group: 'Ações', label: 'Credenciais…', run: onCredentials })
     list.push({ id: 'settings', group: 'Configurações', label: 'Configurações…', run: onSettings })
     for (const theme of PRESETS) list.push({ id: `theme:${theme.name}`, group: 'Temas', label: `Tema ${theme.name}`, run: () => applyTheme(theme) })

@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { ComponentCredentialInfo, ComponentGrant, ComponentStatus } from '../../../packages/protocol'
+import type { ComponentSecretsState, ComponentSettingsState } from '../../../packages/protocol/components'
 import { api } from '../api'
+import { settingDefaultLabel, settingDraft, settingsValues, type SettingDraft } from './component-settings'
 import { Modal } from './Modal'
 
 const clean = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
@@ -18,18 +19,74 @@ const CAPABILITIES: Record<string, [string, string]> = {
   git: ['Git', 'Ver a pasta do projeto e o histórico de commits.'],
   storage: ['Armazenamento', 'Guardar dados deste componente neste projeto (até 1 MiB).']
 }
-export const capabilityLabel = (capability: string) => capability.startsWith('http:') ? `Rede: ${capability.slice(5)}` : CAPABILITIES[capability]?.[0] ?? capability
-const describe = (capability: string) => capability.startsWith('http:') ? `Fazer requisições a ${capability.slice(5)}, sem os seus logins nem cookies; as respostas chegam ao componente.` : CAPABILITIES[capability]?.[1] ?? ''
+// labels: the manifest's secret labels by key (secret:<key> shows as its label).
+export const capabilityLabel = (capability: string, labels: Record<string, string> = {}) => capability.startsWith('http:') ? `Rede: ${capability.slice(5)}`
+  : capability.startsWith('secret:') ? `Chave: ${labels[capability.slice(7)] ?? capability.slice(7)}` : CAPABILITIES[capability]?.[0] ?? capability
+// The revised promise (§6.4 §10, plan decision 5), word for word.
+export const SECRET_PROMISE = 'O app não entrega a chave ao componente; o servidor da origem pode refleti-la na resposta.'
+const describe = (capability: string) => capability.startsWith('http:') ? `Fazer requisições a ${capability.slice(5)}, sem os seus logins nem cookies; as respostas chegam ao componente.`
+  : capability.startsWith('secret:') ? `Enviar esta chave, definida em Chaves, nas requisições às origens dela. ${SECRET_PROMISE}` : CAPABILITIES[capability]?.[1] ?? ''
 const KINDS = { 'jira-cloud': 'Jira Cloud', 'jira-dc': 'Jira Data Center' } as const
+// What the Configurações and Chaves tabs say for each closed code (§6.4 §9 §10).
+const valuesFailure = (error: unknown) => {
+  const code = clean(error).match(/\bcomponent_[a-z_]+/)?.[0]
+  if (code === 'component_manifest_invalid' || code === 'component_not_found') return 'O pacote do componente está ausente ou com o manifesto inválido; corrija-o no estúdio.'
+  if (code === 'component_settings_quota') return 'As configurações passam de 4 KiB no total; encurte os textos.'
+  if (code === 'component_settings_invalid') return 'Algum valor não serve para este manifesto (ele pode ter mudado); feche e abra de novo.'
+  if (code === 'component_secret_invalid') return 'A chave tem até 8 KiB, sem quebras de linha nem caracteres de controle.'
+  if (code === 'component_credential_unavailable') return 'O armazenamento seguro do sistema não está disponível; nada foi salvo.'
+  return 'A operação falhou; nada mudou.'
+}
 
-// A component card's permissions (§6.4, B2 part 2), opened from the card with the proof frozen (the instance the user is
-// looking at): each capability its manifest asks for is allowed or denied on its own, saved for this version of the
-// component in this project. Main refuses once the instance changed. A denial or revocation cuts what is in flight.
-// The credential profile (for recipes such as Jira) is chosen here, among the saved ones for its origins.
-export function ComponentGrants({ workspaceId, nodeId, initial, onClose }: { workspaceId: string; nodeId: string; initial: ComponentStatus; onClose(): void }) {
+export type ComponentDialogTab = 'grants' | 'settings' | 'secrets'
+const TAB_LABELS: Record<ComponentDialogTab, string> = { grants: 'Permissões', settings: 'Configurações', secrets: 'Chaves' }
+// A component's dialog (plan T7): Permissões, from a card with its live instance's proof frozen (§6.4, B2 part 2; only
+// there), and Configurações and Chaves, by component and project with no proof: they open from the card's menu even
+// when it failed or was cut off, and from the studio for the component being edited.
+// card: the card and its connected instance's status (none: no Permissões tab).
+export function ComponentDialog({ workspaceId, componentId, name, card, tab: initialTab, onClose }: {
+  workspaceId: string; componentId: string; name: string; card?: { nodeId: string; initial: ComponentStatus }; tab?: ComponentDialogTab; onClose(): void
+}) {
+  const tabs: ComponentDialogTab[] = card ? ['grants', 'settings', 'secrets'] : ['settings', 'secrets']
+  const [tab, setTab] = useState<ComponentDialogTab>(initialTab && tabs.includes(initialTab) ? initialTab : tabs[0])
+  const [credentials, setCredentials] = useState(false)
+  const [labels, setLabels] = useState<Record<string, string>>({})
+  const [refresh, setRefresh] = useState(0)
+  const buttons = useRef<(HTMLButtonElement | null)[]>([])
+  const submit = useRef<() => void>(() => {})
+  useEffect(() => {
+    void api.componentSecretsState(workspaceId, componentId).then(state => setLabels(Object.fromEntries(state.secrets.map(each => [each.key, each.label]))), () => {})
+  }, [workspaceId, componentId])
+  if (credentials) return <CredentialManager onBack={() => { setCredentials(false); setRefresh(value => value + 1) }}/>
+  const keys = (event: KeyboardEvent, at: number) => {
+    const next = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? at + 1 : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? at - 1 : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : null
+    if (next === null) return
+    event.preventDefault(); const index = (next + tabs.length) % tabs.length
+    setTab(tabs[index]); buttons.current[index]?.focus()
+  }
+  submit.current = tab === 'grants' ? onClose : () => {}
+  return <Modal label={`Componente: ${name}`} onClose={onClose} onSubmit={() => submit.current()}>
+    <div role="tablist" aria-label={`Seções de ${name}`} aria-orientation="vertical" className="settings-tabs">
+      {tabs.map((id, at) => <button key={id} type="button" role="tab" id={`component-tab-${id}`} aria-controls={`component-panel-${id}`} aria-selected={tab === id} tabIndex={tab === id ? 0 : -1}
+        ref={element => { buttons.current[at] = element }} onClick={() => setTab(id)} onKeyDown={event => keys(event, at)}>{TAB_LABELS[id]}</button>)}
+    </div>
+    <div role="tabpanel" id={`component-panel-${tab}`} aria-labelledby={`component-tab-${tab}`} className="settings-panel">
+      <h3 className="settings-title">{TAB_LABELS[tab]}</h3>
+      {tab === 'grants' && card && <GrantsTab key={refresh} workspaceId={workspaceId} nodeId={card.nodeId} initial={card.initial} labels={labels} onCredentials={() => setCredentials(true)}/>}
+      {tab === 'settings' && <SettingsTab workspaceId={workspaceId} componentId={componentId} submit={submit}/>}
+      {tab === 'secrets' && <SecretsTab workspaceId={workspaceId} componentId={componentId} onLabels={setLabels}/>}
+    </div>
+    <div className="modal-actions"><button type="button" onClick={onClose}>Concluir</button></div>
+  </Modal>
+}
+
+// The card's permissions: each capability its manifest asks for is allowed or denied on its own, saved for this
+// version of the component in this project. Main refuses once the instance changed. A denial or revocation cuts what
+// is in flight. The credential profile (for recipes such as Jira) is chosen here, among the saved ones for its origins.
+// Reopened after Credenciais (a new key), it reads the status again.
+function GrantsTab({ workspaceId, nodeId, initial, labels, onCredentials }: { workspaceId: string; nodeId: string; initial: ComponentStatus; labels: Record<string, string>; onCredentials(): void }) {
   const proof = initial.proof
   const [status, setStatus] = useState(initial)
-  const [view, setView] = useState<'grants' | 'credentials'>('grants')
   const [problem, setProblem] = useState('')
   const [stale, setStale] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -39,32 +96,113 @@ export function ComponentGrants({ workspaceId, nodeId, initial, onClose }: { wor
       setProblem(failure(error)); if (clean(error).includes('component_document_changed')) setStale(true)
     } finally { setBusy(false) }
   }
+  useEffect(() => { void run(() => api.componentStatus(workspaceId, nodeId, proof.instance)) }, [])
   const decide = (grant: ComponentGrant, allowed: boolean) => run(() => allowed ? api.componentAuthorize(workspaceId, nodeId, proof, grant.capability, true)
     : grant.decision === 'allowed' ? api.componentRevoke(workspaceId, nodeId, proof, grant.capability) : api.componentAuthorize(workspaceId, nodeId, proof, grant.capability, false))
   const network = status.grants.some(grant => grant.capability.startsWith('http:'))
-  const back = () => { setView('grants'); void run(() => api.componentStatus(workspaceId, nodeId, proof.instance)) }
-  return createPortal(<div className="nokey nodrag nowheel">
-    {view === 'grants' ? <Modal label={`Permissões: ${status.name}`} onClose={onClose} onSubmit={onClose}>
-      <p className="modal-note">Vale para esta versão do componente neste projeto; um manifesto novo pede de novo. Negar ou revogar corta na hora o que estiver em andamento.</p>
-      <ul className="component-grants" aria-label="Capacidades pedidas">
-        {status.grants.map(grant => <li key={grant.capability} data-decision={grant.decision}>
-          <div><strong>{capabilityLabel(grant.capability)}</strong><small>{describe(grant.capability)}</small></div>
-          <div className="component-grant-actions" role="group" aria-label={capabilityLabel(grant.capability)}>
-            <button type="button" aria-pressed={grant.decision === 'allowed'} disabled={busy || stale} onClick={() => void decide(grant, true)}>Permitir</button>
-            <button type="button" aria-pressed={grant.decision === 'denied'} disabled={busy || stale} onClick={() => void decide(grant, false)}>{grant.decision === 'allowed' ? 'Revogar' : 'Negar'}</button>
-          </div>
-        </li>)}
-      </ul>
-      {network && <label>Credencial (receitas como o Jira)
-        <select aria-label="Credencial do componente" value={status.credential ?? ''} disabled={busy || stale || !status.credentials.length && !status.credential}
-          onChange={event => void run(() => event.target.value ? api.componentCredential(workspaceId, nodeId, proof, event.target.value) : api.componentCredentialUnselect(workspaceId, nodeId, proof))}>
-          <option value="">{status.credentials.length || status.credential ? 'Nenhuma' : 'Nenhuma credencial para estas origens'}</option>
-          {status.credentials.map(each => <option key={each.ref} value={each.ref}>{each.label} · {each.origin}</option>)}
-        </select></label>}
-      {problem && <p className="modal-error" role="alert">{problem}</p>}
-      <div className="modal-actions">{network && <button type="button" disabled={stale} onClick={() => { setProblem(''); setView('credentials') }}>Credenciais…</button>}<button type="submit">Concluir</button></div>
-    </Modal> : <CredentialManager onBack={back}/>}
-  </div>, document.body)
+  return <>
+    <p className="modal-note">Vale para esta versão do componente neste projeto; um manifesto novo pede de novo. Negar ou revogar corta na hora o que estiver em andamento.</p>
+    {!status.grants.length && <p className="modal-note">Este componente não pede nenhuma capacidade.</p>}
+    <ul className="component-grants" aria-label="Capacidades pedidas">
+      {status.grants.map(grant => <li key={grant.capability} data-decision={grant.decision}>
+        <div><strong>{capabilityLabel(grant.capability, labels)}</strong><small>{describe(grant.capability)}</small></div>
+        <div className="component-grant-actions" role="group" aria-label={capabilityLabel(grant.capability, labels)}>
+          <button type="button" aria-pressed={grant.decision === 'allowed'} disabled={busy || stale} onClick={() => void decide(grant, true)}>Permitir</button>
+          <button type="button" aria-pressed={grant.decision === 'denied'} disabled={busy || stale} onClick={() => void decide(grant, false)}>{grant.decision === 'allowed' ? 'Revogar' : 'Negar'}</button>
+        </div>
+      </li>)}
+    </ul>
+    {network && <label>Credencial (receitas como o Jira)
+      <select aria-label="Credencial do componente" value={status.credential ?? ''} disabled={busy || stale || !status.credentials.length && !status.credential}
+        onChange={event => void run(() => event.target.value ? api.componentCredential(workspaceId, nodeId, proof, event.target.value) : api.componentCredentialUnselect(workspaceId, nodeId, proof))}>
+        <option value="">{status.credentials.length || status.credential ? 'Nenhuma' : 'Nenhuma credencial para estas origens'}</option>
+        {status.credentials.map(each => <option key={each.ref} value={each.ref}>{each.label} · {each.origin}</option>)}
+      </select></label>}
+    {problem && <p className="modal-error" role="alert">{problem}</p>}
+    {network && <div className="settings-row"><button type="button" disabled={stale} onClick={onCredentials}>Credenciais…</button></div>}
+  </>
+}
+
+// The manifest's settings (§6.4 §9) for this project: one field per setting by type, its default shown; Salvar sends
+// the whole set (Enter in a field too). No proof: it works with the card failing or cut off.
+function SettingsTab({ workspaceId, componentId, submit }: { workspaceId: string; componentId: string; submit: { current: () => void } }) {
+  const [state, setState] = useState<ComponentSettingsState | null>(null)
+  const [drafts, setDrafts] = useState<Record<string, SettingDraft>>({})
+  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [problem, setProblem] = useState(''), [saved, setSaved] = useState(false), [busy, setBusy] = useState(false)
+  const load = (next: ComponentSettingsState) => { setState(next); setDrafts(Object.fromEntries(next.settings.map(setting => [setting.key, settingDraft(setting, next.values)]))) }
+  useEffect(() => { void api.componentSettingsGet(workspaceId, componentId).then(load, error => setProblem(valuesFailure(error))) }, [workspaceId, componentId])
+  const save = async () => {
+    if (!state || busy) return
+    const result = settingsValues(state.settings, drafts)
+    setSaved(false)
+    if (!result.ok) { setErrors(result.errors); setProblem(result.quota ? 'As configurações passam de 4 KiB no total; encurte os textos.' : 'Confira os campos marcados.'); return }
+    setErrors({}); setProblem(''); setBusy(true)
+    try { load(await api.componentSettingsSet(workspaceId, componentId, result.values)); setSaved(true) } catch (error) { setProblem(valuesFailure(error)) } finally { setBusy(false) }
+  }
+  submit.current = () => void save()
+  const change = (key: string, value: SettingDraft) => { setDrafts(current => ({ ...current, [key]: value })); setSaved(false); setErrors(({ [key]: _, ...rest }) => rest) }
+  if (!state) return problem ? <p className="modal-error" role="alert">{problem}</p> : <p className="modal-note">Lendo…</p>
+  return <>
+    <p className="modal-note">Valores deste componente neste projeto; o componente só os lê. Um campo igual ao padrão segue o padrão do manifesto.</p>
+    {!state.settings.length && <p className="modal-note">Este componente não declara configurações.</p>}
+    {state.settings.map(setting => {
+      const draft = drafts[setting.key], error = errors[setting.key], hint = `${setting.key} · ${settingDefaultLabel(setting)}`
+      return <div key={setting.key} className="component-setting" data-invalid={error ? true : undefined}>
+        {setting.type === 'boolean'
+          ? <label className="component-setting-check"><input type="checkbox" checked={draft === true} disabled={busy} onChange={event => change(setting.key, event.target.checked)}/>{setting.label}</label>
+          : <label>{setting.label}
+            {setting.type === 'select'
+              ? <select value={String(draft)} disabled={busy} onChange={event => change(setting.key, event.target.value)}>
+                {setting.default === undefined && <option value="">(nenhum)</option>}
+                {setting.options.map(option => <option key={option} value={option}>{option}</option>)}
+              </select>
+              : <input value={String(draft)} disabled={busy} inputMode={setting.type === 'number' ? 'decimal' : undefined} maxLength={setting.type === 'text' ? 1024 : 64} aria-invalid={error ? true : undefined}
+                onChange={event => change(setting.key, event.target.value)}/>}
+          </label>}
+        <small>{hint}</small>
+        {error && <small className="modal-error">{error}</small>}
+      </div>
+    })}
+    {problem && <p className="modal-error" role="alert">{problem}</p>}
+    {saved && <p className="modal-note" role="status">Salvo. O componente recebe os valores novos.</p>}
+    {state.settings.length > 0 && <div className="settings-row"><button type="submit" disabled={busy}>Salvar configurações</button></div>}
+  </>
+}
+
+// The manifest's secrets (§6.4 §10) for this project: whether each is set, a write-only field (the value never comes
+// back, the field empties once it is defined) and Remover. No proof. Using a key still needs Chave: <label> allowed
+// in Permissões.
+function SecretsTab({ workspaceId, componentId, onLabels }: { workspaceId: string; componentId: string; onLabels(labels: Record<string, string>): void }) {
+  const [state, setState] = useState<ComponentSecretsState | null>(null)
+  const [values, setValues] = useState<Record<string, string>>({})
+  const [problem, setProblem] = useState(''), [done, setDone] = useState(''), [busy, setBusy] = useState(false)
+  const load = (next: ComponentSecretsState) => { setState(next); onLabels(Object.fromEntries(next.secrets.map(each => [each.key, each.label]))) }
+  useEffect(() => { void api.componentSecretsState(workspaceId, componentId).then(load, error => setProblem(valuesFailure(error))) }, [workspaceId, componentId])
+  const run = async (key: string, action: () => Promise<ComponentSecretsState>, message: string) => {
+    setBusy(true); setProblem(''); setDone('')
+    try { load(await action()); setValues(({ [key]: _, ...rest }) => rest); setDone(message) } catch (error) { setProblem(valuesFailure(error)) } finally { setBusy(false) }
+  }
+  const define = (key: string, label: string) => { const value = values[key]; if (value) void run(key, () => api.componentSecretSet(workspaceId, componentId, key, value), `${label}: definida.`) }
+  if (!state) return problem ? <p className="modal-error" role="alert">{problem}</p> : <p className="modal-note">Lendo…</p>
+  return <>
+    <p className="modal-note component-secret-promise">{SECRET_PROMISE} A chave fica cifrada pelo sistema e não é mostrada de novo; para usá-la, o componente precisa também da permissão Chave em Permissões.</p>
+    {!state.secrets.length && <p className="modal-note">Este componente não declara chaves.</p>}
+    <ul className="component-grants" aria-label="Chaves do componente">
+      {state.secrets.map(secret => <li key={secret.key} data-decision={secret.set ? 'allowed' : 'undecided'}>
+        <div><strong>{secret.label}</strong><small>{secret.key} · {secret.set ? 'definida' : 'não definida'}</small>
+          <input type="password" autoComplete="new-password" spellCheck={false} aria-label={`Valor de ${secret.label}`} placeholder={secret.set ? 'Nova chave (substitui a atual)' : 'Cole a chave'}
+            value={values[secret.key] ?? ''} disabled={busy} onChange={event => setValues(current => ({ ...current, [secret.key]: event.target.value }))}
+            onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); define(secret.key, secret.label) } }}/></div>
+        <div className="component-grant-actions" role="group" aria-label={secret.label}>
+          <button type="button" disabled={busy || !values[secret.key]} onClick={() => define(secret.key, secret.label)}>Definir</button>
+          <button type="button" disabled={busy || !secret.set} onClick={() => void run(secret.key, () => api.componentSecretRemove(workspaceId, componentId, secret.key), `${secret.label}: removida.`)}>Remover</button>
+        </div>
+      </li>)}
+    </ul>
+    {problem && <p className="modal-error" role="alert">{problem}</p>}
+    {done && <p className="modal-note" role="status">{done}</p>}
+  </>
 }
 
 // The user's credential profiles (B2(d)): created here, kept encrypted by main (safeStorage); the token is never shown

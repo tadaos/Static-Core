@@ -235,6 +235,11 @@ export interface DesktopApi {
   studioImportInspect(text: string): Promise<StudioImportPreview>
   studioImport(text: string, replace: boolean): Promise<{ id: string; replaced: boolean }>
   studioDelete(componentId: string): Promise<void>
+  // Exportar/Importar with the native dialogs (T7): main writes the export where the user chose (suggested
+  // <id>.stcore-component.json) and reads the picked import file (≤ STUDIO_IMPORT_BYTES); canceled: saved false / null.
+  // Errors: the export's, component_limit_exceeded, component_file_failed (the file could not be read or written).
+  studioExportSave(componentId: string): Promise<{ saved: boolean }>
+  studioImportOpen(): Promise<{ name: string; text: string } | null>
   // The studio's preview (§6.4 §12), main frame only, no proof: one instance per window (a new reservation ends the
   // previous one), its iframe marked data-component-instance like a card's (the port goes the same way). Handshake by
   // hello/echo of that instance (the hello carries preview: true). Grants are the preview session's, memory only:

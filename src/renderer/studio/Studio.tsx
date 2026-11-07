@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { STUDIO_FILE_BYTES, type StudioFileInfo } from '../../../packages/protocol/components'
 import { api } from '../api'
+import { ComponentDialog } from '../menus/ComponentGrants'
 import { Modal } from '../menus/Modal'
 import type { StudioEditor } from './editor'
 import { MANIFEST, fileNameError, imageType, isBinary, studioErrorCode, studioErrorMessage, toBase64 } from './files'
@@ -13,7 +14,7 @@ import { NO_TABS, dirty, dirtyTabs, tabsReducer } from './tabs'
 // typed here reaches the canvas, React Flow, the palette or a terminal; Ctrl+S saves the open file, Esc closes the
 // studio only when the focus is outside the editor (inside, it is the editor's: the search panel, Esc then Tab).
 export type StudioTarget = { componentId: string; name: string; notice?: string }
-type Dialog = { kind: 'new' } | { kind: 'rename'; name: string } | { kind: 'delete'; name: string } | { kind: 'discard'; name: string } | { kind: 'close' }
+type Dialog = { kind: 'new' } | { kind: 'rename'; name: string } | { kind: 'delete'; name: string } | { kind: 'discard'; name: string } | { kind: 'close' } | { kind: 'component' }
 const FOCUSABLE = 'button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[contenteditable="true"],[tabindex="0"]'
 const LIMITS = { left: [140, 480], right: [200, 900] } as const
 const size = (bytes: number) => bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / 1024 / 1024).toFixed(1)} MiB`
@@ -239,6 +240,13 @@ export default function Studio({ target, workspaceId, componentOf, onClose }: { 
     } catch (failure) { setError(`${file.name}: ${studioErrorMessage(failure)}`) }
     void refresh()
   }
+  // Exportar (T7): what is saved on disk; main writes the file where the user chose.
+  const exportFile = () => {
+    const unsaved = dirtyTabs(state).length > 0
+    void api.studioExportSave(componentId).then(result => {
+      if (result.saved) setNotice(unsaved ? 'Exportado o que está gravado no disco; as alterações não salvas ficaram de fora.' : 'Exportado.')
+    }, failure => setError(`Exportar: ${studioErrorMessage(failure)}`))
+  }
   const tabOf = (name: string) => state.tabs.find(tab => tab.name === name)
   const deleted = active?.conflict?.kind === 'deleted'
 
@@ -246,6 +254,9 @@ export default function Studio({ target, workspaceId, componentOf, onClose }: { 
     <header className="studio-head">
       <h2>Estúdio <b>{target.name}</b> <code>{componentId}</code></h2>
       <span className="studio-keys">Ctrl+S salva · Ctrl+F busca · Esc fora do editor fecha</span>
+      <button type="button" disabled={!workspaceId} title={workspaceId ? 'Configurações e chaves deste componente no projeto aberto' : 'Abra um projeto para definir configurações e chaves'}
+        onClick={() => setDialog({ kind: 'component' })}>Configurações e chaves</button>
+      <button type="button" title="Salva o componente (o que está gravado no disco) num arquivo para compartilhar, sem configurações, chaves nem permissões" onClick={exportFile}>Exportar</button>
       <button type="button" onClick={requestClose}>Fechar</button>
     </header>
     {notice && <p className="studio-notice" role="status">{notice}<button type="button" onClick={() => setNotice('')}>Entendi</button></p>}
@@ -342,6 +353,7 @@ export default function Studio({ target, workspaceId, componentOf, onClose }: { 
       <div className="modal-actions"><button type="button" onClick={() => setDialog(null)}>Voltar</button>
         <button type="button" onClick={onClose}>Descartar e fechar</button><button type="submit">Salvar e fechar</button></div>
     </Modal>}
+    {dialog?.kind === 'component' && workspaceId && <ComponentDialog workspaceId={workspaceId} componentId={componentId} name={target.name} tab="settings" onClose={() => setDialog(null)}/>}
   </div>
 }
 

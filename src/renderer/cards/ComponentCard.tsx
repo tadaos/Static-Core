@@ -1,9 +1,11 @@
 import { useContext, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { NodeProps } from '@xyflow/react'
 import { ComponentHandshake, ComponentReady } from '../../../packages/protocol/components'
 import type { ComponentStatus } from '../../../packages/protocol'
 import { api } from '../api'
-import { ComponentGrants, capabilityLabel } from '../menus/ComponentGrants'
+import { ComponentDialog, capabilityLabel, type ComponentDialogTab } from '../menus/ComponentGrants'
+import { studioErrorMessage } from '../studio/files'
 import { CardTitle } from '../card-title'
 import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
 import { Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
@@ -42,7 +44,8 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   const frame = useRef<HTMLIFrameElement>(null)
   // B2 part 2: the connected instance's permissions, read again when its dialog closes.
   const [status, setStatus] = useState<ComponentStatus | null>(null)
-  const [granting, setGranting] = useState<ComponentStatus | null>(null)
+  // The component's dialog (T7): Permissões with the status it froze, Configurações and Chaves with no proof.
+  const [dialog, setDialog] = useState<{ tab: ComponentDialogTab; status: ComponentStatus | null } | null>(null)
   const fail = (error: unknown) => { setPhase('error'); setProblem(message(error)) }
   const instance = phase === 'connected' ? reservation?.instance : undefined
   const readStatus = () => { if (instance) void api.componentStatus(workspaceId, id, instance).then(setStatus, () => setStatus(null)) }
@@ -95,19 +98,28 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   useEffect(() => { if (!active && document.activeElement === frame.current) frame.current?.blur() }, [active])
   const title = String(data.title)
   const end = { label: 'Remover' as const, confirm: true, run: () => void context.remove(id) }
+  const componentId = typeof data.componentId === 'string' ? data.componentId : null
+  // Opções opens the component's dialog (T7): Configurações first; Permissões only while connected (its proof).
+  const openDialog = (tab: ComponentDialogTab) => setDialog({ tab, status })
+  const onOptions = componentId ? () => openDialog('settings') : undefined
+  // Exportar (T7): main writes the share file where the user chose (never settings, secrets or grants).
+  const exportFile = () => { if (componentId) void api.studioExportSave(componentId).catch(error => context.error(`Exportar ${title}: ${studioErrorMessage(error)}`)) }
+  const actions = componentId ? [{ label: 'Exportar', title: 'Salva o componente num arquivo para compartilhar (sem configurações, chaves nem permissões)', run: exportFile }] : []
   // The right-click menu (outside its page, which has its own): Recarregar and Permissões, then the card's actions.
-  const menu = useCardMenu({ id, title, end, onRename: () => setRenaming(true) })
+  const menu = useCardMenu({ id, title, end, onRename: () => setRenaming(true), onOptions, actions })
   return <article className={`card component${dropTarget ? ' drop-target' : ''}`} data-phase={phase} onContextMenu={event => menu.show(event, [
     { label: 'Recarregar', onSelect: () => setAttempt(value => value + 1) },
-    ...(status && status.grants.length > 0 ? [{ label: 'Permissões…', onSelect: () => setGranting(status) }] : [])
+    ...(status && status.grants.length > 0 ? [{ label: 'Permissões…', onSelect: () => openDialog('grants') }] : []),
+    ...(componentId ? [{ label: 'Configurações e chaves…', onSelect: () => openDialog('settings') }] : [])
   ])}>
     {menu.element}
-    <CardToolbar id={id} title={title} active={active} end={end} onRename={() => setRenaming(true)}/>
+    <CardToolbar id={id} title={title} active={active} end={end} onRename={() => setRenaming(true)} onOptions={onOptions} actions={actions}/>
     <header><span className="card-icon" aria-hidden>▥</span><CardTitle title={title} editing={renaming} onEditing={setRenaming} onRename={next => context.rename(id, next)}/><small className="card-state"><i className={`state-dot tone-${TONES[phase]}`} aria-hidden/>{PHASES[phase]}</small>
-      {status && status.grants.length > 0 && <button className="nodrag component-grants-open" onClick={() => setGranting(status)}>Permissões</button>}</header>
+      {status && status.grants.length > 0 && <button className="nodrag component-grants-open" onClick={() => openDialog('grants')}>Permissões</button>}</header>
     {problem && <p className="card-hint" role="status">{problem}<button className="nodrag" onClick={() => setAttempt(value => value + 1)}>Recarregar</button></p>}
-    {!problem && status && undecided.length > 0 && <p className="card-hint" role="status">Este componente pede acesso a: {undecided.map(grant => capabilityLabel(grant.capability)).join(', ')}.<button className="nodrag" onClick={() => setGranting(status)}>Revisar</button></p>}
-    {granting && <ComponentGrants workspaceId={workspaceId} nodeId={id} initial={granting} onClose={() => { setGranting(null); readStatus() }}/>}
+    {!problem && status && undecided.length > 0 && <p className="card-hint" role="status">Este componente pede acesso a: {undecided.map(grant => capabilityLabel(grant.capability)).join(', ')}.<button className="nodrag" onClick={() => openDialog('grants')}>Revisar</button></p>}
+    {dialog && componentId && createPortal(<div className="nokey nodrag nowheel"><ComponentDialog workspaceId={workspaceId} componentId={componentId} name={dialog.status?.name ?? title} tab={dialog.tab}
+      card={dialog.status ? { nodeId: id, initial: dialog.status } : undefined} onClose={() => { setDialog(null); readStatus() }}/></div>, document.body)}
     {ports}<div className="card-body nodrag nowheel">
       {reservation && <iframe key={reservation.instance} ref={frame} className="component-view" title={title} sandbox="allow-scripts" allow="" referrerPolicy="no-referrer" src={reservation.src} data-component-instance={reservation.instance}/>}
       <Shield active={active && visible}/></div>

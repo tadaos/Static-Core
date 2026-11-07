@@ -455,15 +455,52 @@ async function writeNew(filename: string, data: Buffer) {
   } finally { await handle.close() }
 }
 
+const studioGuard = (closed: () => boolean) => <A extends unknown[], R>(run: (...args: A) => Promise<R>) => async (...args: A) => {
+  if (closed()) fail('component_shutdown')
+  try { return await run(...args) } catch (error) {
+    const message = error instanceof Error && /^component_[a-z_]+$/.test(error.message) ? error.message : 'component_studio_failed'
+    throw new Error(message)
+  }
+}
+
+// The studio's native file dialogs (plan T7), main frame only: the renderer never names a path nor hands main bytes to
+// write. Export saves the component's share file where the user chose; import-open reads the one file the user
+// picked, refused above the raw import limit before reading (inspect checks it again on the text). null: canceled.
+export type StudioDialogs = {
+  save(defaultName: string): Promise<string | null>
+  open(): Promise<string | null>
+  size(filename: string): Promise<number>
+  read(filename: string): Promise<string>
+  write(filename: string, text: string): Promise<void>
+}
+export function studioDialogHandlers(studio: Pick<ComponentStudio, 'export'>, dialogs: StudioDialogs, closed: () => boolean) {
+  const guard = studioGuard(closed)
+  return {
+    'studio:export-save': guard(async (input: unknown) => {
+      const { componentId } = parse(StudioTarget, input)
+      const text = await studio.export(componentId)
+      const filename = await dialogs.save(`${componentId}.stcore-component.json`)
+      if (!filename) return { saved: false }
+      try { await dialogs.write(filename, text) } catch { fail('component_file_failed') }
+      return { saved: true }
+    }),
+    'studio:import-open': guard(async () => {
+      const filename = await dialogs.open()
+      if (!filename) return null
+      let bytes: number
+      try { bytes = await dialogs.size(filename) } catch { return fail('component_file_failed') }
+      if (bytes > STUDIO_IMPORT_BYTES) fail('component_limit_exceeded')
+      let text: string
+      try { text = await dialogs.read(filename) } catch { return fail('component_file_failed') }
+      // A BOM (Notepad's UTF-8) is not JSON.
+      return { name: path.basename(filename), text: text.replace(/^﻿/, '') }
+    })
+  }
+}
+
 // The studio's IPC (main frame only, core.handle). Every error is a closed code.
 export function studioHandlers(studio: ComponentStudio, closed: () => boolean) {
-  const guard = <A extends unknown[], R>(run: (...args: A) => Promise<R>) => async (...args: A) => {
-    if (closed()) fail('component_shutdown')
-    try { return await run(...args) } catch (error) {
-      const message = error instanceof Error && /^component_[a-z_]+$/.test(error.message) ? error.message : 'component_studio_failed'
-      throw new Error(message)
-    }
-  }
+  const guard = studioGuard(closed)
   return {
     'studio:files-list': guard((input: unknown) => studio.list(parse(StudioTarget, input).componentId)),
     'studio:file-read': guard((input: unknown) => studio.readFile(input)),

@@ -3,8 +3,10 @@ import { createPortal } from 'react-dom'
 import type { ComponentListing } from '../../../packages/protocol'
 import { api } from '../api'
 import type { ToolKind } from '../canvas/DrawLayer'
-import { openStudio } from '../studio/StudioHost'
+import { studioErrorMessage } from '../studio/files'
+import { openImport, openStudio } from '../studio/StudioHost'
 import { CredentialManager } from './ComponentGrants'
+import { Modal } from './Modal'
 
 // The floating menu of components (A1a): choosing a type turns the canvas into its drawing tool. Custom components
 // (§6.4) are the packages installed in the app's components folder, read each time the menu opens; a refused package
@@ -14,6 +16,7 @@ export function ComponentMenu({ tool, disabled, choose }: { tool: ToolKind | nul
   const [open, setOpen] = useState(false)
   const [custom, setCustom] = useState<ComponentListing[] | null>(null)
   const [credentials, setCredentials] = useState(false)
+  const [deleting, setDeleting] = useState<ComponentListing | null>(null)
   const pick = (kind: ToolKind) => { setOpen(false); choose(kind) }
   const toggle = () => {
     if (open) return setOpen(false)
@@ -39,12 +42,31 @@ export function ComponentMenu({ tool, disabled, choose }: { tool: ToolKind | nul
             onClick={() => pick(`component:${item.id}`)}>{item.name}{item.error && <small>indisponível</small>}</button>
           {!item.error && <button role="menuitem" className="component-menu-edit" aria-label={`Editar ${item.name}`} title={item.factory ? 'De fábrica: edita uma cópia' : 'Abrir no estúdio'}
             onClick={() => { setOpen(false); openStudio({ kind: 'edit', component: item }) }}>Editar</button>}
+          {!item.factory && <button role="menuitem" className="component-menu-edit" aria-label={`Excluir ${item.name}`} title="Excluir este componente seu (pede confirmação)"
+            onClick={() => { setOpen(false); setDeleting(item) }}>Excluir</button>}
         </div>)}
       <button role="menuitem" onClick={() => { setOpen(false); openStudio({ kind: 'new' }) }}>Novo componente…</button>
+      <button role="menuitem" onClick={() => { setOpen(false); openImport() }}>Importar componente…</button>
       <button role="menuitem" onClick={() => { setOpen(false); setCredentials(true) }}>Credenciais…</button>
     </div>}
     {credentials && createPortal(<div className="nokey nodrag nowheel"><CredentialManager back="Fechar" onBack={() => setCredentials(false)}/></div>, document.body)}
+    {deleting && createPortal(<div className="nokey nodrag nowheel"><DeleteComponent component={deleting} onClose={() => setDeleting(null)}/></div>, document.body)}
     </div>
   </nav>
+}
+// Excluir (T7): only a user package (a refused one too, so a broken package can go), never a factory one; main
+// invalidates its cards (they show the component missing) and forgets its permissions and credential choices.
+function DeleteComponent({ component, onClose }: { component: ComponentListing; onClose(): void }) {
+  const [busy, setBusy] = useState(false), [problem, setProblem] = useState('')
+  return <Modal label={`Excluir ${component.name}`} onClose={onClose} onSubmit={() => {
+    if (busy) return
+    setBusy(true); setProblem('')
+    void api.studioDelete(component.id).then(onClose, error => { setBusy(false); setProblem(studioErrorMessage(error)) })
+  }}>
+    <p>Excluir <strong>{component.name}</strong> (<code>{component.id}</code>) da sua pasta de componentes? Não dá para desfazer; para guardar uma cópia, use Exportar no card ou no estúdio antes.</p>
+    <p className="modal-note">Os cards dele, em todos os projetos, passam a mostrar que o componente não foi encontrado (o card continua no canvas). As permissões dele são esquecidas.</p>
+    {problem && <p className="modal-error" role="alert">{problem}</p>}
+    <div className="modal-actions"><button type="button" onClick={onClose}>Cancelar</button><button type="submit" disabled={busy}>Excluir</button></div>
+  </Modal>
 }
 const QUICK: [ToolKind, string, string][] = [['terminal', '>_', 'Terminal'], ['note', '≡', 'Nota'], ['portal', '◎', 'Portal']]

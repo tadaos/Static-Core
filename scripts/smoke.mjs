@@ -807,7 +807,8 @@ try {
     try { return { ok: true, value: await window.staticcore[area][name](...args) } } catch (error) { return { ok: false, code: error.message, mayHaveActed: error.mayHaveActed } }
   }, [method, args])
   const expectCode = async (what, call, code) => { const result = await call; if (result.ok || result.code !== code) throw new Error(`${what}: ${JSON.stringify(result)}`) }
-  const grantsDialog = page.getByRole('dialog', { name: 'Permissões: Smoke' })
+  // T7: the component's dialog (Permissões, Configurações, Chaves); the card's Permissões opens it on that tab.
+  const grantsDialog = page.getByRole('dialog', { name: 'Componente: Smoke' })
   // An allowed capability's other button says Revogar; once denied it says Negar again, pressed.
   const decide = async (capability, button, pressed = button) => {
     await grantsDialog.getByRole('group', { name: capability, exact: true }).getByRole('button', { name: button, exact: true }).click()

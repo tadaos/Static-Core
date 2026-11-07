@@ -1,4 +1,5 @@
-import { app, MessageChannelMain, protocol, webContents, type MessagePortMain } from 'electron'
+import { app, dialog, MessageChannelMain, protocol, webContents, type MessagePortMain } from 'electron'
+import { readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import { ComponentCredentialRef, ComponentCredentialUnselect, ComponentHandshake, ComponentId } from '../../../packages/protocol/components'
@@ -11,7 +12,7 @@ import { componentTheme } from '../components/theme'
 import { listPackages, loadInstalledPackage } from '../components/packages'
 import { watchComponent } from '../components/watch'
 import { ComponentPreviews, previewHandlers } from '../components/preview'
-import { ComponentReservationGate, ComponentStudio, forgetComponentGrants, studioHandlers } from '../components/studio'
+import { ComponentReservationGate, ComponentStudio, forgetComponentGrants, studioDialogHandlers, studioHandlers } from '../components/studio'
 import { asked, decisionKey, grants, proofOf, proven } from './component-grants'
 import { createComponentHost } from './component-host'
 import { cardProjections } from './component-events'
@@ -224,6 +225,16 @@ export function wireComponents(core: Core) {
   }
   const studio = new ComponentStudio({ directory, factory, hold: componentId => gate.hold(componentId), forget: componentId => forgetComponentGrants(store.db, componentId) })
   for (const [name, handler] of Object.entries(studioHandlers(studio, () => closed))) handle(name, handler)
+  // Exportar and Importar (T7): the native dialogs, over the main window; the file is written and read here.
+  const filters = [{ name: 'Componente do staticCore', extensions: ['json'] }]
+  const dialogs = studioDialogHandlers(studio, {
+    save: async name => { const result = await dialog.showSaveDialog(window, { title: 'Exportar componente', defaultPath: join(app.getPath('downloads'), name), filters }); return result.canceled || !result.filePath ? null : result.filePath },
+    open: async () => { const result = await dialog.showOpenDialog(window, { title: 'Importar componente', properties: ['openFile'], filters }); return result.canceled ? null : result.filePaths[0] ?? null },
+    size: async filename => (await stat(filename)).size,
+    read: filename => readFile(filename, 'utf8'),
+    write: (filename, text) => writeFile(filename, text, 'utf8')
+  }, () => closed)
+  for (const [name, handler] of Object.entries(dialogs)) handle(name, handler)
   // The studio's preview (§6.4 §12): one instance per window for a valid user or factory package in an open project,
   // the same host, CSP, token, frame binding and handshake as a card; grants and storage of its session in memory only.
   // It ends with studio:preview-destroy, the project closing, the window closing, or the component replaced or deleted

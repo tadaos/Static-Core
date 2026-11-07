@@ -69,7 +69,9 @@ const MESSAGES: Record<string, string> = {
   component_import_invalid: 'Conteúdo inválido.',
   component_protocol_invalid: 'Pedido inválido.',
   component_document_changed: 'O componente está sendo trocado agora; tente de novo.',
-  component_manifest_invalid: 'Manifesto inválido.'
+  component_manifest_invalid: 'Manifesto inválido.',
+  component_file_failed: 'Não foi possível ler ou gravar o arquivo escolhido.',
+  component_studio_failed: 'A operação falhou; nada mudou.'
 }
 export function studioErrorCode(error: unknown) {
   return /component_[a-z_]+/.exec(error instanceof Error ? error.message : String(error))?.[0]
