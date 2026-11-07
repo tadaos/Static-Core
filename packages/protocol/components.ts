@@ -56,6 +56,24 @@ export function componentSettingsResolved(settings: ComponentSetting[] | undefin
   }
   return result
 }
+// v1.1 secrets (§6.4 §10): keys the user fills per (component, workspace) in the host, encrypted with safeStorage. The
+// host never hands the value to the iframe: it only injects it as one header of http.request to the secret's origins,
+// with the http grant of that origin AND the per-key decision secret:<key>. The origin's server may reflect it back.
+export const ComponentSecretHeader = z.enum(['Authorization', 'X-API-Key'])
+export const ComponentSecret = z.object({
+  key: ComponentSettingKey,
+  label: z.string().min(1).max(80),
+  origins: z.array(ComponentOrigin).min(1).max(16),
+  inject: z.object({
+    header: ComponentSecretHeader,
+    // {value} exactly once, no control characters (e.g. "Bearer {value}" or "{value}").
+    format: z.string().min(7).max(256).regex(/^[^\x00-\x1f\x7f]*$/).refine(value => value.split('{value}').length === 2)
+  }).strict()
+}).strict().refine(value => new Set(value.origins).size === value.origins.length, { message: 'secret origins must be unique', path: ['origins'] })
+export type ComponentSecret = z.infer<typeof ComponentSecret>
+export const COMPONENT_SECRET_BYTES = 8192
+export const ComponentSecretValue = z.string().min(1).max(COMPONENT_SECRET_BYTES).regex(/^[^\x00-\x1f\x7f]+$/)
+  .refine(value => new TextEncoder().encode(value).length <= COMPONENT_SECRET_BYTES)
 export const ComponentManifest = z.object({
   schemaVersion: z.literal(1),
   id: ComponentId,
@@ -69,9 +87,17 @@ export const ComponentManifest = z.object({
     storage: z.boolean().optional(),
     http: z.array(ComponentOrigin).max(16).optional()
   }).strict(),
-  settings: z.array(ComponentSetting).max(16).optional()
+  settings: z.array(ComponentSetting).max(16).optional(),
+  secrets: z.array(ComponentSecret).max(8).optional()
 }).strict().refine(value => !value.requests.context || value.requests.agents === true)
   .refine(value => !value.settings || new Set(value.settings.map(setting => setting.key)).size === value.settings.length, { message: 'settings keys must be unique', path: ['settings'] })
+  .refine(value => !value.secrets || new Set(value.secrets.map(secret => secret.key)).size === value.secrets.length, { message: 'secrets keys must be unique', path: ['secrets'] })
+  // Origins ⊆ requests.http; and one secret per (origin, header), so an injection is never ambiguous.
+  .refine(value => (value.secrets ?? []).every(secret => secret.origins.every(origin => (value.requests.http ?? []).includes(origin))), { message: 'secret origins must be in requests.http', path: ['secrets'] })
+  .refine(value => {
+    const pairs = (value.secrets ?? []).flatMap(secret => secret.origins.map(origin => `${origin} ${secret.inject.header}`))
+    return new Set(pairs).size === pairs.length
+  }, { message: 'one secret per origin and header', path: ['secrets'] })
 export type ComponentManifest = z.infer<typeof ComponentManifest>
 export const ComponentBinding = z.object({
   workspaceId: z.string().uuid(),
@@ -120,6 +146,18 @@ export const ComponentSettingsState = z.object({
   values: ComponentSettingValues
 }).strict()
 export type ComponentSettingsState = z.infer<typeof ComponentSettingsState>
+// The host's secrets IPC (main frame only), no proof, same target rule as settings. State never carries a value.
+export const ComponentSecretsTarget = ComponentSettingsTarget
+export const ComponentSecretSet = ComponentSecretsTarget.extend({ key: ComponentSettingKey, value: ComponentSecretValue }).strict()
+export const ComponentSecretRemove = ComponentSecretsTarget.extend({ key: ComponentSettingKey }).strict()
+export const ComponentSecretsState = z.object({
+  componentId: ComponentId,
+  secrets: z.array(z.object({ key: ComponentSettingKey, label: z.string(), set: z.boolean() }).strict())
+}).strict()
+export type ComponentSecretsState = z.infer<typeof ComponentSecretsState>
+// What secrets.status() gives the component: declared keys, whether the user filled one, whether this hash may use it.
+export const ComponentSecretStatus = z.array(z.object({ key: ComponentSettingKey, set: z.boolean(), allowed: z.boolean() }).strict())
+export type ComponentSecretStatus = z.infer<typeof ComponentSecretStatus>
 export const ComponentReadCapability = z.enum(['agents', 'context', 'git', 'storage'])
 export type ComponentReadCapability = z.infer<typeof ComponentReadCapability>
 const empty = z.object({}).strict()
@@ -129,7 +167,8 @@ export const ComponentDecisionKey = z.object({
   componentId: ComponentId,
   manifestHash: z.string().regex(/^[a-f0-9]{64}$/),
   workspaceId: z.string().uuid(),
-  capability: z.string().max(2100).refine(value => ['agents', 'context', 'git', 'storage'].includes(value) || value.startsWith('http:') && ComponentOrigin.safeParse(value.slice(5)).success)
+  capability: z.string().max(2100).refine(value => ['agents', 'context', 'git', 'storage'].includes(value) || value.startsWith('http:') && ComponentOrigin.safeParse(value.slice(5)).success
+    || value.startsWith('secret:') && ComponentSettingKey.safeParse(value.slice(7)).success)
 }).strict()
 export type ComponentDecisionKey = z.infer<typeof ComponentDecisionKey>
 export const ComponentHttpInput = z.object({
@@ -183,6 +222,7 @@ export const ComponentRequest = z.discriminatedUnion('method', [
   request.extend({ method: z.literal('workspace.info'), params: empty }).strict(),
   request.extend({ method: z.literal('settings.get'), params: empty }).strict(),
   request.extend({ method: z.literal('theme.get'), params: empty }).strict(),
+  request.extend({ method: z.literal('secrets.status'), params: empty }).strict(),
   request.extend({ method: z.literal('agents.list'), params: empty }).strict(),
   request.extend({ method: z.literal('agents.status'), params: agentParams }).strict(),
   request.extend({ method: z.literal('agents.context'), params: agentParams }).strict(),
@@ -201,7 +241,7 @@ export const ComponentReadError = z.enum([
   'component_limit_exceeded', 'component_busy', 'component_timeout', 'component_git_unavailable',
   'component_git_not_repo', 'component_not_found', 'component_transport_failed',
   'component_storage_quota', 'component_storage_key', 'component_http_denied',
-  'component_http_failed', 'component_credential_unavailable', 'component_jira_unavailable'
+  'component_http_failed', 'component_credential_unavailable', 'component_jira_unavailable', 'component_cancelled'
 ])
 export type ComponentReadError = z.infer<typeof ComponentReadError>
 export const ComponentGitResult = z.object({

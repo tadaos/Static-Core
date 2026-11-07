@@ -67,6 +67,7 @@ addEventListener('message', e => {
     jira: Object.freeze({search: options => call('jira.search', options)}),
     settings: Object.freeze({get: () => call('settings.get')}),
     theme: Object.freeze({get: () => call('theme.get')}),
+    secrets: Object.freeze({status: () => call('secrets.status')}),
     escape: () => port.postMessage({version:1, kind:'host.escape'}),
     on: (event, listener) => {
       if (!['theme','agents','workspace','settings'].includes(event) || typeof listener !== 'function') throw new Error('component_protocol_invalid');

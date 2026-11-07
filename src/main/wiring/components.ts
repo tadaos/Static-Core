@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { ComponentCredentialRef, ComponentCredentialUnselect, ComponentHandshake, ComponentId } from '../../../packages/protocol/components'
 import { componentSettingsHandlers } from '../components/settings'
+import { componentSecretsHandlers } from '../components/secrets'
 import type { ComponentStatus } from '../../../packages/protocol'
 import { ComponentBridge, type ComponentInstance, type ComponentPort } from '../components/bridge'
 import { componentProtocol, componentScheme } from '../components/protocol'
@@ -175,6 +176,17 @@ export function wireComponents(core: Core) {
   })
   handle('component:settings-get', input => settingsIpc.get(input))
   handle('component:settings-set', input => settingsIpc.set(input))
+  // Secrets (§6.4 §10): the same target rule, no proof. State lists {key, label, set}, never a value; a write or a
+  // removal cancels the calls in flight carrying that key (component-host). Using a key still needs secret:<key>.
+  const secretsIpc = componentSecretsHandlers({
+    secrets: host.secrets,
+    workspace: workspaceId => store.workspace(workspaceId),
+    load: async componentId => (await loadInstalledPackage(directory, componentId, factory)).manifest,
+    closed: () => closed
+  })
+  handle('component:secrets-state', input => secretsIpc.state(input))
+  handle('component:secret-set', input => secretsIpc.set(input))
+  handle('component:secret-remove', input => secretsIpc.remove(input))
   return {
     close() {
       closed = true

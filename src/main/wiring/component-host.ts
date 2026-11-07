@@ -10,6 +10,7 @@ import { ComponentHttp, type ComponentFetch } from '../components/http'
 import { ComponentRouter } from '../components/router'
 import { ComponentStorage } from '../components/storage'
 import { ComponentSettings } from '../components/settings'
+import { ComponentSecrets, cancelOnSecretChange } from '../components/secrets'
 import { watchAgents } from './component-events'
 import { decisionKey, sameInstance } from './component-grants'
 import type { Core } from './core'
@@ -56,12 +57,17 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
   const { store, registry, handle } = core
   const decisions = new ComponentDecisions(store.db)
   const credentials = new ComponentCredentials(store.db, safeStorage)
+  const secrets = new ComponentSecrets(store.db, safeStorage)
   const live = (binding: ComponentBinding) => { const value = lookup(binding.instance); return value && sameInstance(value.binding, binding) ? value : undefined }
   const http = new ComponentHttp({
     fetch: componentFetch(),
     origins: binding => live(binding)?.pkg.manifest.requests.http ?? [],
     permits: (binding, capability) => decisions.permits(decisionKey(binding, capability)),
-    credentials
+    credentials,
+    secrets: {
+      declared: binding => live(binding)?.pkg.manifest.secrets ?? [],
+      value: (binding, key) => secrets.value(binding.componentId, binding.workspaceId, key)
+    }
   })
   const agents = new ComponentAgents({
     registry,
@@ -72,12 +78,14 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
   const api = new ComponentReadApi({
     workspace: workspaceId => { const saved = store.workspace(workspaceId); return { id: saved.id, name: saved.name, cwd: saved.cwd, closed: saved.closed } },
     decision: key => decisions.permits(key),
-    agents, theme, http, settings,
+    agents, theme, http, settings, secrets,
     storage: new ComponentStorage(store.db)
   })
   const router = new ComponentRouter(api)
   const unsubscribe = [
     decisions.onChange(key => router.decisionChanged(key)),
+    // §6.4 §10: revoking secret:<key>, or changing/removing the key, ends the calls in flight carrying it.
+    ...cancelOnSecretChange(decisions, secrets, http),
     // An agent or a shell revoked (it ended, the shell may stay open) or a card's association changed (§6.4 §8).
     watchAgents(registry, agents, workspaceId => router.notify(workspaceId, 'agents'))
   ]
@@ -90,5 +98,5 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
     else if (!agents.hook(session, event, payload)) return
     router.notify(session.workspaceId, 'agents')
   }
-  return { decisions, credentials, settings, router, close() { for (const each of unsubscribe) each(); router.close() } }
+  return { decisions, credentials, settings, secrets, router, close() { for (const each of unsubscribe) each(); router.close() } }
 }

@@ -68,7 +68,8 @@ describe('component settings: storage', () => {
     const s = setup()
     s.db.exec('DROP TABLE component_settings; PRAGMA user_version=9')
     migrate(s.db)
-    expect(s.db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 10 })
+    // The latest version (v11 added component_secrets after this table).
+    expect(s.db.prepare('PRAGMA user_version').get()).toMatchObject({ user_version: 11 })
     expect(s.db.prepare('SELECT COUNT(*) AS n FROM workspaces').get()?.n).toBe(1)
     s.settings.set(manifest, s.workspaceId, { limit: 1 })
     s.db.prepare('DELETE FROM workspaces WHERE id=?').run(s.workspaceId)

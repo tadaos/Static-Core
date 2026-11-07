@@ -8,22 +8,23 @@ import {
 // The host's settings IPC (§6.4 §9), no proof. The workspace must exist and be open both before and after the package
 // is read (it can close during that await); only then are values read or written. Any malformed values (shape or
 // type) answer component_settings_invalid, the contracted code, never a raw validation error.
-export function componentSettingsHandlers(deps: {
-  settings: ComponentSettings
+export type ComponentTargetDeps = {
   // Throws (or returns closed) for a workspace that does not exist.
   workspace: (workspaceId: string) => { closed?: boolean }
   load: (componentId: string) => Promise<ComponentManifest>
-  changed: (workspaceId: string, componentId: string) => void
   closed?: () => boolean
-}) {
+}
+// The (workspace, installed manifest) a host IPC without proof acts on (settings §9, secrets §10): an open workspace,
+// before and after the package is read, and an installed or factory package whose manifest is valid now.
+export function componentTarget(deps: ComponentTargetDeps, invalid: string) {
   const open = (workspaceId: string) => {
     let value
     try { value = deps.workspace(workspaceId) } catch { throw new Error('component_not_found') }
     if (!value || value.closed) throw new Error('component_not_found')
   }
-  const target = async (input: unknown) => {
+  return async (input: unknown) => {
     const parsed = ComponentSettingsTarget.safeParse(input)
-    if (!parsed.success) throw new Error('component_settings_invalid')
+    if (!parsed.success) throw new Error(invalid)
     open(parsed.data.workspaceId)
     const manifest = await deps.load(parsed.data.componentId).catch(() => { throw new Error('component_manifest_invalid') })
     if (manifest.id !== parsed.data.componentId) throw new Error('component_manifest_invalid')
@@ -31,6 +32,12 @@ export function componentSettingsHandlers(deps: {
     open(parsed.data.workspaceId)
     return { workspaceId: parsed.data.workspaceId, manifest }
   }
+}
+export function componentSettingsHandlers(deps: ComponentTargetDeps & {
+  settings: ComponentSettings
+  changed: (workspaceId: string, componentId: string) => void
+}) {
+  const target = componentTarget(deps, 'component_settings_invalid')
   const state = (manifest: ComponentManifest, workspaceId: string): ComponentSettingsState =>
     ({ componentId: manifest.id, settings: manifest.settings ?? [], values: deps.settings.values(manifest, workspaceId) })
   return {

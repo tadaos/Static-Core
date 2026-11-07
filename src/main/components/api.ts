@@ -4,6 +4,7 @@ import { ComponentGit } from './git'
 import type { ComponentStorage } from './storage'
 import type { ComponentHttp } from './http'
 import type { ComponentSettings } from './settings'
+import type { ComponentSecrets } from './secrets'
 
 export type ComponentDecision = Pick<ComponentBinding, 'componentId' | 'manifestHash' | 'workspaceId'> & { capability: string }
 export type ComponentWorkspace = { id: string, name: string, cwd: string, closed?: boolean }
@@ -18,6 +19,7 @@ export class ComponentReadApi {
     storage?: ComponentStorage
     http?: ComponentHttp
     settings?: ComponentSettings
+    secrets?: Pick<ComponentSecrets, 'isSet'>
   }) {}
   permits(binding: ComponentBinding, capability: string) {
     return this.deps.decision({ componentId: binding.componentId, manifestHash: binding.manifestHash, workspaceId: binding.workspaceId, capability }) === true
@@ -43,6 +45,15 @@ export class ComponentReadApi {
         return this.settings(binding, manifest)
       case 'theme.get':
         return this.deps.theme()
+      // Basic (§6.4 §10): which declared keys are filled and which this hash may use; never a value.
+      case 'secrets.status': {
+        if (!manifest || manifest.id !== binding.componentId) throw new Error('component_protocol_invalid')
+        return (manifest.secrets ?? []).map(secret => ({
+          key: secret.key,
+          set: this.deps.secrets?.isSet(binding.componentId, binding.workspaceId, secret.key) ?? false,
+          allowed: this.permits(binding, `secret:${secret.key}`)
+        }))
+      }
       case 'agents.list':
         return this.deps.agents.list(workspace.id)
       case 'agents.status':

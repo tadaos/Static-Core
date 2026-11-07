@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { migrateDelivery } from './delivery/states'
 export function migrate(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as {user_version:number}).user_version
-  if(version>10) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
+  if(version>11) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
   db.exec('PRAGMA foreign_keys=ON')
   if(version<5) migrateV5(db)
   // v6 (A4): a closed workspace keeps its data, off the sidebar and the boot.
@@ -47,6 +47,14 @@ export function migrate(db: DatabaseSync) {
     try {
       db.exec(`CREATE TABLE IF NOT EXISTS component_settings(component_id TEXT NOT NULL,workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,value TEXT NOT NULL,bytes INTEGER NOT NULL,PRIMARY KEY(component_id,workspace_id));
         PRAGMA user_version=10; COMMIT;`)
+    } catch (error) { db.exec('ROLLBACK'); throw error }
+  }
+  // v11 (T2 do estúdio, §6.4 §10): a component's secrets, one safeStorage-encrypted value per (component, workspace, key).
+  if (version < 11) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS component_secrets(component_id TEXT NOT NULL,workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,key TEXT NOT NULL,secret BLOB NOT NULL,PRIMARY KEY(component_id,workspace_id,key));
+        PRAGMA user_version=11; COMMIT;`)
     } catch (error) { db.exec('ROLLBACK'); throw error }
   }
 }

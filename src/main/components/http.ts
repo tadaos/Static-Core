@@ -1,6 +1,6 @@
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
-import { ComponentHttpInput, ComponentJiraInput, type ComponentBinding } from '../../../packages/protocol/components'
+import { ComponentHttpInput, ComponentJiraInput, type ComponentBinding, type ComponentSecret } from '../../../packages/protocol/components'
 import type { ComponentCredentials } from './credentials'
 
 type HttpInput = ReturnType<typeof ComponentHttpInput.parse>
@@ -21,16 +21,33 @@ function publicAddress(raw: string) {
   return isIP(host) === 6 && /^[23][a-f0-9]{3}:/.test(host) && !/^2002:/.test(host)
 }
 function abortError(signal: AbortSignal) {
-  return new Error(signal.reason === 'component_permission_denied' ? 'component_permission_denied' : 'component_timeout')
+  return new Error(['component_permission_denied', 'component_cancelled'].includes(signal.reason) ? signal.reason : 'component_timeout')
 }
+// A call in flight carrying secrets: what cancelSecret matches (the tuple and the keys injected).
+type SecretFlight = { componentId: string, workspaceId: string, manifestHash: string, keys: Set<string>, controller: AbortController }
 export class ComponentHttp {
+  private flights = new Set<SecretFlight>()
   constructor(private deps: {
     fetch: ComponentFetch
     origins: (binding: ComponentBinding) => readonly string[]
     permits: (binding: ComponentBinding, capability: string) => boolean
     credentials?: ComponentCredentials
     resolve?: (hostname: string) => Promise<string[]>
+    // §6.4 §10: the live instance's declared secrets (its manifest, never the iframe's word) and the host-only value.
+    secrets?: {
+      declared: (binding: ComponentBinding) => readonly ComponentSecret[]
+      value: (binding: ComponentBinding, key: string) => string | undefined
+    }
   }) {}
+  // A key changed or was removed (component_cancelled), or its decision was revoked (component_permission_denied): the
+  // calls in flight that carry it end. manifestHash narrows to one hash (a decision); a value is shared by every hash.
+  cancelSecret(target: { componentId: string, workspaceId: string, manifestHash?: string }, key: string, reason: 'component_cancelled' | 'component_permission_denied') {
+    for (const flight of this.flights) {
+      if (flight.componentId !== target.componentId || flight.workspaceId !== target.workspaceId || !flight.keys.has(key)) continue
+      if (target.manifestHash !== undefined && flight.manifestHash !== target.manifestHash) continue
+      flight.controller.abort(reason)
+    }
+  }
   private granted(binding: ComponentBinding, origin: string) {
     return this.deps.origins(binding).includes(origin) && this.deps.permits(binding, `http:${origin}`)
   }
@@ -55,8 +72,10 @@ export class ComponentHttp {
   private async perform(binding: ComponentBinding, input: HttpInput, parent: AbortSignal | undefined, authorization?: string) {
     if (input.body && Buffer.byteLength(input.body) > 262144) throw new Error('component_limit_exceeded')
     const timer = AbortSignal.timeout(15000)
-    const signal = parent ? AbortSignal.any([parent, timer]) : timer
+    const own = new AbortController()
+    const signal = AbortSignal.any(parent ? [parent, timer, own.signal] : [timer, own.signal])
     let mayHaveActed = false
+    let flight: SecretFlight | undefined
     const operation = async () => {
       let url = await this.authorize(binding, input.url, signal)
       const initialOrigin = url.origin
@@ -65,12 +84,36 @@ export class ComponentHttp {
         if (safeHeaders.has(key.toLowerCase()) && !/[\x00-\x1f\x7f]/.test(value)) headers[key.toLowerCase()] = value
       }
       if (authorization) headers.authorization = authorization
+      // Secrets (§6.4 §10), generic http only: those declared for the first origin. If any applies, the iframe may not
+      // send the headers a secret uses (no silent mix); each one is injected only with the origin's http grant (checked
+      // by authorize), the per-key decision secret:<key> of this hash and a filled value.
+      const applicable = authorization ? [] : (this.deps.secrets?.declared(binding) ?? []).filter(secret => secret.origins.includes(initialOrigin))
+      if (applicable.length && Object.keys(input.headers).some(key => ['authorization', 'x-api-key'].includes(key.toLowerCase()))) throw new Error('component_http_denied')
+      const injected: ComponentSecret[] = []
+      for (const secret of applicable) {
+        if (!this.deps.permits(binding, `secret:${secret.key}`)) continue
+        const value = this.deps.secrets!.value(binding, secret.key)
+        if (value === undefined) continue
+        headers[secret.inject.header.toLowerCase()] = secret.inject.format.replace('{value}', () => value)
+        injected.push(secret)
+      }
+      if (injected.length) {
+        flight = { componentId: binding.componentId, workspaceId: binding.workspaceId, manifestHash: binding.manifestHash, keys: new Set(injected.map(secret => secret.key)), controller: own }
+        this.flights.add(flight)
+        // Already settled (aborted while authorize awaited): the finally below has run, so leave nothing behind.
+        if (signal.aborted) { this.flights.delete(flight); throw abortError(signal) }
+      }
+      const stillAllowed = () => injected.every(secret => this.deps.permits(binding, `secret:${secret.key}`))
       let method = input.method
       let body = method === 'GET' ? undefined : input.body
       for (let redirects = 0; redirects <= 5; redirects++) {
         url = await this.authorize(binding, url.href, signal)
         // Credential recipes never follow a redirect to another origin, even if separately granted.
         if (authorization && url.origin !== initialOrigin) throw new Error('component_http_denied')
+        // An injected secret never follows a redirect to another origin (even a granted one); once dropped, it stays
+        // dropped for the rest of the chain.
+        if (url.origin !== initialOrigin) for (const secret of injected) delete headers[secret.inject.header.toLowerCase()]
+        if (!stillAllowed()) throw new Error('component_permission_denied')
         mayHaveActed = true
         const response = await this.deps.fetch(url.href, { method, headers, body, redirect: 'manual', credentials: 'omit', signal, cache: 'no-store', referrerPolicy: 'no-referrer' })
         if (signal.aborted) {
@@ -116,7 +159,7 @@ export class ComponentHttp {
           }
         } finally { reader?.releaseLock() }
         if (signal.aborted) throw abortError(signal)
-        if (!this.granted(binding, url.origin)) throw new Error('component_permission_denied')
+        if (!this.granted(binding, url.origin) || !stillAllowed()) throw new Error('component_permission_denied')
         const permitted: Record<string, string> = {}
         response.headers.forEach((value, key) => {
           if (responseHeaders.has(key) && value.length <= 4096) permitted[key] = value
@@ -137,10 +180,11 @@ export class ComponentHttp {
       ])
     } catch (error) {
       const code = signal.aborted ? abortError(signal).message : (error as Error)?.message
-      const closed = ['component_permission_denied', 'component_http_denied', 'component_limit_exceeded', 'component_timeout'].includes(code) ? code : 'component_http_failed'
+      const closed = ['component_permission_denied', 'component_http_denied', 'component_limit_exceeded', 'component_timeout', 'component_cancelled', 'component_credential_unavailable'].includes(code) ? code : 'component_http_failed'
       throw Object.assign(new Error(closed), { mayHaveActed })
     } finally {
       if (abort) signal.removeEventListener('abort', abort)
+      if (flight) this.flights.delete(flight)
     }
   }
   request(binding: ComponentBinding, input: HttpInput, signal?: AbortSignal) {

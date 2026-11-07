@@ -3,7 +3,7 @@ import type { AutoResumeCancelResult, AutoResumeDetailCode, AutoResumeProgress, 
 import type { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, DeliveryCaptureSaveResult } from './delivery-capture'
 import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } from './delivery'
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
-import type { ComponentBinding, ComponentChanged, ComponentHandshake, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput } from './components'
+import type { ComponentBinding, ComponentChanged, ComponentHandshake, ComponentSecretsState, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput } from './components'
 import type { HookDiagnostics } from './hook-diagnostics'
 export * from './invocations'
 export * from './delivery'
@@ -206,6 +206,13 @@ export interface DesktopApi {
   // instances. Errors: component_manifest_invalid, component_settings_invalid, component_settings_quota (4 KiB).
   componentSettingsGet(workspace: string, componentId: string): Promise<ComponentSettingsState>
   componentSettingsSet(workspace: string, componentId: string, values: ComponentSettingValues): Promise<ComponentSettingsState>
+  // A component's secrets for a project (§6.4 §10), no proof, never a value back: the declared keys and whether each is
+  // filled. Set (≤8 KiB, no control characters) and remove cancel the calls in flight carrying that key. Using a key
+  // still needs the decision secret:<key> (componentAuthorize). Errors: component_manifest_invalid,
+  // component_secret_invalid, component_credential_unavailable (no safeStorage).
+  componentSecretsState(workspace: string, componentId: string): Promise<ComponentSecretsState>
+  componentSecretSet(workspace: string, componentId: string, key: string, value: string): Promise<ComponentSecretsState>
+  componentSecretRemove(workspace: string, componentId: string, key: string): Promise<ComponentSecretsState>
   credentialsList(): Promise<ComponentCredentialInfo[]>
   credentialsCreate(input: ComponentCredentialInput): Promise<ComponentCredentialInfo>
   credentialsDelete(ref: string): Promise<void>

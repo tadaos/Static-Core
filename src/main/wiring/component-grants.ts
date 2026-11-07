@@ -11,9 +11,11 @@ export const ComponentProofSchema = z.object({
   generation: z.number().int().positive()
 }).strict()
 export const proofOf = (binding: ComponentBinding) => ({ componentId: binding.componentId, manifestHash: binding.manifestHash, instance: binding.instance, generation: binding.generation })
-// The capabilities a manifest asks for, in the dialog's order: the closed ones, then each http origin on its own.
+// The capabilities a manifest asks for, in the dialog's order: the closed ones, each http origin on its own, then each
+// declared secret (secret:<key>, §6.4 §10: the per-key decision that lets the host inject it).
 export function asked(manifest: ComponentManifest) {
-  return [...(['agents', 'context', 'git', 'storage'] as const).filter(capability => manifest.requests[capability] === true), ...(manifest.requests.http ?? []).map(origin => `http:${origin}`)]
+  return [...(['agents', 'context', 'git', 'storage'] as const).filter(capability => manifest.requests[capability] === true), ...(manifest.requests.http ?? []).map(origin => `http:${origin}`),
+    ...(manifest.secrets ?? []).map(secret => `secret:${secret.key}`)]
 }
 export function grants(manifest: ComponentManifest, saved: { capability: string; allowed: boolean }[]): ComponentGrant[] {
   const decided = new Map(saved.map(each => [each.capability, each.allowed]))
