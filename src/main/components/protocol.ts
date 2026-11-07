@@ -78,8 +78,9 @@ addEventListener('message', e => {
   const port = e.ports[0];
   const pending = new Map();
   const listeners = new Map();
-  const call = (method, params = {}) => new Promise((resolve, reject) => {
-    if (pending.size >= 16) return reject(new Error('component_busy'));
+  // expose/unexpose get their own room (up to 32 keys coalesced in one tick), above the common 16 in flight.
+  const call = (method, params = {}, room = 16) => new Promise((resolve, reject) => {
+    if (pending.size >= room) return reject(new Error('component_busy'));
     const id = requestId();
     const timer = setTimeout(() => {
       pending.delete(id);
@@ -105,7 +106,65 @@ addEventListener('message', e => {
       }
     }
   };
+  // v1.2 expose: only JSON data (null is a value), checked here before sending; the host checks everything again.
+  // One message per key per tick (microtask), the last call wins; every call of the tick gets that message's result.
+  const exposeKey = /^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/;
+  const exposeFail = code => { throw new Error(code); };
+  const exposeJson = value => {
+    const stack = [];
+    const walk = (item, depth) => {
+      if (item === null || typeof item === 'boolean' || typeof item === 'string') return;
+      if (typeof item === 'number') { if (!Number.isFinite(item)) exposeFail('component_invalid_value'); return; }
+      if (typeof item !== 'object' || depth + 1 > 32 || stack.includes(item)) exposeFail('component_invalid_value');
+      if (!Array.isArray(item)) {
+        const proto = Object.getPrototypeOf(item);
+        if (Object.prototype.toString.call(item) !== '[object Object]' || (proto !== null && Object.getPrototypeOf(proto) !== null)) exposeFail('component_invalid_value');
+      }
+      stack.push(item);
+      for (const child of Array.isArray(item) ? item : Object.values(item)) walk(child, depth + 1);
+      stack.pop();
+    };
+    if (value === undefined) exposeFail('component_invalid_value');
+    walk(value, 0);
+    const json = JSON.stringify(value);
+    if (new TextEncoder().encode(json).length > 65536) exposeFail('component_limit_exceeded');
+    return json;
+  };
+  const exposing = new Map();
+  let exposeQueued = false;
+  const exposeFlush = () => {
+    exposeQueued = false;
+    const batch = [...exposing.values()];
+    exposing.clear();
+    for (const item of batch) {
+      call(item.method, item.params, 80).then(value => { for (const waiter of item.waiters) waiter.resolve(value); }, error => { for (const waiter of item.waiters) waiter.reject(error); });
+    }
+  };
+  const exposeQueue = (key, method, params) => new Promise((resolve, reject) => {
+    const waiters = exposing.get(key)?.waiters || [];
+    waiters.push({ resolve, reject });
+    exposing.delete(key);
+    exposing.set(key, { method, params, waiters });
+    if (!exposeQueued) { exposeQueued = true; queueMicrotask(exposeFlush); }
+  });
+  const expose = (key, value) => {
+    try {
+      if (typeof key !== 'string' || !exposeKey.test(key)) exposeFail('component_invalid_key');
+      // A copy taken now: a later change to the object in the same tick does not leak into the message.
+      return exposeQueue(key, 'expose', { key, value: JSON.parse(exposeJson(value)) });
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  };
+  expose.list = () => call('expose.list');
+  Object.freeze(expose);
+  const unexpose = key => {
+    if (typeof key !== 'string' || !exposeKey.test(key)) return Promise.reject(new Error('component_invalid_key'));
+    return exposeQueue(key, 'unexpose', { key });
+  };
   Object.defineProperty(window, 'staticcore', { value: Object.freeze({
+    expose,
+    unexpose,
     workspace: Object.freeze({info: () => call('workspace.info')}),
     agents: Object.freeze({list: () => call('agents.list'), status: id => call('agents.status', {id}), context: id => call('agents.context', {id})}),
     git: Object.freeze({log: (opts = {}) => call('git.log', opts)}),

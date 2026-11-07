@@ -1,6 +1,8 @@
-import { ComponentReadError, ComponentRequest, type ComponentBinding, type ComponentReadCapability, type ComponentDecisionKey } from '../../../packages/protocol/components'
+import { COMPONENT_EXPOSE_MESSAGE_BYTES, ComponentReadError, ComponentRequest, type ComponentBinding, type ComponentReadCapability, type ComponentDecisionKey } from '../../../packages/protocol/components'
 import type { ComponentManifest } from '../../../packages/protocol/components'
 import type { ComponentReadApi } from './api'
+import type { ComponentInstanceKind } from './bridge'
+import { ComponentExposed } from './exposed'
 
 type Topic = 'theme' | 'agents' | 'workspace' | 'settings'
 type Connection = {
@@ -19,16 +21,22 @@ type Connection = {
 }
 export class ComponentRouter {
   private connections = new Map<string, Connection>()
-  constructor(private api: ComponentReadApi, private now = Date.now) {}
-  attach(binding: ComponentBinding, manifest: ComponentManifest, send: (message: unknown) => void, alive: () => boolean) {
+  // v1.2: what each connection published (staticcore.expose); its lifetime is exactly the connection's.
+  readonly exposed: ComponentExposed
+  constructor(private api: ComponentReadApi, private now = Date.now, exposed?: ComponentExposed) {
+    this.exposed = exposed ?? new ComponentExposed({ now })
+  }
+  attach(binding: ComponentBinding, manifest: ComponentManifest, send: (message: unknown) => void, alive: () => boolean, kind: ComponentInstanceKind = 'card') {
     this.detach(binding.instance)
     const connection: Connection = { binding, manifest, send, alive, inflight: new Map(), seen: new Map(), subscriptions: new Set(), timers: new Map(), count: 0, window: this.now(), seq: 0, abort: new AbortController() }
     this.connections.set(binding.instance, connection)
+    this.exposed.open(binding, kind)
   }
   detach(instance: string) {
     const connection = this.connections.get(instance)
     if (!connection) return
     this.connections.delete(instance)
+    this.exposed.close(instance)
     connection.abort.abort('component_document_changed')
     for (const timer of connection.timers.values()) clearTimeout(timer)
     this.api.git.forget(instance)
@@ -61,7 +69,7 @@ export class ComponentRouter {
       const bytes = Buffer.byteLength(JSON.stringify(input))
       if (bytes > 2097152) throw new Error()
       request = ComponentRequest.parse(input)
-      if (!request.method.startsWith('storage.') && request.method !== 'http.request' && bytes > 65536) throw new Error()
+      if (request.method === 'expose' ? bytes > COMPONENT_EXPOSE_MESSAGE_BYTES : !request.method.startsWith('storage.') && request.method !== 'http.request' && bytes > 65536) throw new Error()
       if (request.method.startsWith('storage.') && bytes > 270336) throw new Error()
     } catch {
       this.detach(instance)
@@ -79,7 +87,9 @@ export class ComponentRouter {
       this.detach(instance)
       return false
     }
-    if (++connection.count > 30 || connection.inflight.size >= 16 || connection.seen.size >= 4096) {
+    // expose/unexpose have their own rate in the exposed state (excess dropped, no error), outside the common 30/s.
+    const exposing = request.method === 'expose' || request.method === 'unexpose'
+    if ((!exposing && ++connection.count > 30) || connection.inflight.size >= 16 || connection.seen.size >= 4096) {
       respond({ ok: false, code: 'component_busy' })
       return true
     }
@@ -102,6 +112,12 @@ export class ComponentRouter {
         if (request.method === 'off') connection.subscriptions.delete(request.params.event)
         else connection.subscriptions.add(request.params.event)
         value = null
+      } else if (request.method === 'expose') {
+        value = this.exposed.expose(connection.binding, request.params.key, request.params.value)
+      } else if (request.method === 'unexpose') {
+        value = this.exposed.unexpose(connection.binding, request.params.key)
+      } else if (request.method === 'expose.list') {
+        value = this.exposed.list(connection.binding)
       } else {
         invoked = true
         value = await Promise.race([

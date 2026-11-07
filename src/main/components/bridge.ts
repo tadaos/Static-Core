@@ -168,7 +168,7 @@ export class ComponentBridge {
     value.connected = true
     value.nonce = ''
     value.port = port1
-    this.deps.router?.attach(value.binding, value.pkg.manifest, message => port1.postMessage(message), () => this.get(value.binding.instance) === value && value.connected)
+    this.deps.router?.attach(value.binding, value.pkg.manifest, message => port1.postMessage(message), () => this.get(value.binding.instance) === value && value.connected, value.kind)
     port1.on('message', event => {
       if (this.get(message.instance) !== value) return
       if (event.ports?.length) {

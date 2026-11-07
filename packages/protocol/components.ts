@@ -74,6 +74,24 @@ export type ComponentSecret = z.infer<typeof ComponentSecret>
 export const COMPONENT_SECRET_BYTES = 8192
 export const ComponentSecretValue = z.string().min(1).max(COMPONENT_SECRET_BYTES).regex(/^[^\x00-\x1f\x7f]+$/)
   .refine(value => new TextEncoder().encode(value).length <= COMPONENT_SECRET_BYTES)
+// v1.2 exposes (compatible: schemaVersion stays 1, exposes is optional): documentation of the keys the component may
+// publish with staticcore.expose; an undeclared key is still accepted (declared:false). The host's limits below.
+export const COMPONENT_EXPOSE_VALUE_BYTES = 65536
+export const COMPONENT_EXPOSE_DEPTH = 32
+export const COMPONENT_EXPOSE_KEYS = 32
+export const COMPONENT_EXPOSE_INSTANCE_BYTES = 262144
+export const COMPONENT_EXPOSE_WORKSPACE_BYTES = 4 * 1024 * 1024
+export const COMPONENT_EXPOSE_RATE = 20
+// The bridge's own cap for one expose message (the common one is 64 KiB with the envelope).
+export const COMPONENT_EXPOSE_MESSAGE_BYTES = 73728
+export const ComponentExposeKey = ComponentSettingKey
+const exposeText = /^[^\x00-\x1f\x7f]*$/
+export const ComponentExpose = z.object({
+  key: ComponentExposeKey,
+  label: z.string().min(1).max(80).regex(exposeText),
+  description: z.string().max(280).regex(exposeText).optional()
+}).strict()
+export type ComponentExpose = z.infer<typeof ComponentExpose>
 export const ComponentManifest = z.object({
   schemaVersion: z.literal(1),
   id: ComponentId,
@@ -88,8 +106,10 @@ export const ComponentManifest = z.object({
     http: z.array(ComponentOrigin).max(16).optional()
   }).strict(),
   settings: z.array(ComponentSetting).max(16).optional(),
-  secrets: z.array(ComponentSecret).max(8).optional()
+  secrets: z.array(ComponentSecret).max(8).optional(),
+  exposes: z.array(ComponentExpose).max(COMPONENT_EXPOSE_KEYS).optional()
 }).strict().refine(value => !value.requests.context || value.requests.agents === true)
+  .refine(value => !value.exposes || new Set(value.exposes.map(expose => expose.key)).size === value.exposes.length, { message: 'exposes keys must be unique', path: ['exposes'] })
   .refine(value => !value.settings || new Set(value.settings.map(setting => setting.key)).size === value.settings.length, { message: 'settings keys must be unique', path: ['settings'] })
   .refine(value => !value.secrets || new Set(value.secrets.map(secret => secret.key)).size === value.secrets.length, { message: 'secrets keys must be unique', path: ['secrets'] })
   // Origins ⊆ requests.http; and one secret per (origin, header), so an injection is never ambiguous.
@@ -242,7 +262,12 @@ export const ComponentRequest = z.discriminatedUnion('method', [
   request.extend({ method: z.literal('http.request'), params: ComponentHttpInput }).strict(),
   request.extend({ method: z.literal('jira.search'), params: ComponentJiraInput }).strict(),
   request.extend({ method: z.literal('on'), params: z.object({ event: ComponentEventName }).strict() }).strict(),
-  request.extend({ method: z.literal('off'), params: z.object({ event: ComponentEventName }).strict() }).strict()
+  request.extend({ method: z.literal('off'), params: z.object({ event: ComponentEventName }).strict() }).strict(),
+  // v1.2: key and value are checked by the host's exposed state (closed errors, never a protocol detach), so the
+  // schema only bounds their shape here.
+  request.extend({ method: z.literal('expose'), params: z.object({ key: z.string().max(256), value: z.unknown() }).strict() }).strict(),
+  request.extend({ method: z.literal('unexpose'), params: z.object({ key: z.string().max(256) }).strict() }).strict(),
+  request.extend({ method: z.literal('expose.list'), params: empty }).strict()
 ])
 export type ComponentRequest = z.infer<typeof ComponentRequest>
 export const ComponentReadError = z.enum([
@@ -250,7 +275,8 @@ export const ComponentReadError = z.enum([
   'component_limit_exceeded', 'component_busy', 'component_timeout', 'component_git_unavailable',
   'component_git_not_repo', 'component_not_found', 'component_transport_failed',
   'component_storage_quota', 'component_storage_key', 'component_http_denied',
-  'component_http_failed', 'component_credential_unavailable', 'component_jira_unavailable', 'component_cancelled'
+  'component_http_failed', 'component_credential_unavailable', 'component_jira_unavailable', 'component_cancelled',
+  'component_invalid_key', 'component_invalid_value'
 ])
 export type ComponentReadError = z.infer<typeof ComponentReadError>
 export const ComponentGitResult = z.object({
