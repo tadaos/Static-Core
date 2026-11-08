@@ -305,7 +305,8 @@ export default function Studio({ target, workspaceId, componentOf, onClose }: { 
         </div>}
       </section>
       <div className="studio-split" role="separator" aria-orientation="vertical" aria-label="Largura da prévia" tabIndex={0} onPointerDown={drag('right')} onKeyDown={nudge('right')}/>
-      <StudioPreview workspaceId={workspaceId} componentId={componentId} name={target.name} manifestText={manifestText}/>
+      <StudioPreview workspaceId={workspaceId} componentId={componentId} name={target.name} manifestText={manifestText}
+        files={files ?? []} open={state.tabs}/>
     </div>
     {dialog?.kind === 'new' && <FileName label="Novo arquivo" initial="" existing={names} onClose={() => setDialog(null)} submit={async name => {
       if (isBinary(name)) return 'Imagens e fontes entram por Adicionar arquivo.'

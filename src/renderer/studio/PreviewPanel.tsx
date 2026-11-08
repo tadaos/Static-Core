@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
-import { ComponentEventName, ComponentHandshake, ComponentManifest, ComponentReady, type ComponentLogLevel } from '../../../packages/protocol/components'
+import { COMPONENT_MESSAGE_RAW_BYTES, ComponentEventName, ComponentHandshake, ComponentManifest, ComponentReady, type ComponentLogLevel } from '../../../packages/protocol/components'
 import type { StudioPreviewStatus } from '../../../packages/protocol'
-import type { StudioPreviewExposed } from '../../../packages/protocol/components'
+import type { StudioFileInfo, StudioPreviewExposed } from '../../../packages/protocol/components'
 import { NOT_LIVE } from '../menus/component-exposed'
 import { ExposedTable } from '../menus/ExposedTable'
 import { ComponentTheme } from '../../main/components/theme'
@@ -10,8 +10,8 @@ import { loadTheme } from '../theme'
 import { MANIFEST } from './files'
 import { manifestErrors } from './manifest'
 import {
-  LEVELS, NO_CONSOLE, SDK_EVENTS, SDK_METHODS, SIZE_MAX, SIZE_MIN, SIZE_PRESETS, clampSize, consoleReducer, filterLines, lineTime,
-  manifestReference, presetSize, requestItems, requestSummary, sizeLabel, tokenSample, type RequestItem, type Size, type SizePreset
+  LEVELS, NO_CONSOLE, SDK_EVENTS, SDK_MESSAGE_EVENT, SDK_METHODS, SIZE_MAX, SIZE_MIN, SIZE_PRESETS, clampSize, consoleReducer, filterLines, lineTime, lintedFile,
+  manifestReference, messageLint, presetSize, previewMessageError, requestItems, requestSummary, sizeLabel, tokenSample, type RequestItem, type Size, type SizePreset
 } from './preview'
 
 // The studio's preview, part (b) (plan T6, §6.4 §12): the package as saved, in a sandboxed iframe of its own instance
@@ -37,10 +37,12 @@ const parseManifest = (text: string | undefined) => {
   try { const result = ComponentManifest.safeParse(JSON.parse(text)); return result.success ? result.data : null } catch { return null }
 }
 
-export function StudioPreview({ workspaceId, componentId, name, manifestText }: {
+export function StudioPreview({ workspaceId, componentId, name, manifestText, files = [], open = [] }: {
   workspaceId: string | undefined; componentId: string; name: string
   // The manifest as the editor has it (unsaved edits included), for the reference; undefined when it is not open.
   manifestText: string | undefined
+  // The package's files and the editor's open tabs (unsaved edits), for the reference's message lint.
+  files?: readonly StudioFileInfo[]; open?: readonly { name: string; text: string }[]
 }) {
   const [attempt, setAttempt] = useState(0)
   const [reservation, setReservation] = useState<{ instance: string; src: string } | null>(null)
@@ -193,8 +195,8 @@ export function StudioPreview({ workspaceId, componentId, name, manifestText }: 
         </span>}
       </div>
       {tab === 'console' ? <Console lines={filterLines(lines.lines, shown)}/>
-        : tab === 'exposed' ? <Exposed view={phase === 'connected' ? exposed : null}/>
-          : <Reference componentId={componentId} manifestText={manifestText ?? saved}/>}
+        : tab === 'exposed' ? <Exposed view={phase === 'connected' ? exposed : null} instance={phase === 'connected' ? reservation?.instance ?? null : null}/>
+          : <Reference componentId={componentId} manifestText={manifestText ?? saved} files={files} open={open}/>}
     </div>
   </section>
 }
@@ -213,17 +215,62 @@ function Console({ lines }: { lines: ReturnType<typeof filterLines> }) {
   </ol>
 }
 
-// view: the connected preview's (null: no live instance).
-function Exposed({ view }: { view: StudioPreviewExposed | null }) {
+// view: the connected preview's (null: no live instance). instance: the connected preview's, for the test message.
+function Exposed({ view, instance }: { view: StudioPreviewExposed | null; instance: string | null }) {
   return <div className="studio-exposed">
     <p className="studio-muted">O que a prévia publica com staticcore.expose. Fica neste estúdio: nenhum agente lê a prévia (ela não tem card).</p>
+    <TestMessage instance={instance}/>
     {!view ? <p className="studio-muted">{NOT_LIVE}</p>
       : view.keys.length ? <ExposedTable keys={view.keys} label="Valores expostos pela prévia"/>
         : <p className="studio-muted">A prévia ainda não expôs nada.</p>}
   </div>
 }
 
-function Reference({ componentId, manifestText }: { componentId: string; manifestText: string | undefined }) {
+// Enviar mensagem de teste (plan decision 7): only to this window's live preview, by its own route (main checks the
+// instance against the window's preview and sends from the reserved test sender, never a real agent). Texto: the
+// payload is the string; JSON: main parses it. The result is shown as text.
+function TestMessage({ instance }: { instance: string | null }) {
+  const [kind, setKind] = useState<'text' | 'json'>('json')
+  const [data, setData] = useState('{"contador": 5}')
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => { setResult(null) }, [instance])
+  const submit = () => {
+    if (!instance || busy) return
+    setBusy(true); setResult(null)
+    void api.studioPreviewMessage(instance, kind, data).then(() => setResult({ ok: true, text: 'Entregue à prévia (o app postou; não quer dizer que ela processou).' }),
+      error => setResult({ ok: false, text: previewMessageError(error) })).finally(() => setBusy(false))
+  }
+  return <div className="studio-message-test" role="group" aria-label="Enviar mensagem de teste">
+    <strong>Enviar mensagem de teste</strong>
+    <small className="studio-muted">Chega em staticcore.on('message') com from {'{'}agentId: 'preview', name: 'Teste'{'}'}; só para esta prévia, nunca para um card.</small>
+    <div role="radiogroup" aria-label="Formato da mensagem">
+      <label><input type="radio" name="studio-message-kind" checked={kind === 'text'} onChange={() => setKind('text')}/> Texto</label>
+      <label><input type="radio" name="studio-message-kind" checked={kind === 'json'} onChange={() => setKind('json')}/> JSON</label>
+    </div>
+    <textarea aria-label="Conteúdo da mensagem de teste" spellCheck={false} value={data} maxLength={COMPONENT_MESSAGE_RAW_BYTES} onChange={event => setData(event.target.value)}/>
+    <div><button type="button" disabled={!instance || busy} onClick={submit}>Enviar</button>
+      {!instance && <small className="studio-muted">A prévia precisa estar conectada.</small>}
+      {result && <small role="status" className={result.ok ? undefined : 'studio-requests-error'}>{result.text}</small>}</div>
+  </div>
+}
+
+function Reference({ componentId, manifestText, files, open }: { componentId: string; manifestText: string | undefined; files: readonly StudioFileInfo[]; open: readonly { name: string; text: string }[] }) {
+  // The lint reads the scripts and pages: the editor's text for an open tab, the saved one otherwise (read again when
+  // the package's files change).
+  const [saved, setSaved] = useState<Record<string, string>>({})
+  const linted = files.filter(file => file.kind === 'text' && lintedFile(file.name))
+  const filesKey = linted.map(file => `${file.name}:${file.bytes}`).join('|')
+  useEffect(() => {
+    let alive = true
+    setSaved({})
+    for (const file of linted) void api.studioFileRead(componentId, file.name).then(content => {
+      if (alive && content.encoding === 'utf8') setSaved(current => ({ ...current, [file.name]: content.data }))
+    }, () => {})
+    return () => { alive = false }
+  }, [componentId, filesKey])
+  const openText = new Map(open.map(tab => [tab.name, tab.text]))
+  const sources = [...new Set([...linted.map(file => file.name), ...open.map(tab => tab.name).filter(lintedFile)])].map(each => openText.get(each) ?? saved[each] ?? '')
   // The same derivation main serves as theme.css, from the theme this renderer applied.
   const tokens = useMemo(() => {
     const { name: _name, ...input } = loadTheme()
@@ -233,11 +280,13 @@ function Reference({ componentId, manifestText }: { componentId: string; manifes
   const manifest = parseManifest(manifestText)
   const errors = manifestText === undefined ? [] : manifestErrors(manifestText, componentId)
   const declared = manifestReference(manifest)
+  const lint = errors.length ? null : messageLint(manifest, sources)
   return <div className="studio-reference">
     <h4>Manifesto</h4>
     {manifestText === undefined ? <p className="studio-muted">Lendo…</p> : errors.length
       ? <ul className="studio-reference-errors">{errors.map((item, at) => <li key={at}><code>{item.path}</code> {item.message}</li>)}</ul>
       : <p className="studio-reference-ok">Manifesto válido.</p>}
+    {lint && <p className="studio-reference-warning" role="status"><strong>Aviso:</strong> {lint}</p>}
     <h4>Configurações (settings)</h4>
     {declared.settings.length ? <dl>{declared.settings.map(setting => <div key={setting.key}><dt><code>{setting.key}</code></dt><dd>{setting.type} · {setting.label}</dd></div>)}</dl>
       : <p className="studio-muted">Nenhuma declarada.</p>}
@@ -247,10 +296,14 @@ function Reference({ componentId, manifestText }: { componentId: string; manifes
     <h4>Exposes</h4>
     {declared.exposes.length ? <dl>{declared.exposes.map(expose => <div key={expose.key}><dt><code>{expose.key}</code></dt><dd>{expose.label}{expose.description ? ` · ${expose.description}` : ''}</dd></div>)}</dl>
       : <p className="studio-muted">Nenhum declarado (staticcore.expose aceita chaves não declaradas).</p>}
+    <h4>Mensagens (messages)</h4>
+    {declared.messages ? <p>Aceita mensagens dos agentes ligados ao card: {declared.messages.description}</p>
+      : <p className="studio-muted">Não declaradas: nenhum agente consegue enviar mensagens a este componente.</p>}
     <h4>SDK v1 (window.staticcore)</h4>
     <dl>{SDK_METHODS.map(([call, text]) => <div key={call}><dt><code>{call}</code></dt><dd>{text}</dd></div>)}</dl>
     <h4>Eventos (on)</h4>
-    <dl>{ComponentEventName.options.map(event => <div key={event}><dt><code>{event}</code></dt><dd>{SDK_EVENTS[event]}</dd></div>)}</dl>
+    <dl>{ComponentEventName.options.map(event => <div key={event}><dt><code>{event}</code></dt><dd>{SDK_EVENTS[event]}</dd></div>)}
+      <div><dt><code>message</code></dt><dd>{SDK_MESSAGE_EVENT}</dd></div></dl>
     <h4>Tokens (/__sdk/theme.css)</h4>
     <dl className="studio-tokens">{tokens.map(([token, value]) => {
       const kind = tokenSample(token, value)

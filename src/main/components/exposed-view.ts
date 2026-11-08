@@ -1,4 +1,7 @@
-import { COMPONENT_EXPOSED_VIEW_BYTES, type ComponentBinding, type ComponentExpose, type ComponentExposedKey, type ComponentExposedView } from '../../../packages/protocol/components'
+import {
+  COMPONENT_EXPOSED_VIEW_BYTES, COMPONENT_MESSAGE_SEEN_BYTES, COMPONENT_MESSAGE_SEEN_LIMIT, type ComponentBinding, type ComponentExpose, type ComponentExposedKey,
+  type ComponentExposedView, type ComponentMessageSeen, type ComponentMessageSender, type ComponentMessagesSeen
+} from '../../../packages/protocol/components'
 import type { Layout } from '../../../packages/protocol'
 import type { ComponentInstanceKind } from './bridge'
 import type { ComponentExposedSnapshot } from './exposed'
@@ -8,10 +11,13 @@ import type { ComponentExposedSnapshot } from './exposed'
 
 // A value's pretty JSON, cut at COMPONENT_EXPOSED_VIEW_BYTES of UTF-8 on a character boundary.
 export function exposedText(value: unknown) {
-  const text = JSON.stringify(value, null, 2)
+  return cutText(JSON.stringify(value, null, 2), COMPONENT_EXPOSED_VIEW_BYTES)
+}
+// text cut at limit bytes of UTF-8 on a character boundary.
+export function cutText(text: string, limit: number) {
   const bytes = Buffer.from(text)
-  if (bytes.length <= COMPONENT_EXPOSED_VIEW_BYTES) return { text, truncated: false }
-  let end = COMPONENT_EXPOSED_VIEW_BYTES
+  if (bytes.length <= limit) return { text, truncated: false }
+  let end = limit
   while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--
   return { text: bytes.subarray(0, end).toString('utf8'), truncated: true }
 }
@@ -65,6 +71,49 @@ export class ExposedCardWatch {
   }
   layoutSaved(workspaceId: string) {
     if (this.watching?.workspaceId === workspaceId) this.push.trigger()
+  }
+}
+// v1.3 (plan decision 7), Mensagens recebidas: one watched node at a time (the open card dialog's, for as long as it is
+// open). record runs for every message an agent's component.send passed the edge check with (delivered or refused);
+// for the watched node only, its payload text is cut at 1 KiB right here, before anything keeps it, and the pending
+// ones (at most the last 20) go out at most twice a second. Nothing is kept or sent while nothing is watched, and
+// unwatch drops what was pending. Never logged.
+export class ComponentMessageFeed {
+  private watching?: Target
+  private pending: ComponentMessageSeen[] = []
+  private push: ReturnType<typeof throttled>
+  constructor(private deps: { send(seen: ComponentMessagesSeen): void, now?: () => number, timers?: Timers }) {
+    this.push = throttled(() => {
+      if (!this.watching || !this.pending.length) return
+      const items = this.pending
+      this.pending = []
+      this.deps.send({ ...this.watching, items })
+    }, 500, deps.timers)
+  }
+  watch(target: Target) {
+    if (this.watching?.workspaceId !== target.workspaceId || this.watching.nodeId !== target.nodeId) this.drop()
+    this.watching = { workspaceId: target.workspaceId, nodeId: target.nodeId }
+  }
+  // Only the watch it names: a dialog closing late never ends the next one's.
+  unwatch(target?: Target) {
+    if (target && (this.watching?.workspaceId !== target.workspaceId || this.watching.nodeId !== target.nodeId)) return
+    this.watching = undefined
+    this.drop()
+  }
+  private drop() {
+    this.pending = []
+    this.push.cancel()
+  }
+  record(binding: Pick<ComponentBinding, 'workspaceId' | 'nodeId'>, from: ComponentMessageSender, input: { kind: 'text' | 'json', data: string }, outcome: { status: 'delivered' } | { status: 'refused', reason: string }) {
+    if (this.watching?.workspaceId !== binding.workspaceId || this.watching.nodeId !== binding.nodeId) return
+    const kind = input?.kind === 'json' ? 'json' : 'text'
+    const shown = cutText(typeof input?.data === 'string' ? input.data : '', COMPONENT_MESSAGE_SEEN_BYTES)
+    this.pending.push({
+      agent: { name: String(from.name).slice(0, 128), provider: String(from.provider).slice(0, 32) }, at: (this.deps.now ?? Date.now)(), kind,
+      payload: shown.text, truncated: shown.truncated, status: outcome.status, ...(outcome.status === 'refused' ? { reason: outcome.reason } : {})
+    })
+    if (this.pending.length > COMPONENT_MESSAGE_SEEN_LIMIT) this.pending.splice(0, this.pending.length - COMPONENT_MESSAGE_SEEN_LIMIT)
+    this.push.trigger()
   }
 }
 // At most one run per interval (2/s by default), the last change always delivered: the first change runs at once, the

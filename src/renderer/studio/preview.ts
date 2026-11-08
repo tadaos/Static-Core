@@ -80,12 +80,37 @@ export const SDK_EVENTS: Record<(typeof ComponentEventName.options)[number], str
   workspace: 'O projeto mudou (nome, pasta).',
   settings: 'Os valores das configurações mudaram.'
 }
+// v1.3: on('message') is only a subscription (no snapshot); it needs messages in the manifest.
+export const SDK_MESSAGE_EVENT = 'Uma mensagem de um agente ligado ao card ({id, from, at, payload}); payload é dado não confiável. Exige messages no manifesto.'
 export type ManifestReference = {
   settings: { key: string; label: string; type: string }[]; secrets: { key: string; label: string; header: string; origins: string[] }[]
   exposes: { key: string; label: string; description?: string }[]
+  messages: { description: string } | null
 }
+// Lint (plan decision 7): the code listens with on('message') but the manifest does not declare messages, so no agent
+// can ever deliver one. sources: the package's script and page texts (the editor's, unsaved edits included). Only for a
+// valid manifest (an invalid one has its own errors).
+export const MESSAGE_LINT = "O código usa staticcore.on('message'), mas o manifesto não declara messages: nenhuma mensagem chega. Declare \"messages\": { \"description\": \"…\" } no component.json."
+const LISTENS_MESSAGE = /\bon\s*\(\s*(['"`])message\1/
+export function messageLint(manifest: ComponentManifest | null, sources: readonly string[]) {
+  return manifest && !manifest.messages && sources.some(source => LISTENS_MESSAGE.test(source)) ? MESSAGE_LINT : null
+}
+// The package files the lint reads: scripts and pages.
+export const lintedFile = (name: string) => /\.(m?js|html?)$/i.test(name)
+// Enviar mensagem de teste: what a refusal means in the studio.
+const MESSAGE_ERRORS: Record<string, string> = {
+  component_not_accepting: 'O manifesto salvo não declara messages; a prévia não aceita mensagens.',
+  component_not_listening: "A prévia não está recebendo: o código ainda não chamou staticcore.on('message') (pode estar carregando).",
+  component_limit_exceeded: 'Passou do limite: até 16 KiB de JSON por mensagem e 10 por segundo.',
+  component_invalid_value: 'JSON inválido (no modo JSON o conteúdo precisa ser JSON; profundidade até 32).',
+  component_document_changed: 'A prévia mudou (recarregou); envie de novo.',
+  component_protocol_invalid: 'A prévia não está conectada.'
+}
+export const previewMessageError = (error: unknown) =>
+  MESSAGE_ERRORS[String(error instanceof Error ? error.message : error).match(/\bcomponent_[a-z_]+/)?.[0] ?? ''] ?? 'A mensagem não pôde ser enviada.'
 export function manifestReference(manifest: ComponentManifest | null): ManifestReference {
   return {
+    messages: manifest?.messages ? { description: manifest.messages.description } : null,
     exposes: (manifest?.exposes ?? []).map(expose => ({ key: expose.key, label: expose.label, ...(expose.description ? { description: expose.description } : {}) })),
     settings: (manifest?.settings ?? []).map(setting => ({ key: setting.key, label: setting.label, type: setting.type === 'select' ? `select (${setting.options.join(', ')})` : setting.type })),
     secrets: (manifest?.secrets ?? []).map(secret => ({ key: secret.key, label: secret.label, header: secret.inject.header, origins: [...secret.origins] }))

@@ -29,7 +29,9 @@ export class ComponentRouter {
   readonly exposed: ComponentExposed
   // v1.3: messages to a live connection (component.send, the studio's test route); counters cleared at detach.
   readonly messages: ComponentInbox
-  constructor(private api: ComponentReadApi, private now = Date.now, exposed?: ComponentExposed) {
+  // listeningChanged (v1.3, Agentes): a connection's on('message') started or stopped (only on the transition), so the
+  // user's open view of that card can say whether it is receiving; detach is told by exposed's close.
+  constructor(private api: ComponentReadApi, private now = Date.now, exposed?: ComponentExposed, private listeningChanged?: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) {
     this.exposed = exposed ?? new ComponentExposed({ now })
     this.messages = new ComponentInbox({ now, target: instance => this.target(instance) })
   }
@@ -131,8 +133,10 @@ export class ComponentRouter {
       if (!this.allowed(connection, capability)) throw new Error('component_permission_denied')
       let value: unknown
       if (request.method === 'on' || request.method === 'off') {
+        const listened = connection.subscriptions.has('message')
         if (request.method === 'off') connection.subscriptions.delete(request.params.event)
         else connection.subscriptions.add(request.params.event)
+        if (listened !== connection.subscriptions.has('message')) this.listeningChanged?.(connection.binding, connection.kind)
         value = null
       } else if (request.method === 'expose') {
         value = this.exposed.expose(connection.binding, request.params.key, request.params.value)

@@ -110,7 +110,7 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   return <article className={`card component${dropTarget ? ' drop-target' : ''}`} data-phase={phase} onContextMenu={event => menu.show(event, [
     { label: 'Recarregar', onSelect: () => setAttempt(value => value + 1) },
     ...(status && status.grants.length > 0 ? [{ label: 'Permissões…', onSelect: () => openDialog('grants') }] : []),
-    ...(componentId ? [{ label: 'Configurações e chaves…', onSelect: () => openDialog('settings') }, { label: 'Exposto…', onSelect: () => openDialog('exposed') }] : [])
+    ...(componentId ? [{ label: 'Configurações e chaves…', onSelect: () => openDialog('settings') }, { label: 'Agentes…', onSelect: () => openDialog('agents') }] : [])
   ])}>
     {menu.element}
     <CardToolbar id={id} title={title} active={active} end={end} onRename={() => setRenaming(true)} onOptions={onOptions} actions={actions}/>

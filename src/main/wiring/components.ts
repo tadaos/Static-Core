@@ -2,8 +2,8 @@ import { app, dialog, MessageChannelMain, protocol, webContents, type MessagePor
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
-import { ComponentCredentialRef, ComponentCredentialUnselect, ComponentExposedTarget, ComponentHandshake, ComponentId, type ComponentExposedView, type StudioPreviewExposed } from '../../../packages/protocol/components'
-import { ExposedCardWatch, exposedKeys, exposedReaders, throttled } from '../components/exposed-view'
+import { ComponentCredentialRef, ComponentCredentialUnselect, ComponentExposedTarget, ComponentHandshake, ComponentId, type ComponentBinding, type ComponentExposedView, type ComponentMessages, type ComponentMessagesStatus, type StudioPreviewExposed } from '../../../packages/protocol/components'
+import { ComponentMessageFeed, ExposedCardWatch, exposedKeys, exposedReaders, throttled } from '../components/exposed-view'
 import { componentSettingsHandlers } from '../components/settings'
 import { componentSecretsHandlers } from '../components/secrets'
 import type { ComponentStatus } from '../../../packages/protocol'
@@ -95,9 +95,25 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     exposed: host.router.exposed,
     live: liveAgent(core, launches),
     connected: (agentId, nodeId) => core.requests.connected(agentId, nodeId),
-    // v1.3: component.send posts through the router's live connection (kind card only).
-    messages: host.router.messages
+    // v1.3: component.send posts through the router's live connection (kind card only). ComponentReads calls send only
+    // after the edge check, so the open dialog's Mensagens recebidas (messageFeed) sees only connected agents' messages,
+    // delivered or refused; the outcome is recorded after the inbox has decided, nothing changes on the way.
+    messages: {
+      status: (binding, kind) => host.router.messages.status(binding, kind),
+      send: (binding, kind, from, input) => {
+        let result: ReturnType<typeof host.router.messages.send>
+        try {
+          result = host.router.messages.send(binding, kind, from, input)
+        } catch (error) {
+          messageFeed.record(binding, from, input, { status: 'refused', reason: String(error instanceof Error ? error.message : error).match(/\bcomponent_[a-z_]+/)?.[0] ?? 'component_failed' })
+          throw error
+        }
+        messageFeed.record(binding, from, input, { status: 'delivered' })
+        return result
+      }
+    }
   }))
+  const messageFeed = new ComponentMessageFeed({ send: seen => send('component:messages-seen', seen) })
   protocol.handle(componentScheme.scheme, componentProtocol(bridge, theme))
   const stopTheme = componentTheme.onChange(() => host.router.themeChanged())
   handle('component:theme:set', input => { componentTheme.set(input) })
@@ -250,7 +266,14 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     const live = value && snapshot?.kind === 'card' && snapshot.binding.generation === value.binding.generation ? { value, snapshot } : undefined
     return {
       workspaceId: target.workspaceId, nodeId: target.nodeId, instance: live ? live.value.binding.instance : null, revision: live?.snapshot.revision ?? 0,
-      readers: exposedReaders(store.workspace(target.workspaceId).layout, target.nodeId), keys: live ? exposedKeys(live.value.pkg.manifest.exposes ?? [], live.snapshot) : []
+      readers: exposedReaders(store.workspace(target.workspaceId).layout, target.nodeId), keys: live ? exposedKeys(live.value.pkg.manifest.exposes ?? [], live.snapshot) : [],
+      messages: live ? cardMessages(live.value.binding, live.value.pkg.manifest.messages) : null
+    }
+  }
+  // v1.3 (Agentes): declared, listening now (the router's connection; one it no longer holds is not listening).
+  const cardMessages = (binding: ComponentBinding, declared: ComponentMessages | undefined): ComponentMessagesStatus => {
+    try { return host.router.messages.status(binding, 'card') } catch {
+      return { accepted: !!declared, listening: false, ...(declared?.description ? { description: declared.description } : {}) }
     }
   }
   const cardWatch = new ExposedCardWatch({ view: target => cardExposed(target.workspaceId, target.nodeId), send: view => send('component:exposed-changed', view) })
@@ -264,9 +287,14 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     if (kind === 'preview') previewPush.trigger()
     else cardWatch.exposedChanged(binding, kind)
   })
+  // v1.3 (Agentes): the card's on('message') started or stopped: the watched dialog's view says it (no polling).
+  const stopListening = host.onListeningChanged((binding, kind) => cardWatch.exposedChanged(binding, kind))
   const stopLayout = store.onLayoutSaved(workspaceId => cardWatch.layoutSaved(workspaceId))
   handle('component:exposed-get', input => cardWatch.get(ComponentExposedTarget.parse(input)))
   handle('component:exposed-unwatch', () => { cardWatch.unwatch() })
+  // v1.3 (plan decision 7): the open card dialog's Mensagens recebidas (messageFeed above), for its node only.
+  handle('component:messages-watch', input => { const target = ComponentExposedTarget.parse(input); messageFeed.watch(node(target.workspaceId, target.nodeId)) })
+  handle('component:messages-unwatch', input => { messageFeed.unwatch(ComponentExposedTarget.parse(input)) })
   // The studio (§6.4 §11): files of the user's packages only (factory ones are read only and duplicated to edit),
   // the template, export and import. Before an import swaps a package or a delete removes it, every card of that
   // component loses its instance and its watcher (the folder moves) and is told the manifest changed, so it reserves
@@ -317,7 +345,7 @@ export function wireComponents(core: Core, launches: Launches, services: Service
       closed = true
       for (const card of cards.values()) { card.stop(); expected.add(card.instance) }
       previews.close()
-      stopExposed(); stopLayout(); cardWatch.unwatch(); previewPush.cancel()
+      stopExposed(); stopListening(); stopLayout(); cardWatch.unwatch(); messageFeed.unwatch(); previewPush.cancel()
       stopTheme(); cards.clear(); host.close(); bridge.close()
     }
   }

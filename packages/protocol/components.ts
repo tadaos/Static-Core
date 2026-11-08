@@ -162,7 +162,26 @@ export type ComponentExposedView = {
   revision: number
   readers: { nodeId: string, title: string }[]
   keys: ComponentExposedKey[]
+  // v1.3 (Agentes, plan decision 7): what the live instance says about messages (null: no live instance).
+  messages: ComponentMessagesStatus | null
 }
+// v1.3 (plan decision 7), Mensagens recebidas in the card's dialog: each message an agent connected by an edge sent to
+// the watched node (after the edge check: a refusal before it is never shown), delivered or refused, its payload text
+// cut at COMPONENT_MESSAGE_SEEN_BYTES of UTF-8 before main keeps or sends it. Only while that dialog is open; the
+// renderer keeps the last COMPONENT_MESSAGE_SEEN_LIMIT and drops them when it closes. Shown as text, never as HTML.
+export const COMPONENT_MESSAGE_SEEN_BYTES = 1024
+export const COMPONENT_MESSAGE_SEEN_LIMIT = 20
+export type ComponentMessageSeen = {
+  agent: { name: string, provider: string }
+  at: number
+  kind: 'text' | 'json'
+  payload: string
+  truncated: boolean
+  status: 'delivered' | 'refused'
+  // refused: the closed code (component_not_accepting, component_not_listening, component_limit_exceeded, ...).
+  reason?: string
+}
+export type ComponentMessagesSeen = { workspaceId: string, nodeId: string, items: ComponentMessageSeen[] }
 export type StudioPreviewExposed = { instance: string, revision: number, keys: ComponentExposedKey[] }
 // Component-provided text shown to an agent: every control, format (bidi), line/paragraph separator, ESC/ANSI/OSC and C1
 // character becomes a \uXXXX escape, so it can never forge a line, a header or a terminal sequence. Applied to JSON text

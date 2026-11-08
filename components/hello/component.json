@@ -12,5 +12,6 @@
   "exposes": [
     { "key": "contador", "label": "Cliques", "description": "Quantas vezes o botão Contar foi clicado desde que a página abriu." },
     { "key": "saudacao", "label": "Saudação", "description": "A saudação mostrada, vinda de Configurações." }
-  ]
+  ],
+  "messages": { "description": "Mostra a última mensagem recebida; {\"contador\": <número>} ajusta o contador de cliques." }
 }

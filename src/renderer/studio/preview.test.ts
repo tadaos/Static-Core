@@ -3,7 +3,7 @@ import { ComponentEventName } from '../../../packages/protocol/components'
 import { componentSdk } from '../../main/components/protocol'
 import { ComponentTheme } from '../../main/components/theme'
 import {
-  CONSOLE_LIMIT, FALLBACK_SIZE, NO_CONSOLE, SDK_EVENTS, SDK_METHODS, consoleReducer, filterLines, manifestReference, presetSize, requestItems,
+  CONSOLE_LIMIT, FALLBACK_SIZE, MESSAGE_LINT, NO_CONSOLE, SDK_EVENTS, SDK_METHODS, consoleReducer, filterLines, lintedFile, manifestReference, messageLint, presetSize, previewMessageError, requestItems,
   requestSummary, sizeLabel, tokenSample, type ConsoleState
 } from './preview'
 
@@ -84,7 +84,25 @@ describe('studio reference', () => {
     expect(reference.settings).toEqual([{ key: 'mode', label: 'Modo', type: 'select (a, b)' }, { key: 'n', label: 'N', type: 'number' }])
     expect(reference.secrets).toEqual([{ key: 'token', label: 'Token', header: 'Authorization', origins: ['https://api.example.com'] }])
     expect(JSON.stringify(reference)).not.toContain('Bearer')
-    expect(manifestReference(null)).toEqual({ settings: [], secrets: [], exposes: [] })
+    expect(manifestReference(null)).toEqual({ settings: [], secrets: [], exposes: [], messages: null })
+    expect(reference.messages).toBeNull()
+  })
+  it('warns when the code listens to messages the manifest does not declare', () => {
+    const base = { schemaVersion: 1 as const, id: 'x', name: 'X', icon: 'component' as const, defaultSize: { width: 300, height: 200 }, requests: {} }
+    const code = "staticcore.on('message', message => {})"
+    expect(messageLint(base, [code])).toBe(MESSAGE_LINT)
+    expect(messageLint(base, ['staticcore.on( "message" , f)'])).toBe(MESSAGE_LINT)
+    expect(messageLint({ ...base, messages: { description: 'Ajusta o contador' } }, [code])).toBeNull()
+    expect(messageLint(base, ["staticcore.on('settings', f)", "on('messages')"])).toBeNull()
+    expect(messageLint(null, [code])).toBeNull()
+    expect(manifestReference({ ...base, messages: { description: 'Ajusta' } }).messages).toEqual({ description: 'Ajusta' })
+    expect(['hello.js', 'index.html', 'a.mjs'].every(lintedFile)).toBe(true)
+    expect(['style.css', 'component.json', 'icon.png'].some(lintedFile)).toBe(false)
+  })
+  it('explains a refused test message by its code', () => {
+    expect(previewMessageError(new Error("Error invoking remote method 'studio:preview-message': Error: component_not_listening"))).toContain("on('message')")
+    expect(previewMessageError(new Error('component_not_accepting'))).toContain('não declara messages')
+    expect(previewMessageError(new Error('boom'))).toBe('A mensagem não pôde ser enviada.')
   })
   it('samples each theme token', () => {
     const tokens = new ComponentTheme().tokens()

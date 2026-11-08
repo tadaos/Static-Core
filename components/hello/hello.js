@@ -1,4 +1,4 @@
-// Modelo do estúdio: settings (saudacao, mostrarTema), theme.get(), os eventos theme e settings e expose.
+// Modelo do estúdio: settings (saudacao, mostrarTema), theme.get(), os eventos theme e settings, expose e mensagens (on message).
 const $ = id => document.getElementById(id)
 let settings = {}, accent = '', cliques = 0
 
@@ -33,6 +33,19 @@ const waiting = setInterval(async () => {
   // Cada clique publica o contador novo (o último valor vence; o app não guarda nada entre recargas).
   $('add').disabled = false
   $('add').addEventListener('click', () => { cliques++; render(); publicar('contador', cliques) })
+  // Mensagens dos agentes ligados ao card (messages no component.json). O payload é dado não confiável: vai para a
+  // página só por textContent (nunca como HTML) e só um número finito em payload.contador muda o contador.
+  staticcore.on('message', message => {
+    const payload = message.payload
+    $('message').hidden = false
+    $('message-from').textContent = message.from.name
+    $('message-text').textContent = typeof payload === 'string' ? payload : JSON.stringify(payload)
+    if (payload && typeof payload === 'object' && typeof payload.contador === 'number' && Number.isFinite(payload.contador)) {
+      cliques = payload.contador
+      render()
+      publicar('contador', cliques)
+    }
+  })
 }, 50)
 
 // Esc dentro da página devolve o card ao canvas.

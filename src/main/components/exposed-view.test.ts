@@ -2,10 +2,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { COMPONENT_EXPOSED_VIEW_BYTES, ComponentManifest, type ComponentExposedView } from '../../../packages/protocol/components'
+import { COMPONENT_EXPOSED_VIEW_BYTES, COMPONENT_MESSAGE_SEEN_BYTES, COMPONENT_MESSAGE_SEEN_LIMIT, ComponentManifest, type ComponentExposedView, type ComponentMessagesSeen } from '../../../packages/protocol/components'
 import { Store } from '../store'
-import { ExposedCardWatch, exposedKeys, exposedReaders, exposedText, throttled } from './exposed-view'
-import { ago, bytesLabel } from '../../renderer/menus/component-exposed'
+import { ComponentMessageFeed, ExposedCardWatch, exposedKeys, exposedReaders, exposedText, throttled } from './exposed-view'
+import { addSeen, ago, bytesLabel, messageStatusLabel, messagesLabel } from '../../renderer/menus/component-exposed'
 
 describe('exposed view (plan decision 8)', () => {
   it('shows a value as pretty JSON text, cut at 4 KiB on a character boundary', () => {
@@ -67,7 +67,7 @@ describe('exposed view (plan decision 8)', () => {
     const timers: (() => void)[] = []
     const sent: ComponentExposedView[] = []
     const view = vi.fn((target: { workspaceId: string, nodeId: string }): ComponentExposedView => ({
-      ...target, instance: null, revision: 0, readers: exposedReaders(store.workspace(target.workspaceId).layout, target.nodeId), keys: []
+      ...target, instance: null, revision: 0, readers: exposedReaders(store.workspace(target.workspaceId).layout, target.nodeId), keys: [], messages: null
     }))
     const watch = new ExposedCardWatch({ view, send: next => sent.push(next), timers: {
       now: () => now,
@@ -126,5 +126,94 @@ describe('exposed view (plan decision 8)', () => {
     expect(script).toContain("publicar('contador', cliques)")
     expect(script).toContain("publicar('saudacao'")
     expect(readFileSync(join(root, 'index.html'), 'utf8')).toContain('id="add"')
+  })
+  it('the Olá template declares messages and shows them only as text; only a finite contador moves the counter', () => {
+    const root = join(process.cwd(), 'components', 'hello')
+    const manifest = ComponentManifest.parse(JSON.parse(readFileSync(join(root, 'component.json'), 'utf8')))
+    expect(manifest.messages?.description).toContain('contador')
+    const script = readFileSync(join(root, 'hello.js'), 'utf8')
+    expect(script).toContain("staticcore.on('message'")
+    expect(script).toContain('Number.isFinite(payload.contador)')
+    expect(script).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/)
+    expect(script).toContain("$('message-text').textContent")
+    expect(readFileSync(join(root, 'index.html'), 'utf8')).toContain('id="message-text"')
+  })
+})
+
+describe('Mensagens recebidas (plan decision 7)', () => {
+  const workspaceId = randomUUID(), nodeId = randomUUID(), other = randomUUID()
+  const from = { agentId: 'a1', name: 'Codex', provider: 'codex' }
+  const feed = () => {
+    let now = 0
+    const timers: (() => void)[] = []
+    const sent: ComponentMessagesSeen[] = []
+    const value = new ComponentMessageFeed({ send: seen => sent.push(seen), now: () => 42, timers: {
+      now: () => now,
+      setTimeout: ((callback: () => void) => { timers.push(callback); return timers.length as unknown as ReturnType<typeof setTimeout> }) as unknown as typeof setTimeout,
+      clearTimeout: (() => { timers.length = 0 }) as unknown as typeof clearTimeout
+    } })
+    return { value, sent, timers, tick: (at: number) => { now = at } }
+  }
+  it('keeps and sends nothing while nothing is watched, and only the watched node afterwards', () => {
+    const { value, sent } = feed()
+    value.record({ workspaceId, nodeId }, from, { kind: 'text', data: 'oi' }, { status: 'delivered' })
+    expect(sent).toHaveLength(0)
+    value.watch({ workspaceId, nodeId })
+    value.record({ workspaceId, nodeId: other }, from, { kind: 'text', data: 'outro' }, { status: 'delivered' })
+    expect(sent).toHaveLength(0)
+    value.record({ workspaceId, nodeId }, from, { kind: 'json', data: '{"contador":5}' }, { status: 'delivered' })
+    expect(sent).toEqual([{ workspaceId, nodeId, items: [{ agent: { name: 'Codex', provider: 'codex' }, at: 42, kind: 'json', payload: '{"contador":5}', truncated: false, status: 'delivered' }] }])
+    // No agentId leaves main: only the labels (structurally, so no random UUID can collide).
+    expect(Object.keys(sent[0].items[0].agent).sort()).toEqual(['name', 'provider'])
+    expect(Object.keys(sent[0].items[0])).not.toContain('agentId')
+  })
+  it('cuts the payload at 1 KiB before keeping it, records refusals with their code, keeps the last 20, throttles', () => {
+    const { value, sent, timers, tick } = feed()
+    value.watch({ workspaceId, nodeId })
+    value.record({ workspaceId, nodeId }, from, { kind: 'text', data: 'é'.repeat(COMPONENT_MESSAGE_SEEN_BYTES) }, { status: 'refused', reason: 'component_not_listening' })
+    const first = sent[0].items[0]
+    expect(first.truncated).toBe(true)
+    expect(Buffer.byteLength(first.payload)).toBeLessThanOrEqual(COMPONENT_MESSAGE_SEEN_BYTES)
+    expect(first.payload).not.toContain('�')
+    expect(first).toMatchObject({ status: 'refused', reason: 'component_not_listening' })
+    tick(100)
+    for (let at = 0; at < COMPONENT_MESSAGE_SEEN_LIMIT + 5; at++) value.record({ workspaceId, nodeId }, from, { kind: 'text', data: `m${at}` }, { status: 'delivered' })
+    expect(sent).toHaveLength(1)
+    tick(500); timers.shift()!()
+    expect(sent[1].items).toHaveLength(COMPONENT_MESSAGE_SEEN_LIMIT)
+    expect(sent[1].items[0].payload).toBe('m5')
+    expect(addSeen(addSeen([], sent[0].items), sent[1].items).map(item => item.payload).slice(0, 2)).toEqual([`m${COMPONENT_MESSAGE_SEEN_LIMIT + 4}`, `m${COMPONENT_MESSAGE_SEEN_LIMIT + 3}`])
+    expect(addSeen(sent[0].items, sent[1].items)).toHaveLength(COMPONENT_MESSAGE_SEEN_LIMIT)
+  })
+  it('unwatch drops what was pending, and a late unwatch of another node keeps the current watch', () => {
+    const { value, sent, timers, tick } = feed()
+    value.watch({ workspaceId, nodeId })
+    value.record({ workspaceId, nodeId }, from, { kind: 'text', data: 'a' }, { status: 'delivered' })
+    tick(100)
+    value.record({ workspaceId, nodeId }, from, { kind: 'text', data: 'b' }, { status: 'delivered' })
+    value.unwatch({ workspaceId, nodeId: other })
+    value.unwatch({ workspaceId, nodeId })
+    expect(timers).toHaveLength(0)
+    value.record({ workspaceId, nodeId }, from, { kind: 'text', data: 'c' }, { status: 'delivered' })
+    expect(sent).toHaveLength(1)
+    // Watching another node drops the previous one's pending.
+    value.watch({ workspaceId, nodeId })
+    tick(2000)
+    value.record({ workspaceId, nodeId }, from, { kind: 'text', data: 'd' }, { status: 'delivered' })
+    value.watch({ workspaceId, nodeId: other })
+    value.unwatch({ workspaceId, nodeId })
+    value.record({ workspaceId, nodeId: other }, from, { kind: 'text', data: 'e' }, { status: 'delivered' })
+    tick(2500); timers.shift()!()
+    expect(sent.at(-1)).toMatchObject({ nodeId: other, items: [{ payload: 'e' }] })
+    expect(sent.flatMap(each => each.items.map(item => item.payload))).toEqual(['a', 'd', 'e'])
+  })
+  it('labels the status and the refusal in the user’s words', () => {
+    expect(messageStatusLabel({ status: 'delivered' })).toBe('entregue')
+    expect(messageStatusLabel({ status: 'refused', reason: 'component_limit_exceeded' })).toBe('recusado: limite de mensagens ou de tamanho')
+    expect(messageStatusLabel({ status: 'refused', reason: 'component_x' })).toBe('recusado: falhou')
+    expect(messagesLabel(null)).toContain('não está ativa')
+    expect(messagesLabel({ accepted: false, listening: false })).toContain('Não aceita')
+    expect(messagesLabel({ accepted: true, listening: true })).toBe('Aceita mensagens e está recebendo')
+    expect(messagesLabel({ accepted: true, listening: false })).toContain('não está recebendo')
   })
 })

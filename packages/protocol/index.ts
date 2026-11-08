@@ -3,7 +3,7 @@ import type { AutoResumeCancelResult, AutoResumeDetailCode, AutoResumeProgress, 
 import type { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, DeliveryCaptureSaveResult } from './delivery-capture'
 import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } from './delivery'
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
-import type { ComponentBinding, ComponentChanged, ComponentExposedView, ComponentHandshake, ComponentSecretsState, StudioPreviewExposed, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewLogEvent } from './components'
+import type { ComponentBinding, ComponentChanged, ComponentExposedView, ComponentHandshake, ComponentMessagesSeen, ComponentSecretsState, StudioPreviewExposed, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewLogEvent } from './components'
 import type { HookDiagnostics } from './hook-diagnostics'
 export * from './invocations'
 export * from './delivery'
@@ -220,6 +220,12 @@ export interface DesktopApi {
   componentExposedGet(workspaceId: string, nodeId: string): Promise<ComponentExposedView>
   componentExposedUnwatch(): Promise<void>
   onComponentExposedChanged(callback: (view: ComponentExposedView) => void): () => void
+  // v1.3, Mensagens recebidas (plan decision 7): the open dialog watches its node for as long as it is open; main sends
+  // the messages agents send to it (payload cut at 1 KiB) at most twice a second, never for another node and never
+  // while nothing is watched; unwatch names the node, so a late one never ends another dialog's watch.
+  componentMessagesWatch(workspaceId: string, nodeId: string): Promise<void>
+  componentMessagesUnwatch(workspaceId: string, nodeId: string): Promise<void>
+  onComponentMessagesSeen(callback: (seen: ComponentMessagesSeen) => void): () => void
   // The studio (§6.4 §11), main frame only, no proof. Files of the user's packages (factory ones list and read only):
   // flat names, component.json plus the extensions the host serves, ≤64 files, ≤2 MiB each, ≤16 MiB in all; text as
   // utf8, binaries as base64; writes are atomic; component.json is never created, renamed or deleted. Duplicate copies
@@ -257,6 +263,9 @@ export interface DesktopApi {
   studioPreviewDestroy(): Promise<void>
   studioPreviewGrant(capability: string, allowed: boolean): Promise<StudioPreviewStatus>
   studioPreviewStatus(): Promise<StudioPreviewStatus>
+  // v1.3 (plan decision 7): Enviar mensagem de teste, only to this window's live preview (instance), from the reserved
+  // test sender; the same rules as an agent's message.
+  studioPreviewMessage(instance: string, kind: 'text' | 'json', data: string): Promise<{ delivered: true, id: string }>
   onStudioPreviewLog(callback: (line: StudioPreviewLogEvent) => void): () => void
   onStudioPreviewChanged(callback: (event: { instance: string; reason: 'files' | 'manifest' }) => void): () => void
   onStudioPreviewRevoked(callback: (event: { instance: string }) => void): () => void

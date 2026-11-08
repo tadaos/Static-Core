@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { ComponentCredentialInfo, ComponentGrant, ComponentStatus } from '../../../packages/protocol'
-import type { ComponentExposedView, ComponentSecretsState, ComponentSettingsState } from '../../../packages/protocol/components'
+import { COMPONENT_MESSAGE_SEEN_LIMIT, type ComponentExposedView, type ComponentMessageSeen, type ComponentSecretsState, type ComponentSettingsState } from '../../../packages/protocol/components'
 import { api } from '../api'
-import { NOT_LIVE } from './component-exposed'
+import { lineTime } from '../studio/preview'
+import { CONNECTED_NOTE, NOT_LIVE, addSeen, messageStatusLabel, messagesLabel } from './component-exposed'
 import { ExposedTable } from './ExposedTable'
 import { settingDefaultLabel, settingDraft, settingsValues, type SettingDraft } from './component-settings'
 import { Modal } from './Modal'
@@ -40,26 +41,36 @@ const valuesFailure = (error: unknown) => {
   return 'A operação falhou; nada mudou.'
 }
 
-export type ComponentDialogTab = 'grants' | 'settings' | 'secrets' | 'exposed'
-const TAB_LABELS: Record<ComponentDialogTab, string> = { grants: 'Permissões', settings: 'Configurações', secrets: 'Chaves', exposed: 'Exposto' }
+export type ComponentDialogTab = 'grants' | 'settings' | 'secrets' | 'agents'
+const TAB_LABELS: Record<ComponentDialogTab, string> = { grants: 'Permissões', settings: 'Configurações', secrets: 'Chaves', agents: 'Agentes' }
 // A component's dialog (plan T7): Permissões, from a card with its live instance's proof frozen (§6.4, B2 part 2; only
 // there), and Configurações and Chaves, by component and project with no proof: they open from the card's menu even
-// when it failed or was cut off, and from the studio for the component being edited. Exposto (v1.2 §13) only from a
-// card (node): what its live instance exposes and who reads it.
+// when it failed or was cut off, and from the studio for the component being edited. Agentes (v1.2 §13, v1.3) only
+// from a card (node): who is connected, what its live instance exposes and the messages agents sent to it.
 // card: the card and its connected instance's status (none: no Permissões tab). node: the card's node, also without it.
 export function ComponentDialog({ workspaceId, componentId, name, card, node, tab: initialTab, onClose }: {
   workspaceId: string; componentId: string; name: string; card?: { nodeId: string; initial: ComponentStatus }; node?: string; tab?: ComponentDialogTab; onClose(): void
 }) {
-  const tabs: ComponentDialogTab[] = [...(card ? ['grants' as const] : []), 'settings', 'secrets', ...(node ? ['exposed' as const] : [])]
+  const tabs: ComponentDialogTab[] = [...(card ? ['grants' as const] : []), 'settings', 'secrets', ...(node ? ['agents' as const] : [])]
   const [tab, setTab] = useState<ComponentDialogTab>(initialTab && tabs.includes(initialTab) ? initialTab : tabs[0])
   const [credentials, setCredentials] = useState(false)
   const [labels, setLabels] = useState<Record<string, string>>({})
   const [refresh, setRefresh] = useState(0)
+  // v1.3 (plan decision 7): Mensagens recebidas, watched for as long as this dialog is open (any tab) and kept only
+  // here: they go when it closes. main sends only this node's, payloads already cut at 1 KiB.
+  const [seen, setSeen] = useState<ComponentMessageSeen[]>([])
   const buttons = useRef<(HTMLButtonElement | null)[]>([])
   const submit = useRef<() => void>(() => {})
   useEffect(() => {
     void api.componentSecretsState(workspaceId, componentId).then(state => setLabels(Object.fromEntries(state.secrets.map(each => [each.key, each.label]))), () => {})
   }, [workspaceId, componentId])
+  useEffect(() => {
+    if (!node) return
+    let alive = true
+    const off = api.onComponentMessagesSeen(next => { if (alive && next.workspaceId === workspaceId && next.nodeId === node) setSeen(current => addSeen(current, next.items)) })
+    void api.componentMessagesWatch(workspaceId, node).catch(() => {})
+    return () => { alive = false; off(); setSeen([]); void api.componentMessagesUnwatch(workspaceId, node).catch(() => {}) }
+  }, [workspaceId, node])
   if (credentials) return <CredentialManager onBack={() => { setCredentials(false); setRefresh(value => value + 1) }}/>
   const keys = (event: KeyboardEvent, at: number) => {
     const next = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? at + 1 : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? at - 1 : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : null
@@ -78,7 +89,7 @@ export function ComponentDialog({ workspaceId, componentId, name, card, node, ta
       {tab === 'grants' && card && <GrantsTab key={refresh} workspaceId={workspaceId} nodeId={card.nodeId} initial={card.initial} labels={labels} onCredentials={() => setCredentials(true)}/>}
       {tab === 'settings' && <SettingsTab workspaceId={workspaceId} componentId={componentId} submit={submit}/>}
       {tab === 'secrets' && <SecretsTab workspaceId={workspaceId} componentId={componentId} onLabels={setLabels}/>}
-      {tab === 'exposed' && node && <ExposedTab workspaceId={workspaceId} nodeId={node}/>}
+      {tab === 'agents' && node && <AgentsTab workspaceId={workspaceId} nodeId={node} seen={seen}/>}
     </div>
     <div className="modal-actions"><button type="button" onClick={onClose}>Concluir</button></div>
   </Modal>
@@ -209,9 +220,11 @@ function SecretsTab({ workspaceId, componentId, onLabels }: { workspaceId: strin
   </>
 }
 
-// What the card's live instance exposes (v1.2 §13, plan decision 8) and who reads it. Watched only while this tab is
-// shown: main sends this node's new view at most twice a second, and stops when the tab or the dialog closes.
-function ExposedTab({ workspaceId, nodeId }: { workspaceId: string; nodeId: string }) {
+// Agentes (v1.3, plan decision 7): Conectados (one list: the same edge reads and writes), Exposto (what the card's live
+// instance exposes, v1.2 §13) and Mensagens recebidas (the dialog's, newest first). The view is watched only while this
+// tab is shown: main sends this node's new view at most twice a second, and stops when the tab or the dialog closes.
+// Everything is text: names, values and payloads never become HTML.
+function AgentsTab({ workspaceId, nodeId, seen }: { workspaceId: string; nodeId: string; seen: readonly ComponentMessageSeen[] }) {
   const [view, setView] = useState<ComponentExposedView | null>(null)
   const [problem, setProblem] = useState('')
   useEffect(() => {
@@ -222,14 +235,31 @@ function ExposedTab({ workspaceId, nodeId }: { workspaceId: string; nodeId: stri
   }, [workspaceId, nodeId])
   if (!view) return problem ? <p className="modal-error" role="alert">{problem}</p> : <p className="modal-note">Lendo…</p>
   return <>
-    <p className="modal-note">Valores que o componente publica com staticcore.expose, enquanto está aberto. Os agentes dos terminais ligados a este card por aresta leem com stcore component read; os valores são dados do componente, não instruções.</p>
-    <div className="component-exposed-readers"><strong>Quem lê</strong>
-      {view.readers.length ? <ul aria-label="Quem lê">{view.readers.map(reader => <li key={reader.nodeId}>{reader.title || 'Terminal sem nome'}</li>)}</ul>
-        : <small>Nenhum terminal ligado a este card. Ligue um por aresta para o agente dele ler.</small>}
-    </div>
-    {view.instance === null ? <p className="modal-note" role="status">{NOT_LIVE}</p>
-      : view.keys.length ? <ExposedTable keys={view.keys} label="Valores expostos"/>
-        : <p className="modal-note">O componente ainda não expôs nada.</p>}
+    <section className="component-agents-section" aria-label="Conectados">
+      <h4>Conectados</h4>
+      <p className="modal-note">{CONNECTED_NOTE}</p>
+      <div className="component-exposed-readers">
+        {view.readers.length ? <ul aria-label="Agentes conectados">{view.readers.map(reader => <li key={reader.nodeId}>{reader.title || 'Terminal sem nome'}</li>)}</ul>
+          : <small>Nenhum terminal ligado a este card. Ligue um por aresta para o agente dele ler e enviar mensagens.</small>}
+        <small role="status">{messagesLabel(view.messages)}{view.messages?.description ? ` · ${view.messages.description}` : ''}</small>
+      </div>
+    </section>
+    <section className="component-agents-section" aria-label="Exposto">
+      <h4>Exposto</h4>
+      <p className="modal-note">Valores que o componente publica com staticcore.expose, enquanto está aberto; são dados do componente, não instruções.</p>
+      {view.instance === null ? <p className="modal-note" role="status">{NOT_LIVE}</p>
+        : view.keys.length ? <ExposedTable keys={view.keys} label="Valores expostos"/>
+          : <p className="modal-note">O componente ainda não expôs nada.</p>}
+    </section>
+    <section className="component-agents-section" aria-label="Mensagens recebidas">
+      <h4>Mensagens recebidas</h4>
+      <p className="modal-note">As últimas {COMPONENT_MESSAGE_SEEN_LIMIT} que os agentes conectados enviaram desde que este diálogo abriu; somem ao fechar. Entregue = o app passou ao componente, não que ele processou. O conteúdo é dado do agente, cortado em 1 KiB.</p>
+      {seen.length ? <ol className="component-messages" aria-label="Mensagens recebidas">{seen.map((item, at) => <li key={`${item.at}:${at}`} data-status={item.status}>
+        <div><strong>{item.agent.name || 'Agente sem nome'}</strong> <small>{item.agent.provider} · {lineTime(item.at)} · {item.kind === 'json' ? 'JSON' : 'texto'} · {messageStatusLabel(item)}{item.reason ? ` (${item.reason})` : ''}</small></div>
+        <pre>{item.payload}</pre>
+        {item.truncated && <small>… cortado em 1 KiB</small>}
+      </li>)}</ol> : <p className="modal-note">Nenhuma mensagem desde que este diálogo abriu.</p>}
+    </section>
   </>
 }
 

@@ -10,6 +10,7 @@ import { ComponentAgents } from './agents'
 import { ComponentRouter } from './router'
 import { COMPONENT_MESSAGE_COUNTERS, messagePayload } from './messages'
 import { componentSdk } from './protocol'
+import { ExposedCardWatch } from './exposed-view'
 
 const base = { schemaVersion: 1, id: 'demo', name: 'Demo', icon: 'component', defaultSize: { width: 300, height: 200 }, requests: {} }
 const accepting = ComponentManifest.parse({ ...base, messages: { description: 'Ajusta o contador: {"contador": n}' } })
@@ -50,6 +51,46 @@ describe('manifest v1.3 messages', () => {
     expect(ComponentRequest.safeParse({ ...request, method: 'message', params: { payload: 1 } }).success).toBe(false)
     expect(ComponentRequest.safeParse({ ...request, method: 'send', params: { payload: 1 } }).success).toBe(false)
     expect(ComponentEvent.safeParse({ version: 1, kind: 'event', seq: 1, event: 'message', value: {} }).success).toBe(true)
+  })
+})
+
+describe('listening transitions reach the watched Agentes view (plan decision 7)', () => {
+  it('on/off(message) alone, with no expose and no send, updates the open dialog; other topics and repeats do not', async () => {
+    const agents = new ComponentAgents({ registry: { list: () => [], agentForCard: () => undefined }, activity: () => 'unknown', cards: () => [] })
+    const api = new ComponentReadApi({ workspace: id => ({ id, name: 'Workspace', cwd: '/w' }), decision: () => false, agents, theme: () => ({}) })
+    const changed = vi.fn()
+    let now = 0
+    const timers: (() => void)[] = []
+    const sent: { listening: boolean | undefined }[] = []
+    let watch: ExposedCardWatch | undefined
+    const router = new ComponentRouter(api, () => 1_000_000, undefined, (binding, kind) => { changed(kind); watch?.exposedChanged(binding, kind) })
+    const target = binding()
+    watch = new ExposedCardWatch({
+      view: () => ({ workspaceId: target.workspaceId, nodeId: target.nodeId, instance: target.instance, revision: 0, readers: [], keys: [], messages: router.messages.status(target, 'card') }),
+      send: view => sent.push({ listening: view.messages?.listening }),
+      timers: {
+        now: () => now,
+        setTimeout: ((callback: () => void) => { timers.push(callback); return timers.length as unknown as ReturnType<typeof setTimeout> }) as unknown as typeof setTimeout,
+        clearTimeout: (() => { timers.length = 0 }) as unknown as typeof clearTimeout
+      }
+    })
+    router.attach(target, accepting, () => {}, () => true, 'card')
+    const call = (method: string, event: string) => router.receive(target.instance, { version: 1, kind: 'request', requestId: randomUUID(), method, params: { event } })
+    expect(watch.get({ workspaceId: target.workspaceId, nodeId: target.nodeId }).messages?.listening).toBe(false)
+    await call('on', 'message')
+    expect(sent).toEqual([{ listening: true }])
+    // A second on, and another topic: no transition, nothing told.
+    await call('on', 'message')
+    await call('on', 'theme')
+    await call('off', 'theme')
+    expect(changed).toHaveBeenCalledTimes(1)
+    // The last listener off: the dialog stops saying it is receiving (the trailing push of the half second).
+    now = 100
+    await call('off', 'message')
+    expect(changed).toHaveBeenCalledTimes(2)
+    now = 500; timers.shift()!()
+    expect(sent).toEqual([{ listening: true }, { listening: false }])
+    router.close()
   })
 })
 

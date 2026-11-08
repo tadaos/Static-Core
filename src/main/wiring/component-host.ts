@@ -89,7 +89,10 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
   })
   // v1.2 §13: who watches what an instance exposes (the open dialog, the studio); told without values.
   const exposedListeners = new Set<(binding: ComponentBinding, kind: ComponentInstanceKind) => void>()
-  const router = new ComponentRouter(api, Date.now, new ComponentExposed({ changed: (binding, kind) => { for (const listener of exposedListeners) listener(binding, kind) } }))
+  // v1.3: who watches whether an instance listens to messages (the open dialog's Agentes); told on each transition.
+  const listeningListeners = new Set<(binding: ComponentBinding, kind: ComponentInstanceKind) => void>()
+  const router = new ComponentRouter(api, Date.now, new ComponentExposed({ changed: (binding, kind) => { for (const listener of exposedListeners) listener(binding, kind) } }),
+    (binding, kind) => { for (const listener of listeningListeners) listener(binding, kind) })
   const unsubscribe = [
     decisions.onChange(key => router.decisionChanged(key)),
     // §6.4 §10: revoking secret:<key>, or changing/removing the key, ends the calls in flight carrying it.
@@ -107,5 +110,6 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
     router.notify(session.workspaceId, 'agents')
   }
   const onExposedChanged = (listener: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) => { exposedListeners.add(listener); return () => { exposedListeners.delete(listener) } }
-  return { decisions, credentials, settings, secrets, router, http, onExposedChanged, close() { for (const each of unsubscribe) each(); router.close() } }
+  const onListeningChanged = (listener: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) => { listeningListeners.add(listener); return () => { listeningListeners.delete(listener) } }
+  return { decisions, credentials, settings, secrets, router, http, onExposedChanged, onListeningChanged, close() { for (const each of unsubscribe) each(); router.close() } }
 }
