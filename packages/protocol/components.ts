@@ -480,6 +480,19 @@ export const StudioPreviewGrant = z.object({ capability: z.string().min(1).max(2
 // v1.3 (plan decision 7): the studio's test message to its own live preview only (studio:preview-message). text: the
 // payload is that string; json: data is JSON text. Both bounded by the raw cap before anything else.
 export const StudioPreviewMessage = z.object({ instance: z.string().uuid(), kind: z.enum(['text', 'json']), data: z.string().max(COMPONENT_MESSAGE_RAW_BYTES) }).strict()
+// B1 (acabamentos, decisions 6 and 7): the studio's unsaved text buffers over its own live preview (instance: the one
+// it holds now). Each call replaces the whole draft (files: every dirty text buffer, by flat name; {} or draft-clear:
+// none) and reloads the preview with a new instance. The main checks every name, byte and quota itself.
+export const StudioPreviewDraft = z.object({ instance: z.string().uuid(), files: z.record(z.string(), z.string()) }).strict()
+export const StudioPreviewDraftClear = z.object({ instance: z.string().uuid() }).strict()
+// ok: the new instance to load (src) and whether a draft is applied. A draft component.json that does not parse or
+// validate comes back as zod's issues and blocks the preview: the current instance, port and bridge are ended, the
+// protocol and the session grants stop serving it, and no automatic reserve brings the last valid snapshot back
+// (only an explicit resume, a clear or a valid draft does).
+export type StudioPreviewDraftIssue = { path: (string | number)[], message: string }
+export type StudioPreviewDraftResult =
+  | { ok: true, instance: string, src: string, draft: boolean }
+  | { ok: false, code: 'component_manifest_invalid', issues: StudioPreviewDraftIssue[] }
 // What the studio receives: at is the host's epoch milliseconds when it accepted the line.
 export const StudioPreviewLogEvent = z.object({ instance: z.string().uuid(), level: ComponentLogLevel, text: z.string(), at: z.number().int() }).strict()
 export type StudioPreviewLogEvent = z.infer<typeof StudioPreviewLogEvent>

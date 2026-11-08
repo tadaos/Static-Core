@@ -13,7 +13,7 @@ import { componentTheme } from '../components/theme'
 import { listPackages, loadInstalledPackage } from '../components/packages'
 import { watchComponent } from '../components/watch'
 import { ComponentPreviews, previewHandlers } from '../components/preview'
-import { ComponentReservationGate, ComponentStudio, forgetComponentGrants, studioDialogHandlers, studioHandlers } from '../components/studio'
+import { ComponentReservationGate, ComponentStudio, forgetComponentGrants, packageFiles, studioDialogHandlers, studioHandlers } from '../components/studio'
 import { switchComponent } from '../components/switch'
 import { asked, decisionKey, grants, proofOf, proven } from './component-grants'
 import { createComponentHost } from './component-host'
@@ -391,6 +391,8 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     embedder: () => window.webContents.id,
     workspace: workspaceId => { const saved = store.workspace(id.parse(workspaceId)); if (!saved || saved.closed) throw new Error('component_not_found') },
     load: componentId => loadInstalledPackage(directory, componentId, factory),
+    // B1: the disk side of the draft's effective quotas.
+    files: packageFiles,
     gate,
     watch: watchComponent,
     send,

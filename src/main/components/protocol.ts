@@ -1,5 +1,6 @@
+import path from 'node:path'
 import type { ComponentBridge } from './bridge'
-import { readContained } from './packages'
+import { readContained, types } from './packages'
 
 export const componentScheme = { scheme: 'stcore-component', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
 export const componentSdk = `
@@ -257,9 +258,21 @@ export function componentProtocol(bridge: ComponentBridge, theme: () => Record<s
         data = Buffer.from(`:root{${entries.map(([key, text]) => `${key}:${text}`).join(';')}}`)
         mime = 'text/css; charset=utf-8'
       } else {
-        const file = await readContained(value.pkg.root, url.pathname.slice(1))
-        data = file.data
-        mime = file.mime
+        // B1 (decision 7): a preview's draft, only past every check above and only for kind preview. A draft entry is
+        // a validated flat text name (never component.json, never __sdk), looked up case-insensitively as the disk
+        // would; the MIME comes from the requested name exactly as the disk path's would (no type: forbidden). Any
+        // other path is the disk's, with its containment.
+        const relative = url.pathname.slice(1)
+        const drafted = value.kind === 'preview' ? value.draft?.get(relative.toLowerCase()) : undefined
+        if (drafted) {
+          if (!Object.hasOwn(types, path.extname(relative)) || types[path.extname(relative)] !== drafted.mime) throw new Error('component_forbidden')
+          data = drafted.data
+          mime = drafted.mime
+        } else {
+          const file = await readContained(value.pkg.root, relative)
+          data = file.data
+          mime = file.mime
+        }
       }
       if (bridge.get(value.binding.instance) !== value) throw new Error('component_document_changed')
       value.bytes += data.byteLength

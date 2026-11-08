@@ -3,7 +3,7 @@ import type { AutoResumeCancelResult, AutoResumeDetailCode, AutoResumeProgress, 
 import type { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, DeliveryCaptureSaveResult } from './delivery-capture'
 import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } from './delivery'
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
-import type { ComponentBinding, ComponentCardSummary, ComponentSwitchResult,ComponentChanged, ComponentExposedView, ComponentHandshake, ComponentMessagesSeen, ComponentSecretsState, StudioPreviewExposed, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewLogEvent } from './components'
+import type { ComponentBinding, ComponentCardSummary, ComponentSwitchResult,ComponentChanged, ComponentExposedView, ComponentHandshake, ComponentMessagesSeen, ComponentSecretsState, StudioPreviewExposed, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewDraftResult, StudioPreviewLogEvent } from './components'
 import type { HookDiagnostics } from './hook-diagnostics'
 export * from './invocations'
 export * from './delivery'
@@ -275,6 +275,14 @@ export interface DesktopApi {
   // v1.3 (plan decision 7): Enviar mensagem de teste, only to this window's live preview (instance), from the reserved
   // test sender; the same rules as an agent's message.
   studioPreviewMessage(instance: string, kind: 'text' | 'json', data: string): Promise<{ delivered: true, id: string }>
+  // B1 (acabamentos, decisions 6 and 7): the whole draft (every dirty text buffer by flat name) over this window's
+  // live preview (instance: the one the studio holds); the preview reloads with a new instance (load its src). Clear:
+  // no draft, reloaded from disk. A replaced waiting call rejects with component_draft_superseded; at most 2/s.
+  // An invalid draft manifest ends the running preview and blocks it (reserve refuses component_manifest_invalid)
+  // until a valid draft, a clear, or resume (Ver última prévia válida: the last valid snapshot, or the disk).
+  studioPreviewDraft(instance: string, files: Record<string, string>): Promise<StudioPreviewDraftResult>
+  studioPreviewDraftClear(instance: string): Promise<StudioPreviewDraftResult>
+  studioPreviewDraftResume(instance: string): Promise<StudioPreviewDraftResult>
   onStudioPreviewLog(callback: (line: StudioPreviewLogEvent) => void): () => void
   onStudioPreviewChanged(callback: (event: { instance: string; reason: 'files' | 'manifest' }) => void): () => void
   onStudioPreviewRevoked(callback: (event: { instance: string }) => void): () => void

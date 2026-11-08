@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createServer, type RequestListener, type Server } from 'node:http'
 import { once } from 'node:events'
 import { DatabaseSync } from 'node:sqlite'
-import { randomUUID, webcrypto } from 'node:crypto'
+import { createHash, randomUUID, webcrypto } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -12,7 +12,7 @@ import { ComponentDecisionKey, ComponentHandshake, ComponentRequest } from '../.
 import { ComponentBridge, truncateBytes, type ComponentPort } from './bridge'
 import { componentProtocol, componentSdk } from './protocol'
 import { ComponentPreviews, previewHandlers } from './preview'
-import { ComponentReservationGate } from './studio'
+import { ComponentReservationGate, packageFiles } from './studio'
 import { ComponentRouter } from './router'
 import { ComponentReadApi } from './api'
 import { ComponentAgents } from './agents'
@@ -63,6 +63,7 @@ async function setup(origin = 'https://api.test') {
   const secrets = new ComponentSecrets(db, { isEncryptionAvailable: () => true, encryptString: (value: string) => Buffer.from(`encrypted:${value}`), decryptString: (value: Buffer) => value.toString().slice(10) })
   const channels: { port1: FakePort, port2: FakePort }[] = []
   let clock = 1_000_000
+  const loadCosts: number[] = []
   // eslint-disable-next-line prefer-const
   let previews: ComponentPreviews
   const scope = { is: (b: Parameters<ComponentPreviews['is']>[0]) => previews.is(b), permits: (b: Parameters<ComponentPreviews['permits']>[0], c: string) => previews.permits(b, c), storage: (b: Parameters<ComponentPreviews['storage']>[0]) => previews.storage(b) }
@@ -98,7 +99,10 @@ async function setup(origin = 'https://api.test') {
   previews = new ComponentPreviews({
     bridge, embedder: () => 10,
     workspace: id => { if (!workspaces.includes(id) || closedWorkspaces.has(id)) throw new Error('component_not_found') },
-    load: () => loadPackage(directory, 'demo'),
+    // Tests: the clock time each next package read takes (a slow disk).
+    load: async () => { clock += loadCosts.shift() ?? 0; return loadPackage(directory, 'demo') },
+    files: packageFiles,
+    delay: async ms => { clock += ms },
     gate,
     watch: (_root, node, changed, invalidate) => { const each = { changed: (event: Parameters<typeof changed>[0]) => changed(event), invalidate, stop: vi.fn(), node }; watches.push(each); return each.stop },
     send, router, messages: router.messages, http, closed: () => false, now: () => clock
@@ -125,8 +129,268 @@ async function setup(origin = 'https://api.test') {
   const allowPersisted = (binding: { componentId: string, manifestHash: string, workspaceId: string }, capability: string) =>
     decisions.decide(ComponentDecisionKey.parse({ componentId: binding.componentId, manifestHash: binding.manifestHash, workspaceId: binding.workspaceId, capability }), true)
   const rows = (table: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n
-  return { directory, db, workspaces, closedWorkspaces, decisions, secrets, bridge, previews, router, send, log, watches, gate, connect, allowPersisted, rows, tick: (ms: number) => { clock += ms }, origin }
+  return { directory, db, workspaces, closedWorkspaces, decisions, secrets, bridge, previews, router, send, log, watches, gate, connect, allowPersisted, rows, tick: (ms: number) => { clock += ms }, now: () => clock, origin, serveDocument, loadCosts }
 }
+
+describe('studio preview: draft overlay (B1)', () => {
+  const text = async (response: Response) => ({ status: response.status, body: await response.text(), type: response.headers.get('content-type'), csp: response.headers.get('content-security-policy'), nosniff: response.headers.get('x-content-type-options') })
+  // The renderer's side of a draft reload: the new src navigated, its document loaded; then any path of it.
+  const open = async (s: Awaited<ReturnType<typeof setup>>, result: unknown) => {
+    // A draft's answer says ok; a reservation's is just the instance.
+    expect(result).toMatchObject({ instance: expect.any(String), src: expect.any(String) })
+    if ('ok' in (result as object)) expect(result).toMatchObject({ ok: true })
+    const { instance, src } = result as { instance: string, src: string }
+    expect(s.bridge.navigate(10, frame, src)).toBe(true)
+    const document = await text(await s.serveDocument(new Request(src)))
+    return { instance, src, document, get: async (name: string) => text(await s.serveDocument(new Request(`stcore-component://${instance}/${name}`))) }
+  }
+  const manifest = (origin: string, extra: Record<string, unknown> = {}) => JSON.stringify({ schemaVersion: 1, id: 'demo', name: 'Demo', icon: 'component', defaultSize: { width: 300, height: 200 }, requests: { storage: true, http: [origin] }, secrets: [{ key: 'token', label: 'Token', origins: [origin], inject: { header: 'Authorization', format: 'Bearer {value}' } }], ...extra })
+
+  it('serves the draft over the disk with the same headers, reloads with a new instance and leaves the disk alone', async () => {
+    const s = await setup()
+    await writeFile(path.join(s.directory, 'demo', 'app.js'), 'disk()')
+    await writeFile(path.join(s.directory, 'demo', 'logo.png'), Buffer.from([1, 2, 3]))
+    const a = await s.connect()
+    const disk = await (await open(s, await s.previews.clearDraft({ instance: a.instance }))).get('app.js')
+    const draft = await open(s, await s.previews.draft({ instance: s.bridge.previewOf(10)!.binding.instance, files: { 'index.html': '<p>draft</p>', 'app.js': 'draft()' } }))
+    expect(s.bridge.preview(a.instance)).toBeUndefined()
+    expect(draft.document).toMatchObject({ status: 200, body: '<p>draft</p>', type: 'text/html; charset=utf-8', nosniff: 'nosniff' })
+    expect(draft.document.csp).toBe(disk.csp?.replaceAll(/stcore-component:\/\/[^ ;]+/g, `stcore-component://${draft.instance}`))
+    expect(await draft.get('app.js')).toMatchObject({ status: 200, body: 'draft()', type: 'text/javascript; charset=utf-8' })
+    // Case-insensitive like the disk; binaries and files not in the draft come from the disk.
+    expect((await draft.get('App.js')).body).toBe('draft()')
+    expect((await draft.get('logo.png')).status).toBe(200)
+    expect((await draft.get('__sdk/v1.js')).body).toContain('staticcore')
+    // Never component.json, never outside the package, never a query.
+    expect((await draft.get('component.json')).status).toBe(403)
+    expect((await draft.get('..%2Fdemo%2Fapp.js')).status).toBe(403)
+    expect((await s.serveDocument(new Request(`stcore-component://${draft.instance}/app.js?x=1`))).status).toBe(403)
+    expect(await readFile(path.join(s.directory, 'demo', 'app.js'), 'utf8')).toBe('disk()')
+    // The old instance's token and document are gone: its src no longer loads.
+    expect((await s.serveDocument(new Request(draft.src.replace(draft.instance, a.instance)))).status).toBe(403)
+    // Discard: the disk again, a new instance.
+    const cleared = await open(s, await previewHandlers(s.previews)['studio:preview-draft-clear']({ instance: draft.instance }))
+    expect(cleared.instance).not.toBe(draft.instance)
+    expect((await cleared.get('app.js')).body).toBe('disk()')
+    s.bridge.close()
+  })
+  it('a card instance never gets a draft, and a card is never served one', async () => {
+    const s = await setup()
+    await writeFile(path.join(s.directory, 'demo', 'app.js'), 'disk()')
+    const a = await s.connect()
+    const card = s.bridge.reserve(s.workspaces[0], randomUUID(), s.bridge.preview(a.instance)!.pkg, 10)
+    await expect(s.previews.draft({ instance: card.binding.instance, files: { 'app.js': 'x' } })).rejects.toThrow('component_document_changed')
+    await expect(s.previews.draft({ instance: randomUUID(), files: { 'app.js': 'x' } })).rejects.toThrow('component_document_changed')
+    await open(s, await s.previews.draft({ instance: a.instance, files: { 'app.js': 'draft()' } }))
+    expect(s.bridge.navigate(10, { ...frame, frameTreeNodeId: 9 }, card.src)).toBe(true)
+    await s.serveDocument(new Request(card.src))
+    expect(await (await s.serveDocument(new Request(`stcore-component://${card.binding.instance}/app.js`))).text()).toBe('disk()')
+    // Even a draft map planted on a card is ignored: only kind preview reads it.
+    s.bridge.card(card.binding.instance)!.draft = new Map([['app.js', { data: Buffer.from('planted'), mime: 'text/javascript; charset=utf-8' }]])
+    expect(await (await s.serveDocument(new Request(`stcore-component://${card.binding.instance}/app.js`))).text()).toBe('disk()')
+    s.bridge.close()
+  })
+  it('checks every name and byte: traversal, __sdk, folders, binaries, case collisions, quotas on the effective view', async () => {
+    const s = await setup()
+    const a = await s.connect()
+    const refused = (files: Record<string, string>) => previewHandlers(s.previews)['studio:preview-draft']({ instance: a.instance, files })
+    await expect(refused({ '../evil.js': 'x' })).rejects.toThrow('component_forbidden')
+    await expect(refused({ 'sub/app.js': 'x' })).rejects.toThrow('component_forbidden')
+    await expect(refused({ '__sdk.js': 'x' })).rejects.toThrow('component_forbidden')
+    await expect(refused({ 'Component.json': '{}' })).rejects.toThrow('component_forbidden')
+    await expect(refused({ 'con.js': 'x' })).rejects.toThrow('component_forbidden')
+    await expect(refused({ 'notes.txt': 'x' })).rejects.toThrow('component_forbidden')
+    await expect(refused({ 'logo.png': 'x' })).rejects.toThrow('component_forbidden')
+    await expect(refused({ 'a.js': 'x', 'A.js': 'y' })).rejects.toThrow('component_exists')
+    await expect(refused({ 'a.js': '\uD800' })).rejects.toThrow('component_protocol_invalid')
+    await expect(previewHandlers(s.previews)['studio:preview-draft']({ instance: a.instance, files: { 'a.js': 1 } })).rejects.toThrow('component_protocol_invalid')
+    await expect(previewHandlers(s.previews)['studio:preview-draft']({ instance: a.instance, files: {}, extra: 1 })).rejects.toThrow('component_protocol_invalid')
+    await expect(refused({ 'a.js': 'é'.repeat(1024 * 1024 + 1) })).rejects.toThrow('component_limit_exceeded')
+    await expect(refused(Object.fromEntries(Array.from({ length: 65 }, (_, n) => [`f${n}.js`, ''])))).rejects.toThrow('component_limit_exceeded')
+    // The disk counts: index.html and component.json plus 62 new names is 64; one more is over.
+    expect(await refused(Object.fromEntries(Array.from({ length: 62 }, (_, n) => [`f${n}.js`, ''])))).toMatchObject({ ok: true })
+    const now = s.bridge.previewOf(10)!.binding.instance
+    await expect(previewHandlers(s.previews)['studio:preview-draft']({ instance: now, files: Object.fromEntries(Array.from({ length: 63 }, (_, n) => [`f${n}.js`, ''])) })).rejects.toThrow('component_limit_exceeded')
+    // A name the disk has in another case.
+    await writeFile(path.join(s.directory, 'demo', 'app.js'), 'disk()')
+    await expect(previewHandlers(s.previews)['studio:preview-draft']({ instance: now, files: { 'App.js': 'x' } })).rejects.toThrow('component_exists')
+    // Refusals publish nothing: the last good instance is still the preview.
+    expect(s.bridge.previewOf(10)!.binding.instance).toBe(now)
+    s.bridge.close()
+  })
+  it('the draft manifest governs hash and capabilities; an invalid one answers zod issues', async () => {
+    const s = await setup()
+    const a = await s.connect()
+    const diskHash = a.binding.manifestHash
+    const invalid = await s.previews.draft({ instance: a.instance, files: { 'component.json': '{"schemaVersion":1,"id":"demo"}' } })
+    expect(invalid).toMatchObject({ ok: false, code: 'component_manifest_invalid' })
+    expect((invalid as { issues: { path: unknown[] }[] }).issues.length).toBeGreaterThan(0)
+    expect(await s.previews.draft({ instance: a.instance, files: { 'component.json': '{nope' } })).toMatchObject({ ok: false, issues: [{ path: [], message: expect.stringContaining('JSON') }] })
+    expect(await s.previews.draft({ instance: a.instance, files: { 'component.json': manifest(s.origin, { id: 'other' }) } })).toMatchObject({ ok: false, issues: [{ path: ['id'] }] })
+    // Nothing runs while blocked; a valid draft unblocks.
+    expect(s.bridge.previewOf(10)).toBeUndefined()
+    const json = manifest(s.origin, { name: 'Rascunho' })
+    const drafted = await open(s, await s.previews.draft({ instance: a.instance, files: { 'component.json': json } }))
+    const binding = s.bridge.preview(drafted.instance)!.binding
+    expect(binding.manifestHash).toBe(createHash('sha256').update(json).digest('hex'))
+    expect(binding.manifestHash).not.toBe(diskHash)
+    expect(s.previews.status().name).toBe('Rascunho')
+    expect(await readFile(path.join(s.directory, 'demo', 'component.json'), 'utf8')).not.toContain('Rascunho')
+    s.bridge.close()
+  })
+  it('a draft manifest that widens permissions gets nothing it was not granted, a changed secret loses its grant', async () => {
+    const other = await serve(echoAuth)
+    const s = await setup(await serve(echoAuth))
+    const a = await s.connect()
+    s.secrets.set(s.bridge.preview(a.instance)!.pkg.manifest, a.binding.workspaceId, 'token', SECRET)
+    s.previews.grant({ capability: 'storage', allowed: true })
+    s.previews.grant({ capability: `http:${s.origin}`, allowed: true })
+    s.previews.grant({ capability: 'secret:token', allowed: true })
+    // Widened: a new origin, git, and the secret now also sent to the new origin.
+    const wide = JSON.stringify({ schemaVersion: 1, id: 'demo', name: 'Demo', icon: 'component', defaultSize: { width: 300, height: 200 }, requests: { storage: true, git: true, http: [s.origin, other] }, secrets: [{ key: 'token', label: 'Token', origins: [s.origin, other], inject: { header: 'Authorization', format: 'Bearer {value}' } }] })
+    const drafted = await open(s, await s.previews.draft({ instance: a.instance, files: { 'component.json': wide } }))
+    expect(s.previews.status().grants).toEqual([
+      { capability: 'git', decision: 'undecided' }, { capability: 'storage', decision: 'allowed' }, { capability: `http:${s.origin}`, decision: 'allowed' },
+      { capability: `http:${other}`, decision: 'undecided' }, { capability: 'secret:token', decision: 'undecided' }
+    ])
+    const binding = s.bridge.preview(drafted.instance)!.binding
+    expect(s.previews.permits(binding, 'git')).toBe(false)
+    expect(s.previews.permits(binding, `http:${other}`)).toBe(false)
+    expect(s.previews.permits(binding, 'secret:token')).toBe(false)
+    expect(s.previews.permits(binding, 'storage')).toBe(true)
+    // Back to the disk's manifest: the old secret terms match again.
+    await open(s, await s.previews.clearDraft({ instance: drafted.instance }))
+    expect(s.previews.status().grants.find(each => each.capability === 'secret:token')).toEqual({ capability: 'secret:token', decision: 'allowed' })
+    s.bridge.close()
+  })
+  it('an invalid draft manifest blocks execution: instance, bridge, protocol, old calls and reservations, until an explicit way out', async () => {
+    for (const bad of ['{nope', '{"schemaVersion":1,"id":"demo"}', manifest('https://api.test', { id: 'other' })]) {
+      const s = await setup()
+      await writeFile(path.join(s.directory, 'demo', 'app.js'), 'disk()')
+      const a = await s.connect()
+      s.previews.grant({ capability: 'storage', allowed: true })
+      s.previews.grant({ capability: `http:${s.origin}`, allowed: true })
+      expect(await a.call('storage.set', { key: 'k', value: 1 })).toMatchObject({ ok: true })
+      const blocked = await s.previews.draft({ instance: a.instance, files: { 'component.json': bad } })
+      expect(blocked).toMatchObject({ ok: false, code: 'component_manifest_invalid' })
+      // The running disk instance ended: no preview, its port closed, its bridge gone, its paths 403.
+      expect(s.bridge.previewOf(10)).toBeUndefined()
+      expect(a.port.close).toHaveBeenCalled()
+      expect(s.watches.at(-1)!.stop).toHaveBeenCalled()
+      expect(s.previews.permits(a.binding, 'storage')).toBe(false)
+      expect((await s.serveDocument(new Request(`stcore-component://${a.instance}/app.js`))).status).toBe(403)
+      const before = a.port.postMessage.mock.calls.length
+      expect(await s.router.receive(a.instance, ComponentRequest.parse({ version: 1, kind: 'request', requestId: randomUUID(), method: 'storage.get', params: { key: 'k' } }))).toBeUndefined()
+      expect(a.port.postMessage.mock.calls.length).toBe(before)
+      expect(() => s.previews.status()).toThrow('component_not_found')
+      expect(() => s.previews.hello({ instance: a.instance })).toThrow('component_handshake_failed')
+      // No reservation revives anything (the watcher's after a save included), as long as the error stands.
+      await expect(previewHandlers(s.previews)['studio:preview-reserve']({ workspaceId: s.workspaces[0], componentId: 'demo' })).rejects.toThrow('component_manifest_invalid')
+      expect(s.bridge.previewOf(10)).toBeUndefined()
+      // Explicit resume: the last valid preview (here the disk), a new instance; reservations work again.
+      const resumed = await open(s, await previewHandlers(s.previews)['studio:preview-draft-resume']({ instance: a.instance }))
+      expect(resumed.instance).not.toBe(a.instance)
+      expect((await resumed.get('app.js')).body).toBe('disk()')
+      expect(await s.previews.reserve({ workspaceId: s.workspaces[0], componentId: 'demo' })).toMatchObject({ instance: expect.any(String) })
+      s.bridge.close()
+    }
+  })
+  it('resume brings back the last valid draft snapshot; a clear or a valid draft also ends the block', async () => {
+    const s = await setup()
+    await writeFile(path.join(s.directory, 'demo', 'app.js'), 'disk()')
+    const a = await s.connect()
+    const v1 = await open(s, await s.previews.draft({ instance: a.instance, files: { 'app.js': 'v1()' } }))
+    expect(await s.previews.draft({ instance: v1.instance, files: { 'app.js': 'v2()', 'component.json': '{nope' } })).toMatchObject({ ok: false })
+    expect(s.bridge.preview(v1.instance)).toBeUndefined()
+    await expect(s.previews.reserve({ workspaceId: s.workspaces[0], componentId: 'demo' })).rejects.toThrow('component_manifest_invalid')
+    const resumed = await open(s, await s.previews.resumeDraft({ instance: v1.instance }))
+    expect((await resumed.get('app.js')).body).toBe('v1()')
+    expect(await s.previews.draft({ instance: resumed.instance, files: { 'component.json': '{nope' } })).toMatchObject({ ok: false })
+    const cleared = await open(s, await s.previews.clearDraft({ instance: resumed.instance }))
+    expect((await cleared.get('app.js')).body).toBe('disk()')
+    expect(await s.previews.draft({ instance: cleared.instance, files: { 'component.json': '{nope' } })).toMatchObject({ ok: false })
+    const fixed = await open(s, await s.previews.draft({ instance: cleared.instance, files: { 'app.js': 'v3()' } }))
+    expect((await fixed.get('app.js')).body).toBe('v3()')
+    s.bridge.close()
+  })
+  it('counts the 2/s interval from the effective publication, even when the package read is slow', async () => {
+    const s = await setup()
+    const a = await s.connect()
+    const times: number[] = []
+    const reservePreview = s.bridge.reservePreview.bind(s.bridge)
+    s.bridge.reservePreview = (...args) => { times.push(s.now()); return reservePreview(...args) }
+    // The first replacement's read takes 600 ms, the second's none.
+    s.loadCosts.push(600, 0)
+    const first = s.previews.draft({ instance: a.instance, files: { 'index.html': '1' } })
+    const second = s.previews.draft({ instance: a.instance, files: { 'index.html': '2' } })
+    // The second was waiting, not superseded by a third: both publish.
+    expect(await first).toMatchObject({ ok: true })
+    expect(await second).toMatchObject({ ok: true })
+    expect(times).toHaveLength(2)
+    expect(times[1] - times[0]).toBeGreaterThanOrEqual(500)
+    s.bridge.close()
+  })
+  it('one replacement at a time, coalesced, at most 2/s; a stale or superseded call is refused', async () => {
+    const s = await setup()
+    const a = await s.connect()
+    const first = s.previews.draft({ instance: a.instance, files: { 'index.html': '1' } })
+    const second = s.previews.draft({ instance: a.instance, files: { 'index.html': '2' } })
+    const third = s.previews.draft({ instance: a.instance, files: { 'index.html': '3' } })
+    const started = s.now()
+    await expect(second).rejects.toThrow('component_draft_superseded')
+    const one = await first, three = await third
+    expect(one).toMatchObject({ ok: true })
+    expect(s.now() - started).toBeGreaterThanOrEqual(500)
+    expect((await open(s, three)).document.body).toBe('3')
+    // A call naming an instance the preview no longer has (the one before the last reload) is refused.
+    await expect(s.previews.clearDraft({ instance: (one as { instance: string }).instance })).rejects.toThrow('component_document_changed')
+    s.bridge.close()
+  })
+  it('typing, saving, typing: the draft survives the save reload and a failed save, and the newest buffer wins', async () => {
+    const s = await setup()
+    await writeFile(path.join(s.directory, 'demo', 'app.js'), 'v0')
+    const a = await s.connect()
+    const v1 = await open(s, await s.previews.draft({ instance: a.instance, files: { 'app.js': 'v1', 'index.html': '<p>dirty</p>' } }))
+    // A failed save changes nothing on disk: the draft is still the preview.
+    expect((await v1.get('app.js')).body).toBe('v1')
+    // app.js saved: the watcher ends the instance, the studio reserves again; the other dirty buffer is still there.
+    await writeFile(path.join(s.directory, 'demo', 'app.js'), 'v1')
+    s.watches.at(-1)!.invalidate()
+    expect(s.bridge.preview(v1.instance)).toBeUndefined()
+    const saved = await open(s, await s.previews.reserve({ workspaceId: s.workspaces[0], componentId: 'demo' }))
+    expect(saved.document.body).toBe('<p>dirty</p>')
+    // Typing again before the studio's own post-save snapshot: a late clear naming the old instance cannot erase it.
+    const v2 = await open(s, await s.previews.draft({ instance: saved.instance, files: { 'app.js': 'v2', 'index.html': '<p>dirty</p>' } }))
+    await expect(s.previews.clearDraft({ instance: saved.instance })).rejects.toThrow('component_document_changed')
+    expect((await v2.get('app.js')).body).toBe('v2')
+    expect(await readFile(path.join(s.directory, 'demo', 'app.js'), 'utf8')).toBe('v1')
+    s.bridge.close()
+  })
+  it('is released on destroy, project closing, package invalidation and another component or project', async () => {
+    const s = await setup()
+    await writeFile(path.join(s.directory, 'demo', 'app.js'), 'disk()')
+    const draftOn = async (workspaceId = s.workspaces[0]) => {
+      const a = await s.connect(workspaceId)
+      return open(s, await s.previews.draft({ instance: a.instance, files: { 'app.js': 'draft()' } }))
+    }
+    const reserved = async (workspaceId = s.workspaces[0]) => (await open(s, await s.previews.reserve({ workspaceId, componentId: 'demo' }))).get('app.js')
+    await draftOn()
+    s.previews.destroy()
+    expect((await reserved()).body).toBe('disk()')
+    await draftOn()
+    expect((await reserved(s.workspaces[1])).body).toBe('disk()')
+    await draftOn()
+    s.gate.hold('demo')()
+    expect((await reserved()).body).toBe('disk()')
+    const pending = (await draftOn()).instance
+    const waiting = s.previews.draft({ instance: pending, files: { 'app.js': 'late()' } })
+    s.closedWorkspaces.add(s.workspaces[0])
+    s.previews.workspaceClosed(s.workspaces[0])
+    await expect(waiting).rejects.toThrow('component_document_changed')
+    expect(s.bridge.previewOf(10)).toBeUndefined()
+    s.bridge.close()
+  })
+})
 
 describe('studio preview: instance', () => {
   it('reserves a preview with the card host rules, a hello carrying preview: true, and no card resolution', async () => {

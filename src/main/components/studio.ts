@@ -50,11 +50,23 @@ function encode(name: string, data: Buffer): { encoding: StudioEncoding, data: s
   }
   return { encoding: 'base64', data: data.toString('base64') }
 }
-// The package quotas, checked on every write and on every installation (import, create, duplicate).
-function quota(files: { name: string, bytes: number }[]) {
+// The package quotas, checked on every write and on every installation (import, create, duplicate), and on the
+// preview's effective view (disk plus draft, B1).
+export function quota(files: { name: string, bytes: number }[]) {
   if (files.length > STUDIO_FILES) fail('component_limit_exceeded')
   if (files.some(file => file.bytes > STUDIO_FILE_BYTES)) fail('component_limit_exceeded')
   if (files.reduce((total, file) => total + file.bytes, 0) > STUDIO_PACKAGE_BYTES) fail('component_limit_exceeded')
+}
+// A package's valid flat files (anything else, a folder, a link or a name the host would not serve, is ignored).
+export async function packageFiles(root: string): Promise<StudioFileInfo[]> {
+  const result: StudioFileInfo[] = []
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    if (!entry.isFile()) continue
+    try { studioFileName(entry.name) } catch { continue }
+    const stat = await lstat(path.join(root, entry.name))
+    if (stat.isFile()) result.push({ name: entry.name, bytes: stat.size, kind: studioFileKind(entry.name) })
+  }
+  return result.sort((a, b) => a.name === MANIFEST ? -1 : b.name === MANIFEST ? 1 : a.name.localeCompare(b.name))
 }
 const parse = <T>(schema: { safeParse(value: unknown): { success: true, data: T } | { success: false } }, value: unknown): T => {
   const result = schema.safeParse(value)
@@ -193,14 +205,7 @@ export class ComponentStudio {
   }
   // The package's valid flat files (anything else, a folder, a link or a name the host would not serve, is ignored).
   private async files(root: string): Promise<StudioFileInfo[]> {
-    const result: StudioFileInfo[] = []
-    for (const entry of await readdir(root, { withFileTypes: true })) {
-      if (!entry.isFile()) continue
-      try { studioFileName(entry.name) } catch { continue }
-      const stat = await lstat(path.join(root, entry.name))
-      if (stat.isFile()) result.push({ name: entry.name, bytes: stat.size, kind: studioFileKind(entry.name) })
-    }
-    return result.sort((a, b) => a.name === MANIFEST ? -1 : b.name === MANIFEST ? 1 : a.name.localeCompare(b.name))
+    return packageFiles(root)
   }
   private async read(root: string, name: string) {
     return (await readContained(root, name, name === MANIFEST)).data

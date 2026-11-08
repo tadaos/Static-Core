@@ -29,6 +29,9 @@ export type ComponentInstance = {
   bytes: number
   // preview only: the console lines accepted in the current second.
   logs: { window: number, count: number }
+  // preview only (B1): the studio's draft text files this instance was created with, an immutable snapshot keyed by
+  // the lower-case flat name (never component.json); the protocol serves them over the disk's, nothing else.
+  draft?: ReadonlyMap<string, { data: Uint8Array, mime: string }>
 }
 // UTF-8 safe truncation to a byte budget.
 export function truncateBytes(text: string, max: number) {
@@ -69,9 +72,11 @@ export class ComponentBridge {
     return this.create('card', workspaceId, nodeId, `${workspaceId}:${nodeId}`, pkg, embedder)
   }
   // At most one preview per window: a new reservation ends the window's previous one first.
-  reservePreview(workspaceId: string, pkg: ComponentPackage, embedder: number) {
+  reservePreview(workspaceId: string, pkg: ComponentPackage, embedder: number, draft?: ComponentInstance['draft']) {
     for (const value of this.previews.values()) if (value.embedder === embedder) this.destroy(value.binding.instance)
-    return this.create('preview', workspaceId, randomUUID(), `preview:${embedder}`, pkg, embedder)
+    const reservation = this.create('preview', workspaceId, randomUUID(), `preview:${embedder}`, pkg, embedder)
+    if (draft?.size) this.previews.get(reservation.binding.instance)!.draft = draft
+    return reservation
   }
   // Any live instance, card or preview (the protocol serves both the same way; the router answers both).
   get(instance: string) {
