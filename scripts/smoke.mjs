@@ -909,6 +909,10 @@ try {
     if (result.status === 0 || !said.includes('component_not_connected') || ['contador', 'saudacao', 'Cliques', 'Olá', 'hello', firstOla, await olaInstance()].some(text => text && said.includes(text))) throw new Error(`${what}: ${JSON.stringify(result)}`)
   }
   if ((await componentList()).length) throw new Error('stcore component list mostrou um componente sem conexão')
+  // Acabamentos A1 (§15): the card's indicators come from main's summary (counts only) and only with an edge to an
+  // agent: Olá exposes and listens, yet shows nothing while unconnected.
+  const olaIndicators = ola.locator('header .component-indicator')
+  if (await olaIndicators.count()) throw new Error('Indicador no card do Olá sem aresta')
   await notConnected('leitura pelo nome sem conexão', ['Olá'])
   await notConnected('leitura pelo binding sem conexão', ['--node', olaNode.id, '--instance', firstOla, '--generation', '1', '--json'])
   await activateB('Terminal')
@@ -920,6 +924,17 @@ try {
   let envelope = null
   await until('agente leu contador 2', async () => { const result = await agentRun(['component', 'read', 'Olá', '--json']); envelope = result.json; return result.status === 0 && envelope?.values?.contador?.value === 2 }, 20000)
     .catch(error => { throw new Error(`${error.message}: ${JSON.stringify(envelope)}`) })
+  // A1: connected, the header shows both (aria-label = tooltip, no key names); a click opens the dialog on Agentes.
+  const exposedIndicator = ola.getByRole('button', { name: '2 valores expostos a 1 agente', exact: true })
+  const messagesIndicator = ola.getByRole('button', { name: 'Recebe mensagens de agentes conectados', exact: true })
+  await exposedIndicator.waitFor(); await messagesIndicator.waitFor()
+  if (await exposedIndicator.getAttribute('title') !== '2 valores expostos a 1 agente' || await olaIndicators.count() !== 2) throw new Error('Indicadores do Olá inconsistentes: ' + JSON.stringify(await olaIndicators.evaluateAll(each => each.map(button => button.getAttribute('aria-label')))))
+  await exposedIndicator.click()
+  const olaDialog = page.getByRole('dialog', { name: 'Componente: Olá' })
+  await olaDialog.getByRole('tab', { name: 'Agentes', selected: true }).waitFor()
+  await olaDialog.getByRole('list', { name: 'Agentes conectados' }).getByText('Terminal', { exact: true }).waitFor()
+  await olaDialog.getByRole('button', { name: 'Concluir', exact: true }).click()
+  await olaDialog.waitFor({ state: 'detached' })
   const olaRows = await componentList(), olaRow = olaRows[0]
   const keyOf = (row, key) => row.keys.find(each => each.key === key)
   if (olaRows.length !== 1 || olaRow.nodeId !== olaNode.id || olaRow.name !== 'Olá' || olaRow.componentId !== 'hello' || olaRow.state !== 'connected' || olaRow.instance !== firstOla || !Number.isInteger(olaRow.generation)
@@ -1096,6 +1111,8 @@ try {
   await page.getByRole('menuitem', { name: /^↔ Olá/ }).click()
   await page.getByRole('menuitem', { name: 'Remover conexão', exact: true }).click()
   await until('conexão com o Olá removida', async () => !(await olaEdge()))
+  // A1: without the edge the indicators go (main's summary recomputed on the layout save).
+  await until('indicadores do Olá somem sem a aresta', async () => await olaIndicators.count() === 0)
   const liveOla = (await olaInstance()) ?? ''
   if (liveOla !== reloadedOla) throw new Error('A instância do Olá mudou antes de remover a conexão')
   await notConnected('leitura pelo nome depois de remover a conexão', ['Olá', '--json'])
@@ -1140,6 +1157,148 @@ try {
   const quietList = await agentRun(['component', 'list'])
   if (quietList.status !== 0 || !quietList.stdout.includes('Smoke (smoke) — connected') || !quietList.stdout.includes('messages: not listening')) throw new Error('stcore component list em texto sem not listening: ' + JSON.stringify(quietList))
   await sendRefused('mensagem a um componente que declara messages sem listener', ['Smoke', '--data', '{"contador":1}'], 'component_not_listening')
+  // Acabamentos (§15). Tarefas (factory, asks for storage) drawn in B, zoomed out to make room, in the first free spot
+  // (no card, minimap nor controls under it), with Armazenamento allowed in its dialog.
+  const zoomOut = shown('.react-flow__controls-zoomout'), zoomIn = shown('.react-flow__controls-zoomin')
+  for (let i = 0; i < 2; i++) await zoomOut.click()
+  const freeArea = async (width, height) => {
+    const taken = await shown('.react-flow__node, .react-flow__minimap, .react-flow__controls, .react-flow__panel').evaluateAll(each => each.map(element => { const box = element.getBoundingClientRect(); return [box.left, box.top, box.right, box.bottom] }))
+    for (let y = 20; y + height < pane.height - 20; y += 20) for (let x = 20; x + width < pane.width - 20; x += 20) {
+      const box = [pane.x + x, pane.y + y, pane.x + x + width, pane.y + y + height]
+      if (!taken.some(other => box[0] < other[2] + 12 && other[0] - 12 < box[2] && box[1] < other[3] + 12 && other[1] - 12 < box[3])) return { x, y }
+    }
+    throw new Error('Sem espaço livre no canvas de B para o Tarefas')
+  }
+  const tasksAt = await freeArea(220, 170)
+  await choose('Tarefas')
+  await draw(tasksAt.x, tasksAt.y, 220, 170)
+  const tasksRenamed = page.getByRole('button', { name: 'Renomear Tarefas', exact: true })
+  const tasksCard = shown('.card.component').filter({ has: tasksRenamed }), tasksConnected = shown('.card.component[data-phase=connected]').filter({ has: tasksRenamed })
+  const tasksInstance = () => tasksCard.locator('iframe.component-view').getAttribute('data-component-instance').catch(() => null)
+  const tasksNode = async () => (await layoutB()).nodes.find(node => node.type === 'component' && node.data.title === 'Tarefas')
+  const tasksAsks = tasksCard.locator('.card-hint').filter({ hasText: 'pede acesso a' })
+  const tasksDialog = page.getByRole('dialog', { name: 'Componente: Tarefas' })
+  await tasksConnected.waitFor({ timeout: 20000 })
+  await tasksAsks.filter({ hasText: 'Armazenamento' }).waitFor()
+  await tasksAsks.getByRole('button', { name: 'Revisar', exact: true }).click()
+  await tasksDialog.getByRole('group', { name: 'Armazenamento', exact: true }).getByRole('button', { name: 'Permitir', exact: true }).click()
+  await tasksDialog.getByRole('group', { name: 'Armazenamento', exact: true }).getByRole('button', { name: 'Permitir', exact: true, pressed: true }).waitFor()
+  await tasksDialog.getByRole('button', { name: 'Concluir', exact: true }).click()
+  await tasksDialog.waitFor({ state: 'detached' })
+  await until('Tarefas sem pedido pendente', async () => await tasksAsks.count() === 0)
+  // C1: Editar (Componentes menu) duplicates the factory package into tasks-copy with origin tasks (manifest v1.4);
+  // the studio says the canvas cards keep the original and offers to switch the one in this workspace.
+  await page.getByRole('button', { name: 'Componentes', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Editar Tarefas', exact: true }).click()
+  await page.getByRole('dialog', { name: 'Editar Tarefas' }).getByRole('button', { name: 'Duplicar e editar', exact: true }).click()
+  const copyStudio = page.getByRole('dialog', { name: 'Estúdio: Tarefas (cópia)' })
+  await copyStudio.waitFor({ timeout: 20000 })
+  const copyDirectory = resolve(directory, 'components', 'tasks-copy')
+  const copyManifest = JSON.parse(readFileSync(resolve(copyDirectory, 'component.json'), 'utf8'))
+  if (copyManifest.id !== 'tasks-copy' || copyManifest.origin !== 'tasks') throw new Error('Editar não gravou a origem na cópia: ' + JSON.stringify(copyManifest))
+  await copyStudio.locator('.studio-notice', { hasText: 'Você está editando tasks-copy. Os cards do canvas continuam usando tasks.' }).getByRole('button', { name: 'Trocar 1 card neste workspace', exact: true }).waitFor()
+  // B1/B2: Ctrl+Shift+Enter sends the unsaved index.html to the preview's overlay in main: the preview reloads (new
+  // instance) showing it while the file on disk is untouched, under the band; Ctrl+S writes it and the band goes.
+  const copyPreviewState = copyStudio.locator('.studio-preview .card-state')
+  const copyPreview = () => copyStudio.locator('.studio-preview iframe.component-view').getAttribute('data-component-instance').catch(() => null)
+  const copyPreviewConnected = () => copyPreviewState.filter({ hasText: /^Conectado$/ }).waitFor({ timeout: 20000 })
+  const draftBand = copyStudio.locator('.studio-draft-band'), dirtyMark = copyStudio.locator('.studio-tab .studio-dirty')
+  await copyPreviewConnected()
+  const copyEditor = copyStudio.locator('.cm-content[data-studio-file="index.html"]')
+  await copyEditor.waitFor()
+  const diskIndex = readFileSync(resolve(copyDirectory, 'index.html'), 'utf8')
+  const beforeDraft = await copyPreview()
+  await copyEditor.click()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.insertText('\n<p id="smoke-draft">Rascunho do smoke</p>\n')
+  await dirtyMark.waitFor()
+  await page.keyboard.press('Control+Shift+Enter')
+  await draftBand.filter({ hasText: 'Prévia mostra rascunho não salvo' }).waitFor()
+  await until('prévia recarregada com o rascunho', async () => { const now = await copyPreview(); return !!now && now !== beforeDraft }, 20000)
+  await copyPreviewConnected()
+  await previewFrame.locator('#smoke-draft', { hasText: 'Rascunho do smoke' }).waitFor()
+  if (readFileSync(resolve(copyDirectory, 'index.html'), 'utf8') !== diskIndex) throw new Error('O rascunho na prévia mudou o arquivo em disco')
+  await page.keyboard.press('Control+S')
+  await dirtyMark.waitFor({ state: 'detached' })
+  await draftBand.waitFor({ state: 'detached' })
+  if (!readFileSync(resolve(copyDirectory, 'index.html'), 'utf8').includes('id="smoke-draft"')) throw new Error('Salvar não gravou o rascunho')
+  await copyPreviewConnected()
+  await previewFrame.locator('#smoke-draft').waitFor()
+  // B1/B2: a draft whose component.json is invalid blocks the preview (no frame, the zod path in the panel, disk
+  // untouched); Ver última prévia válida brings back the last valid one. The buffer is then put back as saved.
+  await copyStudio.locator('button.studio-file', { hasText: 'component.json' }).click()
+  const manifestEditor = copyStudio.locator('.cm-content[data-studio-file="component.json"]')
+  await manifestEditor.waitFor()
+  const diskManifest = readFileSync(resolve(copyDirectory, 'component.json'), 'utf8')
+  await manifestEditor.click()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.insertText(JSON.stringify({ ...copyManifest, defaultSize: { width: 1, height: 1 } }, null, 2))
+  await dirtyMark.waitFor()
+  await page.keyboard.press('Control+Shift+Enter')
+  const draftBlocked = copyStudio.locator('.studio-draft-blocked')
+  await draftBlocked.filter({ hasText: 'O component.json do rascunho é inválido' }).filter({ hasText: 'defaultSize.width' }).waitFor()
+  if (await copyStudio.locator('.studio-preview iframe.component-view').count() || await draftBand.count()) throw new Error('Manifesto inválido no rascunho não bloqueou a prévia')
+  if (readFileSync(resolve(copyDirectory, 'component.json'), 'utf8') !== diskManifest) throw new Error('O rascunho inválido mudou o manifesto em disco')
+  await draftBlocked.getByRole('button', { name: 'Ver última prévia válida', exact: true }).click()
+  await draftBlocked.waitFor({ state: 'detached' })
+  await copyPreviewConnected()
+  await previewFrame.locator('#smoke-draft').waitFor()
+  await manifestEditor.click()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.insertText(diskManifest)
+  await dirtyMark.waitFor({ state: 'detached' })
+  await copyStudio.getByRole('button', { name: 'Fechar', exact: true }).click()
+  await copyStudio.waitFor({ state: 'detached' })
+  // C1: Usar cópia… in the card's right-click menu, after the short confirmation: main ends the old instance, the card
+  // opens tasks-copy (its saved page) as a new one and asks for Armazenamento again (grants are not copied). Voltar ao
+  // original goes back, a new instance again, with the original's grant still in force.
+  const tasksFirst = await tasksInstance()
+  await tasksCard.locator('header').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Usar cópia…', exact: true }).click()
+  const useCopy = page.getByRole('dialog', { name: 'Usar cópia' })
+  await useCopy.getByText('Permissões, configurações e segredos não são copiados', { exact: false }).waitFor()
+  await useCopy.getByRole('button', { name: 'Trocar', exact: true }).click()
+  await useCopy.waitFor({ state: 'detached' })
+  let switched = null
+  await until('card Tarefas trocado para a cópia', async () => {
+    switched = await tasksNode(); const now = await tasksInstance()
+    return switched?.data.componentId === 'tasks-copy' && switched.data.componentOrigin === 'tasks' && !!now && now !== tasksFirst && await tasksConnected.count() === 1
+  }, 20000).catch(error => { throw new Error(`${error.message}: ${JSON.stringify(switched?.data)}`) })
+  const tasksCopied = await tasksInstance()
+  await page.frameLocator(`.workspace-canvas:not([hidden]) iframe.component-view[data-component-instance="${tasksCopied}"]`).locator('#smoke-draft').waitFor()
+  await tasksAsks.filter({ hasText: 'Armazenamento' }).waitFor()
+  await tasksCard.locator('header').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Voltar ao original', exact: true }).click()
+  const backToOriginal = page.getByRole('dialog', { name: 'Voltar ao original' })
+  await backToOriginal.getByRole('button', { name: 'Voltar ao original', exact: true }).click()
+  await backToOriginal.waitFor({ state: 'detached' })
+  await until('card Tarefas de volta ao original', async () => {
+    switched = await tasksNode(); const now = await tasksInstance()
+    return switched?.data.componentId === 'tasks' && !!now && now !== tasksCopied && now !== tasksFirst && await tasksConnected.count() === 1
+  }, 20000).catch(error => { throw new Error(`${error.message}: ${JSON.stringify(switched?.data)}`) })
+  await tasksCard.locator('header .component-grants-open').waitFor()
+  if (await tasksAsks.count()) throw new Error('Voltar ao original perdeu a concessão de Armazenamento do Tarefas')
+  // C1: provenance is the app's own. Exportar keeps origin as documentation; importing it (under another id, through
+  // the review, which says so) drops it, so the import is not a copy the card may switch to.
+  const copyShared = JSON.parse(await page.evaluate(() => window.stcore.studioExport('tasks-copy')))
+  if (copyShared.manifest.origin !== 'tasks') throw new Error('Exportar não manteve a origem da cópia: ' + JSON.stringify(copyShared.manifest))
+  copyShared.manifest.id = 'tasks-imported'; copyShared.manifest.name = 'Tarefas Importadas'
+  await page.evaluate(text => window.dispatchEvent(new CustomEvent('stcore:import', { detail: { kind: 'file', name: 'tasks-copy.json', text } })), JSON.stringify(copyShared))
+  const originReview = page.getByRole('dialog', { name: 'Importar componente' })
+  await originReview.getByText('O pacote se declara cópia de tasks. Essa origem não é importada', { exact: false }).waitFor()
+  await originReview.getByRole('button', { name: 'Instalar', exact: true }).click()
+  await installed.waitFor()
+  await installed.getByRole('button', { name: 'Fechar', exact: true }).click()
+  const importedManifest = JSON.parse(readFileSync(resolve(directory, 'components', 'tasks-imported', 'component.json'), 'utf8'))
+  const importedListing = (await page.evaluate(() => window.stcore.componentsList())).find(each => each.id === 'tasks-imported')
+  if ('origin' in importedManifest || !importedListing || importedListing.error || importedListing.origin) throw new Error('A importação manteve a proveniência: ' + JSON.stringify({ importedManifest, importedListing }))
+  // The card's menu still offers the one copy (no submenu): the imported package is not one.
+  await tasksCard.locator('header').click({ button: 'right' })
+  const onlyCopy = page.getByRole('menuitem', { name: 'Usar cópia…', exact: true })
+  await onlyCopy.waitFor()
+  if (await onlyCopy.getAttribute('aria-haspopup')) throw new Error('O pacote importado com origin apareceu como cópia do Tarefas')
+  await page.keyboard.press('Escape')
+  for (let i = 0; i < 2; i++) await zoomIn.click()
   await page.getByRole('button', { name: 'Projeto…', exact: true }).click()
   const projectDialog = page.getByRole('dialog', { name: 'Opções do projeto' })
   await projectDialog.getByRole('textbox', { name: 'Nome do projeto' }).fill('Projeto Beta')
@@ -1154,7 +1313,7 @@ try {
   await closeProject()
   await until('terminal de B encerrado ao fechar', () => page.evaluate(id => window.stcore.snapshot(id).then(snapshot => snapshot.exited, () => true), projectB.session))
   const stored = () => page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id) ?? null, projectB.id)
-  if (!(await stored())?.closed || (await stored()).layout.nodes.length !== 6 || await page.getByRole('button', { name: 'Projeto Beta', exact: true }).count()) throw new Error('Fechar projeto inconsistente: ' + JSON.stringify(await stored()))
+  if (!(await stored())?.closed || (await stored()).layout.nodes.length !== 7 || await page.getByRole('button', { name: 'Projeto Beta', exact: true }).count()) throw new Error('Fechar projeto inconsistente: ' + JSON.stringify(await stored()))
   await page.getByText(/^Fechados/).click()
   await page.getByRole('button', { name: 'Abrir', exact: true }).click()
   await page.getByRole('button', { name: 'Projeto Beta', exact: true }).waitFor()
@@ -1173,5 +1332,5 @@ try {
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close(); fixture.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, granted on connecting with no dialog, band, Interromper revokes, new agent in the same card inherits (B3.3b, 5.30b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight, credential manager from the menu creates, lists and deletes a profile without showing the token, credential chosen and unselected (Nenhuma) for jira (B2 part 2)', 'studio: Novo componente from the Olá template, preview connected with settings and theme.get, console relay, CodeMirror typing + Ctrl+S reloads the preview, preview CSP blocks an outside fetch and its self-navigation is refused (same instance, revoked), export by IPC, import under another id through the review screen, closing ends the preview (T8)', 'component exposes (E4): Olá exposes contador and saudacao, the agent connected by an edge reads them with stcore component list/read (text, --json envelope untrusted:true, --key, stcore list section), component_not_connected revealing nothing without the edge and after removing it, Recarregar clears and the old binding fails (component_document_changed), the studio preview is never listed', 'component messages (Mensagens M4, §14): the connected agent sends text by name (shown by Olá) and --data {contador:7} by binding (read back by component read), a parallel burst gets component_limit_exceeded without the payload, the old binding after Recarregar is component_document_changed, the studio preview takes Enviar mensagem de teste (from Teste) and never a CLI send, no edge is component_not_connected, a manifest without messages is component_not_accepting and declared without on(message) is component_not_listening', 'real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, granted on connecting with no dialog, band, Interromper revokes, new agent in the same card inherits (B3.3b, 5.30b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight, credential manager from the menu creates, lists and deletes a profile without showing the token, credential chosen and unselected (Nenhuma) for jira (B2 part 2)', 'studio: Novo componente from the Olá template, preview connected with settings and theme.get, console relay, CodeMirror typing + Ctrl+S reloads the preview, preview CSP blocks an outside fetch and its self-navigation is refused (same instance, revoked), export by IPC, import under another id through the review screen, closing ends the preview (T8)', 'component exposes (E4): Olá exposes contador and saudacao, the agent connected by an edge reads them with stcore component list/read (text, --json envelope untrusted:true, --key, stcore list section), component_not_connected revealing nothing without the edge and after removing it, Recarregar clears and the old binding fails (component_document_changed), the studio preview is never listed', 'component messages (Mensagens M4, §14): the connected agent sends text by name (shown by Olá) and --data {contador:7} by binding (read back by component read), a parallel burst gets component_limit_exceeded without the payload, the old binding after Recarregar is component_document_changed, the studio preview takes Enviar mensagem de teste (from Teste) and never a CLI send, no edge is component_not_connected, a manifest without messages is component_not_accepting and declared without on(message) is component_not_listening', 'card indicators (Acabamentos A1, §15): none without an edge, expose and messages buttons (counts only) with it, opening the dialog on Agentes, gone when the edge is removed', 'switch card to the copy (C1): Editar duplicates Tarefas with origin, the studio notice, Usar cópia… and Voltar ao original in the card menu open new instances, the grant is not copied and the original keeps its own, an imported package drops origin (shown in the review) and is not offered as a copy', 'draft in the preview (B1/B2): Ctrl+Shift+Enter shows the unsaved file in the preview with the disk untouched, Ctrl+S clears the band, an invalid draft manifest blocks the preview and Ver última prévia válida resumes', 'real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)
