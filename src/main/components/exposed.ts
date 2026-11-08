@@ -155,6 +155,11 @@ export class ComponentExposed {
     const values = Object.fromEntries([...state.entries].map(([key, entry]) => [key, { value: JSON.parse(entry.json) as unknown, bytes: entry.bytes, updatedAt: entry.updatedAt, revision: entry.revision }]))
     return { binding: state.binding, kind: state.kind, revision: state.revision, values }
   }
+  // A1 (card indicator): how many values an instance publishes, without reading them.
+  count(instance: string) {
+    const state = this.states.get(instance)
+    return state ? { binding: state.binding, kind: state.kind, keys: state.entries.size } : undefined
+  }
   // The open instances (bindings only); readers filter by kind (agents never see a preview).
   instances(kind?: ComponentInstanceKind) {
     return [...this.states.values()].filter(state => kind === undefined || state.kind === kind).map(state => ({ binding: state.binding, kind: state.kind, revision: state.revision, keys: state.entries.size, bytes: state.bytes }))

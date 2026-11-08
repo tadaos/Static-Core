@@ -2,10 +2,11 @@ import { describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { COMPONENT_EXPOSED_VIEW_BYTES, COMPONENT_MESSAGE_SEEN_BYTES, COMPONENT_MESSAGE_SEEN_LIMIT, ComponentManifest, type ComponentExposedView, type ComponentMessagesSeen } from '../../../packages/protocol/components'
+import { COMPONENT_EXPOSED_VIEW_BYTES, COMPONENT_MESSAGE_SEEN_BYTES, COMPONENT_MESSAGE_SEEN_LIMIT, ComponentBinding, ComponentManifest, type ComponentCardSummary, type ComponentExposedView, type ComponentMessagesSeen } from '../../../packages/protocol/components'
 import { Store } from '../store'
-import { ComponentMessageFeed, ExposedCardWatch, exposedKeys, exposedReaders, exposedText, throttled } from './exposed-view'
-import { addSeen, ago, bytesLabel, messageStatusLabel, messagesLabel } from '../../renderer/menus/component-exposed'
+import { ComponentCardSummaries, ComponentMessageFeed, ExposedCardWatch, cardSummary, exposedKeys, exposedReaders, exposedText, throttled } from './exposed-view'
+import { ComponentExposed } from './exposed'
+import { acceptSummary, addSeen, ago, bytesLabel, cardIndicators, messageStatusLabel, messagesLabel, nodeSummary } from '../../renderer/menus/component-exposed'
 
 describe('exposed view (plan decision 8)', () => {
   it('shows a value as pretty JSON text, cut at 4 KiB on a character boundary', () => {
@@ -137,6 +138,128 @@ describe('exposed view (plan decision 8)', () => {
     expect(script).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/)
     expect(script).toContain("$('message-text').textContent")
     expect(readFileSync(join(root, 'index.html'), 'utf8')).toContain('id="message-text"')
+  })
+})
+
+describe('card indicator summary (acabamentos A1)', () => {
+  const fakeTimers = (clock: { now: number }, timers: (() => void)[]) => ({
+    now: () => clock.now,
+    setTimeout: ((callback: () => void) => { timers.push(callback); return timers.length as unknown as ReturnType<typeof setTimeout> }) as unknown as typeof setTimeout,
+    clearTimeout: (() => { timers.length = 0 }) as unknown as typeof clearTimeout
+  })
+  it('counts values, readers and listening per component node, never names or values', () => {
+    const store = new Store(':memory:')
+    const workspace = store.create('P', 'C:\\')
+    const component = randomUUID(), idle = randomUUID(), a = randomUUID(), b = randomUUID(), note = randomUUID()
+    const node = (id: string, type: string, title: string) => ({ id, type, schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title } })
+    store.saveLayout(workspace.id, {
+      nodes: [node(component, 'component', 'Olá'), node(idle, 'component', 'Parado'), node(a, 'terminal', 'Codex'), node(b, 'terminal', 'Claude'), node(note, 'note', 'Nota')],
+      edges: [{ id: randomUUID(), source: a, target: component }, { id: randomUUID(), source: component, target: b }, { id: randomUUID(), source: note, target: idle }]
+    })
+    const exposed = new ComponentExposed({})
+    const binding = ComponentBinding.parse({ workspaceId: workspace.id, nodeId: component, componentId: 'demo', manifestHash: 'a'.repeat(64), instance: randomUUID(), generation: 1 })
+    exposed.open(binding, 'card')
+    exposed.expose(binding, 'segredo', { senha: 'abc' })
+    exposed.expose(binding, 'contador', 3)
+    const live = (nodeId: string) => nodeId === component ? { keyCount: exposed.count(binding.instance)!.keys, listening: true } : undefined
+    const summary = cardSummary(workspace.id, store.workspace(workspace.id).layout, live)
+    expect(summary).toEqual({ workspaceId: workspace.id, nodes: { [component]: { keyCount: 2, readerCount: 2, listening: true }, [idle]: { keyCount: 0, readerCount: 0, listening: false } } })
+    const text = JSON.stringify(summary)
+    for (const leak of ['segredo', 'contador', 'abc', 'Codex', 'Claude', 'Olá', a, b]) expect(text).not.toContain(leak)
+    // Closed (the instance removed): counted as none.
+    exposed.close(binding.instance)
+    expect(exposed.count(binding.instance)).toBeUndefined()
+    store.db.close()
+  })
+  it('snapshots on activate, then broadcasts the active workspace only, throttled, recomputed on layout and instance changes', () => {
+    const store = new Store(':memory:')
+    const workspace = store.create('P', 'C:\\'), other = store.create('Q', 'C:\\')
+    const component = randomUUID(), terminal = randomUUID()
+    const node = (id: string, type: string) => ({ id, type, schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title: 'x' } })
+    const edge = { id: randomUUID(), source: terminal, target: component }
+    const layout = (edges: typeof edge[]) => ({ nodes: [node(component, 'component'), node(terminal, 'terminal')], edges })
+    store.saveLayout(workspace.id, layout([edge]))
+    const state = { keys: 1, listening: false, present: true }
+    const clock = { now: 0 }, timers: (() => void)[] = []
+    const sent: ComponentCardSummary[] = []
+    const summaries = new ComponentCardSummaries({
+      summary: id => cardSummary(id, store.workspace(id).layout, () => state.present ? { keyCount: state.keys, listening: state.listening } : undefined),
+      send: next => sent.push(next), timers: fakeTimers(clock, timers)
+    })
+    const stop = store.onLayoutSaved(id => summaries.changed(id))
+    // Nothing active: nothing goes out.
+    store.saveLayout(workspace.id, layout([edge]))
+    expect(sent).toHaveLength(0)
+    // Activation answers the full snapshot.
+    expect(summaries.activate(workspace.id)).toEqual({ workspaceId: workspace.id, nodes: { [component]: { keyCount: 1, readerCount: 1, listening: false } } })
+    // The edge removed: the whole map again, with no reader.
+    store.saveLayout(workspace.id, layout([]))
+    expect(sent.at(-1)!.nodes[component]).toEqual({ keyCount: 1, readerCount: 0, listening: false })
+    // Listener and expose within the half second: one trailing map with the newest state.
+    clock.now = 100
+    state.listening = true; summaries.instanceChanged({ workspaceId: workspace.id }, 'card')
+    state.keys = 3; summaries.instanceChanged({ workspaceId: workspace.id }, 'card')
+    expect(sent).toHaveLength(1)
+    clock.now = 500; timers.shift()!()
+    expect(sent).toHaveLength(2)
+    expect(sent.at(-1)!.nodes[component]).toEqual({ keyCount: 3, readerCount: 0, listening: true })
+    // The instance removed: counted as none.
+    clock.now = 2000
+    state.present = false; summaries.instanceChanged({ workspaceId: workspace.id }, 'card')
+    expect(sent.at(-1)!.nodes[component]).toEqual({ keyCount: 0, readerCount: 0, listening: false })
+    // A preview, another workspace: nothing.
+    clock.now = 4000
+    summaries.instanceChanged({ workspaceId: workspace.id }, 'preview')
+    summaries.instanceChanged({ workspaceId: other.id }, 'card')
+    store.saveLayout(other.id, { nodes: [], edges: [] })
+    expect(sent).toHaveLength(3)
+    // Switching: a pending push of the old workspace is dropped and the new one's changes go out.
+    clock.now = 4100
+    summaries.changed(workspace.id); summaries.changed(workspace.id)
+    expect(sent).toHaveLength(4)
+    expect(timers).toHaveLength(1)
+    expect(summaries.activate(other.id)).toEqual({ workspaceId: other.id, nodes: {} })
+    expect(timers).toHaveLength(0)
+    summaries.changed(workspace.id)
+    expect(sent).toHaveLength(4)
+    clock.now = 6000
+    summaries.changed(other.id)
+    expect(sent).toHaveLength(5)
+    expect(sent.at(-1)!.workspaceId).toBe(other.id)
+    // None active (null), then closed: quiet.
+    expect(summaries.activate(null)).toBeNull()
+    clock.now = 8000
+    summaries.changed(other.id)
+    expect(sent).toHaveLength(5)
+    summaries.activate(workspace.id); summaries.close()
+    clock.now = 10000
+    summaries.changed(workspace.id)
+    expect(sent).toHaveLength(5)
+    // A workspace that cannot be read throws on activate and leaves nothing active.
+    expect(() => summaries.activate(randomUUID())).toThrow()
+    summaries.changed(workspace.id)
+    expect(sent).toHaveLength(5)
+    stop()
+    store.db.close()
+  })
+  it('renderer: indicators by decision 2 and the summary kept only for the active workspace', () => {
+    expect(cardIndicators(undefined)).toEqual({ exposed: null, messages: null })
+    // No edge: nothing, even with values and a listener.
+    expect(cardIndicators({ keyCount: 3, readerCount: 0, listening: true })).toEqual({ exposed: null, messages: null })
+    expect(cardIndicators({ keyCount: 3, readerCount: 2, listening: true })).toEqual({ exposed: '3 valores expostos a 2 agentes', messages: 'Recebe mensagens de agentes conectados' })
+    expect(cardIndicators({ keyCount: 1, readerCount: 1, listening: false })).toEqual({ exposed: '1 valor exposto a 1 agente', messages: null })
+    expect(cardIndicators({ keyCount: 0, readerCount: 1, listening: true })).toEqual({ exposed: null, messages: 'Recebe mensagens de agentes conectados' })
+    const p = randomUUID(), q = randomUUID(), n = randomUUID()
+    const ofP = { workspaceId: p, nodes: { [n]: { keyCount: 1, readerCount: 1, listening: false } } }, ofQ = { workspaceId: q, nodes: {} }
+    expect(acceptSummary(null, ofP, p)).toBe(ofP)
+    // A late one of another workspace is dropped; the kept one stays.
+    expect(acceptSummary(ofP, ofQ, p)).toBe(ofP)
+    // Switched to q: p's is dropped until q's arrives.
+    expect(acceptSummary(ofP, null, q)).toBeNull()
+    expect(acceptSummary(ofP, ofQ, q)).toBe(ofQ)
+    expect(nodeSummary(ofP, p, n)).toEqual({ keyCount: 1, readerCount: 1, listening: false })
+    expect(nodeSummary(ofP, q, n)).toBeUndefined()
+    expect(nodeSummary(ofP, p, 'constructor')).toBeUndefined()
   })
 })
 

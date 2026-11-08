@@ -2,8 +2,8 @@ import { app, dialog, MessageChannelMain, protocol, webContents, type MessagePor
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
-import { ComponentCredentialRef, ComponentCredentialUnselect, ComponentExposedTarget, ComponentHandshake, ComponentId, type ComponentBinding, type ComponentExposedView, type ComponentMessages, type ComponentMessagesStatus, type StudioPreviewExposed } from '../../../packages/protocol/components'
-import { ComponentMessageFeed, ExposedCardWatch, exposedKeys, exposedReaders, throttled } from '../components/exposed-view'
+import { ComponentCardSummaryTarget, ComponentCredentialRef, ComponentCredentialUnselect, ComponentExposedTarget, ComponentHandshake, ComponentId, type ComponentBinding, type ComponentExposedView, type ComponentMessages, type ComponentMessagesStatus, type StudioPreviewExposed } from '../../../packages/protocol/components'
+import { ComponentCardSummaries, ComponentMessageFeed, ExposedCardWatch, cardSummary, exposedKeys, exposedReaders, throttled } from '../components/exposed-view'
 import { componentSettingsHandlers } from '../components/settings'
 import { componentSecretsHandlers } from '../components/secrets'
 import type { ComponentStatus } from '../../../packages/protocol'
@@ -283,13 +283,32 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     const view: StudioPreviewExposed = { instance: value.binding.instance, revision: snapshot.revision, keys: exposedKeys(value.pkg.manifest.exposes ?? [], snapshot) }
     send('studio:preview-exposed', view)
   })
+  // A1 (acabamentos, decision 1): the canvas card indicator. The renderer names its active workspace
+  // (components:card-summary-watch, answered with the full snapshot); main then sends that workspace's whole summary
+  // (components:card-summary) at most twice a second, its own payload: counts and a boolean, never names or values.
+  const summaries = new ComponentCardSummaries({
+    summary: workspaceId => {
+      const saved = store.workspace(workspaceId)
+      if (saved.closed) throw new Error('component_not_found')
+      return cardSummary(workspaceId, saved.layout, nodeId => {
+        const instance = cards.get(key(workspaceId, nodeId))?.instance
+        const value = instance ? bridge.card(instance) : undefined
+        const count = value ? host.router.exposed.count(value.binding.instance) : undefined
+        if (!value || count?.kind !== 'card' || count.binding.generation !== value.binding.generation) return undefined
+        return { keyCount: count.keys, listening: cardMessages(value.binding, value.pkg.manifest.messages).listening }
+      })
+    },
+    send: summary => send('components:card-summary', summary)
+  })
+  handle('components:card-summary-watch', input => summaries.activate(ComponentCardSummaryTarget.parse(input).workspaceId))
   const stopExposed = host.onExposedChanged((binding, kind) => {
     if (kind === 'preview') previewPush.trigger()
     else cardWatch.exposedChanged(binding, kind)
+    summaries.instanceChanged(binding, kind)
   })
   // v1.3 (Agentes): the card's on('message') started or stopped: the watched dialog's view says it (no polling).
-  const stopListening = host.onListeningChanged((binding, kind) => cardWatch.exposedChanged(binding, kind))
-  const stopLayout = store.onLayoutSaved(workspaceId => cardWatch.layoutSaved(workspaceId))
+  const stopListening = host.onListeningChanged((binding, kind) => { cardWatch.exposedChanged(binding, kind); summaries.instanceChanged(binding, kind) })
+  const stopLayout = store.onLayoutSaved(workspaceId => { cardWatch.layoutSaved(workspaceId); summaries.changed(workspaceId) })
   handle('component:exposed-get', input => cardWatch.get(ComponentExposedTarget.parse(input)))
   handle('component:exposed-unwatch', () => { cardWatch.unwatch() })
   // v1.3 (plan decision 7): the open card dialog's Mensagens recebidas (messageFeed above), for its node only.
@@ -345,7 +364,7 @@ export function wireComponents(core: Core, launches: Launches, services: Service
       closed = true
       for (const card of cards.values()) { card.stop(); expected.add(card.instance) }
       previews.close()
-      stopExposed(); stopListening(); stopLayout(); cardWatch.unwatch(); messageFeed.unwatch(); previewPush.cancel()
+      stopExposed(); stopListening(); stopLayout(); cardWatch.unwatch(); summaries.close(); messageFeed.unwatch(); previewPush.cancel()
       stopTheme(); cards.clear(); host.close(); bridge.close()
     }
   }

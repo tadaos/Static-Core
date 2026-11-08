@@ -1,5 +1,5 @@
 import {
-  COMPONENT_EXPOSED_VIEW_BYTES, COMPONENT_MESSAGE_SEEN_BYTES, COMPONENT_MESSAGE_SEEN_LIMIT, type ComponentBinding, type ComponentExpose, type ComponentExposedKey,
+  COMPONENT_EXPOSED_VIEW_BYTES, COMPONENT_MESSAGE_SEEN_BYTES, COMPONENT_MESSAGE_SEEN_LIMIT, type ComponentBinding, type ComponentCardNodeSummary, type ComponentCardSummary, type ComponentExpose, type ComponentExposedKey,
   type ComponentExposedView, type ComponentMessageSeen, type ComponentMessageSender, type ComponentMessagesSeen
 } from '../../../packages/protocol/components'
 import type { Layout } from '../../../packages/protocol'
@@ -71,6 +71,51 @@ export class ExposedCardWatch {
   }
   layoutSaved(workspaceId: string) {
     if (this.watching?.workspaceId === workspaceId) this.push.trigger()
+  }
+}
+// A1 (acabamentos, decision 1): the card indicator's summary of one workspace, every component node of its layout.
+// live says what the node's current live card instance has (undefined: none): counts and a boolean, nothing else.
+export function cardSummary(workspaceId: string, layout: Pick<Layout, 'nodes' | 'edges'>, live: (nodeId: string) => { keyCount: number, listening: boolean } | undefined): ComponentCardSummary {
+  const nodes: Record<string, ComponentCardNodeSummary> = {}
+  for (const each of layout.nodes) {
+    if (each.type !== 'component') continue
+    const now = live(each.id)
+    nodes[each.id] = { keyCount: now?.keyCount ?? 0, readerCount: exposedReaders(layout, each.id).length, listening: now?.listening ?? false }
+  }
+  return { workspaceId, nodes }
+}
+// A1 (decision 1): a broadcast for the active workspace only, not a watch per card. activate sets it (the renderer's
+// active workspace; null: none) and answers its full snapshot; then, at most twice a second, the whole map goes out
+// again when that workspace's layout is saved (an edge, a card removed) or one of its card instances' exposed state or
+// listener changes (opened, published, closed: a removed instance reads as none). Never for another workspace.
+export class ComponentCardSummaries {
+  private active?: string
+  private push: ReturnType<typeof throttled>
+  constructor(private deps: { summary(workspaceId: string): ComponentCardSummary, send(summary: ComponentCardSummary): void, timers?: Timers }) {
+    this.push = throttled(() => {
+      if (!this.active) return
+      let summary: ComponentCardSummary
+      try { summary = this.deps.summary(this.active) } catch { return }
+      this.deps.send(summary)
+    }, 500, deps.timers)
+  }
+  activate(workspaceId: string | null) {
+    this.active = undefined
+    this.push.cancel()
+    if (workspaceId === null) return null
+    const summary = this.deps.summary(workspaceId)
+    this.active = workspaceId
+    return summary
+  }
+  changed(workspaceId: string) {
+    if (this.active === workspaceId) this.push.trigger()
+  }
+  instanceChanged(binding: Pick<ComponentBinding, 'workspaceId'>, kind: ComponentInstanceKind) {
+    if (kind === 'card') this.changed(binding.workspaceId)
+  }
+  close() {
+    this.active = undefined
+    this.push.cancel()
   }
 }
 // v1.3 (plan decision 7), Mensagens recebidas: one watched node at a time (the open card dialog's, for as long as it is

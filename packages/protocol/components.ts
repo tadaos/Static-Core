@@ -165,6 +165,12 @@ export type ComponentExposedView = {
   // v1.3 (Agentes, plan decision 7): what the live instance says about messages (null: no live instance).
   messages: ComponentMessagesStatus | null
 }
+// A1 (acabamentos, decision 1): the canvas card indicator's summary for the active workspace's component cards, the
+// whole map each time (no diffs). Counts and a boolean only: never key names, readers or values. keyCount: values the
+// live card instance publishes; readerCount: terminal cards linked to it by an edge; listening: its on('message').
+export const ComponentCardSummaryTarget = z.object({ workspaceId: z.string().uuid().nullable() }).strict()
+export type ComponentCardNodeSummary = { keyCount: number, readerCount: number, listening: boolean }
+export type ComponentCardSummary = { workspaceId: string, nodes: Record<string, ComponentCardNodeSummary> }
 // v1.3 (plan decision 7), Mensagens recebidas in the card's dialog: each message an agent connected by an edge sent to
 // the watched node (after the edge check: a refusal before it is never shown), delivered or refused, its payload text
 // cut at COMPONENT_MESSAGE_SEEN_BYTES of UTF-8 before main keeps or sends it. Only while that dialog is open; the

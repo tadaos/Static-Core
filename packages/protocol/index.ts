@@ -3,7 +3,7 @@ import type { AutoResumeCancelResult, AutoResumeDetailCode, AutoResumeProgress, 
 import type { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, DeliveryCaptureSaveResult } from './delivery-capture'
 import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } from './delivery'
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
-import type { ComponentBinding, ComponentChanged, ComponentExposedView, ComponentHandshake, ComponentMessagesSeen, ComponentSecretsState, StudioPreviewExposed, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewLogEvent } from './components'
+import type { ComponentBinding, ComponentCardSummary, ComponentChanged, ComponentExposedView, ComponentHandshake, ComponentMessagesSeen, ComponentSecretsState, StudioPreviewExposed, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewLogEvent } from './components'
 import type { HookDiagnostics } from './hook-diagnostics'
 export * from './invocations'
 export * from './delivery'
@@ -220,6 +220,10 @@ export interface DesktopApi {
   componentExposedGet(workspaceId: string, nodeId: string): Promise<ComponentExposedView>
   componentExposedUnwatch(): Promise<void>
   onComponentExposedChanged(callback: (view: ComponentExposedView) => void): () => void
+  // A1 (acabamentos, decision 1): the canvas card indicator. Naming the active workspace (null: none) answers its full
+  // summary; main then sends that workspace's whole summary at most twice a second, never another's.
+  componentCardSummaryWatch(workspaceId: string | null): Promise<ComponentCardSummary | null>
+  onComponentCardSummary(callback: (summary: ComponentCardSummary) => void): () => void
   // v1.3, Mensagens recebidas (plan decision 7): the open dialog watches its node for as long as it is open; main sends
   // the messages agents send to it (payload cut at 1 KiB) at most twice a second, never for another node and never
   // while nothing is watched; unwatch names the node, so a late one never ends another dialog's watch.

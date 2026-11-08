@@ -1,4 +1,24 @@
-import { COMPONENT_MESSAGE_SEEN_LIMIT, type ComponentMessageSeen, type ComponentMessagesStatus } from '../../../packages/protocol/components'
+import { COMPONENT_MESSAGE_SEEN_LIMIT, type ComponentCardNodeSummary, type ComponentCardSummary, type ComponentMessageSeen, type ComponentMessagesStatus } from '../../../packages/protocol/components'
+
+// A1 (acabamentos, decision 2): the card's indicators, each its own label (tooltip and aria-label). None without an
+// edge to a terminal; expose only with values published, messages only while the component listens.
+export function cardIndicators(node: ComponentCardNodeSummary | undefined) {
+  if (!node || !(node.readerCount > 0)) return { exposed: null, messages: null }
+  return {
+    exposed: node.keyCount > 0 ? `${node.keyCount} ${node.keyCount === 1 ? 'valor exposto' : 'valores expostos'} a ${node.readerCount} ${node.readerCount === 1 ? 'agente' : 'agentes'}` : null,
+    messages: node.listening ? 'Recebe mensagens de agentes conectados' : null
+  }
+}
+// The summary the renderer keeps (decision 1): only the active workspace's, replaced whole; one for another workspace
+// (late, after a switch) is dropped, and a switch drops the kept one.
+export function acceptSummary(current: ComponentCardSummary | null, incoming: ComponentCardSummary | null, active: string): ComponentCardSummary | null {
+  if (incoming && incoming.workspaceId === active) return incoming
+  return current?.workspaceId === active ? current : null
+}
+// A node's entry, own keys only.
+export function nodeSummary(summary: ComponentCardSummary | null, workspaceId: string, nodeId: string) {
+  return summary?.workspaceId === workspaceId && Object.hasOwn(summary.nodes, nodeId) ? summary.nodes[nodeId] : undefined
+}
 
 // Exposto (v1.2 §13, plan decision 8): the labels of the table the card's dialog and the studio's panel share.
 export const NOT_LIVE = 'Instância não está ativa; nada exposto'

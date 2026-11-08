@@ -6,6 +6,7 @@ import type { ComponentStatus } from '../../../packages/protocol'
 import { api } from '../api'
 import { ComponentDialog, capabilityLabel, type ComponentDialogTab } from '../menus/ComponentGrants'
 import { studioErrorMessage } from '../studio/files'
+import { cardIndicators } from '../menus/component-exposed'
 import { CardTitle } from '../card-title'
 import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
 import { Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
@@ -102,6 +103,11 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   // Opções opens the component's dialog (T7): Configurações first; Permissões only while connected (its proof).
   const openDialog = (tab: ComponentDialogTab) => setDialog({ tab, status })
   const onOptions = componentId ? () => openDialog('settings') : undefined
+  // A1 (acabamentos, decision 2): what main's summary says about this card (counts only), as real buttons that never
+  // start a drag and open the dialog on Agentes.
+  const indicators = cardIndicators(context.cardSummary?.(id))
+  const stop = (event: { stopPropagation(): void }) => event.stopPropagation()
+  const indicatorEvents = { onPointerDown: stop, onMouseDown: stop, onClick: (event: { stopPropagation(): void }) => { event.stopPropagation(); openDialog('agents') } }
   // Exportar (T7): main writes the share file where the user chose (never settings, secrets or grants).
   const exportFile = () => { if (componentId) void api.studioExportSave(componentId).catch(error => context.error(`Exportar ${title}: ${studioErrorMessage(error)}`)) }
   const actions = componentId ? [{ label: 'Exportar', title: 'Salva o componente num arquivo para compartilhar (sem configurações, chaves nem permissões)', run: exportFile }] : []
@@ -115,6 +121,8 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
     {menu.element}
     <CardToolbar id={id} title={title} active={active} end={end} onRename={() => setRenaming(true)} onOptions={onOptions} actions={actions}/>
     <header><span className="card-icon" aria-hidden>▥</span><CardTitle title={title} editing={renaming} onEditing={setRenaming} onRename={next => context.rename(id, next)}/><small className="card-state"><i className={`state-dot tone-${TONES[phase]}`} aria-hidden/>{PHASES[phase]}</small>
+      {componentId && indicators.exposed && <button className="nodrag component-indicator" aria-label={indicators.exposed} title={indicators.exposed} {...indicatorEvents}><span aria-hidden>◈</span></button>}
+      {componentId && indicators.messages && <button className="nodrag component-indicator" aria-label={indicators.messages} title={indicators.messages} {...indicatorEvents}><span aria-hidden>✉</span></button>}
       {status && status.grants.length > 0 && <button className="nodrag component-grants-open" onClick={() => openDialog('grants')}>Permissões</button>}</header>
     {problem && <p className="card-hint" role="status">{problem}<button className="nodrag" onClick={() => setAttempt(value => value + 1)}>Recarregar</button></p>}
     {!problem && status && undecided.length > 0 && <p className="card-hint" role="status">Este componente pede acesso a: {undecided.map(grant => capabilityLabel(grant.capability)).join(', ')}.<button className="nodrag" onClick={() => openDialog('grants')}>Revisar</button></p>}

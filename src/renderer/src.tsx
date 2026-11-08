@@ -18,6 +18,8 @@ import { ThemeEditor } from './menus/ThemeEditor'
 import { Settings } from './menus/Settings'
 import { StudioHost } from './studio/StudioHost'
 import { setVisibleWorkspace } from './agent-count'
+import { acceptSummary, nodeSummary } from './menus/component-exposed'
+import type { ComponentCardSummary } from '../../packages/protocol/components'
 import { applyTheme, loadTheme } from './theme'
 import '@xyflow/react/dist/style.css'
 import '@xterm/xterm/css/xterm.css'
@@ -62,6 +64,17 @@ function App() {
   useEffect(() => { void api.captureAvailable().then(setCapture, () => {}) }, [])
   // Live terminals by workspace (A4): the sidebar marks the hidden projects still running something. Sent by main when a
   // terminal starts or ends; no polling.
+  // A1 (acabamentos, decision 1): the component card indicators' summary, the active workspace's only: its snapshot
+  // when it becomes active, then main's whole map at most twice a second; a switch drops the kept one.
+  const [summary, setSummary] = useState<ComponentCardSummary | null>(null)
+  const activeRef = useRef(active); activeRef.current = active
+  useEffect(() => api.onComponentCardSummary(next => setSummary(current => acceptSummary(current, next, activeRef.current))), [])
+  useEffect(() => {
+    let alive = true
+    setSummary(null)
+    void api.componentCardSummaryWatch(active || null).then(next => { if (alive) setSummary(current => acceptSummary(current, next, active)) }, () => {})
+    return () => { alive = false }
+  }, [active])
   const [live, setLive] = useState<Record<string, number>>({})
   useEffect(() => { const unsubscribe = api.onLiveTerminals(setLive); void api.liveTerminals().then(setLive, () => {}); return unsubscribe }, [])
   // 5.62: a note an agent created (`stcore note create`, linked to its card) or deleted. Main saved it already.
@@ -173,6 +186,7 @@ function App() {
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, { id: crypto.randomUUID(), type: node.type, schemaVersion: 1, position: { x: area.x, y: area.y }, width, height, data } as CanvasNode] })
     }
     const context: CardContext = {
+      cardSummary: nodeId => nodeSummary(summary, workspaceId, nodeId),
       duplicate: nodeId => duplicate(nodeId).catch(error => setError(String(error))),
       workspace: workspaceId, visible: workspaceId === active, error: setError, rename, links, capture, settled: () => saveQueue.current,
       grid: layouts.get(workspaceId)?.view?.mode === 'grid', connections,

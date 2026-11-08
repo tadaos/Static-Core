@@ -61,6 +61,8 @@ const api: DesktopApi = {
   componentExposedGet: (workspaceId, nodeId) => ipcRenderer.invoke('component:exposed-get', { workspaceId, nodeId }),
   componentExposedUnwatch: () => ipcRenderer.invoke('component:exposed-unwatch'),
   onComponentExposedChanged: callback => { const listener = (_event: unknown, view: Parameters<typeof callback>[0]) => callback(view); ipcRenderer.on('component:exposed-changed', listener); return () => ipcRenderer.removeListener('component:exposed-changed', listener) },
+  componentCardSummaryWatch: workspaceId => ipcRenderer.invoke('components:card-summary-watch', { workspaceId }),
+  onComponentCardSummary: callback => { const listener = (_event: unknown, summary: Parameters<typeof callback>[0]) => callback(summary); ipcRenderer.on('components:card-summary', listener); return () => ipcRenderer.removeListener('components:card-summary', listener) },
   componentMessagesWatch: (workspaceId, nodeId) => ipcRenderer.invoke('component:messages-watch', { workspaceId, nodeId }),
   componentMessagesUnwatch: (workspaceId, nodeId) => ipcRenderer.invoke('component:messages-unwatch', { workspaceId, nodeId }),
   onComponentMessagesSeen: callback => { const listener = (_event: unknown, seen: Parameters<typeof callback>[0]) => callback(seen); ipcRenderer.on('component:messages-seen', listener); return () => ipcRenderer.removeListener('component:messages-seen', listener) },

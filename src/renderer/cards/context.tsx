@@ -1,6 +1,7 @@
 import { createContext, useContext, type ReactNode } from 'react'
 import { Handle, Position, useConnection } from '@xyflow/react'
 import type { AutoResumeProgress } from '../../../packages/protocol'
+import type { ComponentCardNodeSummary } from '../../../packages/protocol/components'
 import type { CardMenuItem } from '../card-title'
 
 // links: the cards this one can be connected to (L4.3, Conectar); options: opens the card's options modal (A1b);
@@ -9,7 +10,7 @@ import type { CardMenuItem } from '../card-title'
 // the layout saves sent so far have landed (main knows a card just drawn). grid: the workspace shows the grid (B1),
 // where the edges are not drawn. connections: the card's connections for its menu, in both views (edges carry no
 // label).
-export type CardContext = { duplicate?: (id: string) => Promise<void>; capture?: boolean; visible?: boolean; settled?: () => Promise<void>; grid?: boolean; connections?: (id: string) => CardMenuItem[]; workspace: string; noteSaved: (id: string, text: string, revision: number) => void; rename: (id: string, title: string) => void; reopen: (id: string, resume: boolean) => Promise<void>; remove: (id: string) => Promise<void>; error: (message: string) => void; links: (id: string) => CardMenuItem[]; options: (id: string) => void; autoResume: (id: string) => AutoResumeProgress | undefined; cancelAutoResume: (id: string) => Promise<void> }
+export type CardContext = { cardSummary?: (id: string) => ComponentCardNodeSummary | undefined; duplicate?: (id: string) => Promise<void>; capture?: boolean; visible?: boolean; settled?: () => Promise<void>; grid?: boolean; connections?: (id: string) => CardMenuItem[]; workspace: string; noteSaved: (id: string, text: string, revision: number) => void; rename: (id: string, title: string) => void; reopen: (id: string, resume: boolean) => Promise<void>; remove: (id: string) => Promise<void>; error: (message: string) => void; links: (id: string) => CardMenuItem[]; options: (id: string) => void; autoResume: (id: string) => AutoResumeProgress | undefined; cancelAutoResume: (id: string) => Promise<void> }
 export const Context = createContext<CardContext>({ workspace: '', noteSaved() {}, rename() {}, async reopen() {}, async remove() {}, error() {}, links: () => [], options() {}, autoResume: () => undefined, async cancelAutoResume() {} })
 // An inactive card's body is covered (A2a): the first click activates the card instead of reaching the terminal or the
 // note, and the wheel over it moves the canvas.
