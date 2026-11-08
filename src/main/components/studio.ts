@@ -350,7 +350,8 @@ export class ComponentStudio {
       if (await this.taken(id)) fail('component_exists')
       const template = this.deps.template ?? (this.deps.factory ? path.join(this.deps.factory, 'hello') : fail('component_not_found'))
       const parent = path.dirname(template), templateId = path.basename(template)
-      const { manifest, files } = await this.contentsAt(parent, templateId)
+      const { manifest: { origin: _origin, ...manifest }, files } = await this.contentsAt(parent, templateId)
+      // A new component, not a copy: no origin (decision 3).
       return this.install(ComponentManifest.parse({ ...manifest, id, name }), files, false)
     })
   }
@@ -362,10 +363,12 @@ export class ComponentStudio {
     return { manifest, files }
   }
   // The editable copy of a package (a factory one above all): <id>-copy, then <id>-copy-2, and so on, in the user's
-  // folder. Cards keep the original.
+  // folder. Cards keep the original. origin (v1.4, decision 3): the factory id the copy descends from (the factory
+  // package itself, or the origin a copy of a copy carries); a user package with none gives none.
   async duplicate(componentId: unknown) {
     return this.serial(async () => {
-      const { manifest, files } = await this.contents(componentId)
+      const { manifest: { origin: carried, ...manifest }, files } = await this.contents(componentId)
+      const origin = await this.factoryHas(manifest.id) ? manifest.id : carried
       let id: string | undefined
       for (let n = 1; n <= 99 && !id; n++) {
         const candidate = `${manifest.id}-copy${n === 1 ? '' : `-${n}`}`
@@ -373,7 +376,7 @@ export class ComponentStudio {
       }
       if (!id) fail('component_exists')
       const name = `${manifest.name} (cópia)`.slice(0, 80)
-      return this.install(ComponentManifest.parse({ ...manifest, id, name }), files, false)
+      return this.install(ComponentManifest.parse({ ...manifest, id, name, ...(origin ? { origin } : {}) }), files, false)
     })
   }
   // The share file: the manifest and the files, never component.json, settings, secrets or decisions.
@@ -410,16 +413,20 @@ export class ComponentStudio {
       files.set(valid, decode(valid, file.data.encoding, file.data.data))
     }
     if (!files.has('index.html')) return fail('component_import_invalid')
+    // C1 (decision 3): an imported package never brings provenance; only studio:duplicate writes origin, so a package
+    // from elsewhere cannot present itself as a copy of a factory component.
+    const { origin: droppedOrigin, ...kept } = manifest.data
+    const installed = ComponentManifest.parse(kept)
     // The component.json the main will write counts too (install checks the same).
-    quota([{ name: MANIFEST, bytes: manifestJson(manifest.data).length }, ...[...files].map(([name, data]) => ({ name, bytes: data.length }))])
-    return { manifest: manifest.data, files }
+    quota([{ name: MANIFEST, bytes: manifestJson(installed).length }, ...[...files].map(([name, data]) => ({ name, bytes: data.length }))])
+    return { manifest: installed, files, droppedOrigin }
   }
   // The review before installing: nothing is written.
   async inspect(text: unknown) {
     return this.serial(async (): Promise<StudioImportPreview> => {
-      const { manifest, files } = this.parsePackage(text)
+      const { manifest, files, droppedOrigin } = this.parsePackage(text)
       if (await this.factoryHas(manifest.id)) fail('component_readonly')
-      return { manifest, files: [...files].map(([name, data]) => ({ name, bytes: data.length })), replaces: await this.taken(manifest.id) }
+      return { manifest, files: [...files].map(([name, data]) => ({ name, bytes: data.length })), replaces: await this.taken(manifest.id), ...(droppedOrigin ? { droppedOrigin } : {}) }
     })
   }
   async import(input: unknown) {

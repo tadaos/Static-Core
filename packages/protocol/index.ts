@@ -3,7 +3,7 @@ import type { AutoResumeCancelResult, AutoResumeDetailCode, AutoResumeProgress, 
 import type { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, DeliveryCaptureSaveResult } from './delivery-capture'
 import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } from './delivery'
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
-import type { ComponentBinding, ComponentCardSummary, ComponentChanged, ComponentExposedView, ComponentHandshake, ComponentMessagesSeen, ComponentSecretsState, StudioPreviewExposed, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewLogEvent } from './components'
+import type { ComponentBinding, ComponentCardSummary, ComponentSwitchResult,ComponentChanged, ComponentExposedView, ComponentHandshake, ComponentMessagesSeen, ComponentSecretsState, StudioPreviewExposed, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewLogEvent } from './components'
 import type { HookDiagnostics } from './hook-diagnostics'
 export * from './invocations'
 export * from './delivery'
@@ -104,7 +104,8 @@ export type ResumeInfo = { resume: 'exact' | 'none' | 'indeterminate'; reason?: 
 export type ReopenResult = { session: { id: string; generation: number; version?: string | null; role?: RoleInfo }; program: 'pwsh' | 'claude' | 'codex'; startup: StartupResult; resume?: ResumeInfo }
 export type CardArea = { x: number; y: number; width: number; height: number }
 // An installed component for the menu (§6.4): error when its package was refused (invalid manifest, duplicate id).
-export type ComponentListing = { id: string; name: string; icon: string; error?: string; factory?: boolean }
+// origin (C1): a user copy's factory id (manifest v1.4), never on a factory package.
+export type ComponentListing = { id: string; name: string; icon: string; error?: string; factory?: boolean; origin?: string }
 // A component card's permissions (§6.4, B2 part 2). The proof is what the dialog froze when it opened: main grants only
 // while the card's live instance still has exactly this identity. grants: each capability the manifest asks for (http one
 // per origin, 'http:<origin>') with its persisted decision for this component, manifest and project (undecided: none
@@ -191,6 +192,10 @@ export interface DesktopApi {
   componentHello(workspace: string, node: string, instance: string): Promise<z.infer<typeof ComponentHandshake>>
   componentEcho(workspace: string, node: string, message: z.infer<typeof ComponentHandshake>): Promise<void>
   componentDestroy(workspace: string, node: string): Promise<void>
+  // C1 (acabamentos, decision 4): the card to its factory original or a user copy of it; main checks the relation,
+  // ends the card's instance and saves the node. Errors: component_switch_denied, component_manifest_invalid,
+  // component_document_changed, component_not_found.
+  componentSwitch(workspaceId: string, nodeId: string, componentId: string): Promise<ComponentSwitchResult>
   onComponentChanged(callback: (event: z.infer<typeof ComponentChanged>) => void): () => void
   onComponentEscape(callback: (node: { workspaceId: string; nodeId: string }) => void): () => void
   // An instance ended outside the card's own flow (the component navigated itself, a protocol error): Desconectado.

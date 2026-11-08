@@ -2,7 +2,7 @@ import { app, dialog, MessageChannelMain, protocol, webContents, type MessagePor
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
-import { ComponentCardSummaryTarget, ComponentCredentialRef, ComponentCredentialUnselect, ComponentExposedTarget, ComponentHandshake, ComponentId, type ComponentBinding, type ComponentExposedView, type ComponentMessages, type ComponentMessagesStatus, type StudioPreviewExposed } from '../../../packages/protocol/components'
+import { componentSwitchedData, ComponentCardSummaryTarget, ComponentCredentialRef, ComponentCredentialUnselect, ComponentExposedTarget, ComponentHandshake, ComponentId, type ComponentBinding, type ComponentExposedView, type ComponentMessages, type ComponentMessagesStatus, type StudioPreviewExposed } from '../../../packages/protocol/components'
 import { ComponentCardSummaries, ComponentMessageFeed, ExposedCardWatch, cardSummary, exposedKeys, exposedReaders, throttled } from '../components/exposed-view'
 import { componentSettingsHandlers } from '../components/settings'
 import { componentSecretsHandlers } from '../components/secrets'
@@ -14,6 +14,7 @@ import { listPackages, loadInstalledPackage } from '../components/packages'
 import { watchComponent } from '../components/watch'
 import { ComponentPreviews, previewHandlers } from '../components/preview'
 import { ComponentReservationGate, ComponentStudio, forgetComponentGrants, studioDialogHandlers, studioHandlers } from '../components/studio'
+import { switchComponent } from '../components/switch'
 import { asked, decisionKey, grants, proofOf, proven } from './component-grants'
 import { createComponentHost } from './component-host'
 import { cardProjections } from './component-events'
@@ -128,8 +129,12 @@ export function wireComponents(core: Core, launches: Launches, services: Service
   }
   handle('components:list', async () => {
     const { packages, rejected } = await listPackages([directory], factory)
-    // factory: read only, the studio's Editar duplicates it (plan decision 9).
-    return [...packages.map(pkg => ({ id: pkg.manifest.id, name: pkg.manifest.name, icon: pkg.manifest.icon, factory: dirname(pkg.root) === resolve(factory) })),...rejected.map(id => ({ id, name: id, icon: 'component', error: 'component_manifest_invalid' }))]
+    // factory: read only, the studio's Editar duplicates it (plan decision 9). origin (C1): a user copy's factory id,
+    // for the card's Usar cópia / Voltar ao original (main checks the relation again on component:switch).
+    return [...packages.map(pkg => {
+      const isFactory = dirname(pkg.root) === resolve(factory)
+      return { id: pkg.manifest.id, name: pkg.manifest.name, icon: pkg.manifest.icon, factory: isFactory, ...(!isFactory && pkg.manifest.origin ? { origin: pkg.manifest.origin } : {}) }
+    }),...rejected.map(id => ({ id, name: id, icon: 'component', error: 'component_manifest_invalid' }))]
   })
   // Each card's epoch: a reservation is valid only while no later reservation or end of the card happened. The package
   // is read with an await; anything since (the card removed, unmounted, its project closed, another reservation) makes
@@ -327,6 +332,43 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     }
     previews.componentInvalidated(componentId)
   }
+  // C1 (acabamentos, decision 4): a card to the factory component or the user copy it relates to (switch.ts). Before
+  // the layout changes, the card ends like a studio swap ends it (epoch, instance with its ports, expose/listening and
+  // calls in flight, watcher); the card reserves the new package once the renderer has the new componentId.
+  const switchNode = (workspace: string, nodeId: string) => {
+    const saved = store.workspace(workspace), card = saved.layout.nodes.find(each => each.id === nodeId && each.type === 'component')
+    if (saved.closed || !card) throw new Error('component_not_found')
+    const componentId = ComponentId.parse(card.data.componentId), origin = ComponentId.safeParse(card.data.componentOrigin)
+    return { workspaceId: workspace, nodeId, componentId, ...(origin.success ? { componentOrigin: origin.data } : {}) }
+  }
+  handle('component:switch', input => switchComponent({
+    node: switchNode,
+    load: async componentId => {
+      const pkg = await loadInstalledPackage(directory, componentId, factory)
+      return { manifest: pkg.manifest, factory: dirname(pkg.root) === resolve(factory) }
+    },
+    ticket: componentId => gate.ticket(componentId),
+    valid: (componentId, ticket) => gate.valid(componentId, ticket),
+    end: (workspaceId, nodeId) => {
+      const at = key(workspaceId, nodeId), card = cards.get(at)
+      epoch(at)
+      if (card) { cards.delete(at); card.stop(); end(card.instance) }
+    },
+    save: (target, result) => {
+      try {
+        const layout = store.workspace(target.workspaceId).layout
+        store.saveLayout(target.workspaceId, { ...layout, nodes: layout.nodes.map(each => each.id === target.nodeId ? { ...each, data: componentSwitchedData(each.data, result) } : each) })
+      } catch (error) {
+        // Nothing switched, but the instance already ended: the card reserves its component again.
+        send('component:changed', { node: { workspaceId: target.workspaceId, nodeId: target.nodeId }, reason: 'files' })
+        throw error
+      }
+      core.links.componentCards(target.workspaceId)
+    },
+    closed: () => closed
+  }, input).catch(error => {
+    throw new Error(error instanceof Error && /^component_[a-z_]+$/.test(error.message) ? error.message : 'component_switch_failed')
+  }))
   const studio = new ComponentStudio({ directory, factory, hold: componentId => gate.hold(componentId), forget: componentId => forgetComponentGrants(store.db, componentId) })
   for (const [name, handler] of Object.entries(studioHandlers(studio, () => closed))) handle(name, handler)
   // Exportar and Importar (T7): the native dialogs, over the main window; the file is written and read here.

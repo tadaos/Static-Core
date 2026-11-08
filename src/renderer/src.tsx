@@ -4,7 +4,8 @@ import type { AutoResumeProgress, CanvasNode, Layout, Preset, Workspace } from '
 import { startupMessage } from './startup-message'
 import { api } from './api'
 import { normalizeTitle, renamedData, type CardMenuItem } from './card-title'
-import { connectCards, linkTargets, reopenCard, removeCard, type Layouts } from './card-actions'
+import { connectCards, linkTargets, reopenCard, removeCard, switchCard, type Layouts } from './card-actions'
+import { cardsUsing } from './menus/component-switch'
 import { Context, type CardContext } from './cards/context'
 import { Canvas } from './canvas/Canvas'
 import type { Area } from './canvas/DrawLayer'
@@ -155,10 +156,12 @@ function App() {
     }
     // A custom component (§6.4) is drawn the same way, named after its manifest; its package gives it its page.
     const addComponent = async (componentId: string, area: Area) => {
-      const name = (await api.componentsList().catch(() => [])).find(item => item.id === componentId)?.name ?? componentId
+      const listed = (await api.componentsList().catch(() => [])).find(item => item.id === componentId)
+      const name = listed?.name ?? componentId
       const layout = layouts.get(workspaceId)
       if (!layout) return
-      const node: CanvasNode = { id: crypto.randomUUID(), type: 'component', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title: name, componentId } }
+      // A user copy keeps its factory id (C1): Voltar ao original still works if the copy is deleted.
+      const node: CanvasNode = { id: crypto.randomUUID(), type: 'component', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title: name, componentId, ...(listed?.origin ? { componentOrigin: listed.origin } : {}) } }
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
     }
     // Duplicar (§6): a new card of the same kind beside it. A Terminal is created by main from the same options (its
@@ -182,7 +185,7 @@ function App() {
         return
       }
       const data = node.type === 'note' ? { title, content: node.data.content ?? '', revision: 0, ...(node.data.color ? { color: node.data.color } : {}) }
-        : node.type === 'component' ? { title, componentId: node.data.componentId } : { title }
+        : node.type === 'component' ? { title, componentId: node.data.componentId, ...(typeof node.data.componentOrigin === 'string' ? { componentOrigin: node.data.componentOrigin } : {}) } : { title }
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, { id: crypto.randomUUID(), type: node.type, schemaVersion: 1, position: { x: area.x, y: area.y }, width, height, data } as CanvasNode] })
     }
     const context: CardContext = {
@@ -195,6 +198,8 @@ function App() {
         await saveQueue.current
       },
       async remove(nodeId) { await removeCard(layouts, workspaceId, nodeId); await saveQueue.current },
+      // C1: the card to its factory original or a copy of it (main checks the relation); the error is the caller's.
+      switchComponent: (nodeId, componentId) => switchCard(api, layouts, workspaceId, nodeId, componentId),
       noteSaved: (id, content, revision) => replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, content, revision } } : n) } } : w)),
       options: nodeId => setOptions({ workspaceId, nodeId }),
       autoResume: nodeId => resumes[`${workspaceId}/${nodeId}`],
@@ -263,7 +268,18 @@ function App() {
     <StudioHost workspaceId={current?.id} componentOf={(workspaceId, nodeId) => {
       const data = workspacesRef.current.find(w => w.id === workspaceId)?.layout.nodes.find(node => node.id === nodeId)?.data as { componentId?: unknown } | undefined
       return typeof data?.componentId === 'string' ? data.componentId : undefined
-    }}/>
+    }}
+      // C1 (decision 5): the active workspace's cards showing a component, and switching them one by one; how many failed.
+      cardsUsing={componentId => current ? cardsUsing(layouts.get(current.id), componentId).length : 0}
+      switchCards={async (from, to) => {
+        const workspaceId = current?.id
+        if (!workspaceId) return { switched: 0, failed: 0 }
+        let switched = 0, failed = 0
+        for (const nodeId of cardsUsing(layouts.get(workspaceId), from)) {
+          try { await switchCard(api, layouts, workspaceId, nodeId, to); switched++ } catch { failed++ }
+        }
+        return { switched, failed }
+      }}/>
   </main></div>
 }
 applyTheme(loadTheme(), false)

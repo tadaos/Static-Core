@@ -10,7 +10,10 @@ export type ImportReview = {
   files: { name: string; size: string }[]
   total: string
   replaces: boolean
+  // C1: the note when the package declared an origin, which the import drops.
+  origin: string | null
 }
+export const originNote = (origin: string) => `O pacote se declara cópia de ${origin}. Essa origem não é importada: só uma cópia feita pelo Editar do app pode trocar de lugar com o original nos cards.`
 const ICONS: Record<string, string> = { agents: 'Agentes', context: 'Contexto', git: 'Git', storage: 'Armazenamento', globe: 'Globo', jira: 'Jira', component: 'Componente' }
 const TYPES: Record<string, string> = { text: 'texto', number: 'número', boolean: 'sim/não', select: 'lista' }
 export const REPLACE_WARNING = 'Substitui o componente instalado; as permissões e credenciais dele serão esquecidas; configurações e chaves ficam.'
@@ -39,6 +42,7 @@ export function importReview(preview: StudioImportPreview): ImportReview {
     })),
     files: [...preview.files].sort((a, b) => a.name.localeCompare(b.name)).map(file => ({ name: file.name, size: byteSize(file.bytes) })),
     total: byteSize(preview.files.reduce((sum, file) => sum + file.bytes, 0)),
-    replaces: preview.replaces
+    replaces: preview.replaces,
+    origin: preview.droppedOrigin ? originNote(preview.droppedOrigin) : null
   }
 }

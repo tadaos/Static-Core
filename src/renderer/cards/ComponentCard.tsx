@@ -9,6 +9,9 @@ import { studioErrorMessage } from '../studio/files'
 import { cardIndicators } from '../menus/component-exposed'
 import { CardTitle } from '../card-title'
 import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
+import type { MenuEntry } from '../menus/ContextMenu'
+import { Modal } from '../menus/Modal'
+import { SWITCH_WARNING, switchOptions } from '../menus/component-switch'
 import { Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
 
 const clean = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
@@ -21,6 +24,14 @@ const ERRORS: Record<string, string> = {
   component_transport_failed: 'A conexão com o componente falhou.'
 }
 const message = (error: unknown) => ERRORS[clean(error).match(/\bcomponent_[a-z_]+/)?.[0] ?? ''] ?? 'O componente não pôde ser aberto.'
+// component:switch's codes (C1), in words.
+const SWITCH_ERRORS: Record<string, string> = {
+  component_switch_denied: 'Esse componente não é o original nem uma cópia deste.',
+  component_manifest_invalid: 'O pacote de destino está ausente ou com manifesto inválido.',
+  component_document_changed: 'O card ou o componente mudou enquanto trocava; tente de novo.',
+  component_not_found: 'O card não está mais neste projeto.'
+}
+const switchError = (error: unknown) => SWITCH_ERRORS[clean(error).match(/\bcomponent_[a-z_]+/)?.[0] ?? ''] ?? 'A troca falhou; o card continua como estava.'
 type Phase = 'reserving' | 'loading' | 'connected' | 'error' | 'manifest' | 'disconnected'
 const PHASES: Record<Phase, string> = { reserving: 'Abrindo…', loading: 'Conectando…', connected: 'Conectado', error: 'Falhou', manifest: 'Manifesto mudou', disconnected: 'Desconectado' }
 const TONES: Record<Phase, string> = { reserving: 'progress', loading: 'progress', connected: 'ok', error: 'error', manifest: 'warn', disconnected: 'muted' }
@@ -48,6 +59,11 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   // The component's dialog (T7): Permissões with the status it froze, Configurações and Chaves with no proof.
   const [dialog, setDialog] = useState<{ tab: ComponentDialogTab; status: ComponentStatus | null } | null>(null)
   const fail = (error: unknown) => { setPhase('error'); setProblem(message(error)) }
+  const componentId = typeof data.componentId === 'string' ? data.componentId : null
+  // C1: the factory id main saved when the card switched to a copy (Voltar ao original once the copy is gone).
+  const recordedOrigin = typeof data.componentOrigin === 'string' ? data.componentOrigin : undefined
+  // The switch being confirmed (decision 5): the target and whether it goes back to the original.
+  const [switching, setSwitching] = useState<{ id: string; name: string; back: boolean; busy?: boolean; problem?: string } | null>(null)
   const instance = phase === 'connected' ? reservation?.instance : undefined
   const readStatus = () => { if (instance) void api.componentStatus(workspaceId, id, instance).then(setStatus, () => setStatus(null)) }
   useEffect(() => { setStatus(null); readStatus() }, [instance])
@@ -63,7 +79,8 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
       if (alive) { setReservation({ instance: reserved.binding.instance, src: reserved.src }); setPhase('loading') }
     })().catch(error => { if (alive) fail(error) })
     return () => { alive = false }
-  }, [workspaceId, id, attempt])
+    // A switch (C1) changes componentId: main ended the old instance, the card reserves the new package.
+  }, [workspaceId, id, attempt, componentId])
   useEffect(() => () => { void api.componentDestroy(workspaceId, id).catch(() => {}) }, [workspaceId, id])
   useEffect(() => {
     if (!reservation) return
@@ -99,7 +116,6 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   useEffect(() => { if (!active && document.activeElement === frame.current) frame.current?.blur() }, [active])
   const title = String(data.title)
   const end = { label: 'Remover' as const, confirm: true, run: () => void context.remove(id) }
-  const componentId = typeof data.componentId === 'string' ? data.componentId : null
   // Opções opens the component's dialog (T7): Configurações first; Permissões only while connected (its proof).
   const openDialog = (tab: ComponentDialogTab) => setDialog({ tab, status })
   const onOptions = componentId ? () => openDialog('settings') : undefined
@@ -113,21 +129,51 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   const actions = componentId ? [{ label: 'Exportar', title: 'Salva o componente num arquivo para compartilhar (sem configurações, chaves nem permissões)', run: exportFile }] : []
   // The right-click menu (outside its page, which has its own): Recarregar and Permissões, then the card's actions.
   const menu = useCardMenu({ id, title, end, onRename: () => setRenaming(true), onOptions, actions })
-  return <article className={`card component${dropTarget ? ' drop-target' : ''}`} data-phase={phase} onContextMenu={event => menu.show(event, [
-    { label: 'Recarregar', onSelect: () => setAttempt(value => value + 1) },
-    ...(status && status.grants.length > 0 ? [{ label: 'Permissões…', onSelect: () => openDialog('grants') }] : []),
-    ...(componentId ? [{ label: 'Configurações e chaves…', onSelect: () => openDialog('settings') }, { label: 'Agentes…', onSelect: () => openDialog('agents') }] : [])
-  ])}>
+  // C1 (decision 5): Usar cópia… (a submenu with more than one) on a factory card, Voltar ao original on a copy; what
+  // is installed is read when the menu opens, and main checks the relation again.
+  const ask = (target: { id: string; name: string }, back: boolean) => setSwitching({ id: target.id, name: target.name, back })
+  const switchEntries = async (): Promise<MenuEntry[]> => {
+    if (!componentId || !context.switchComponent) return []
+    const { copies, original } = switchOptions(await api.componentsList().catch(() => []), componentId, recordedOrigin)
+    if (original) return [{ label: 'Voltar ao original', hint: `Volta a usar ${original.name} (${original.id})`, onSelect: () => ask(original, true) }]
+    if (copies.length === 1) return [{ label: 'Usar cópia…', hint: `Passa a usar ${copies[0].name} (${copies[0].id})`, onSelect: () => ask(copies[0], false) }]
+    if (copies.length > 1) return [{ label: 'Usar cópia…', children: copies.map(copy => ({ label: `${copy.name} (${copy.id})`, onSelect: () => ask(copy, false) })) }]
+    return []
+  }
+  const showMenu = (event: { clientX: number; clientY: number; preventDefault(): void; stopPropagation(): void }) => {
+    event.preventDefault(); event.stopPropagation()
+    const at = { clientX: event.clientX, clientY: event.clientY, preventDefault() {}, stopPropagation() {} }
+    void switchEntries().catch(() => []).then(switches => menu.show(at, [
+      { label: 'Recarregar', onSelect: () => setAttempt(value => value + 1) },
+      ...(status && status.grants.length > 0 ? [{ label: 'Permissões…', onSelect: () => openDialog('grants') }] : []),
+      ...(componentId ? [{ label: 'Configurações e chaves…', onSelect: () => openDialog('settings') }, { label: 'Agentes…', onSelect: () => openDialog('agents') }] : []),
+      ...switches
+    ]))
+  }
+  const confirmSwitch = () => {
+    if (!switching || switching.busy || !context.switchComponent) return
+    const target = switching
+    setSwitching({ ...target, busy: true, problem: undefined })
+    void context.switchComponent(id, target.id).then(() => setSwitching(null), error => setSwitching({ ...target, busy: false, problem: switchError(error) }))
+  }
+  return <article className={`card component${dropTarget ? ' drop-target' : ''}`} data-phase={phase} onContextMenu={showMenu}>
     {menu.element}
     <CardToolbar id={id} title={title} active={active} end={end} onRename={() => setRenaming(true)} onOptions={onOptions} actions={actions}/>
     <header><span className="card-icon" aria-hidden>▥</span><CardTitle title={title} editing={renaming} onEditing={setRenaming} onRename={next => context.rename(id, next)}/><small className="card-state"><i className={`state-dot tone-${TONES[phase]}`} aria-hidden/>{PHASES[phase]}</small>
       {componentId && indicators.exposed && <button className="nodrag component-indicator" aria-label={indicators.exposed} title={indicators.exposed} {...indicatorEvents}><span aria-hidden>◈</span></button>}
       {componentId && indicators.messages && <button className="nodrag component-indicator" aria-label={indicators.messages} title={indicators.messages} {...indicatorEvents}><span aria-hidden>✉</span></button>}
       {status && status.grants.length > 0 && <button className="nodrag component-grants-open" onClick={() => openDialog('grants')}>Permissões</button>}</header>
-    {problem && <p className="card-hint" role="status">{problem}<button className="nodrag" onClick={() => setAttempt(value => value + 1)}>Recarregar</button></p>}
+    {problem && <p className="card-hint" role="status">{problem}<button className="nodrag" onClick={() => setAttempt(value => value + 1)}>Recarregar</button>
+      {phase === 'error' && recordedOrigin && context.switchComponent && <button className="nodrag" title={`Volta a usar ${recordedOrigin}`} onClick={() => ask({ id: recordedOrigin, name: recordedOrigin }, true)}>Voltar ao original</button>}</p>}
     {!problem && status && undecided.length > 0 && <p className="card-hint" role="status">Este componente pede acesso a: {undecided.map(grant => capabilityLabel(grant.capability)).join(', ')}.<button className="nodrag" onClick={() => openDialog('grants')}>Revisar</button></p>}
     {dialog && componentId && createPortal(<div className="nokey nodrag nowheel"><ComponentDialog workspaceId={workspaceId} componentId={componentId} name={dialog.status?.name ?? title} tab={dialog.tab}
       card={dialog.status ? { nodeId: id, initial: dialog.status } : undefined} node={id} onClose={() => { setDialog(null); readStatus() }}/></div>, document.body)}
+    {switching && createPortal(<div className="nokey nodrag nowheel"><Modal label={switching.back ? 'Voltar ao original' : 'Usar cópia'} onClose={() => setSwitching(null)} onSubmit={confirmSwitch}>
+      <p>O card <strong>{title}</strong> passa a usar <strong>{switching.name}</strong> (<code>{switching.id}</code>). {SWITCH_WARNING}</p>
+      {!switching.back && <p className="modal-note">O componente pede de novo o que ainda não foi concedido a ele.</p>}
+      {switching.problem && <p className="modal-error" role="alert">{switching.problem}</p>}
+      <div className="modal-actions"><button type="button" onClick={() => setSwitching(null)}>Cancelar</button><button type="submit" disabled={switching.busy}>{switching.back ? 'Voltar ao original' : 'Trocar'}</button></div>
+    </Modal></div>, document.body)}
     {ports}<div className="card-body nodrag nowheel">
       {reservation && <iframe key={reservation.instance} ref={frame} className="component-view" title={title} sandbox="allow-scripts" allow="" referrerPolicy="no-referrer" src={reservation.src} data-component-instance={reservation.instance}/>}
       <Shield active={active && visible}/></div>

@@ -1,4 +1,5 @@
 import type { DesktopApi, Layout } from '../../packages/protocol'
+import { componentSwitchedData } from '../../packages/protocol/components'
 import { startupMessage } from './startup-message'
 
 // Card actions that wait on the main process. Each one is bound to the workspace it started in: after an await it
@@ -18,6 +19,17 @@ export async function reopenCard(api: Pick<DesktopApi, 'reopen'>, layouts: Layou
     return { ...node, data: { ...data, program, sessionId: session.id, ...(session.role ? { role: session.role } : {}) } }
   }) })
   return startupMessage(startup, resumed)
+}
+
+// C1 (acabamentos, decision 4): main switches the card's component and saves the node; then the same change goes into
+// this workspace's latest layout (its next save carries it) and the card reserves the new package. The saves sent
+// before are awaited first, so none of them crosses main's write with the old componentId.
+export async function switchCard(api: Pick<DesktopApi, 'componentSwitch'>, layouts: Layouts, workspaceId: string, nodeId: string, componentId: string) {
+  await layouts.settled()
+  const result = await api.componentSwitch(workspaceId, nodeId, componentId)
+  const layout = layouts.get(workspaceId)
+  if (layout) layouts.set(workspaceId, { ...layout, nodes: layout.nodes.map(node => node.id === nodeId ? { ...node, data: componentSwitchedData(node.data, result) } : node) })
+  await layouts.settled()
 }
 
 // Only ended terminals and confirmed notes get here; the card's connections go with it.

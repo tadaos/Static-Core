@@ -46,6 +46,7 @@ const api: DesktopApi = {
   componentHello: (workspace, node, instance) => ipcRenderer.invoke('component:hello', workspace, node, instance),
   componentEcho: (workspace, node, message) => ipcRenderer.invoke('component:echo', workspace, node, message),
   componentDestroy: (workspace, node) => ipcRenderer.invoke('component:destroy', workspace, node),
+  componentSwitch: (workspaceId, nodeId, componentId) => ipcRenderer.invoke('component:switch', { workspaceId, nodeId, componentId }),
   onComponentChanged: callback => { const listener = (_event: unknown, change: Parameters<typeof callback>[0]) => callback(change); ipcRenderer.on('component:changed', listener); return () => ipcRenderer.removeListener('component:changed', listener) },
   onComponentRevoked: callback => { const listener = (_event: unknown, revoked: Parameters<typeof callback>[0]) => callback(revoked); ipcRenderer.on('component:revoked', listener); return () => ipcRenderer.removeListener('component:revoked', listener) },
   componentStatus: (workspace, node, instance) => ipcRenderer.invoke('component:status', workspace, node, instance),

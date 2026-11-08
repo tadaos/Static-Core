@@ -2,6 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState, type KeyboardEven
 import { STUDIO_FILE_BYTES, type StudioFileInfo } from '../../../packages/protocol/components'
 import { api } from '../api'
 import { ComponentDialog } from '../menus/ComponentGrants'
+import { SWITCH_WARNING } from '../menus/component-switch'
 import { Modal } from '../menus/Modal'
 import type { StudioEditor } from './editor'
 import { MANIFEST, fileNameError, imageType, isBinary, studioErrorCode, studioErrorMessage, toBase64 } from './files'
@@ -13,13 +14,16 @@ import { NO_TABS, dirty, dirtyTabs, tabsReducer } from './tabs'
 // editor in the middle and the preview's place on the right (the preview itself is T6). Its keys stay its own: nothing
 // typed here reaches the canvas, React Flow, the palette or a terminal; Ctrl+S saves the open file, Esc closes the
 // studio only when the focus is outside the editor (inside, it is the editor's: the search panel, Esc then Tab).
-export type StudioTarget = { componentId: string; name: string; notice?: string }
+// copyOf (C1, decision 5): the factory component Editar just copied this one from; the studio then says the canvas
+// cards still use it and offers to switch the active workspace's ones.
+export type StudioTarget = { componentId: string; name: string; notice?: string; copyOf?: { id: string; name: string } }
+export type StudioSwitch = { cardsUsing(componentId: string): number; switchCards(from: string, to: string): Promise<{ switched: number; failed: number }> }
 type Dialog = { kind: 'new' } | { kind: 'rename'; name: string } | { kind: 'delete'; name: string } | { kind: 'discard'; name: string } | { kind: 'close' } | { kind: 'component' }
 const FOCUSABLE = 'button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[contenteditable="true"],[tabindex="0"]'
 const LIMITS = { left: [140, 480], right: [200, 900] } as const
 const size = (bytes: number) => bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / 1024 / 1024).toFixed(1)} MiB`
 
-export default function Studio({ target, workspaceId, componentOf, onClose }: { target: StudioTarget; workspaceId: string | undefined; componentOf(workspaceId: string, nodeId: string): string | undefined; onClose(): void }) {
+export default function Studio({ target, workspaceId, componentOf, switching, onClose }: { target: StudioTarget; workspaceId: string | undefined; componentOf(workspaceId: string, nodeId: string): string | undefined; switching?: StudioSwitch; onClose(): void }) {
   const { componentId } = target
   const [files, setFiles] = useState<StudioFileInfo[] | null>(null)
   const [state, dispatch] = useReducer(tabsReducer, NO_TABS)
@@ -260,6 +264,7 @@ export default function Studio({ target, workspaceId, componentOf, onClose }: { 
       <button type="button" onClick={requestClose}>Fechar</button>
     </header>
     {notice && <p className="studio-notice" role="status">{notice}<button type="button" onClick={() => setNotice('')}>Entendi</button></p>}
+    {target.copyOf && switching && <CopyNotice copy={componentId} original={target.copyOf} workspaceId={workspaceId} switching={switching}/>}
     {error && <p className="studio-error" role="alert">{error}<button type="button" onClick={() => setError('')}>Fechar aviso</button></p>}
     <div className="studio-body" style={{ gridTemplateColumns: `${widths.left}px 6px minmax(240px,1fr) 6px ${widths.right}px` }}>
       <aside className="studio-files" aria-label="Arquivos do componente">
@@ -356,6 +361,29 @@ export default function Studio({ target, workspaceId, componentOf, onClose }: { 
     </Modal>}
     {dialog?.kind === 'component' && workspaceId && <ComponentDialog workspaceId={workspaceId} componentId={componentId} name={target.name} tab="settings" onClose={() => setDialog(null)}/>}
   </div>
+}
+
+// C1 (acabamentos, decision 5): not modal. The canvas cards keep the factory original; the button switches the active
+// workspace's ones after a short confirmation in place (never "não perguntar"), one by one through main.
+function CopyNotice({ copy, original, workspaceId, switching }: { copy: string; original: { id: string; name: string }; workspaceId: string | undefined; switching: StudioSwitch }) {
+  const [phase, setPhase] = useState<'idle' | 'confirm' | 'busy' | 'hidden'>('idle')
+  const [result, setResult] = useState('')
+  const count = workspaceId ? switching.cardsUsing(original.id) : 0
+  if (phase === 'hidden') return null
+  const run = () => {
+    setPhase('busy')
+    void switching.switchCards(original.id, copy).then(({ switched, failed }) => {
+      setPhase('idle')
+      setResult(`${switched === 1 ? '1 card passou' : `${switched} cards passaram`} a usar ${copy}.${failed ? ` ${failed} não ${failed === 1 ? 'pôde' : 'puderam'} ser trocado${failed === 1 ? '' : 's'}; tente pelo menu do card.` : ''}`)
+    }, () => { setPhase('idle'); setResult('A troca falhou; os cards continuam como estavam.') })
+  }
+  return <p className="studio-notice" role="status">
+    {phase === 'confirm' ? <>Trocar {count === 1 ? '1 card' : `${count} cards`} deste projeto para {copy}? {SWITCH_WARNING}</>
+      : <>Você está editando <code>{copy}</code>. Os cards do canvas continuam usando <code>{original.id}</code>.{result && ` ${result}`}</>}
+    {phase === 'confirm' ? <><button type="button" onClick={run}>Trocar</button><button type="button" onClick={() => setPhase('idle')}>Cancelar</button></>
+      : <>{count > 0 && <button type="button" disabled={phase === 'busy'} onClick={() => { setResult(''); setPhase('confirm') }}>Trocar {count === 1 ? '1 card' : `${count} cards`} neste workspace</button>}
+        <button type="button" onClick={() => setPhase('hidden')}>Entendi</button></>}
+  </p>
 }
 
 // A file's name for Novo arquivo and Renomear: checked as it is typed (the host's rules), then by the host on submit.

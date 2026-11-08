@@ -171,6 +171,18 @@ export type ComponentExposedView = {
 export const ComponentCardSummaryTarget = z.object({ workspaceId: z.string().uuid().nullable() }).strict()
 export type ComponentCardNodeSummary = { keyCount: number, readerCount: number, listening: boolean }
 export type ComponentCardSummary = { workspaceId: string, nodes: Record<string, ComponentCardNodeSummary> }
+// C1 (acabamentos, decision 4): component:switch, a card of the open workspace's layout to the factory component or
+// the user copy it is related to (decision 3). The result is what main saved in the node: the new componentId and,
+// for a copy, componentOrigin (the factory id, so Voltar ao original still works once the copy is gone).
+export const ComponentSwitchInput = z.object({ workspaceId: z.string().uuid(), nodeId: z.string().uuid(), componentId: ComponentId }).strict()
+export type ComponentSwitchInput = z.infer<typeof ComponentSwitchInput>
+export type ComponentSwitchResult = { componentId: string, componentOrigin?: string }
+// The node's data after a switch (main saves it, the renderer applies the same): the new componentId and, on a copy,
+// the factory id it came from (none on a factory). Everything else (title, grid) stays.
+export function componentSwitchedData<T extends Record<string, unknown>>(data: T, result: ComponentSwitchResult): T {
+  const { componentOrigin: _origin, ...rest } = data
+  return { ...rest, componentId: result.componentId, ...(result.componentOrigin ? { componentOrigin: result.componentOrigin } : {}) } as unknown as T
+}
 // v1.3 (plan decision 7), Mensagens recebidas in the card's dialog: each message an agent connected by an edge sent to
 // the watched node (after the edge check: a refusal before it is never shown), delivered or refused, its payload text
 // cut at COMPONENT_MESSAGE_SEEN_BYTES of UTF-8 before main keeps or sends it. Only while that dialog is open; the
@@ -212,7 +224,12 @@ export const ComponentManifest = z.object({
   settings: z.array(ComponentSetting).max(16).optional(),
   secrets: z.array(ComponentSecret).max(8).optional(),
   exposes: z.array(ComponentExpose).max(COMPONENT_EXPOSE_KEYS).optional(),
-  messages: ComponentMessages.optional()
+  messages: ComponentMessages.optional(),
+  // v1.4 (acabamentos, decision 3; compatible: schemaVersion stays 1, optional): the factory component this package is
+  // a copy of, written by studio:duplicate. The host lets a card switch only between a factory component and a user
+  // package whose origin is that id (both ways); a -copy suffix alone proves nothing. In an exported package it is
+  // documentation only: studio:import drops it (the review says so), so only the app's duplicate sets provenance.
+  origin: ComponentId.optional()
 }).strict().refine(value => !value.requests.context || value.requests.agents === true)
   .refine(value => !value.exposes || new Set(value.exposes.map(expose => expose.key)).size === value.exposes.length, { message: 'exposes keys must be unique', path: ['exposes'] })
   .refine(value => !value.settings || new Set(value.settings.map(setting => setting.key)).size === value.settings.length, { message: 'settings keys must be unique', path: ['settings'] })
@@ -448,7 +465,9 @@ export type StudioPackage = z.infer<typeof StudioPackage>
 export const StudioImportPreview = z.object({
   manifest: ComponentManifest,
   files: z.array(z.object({ name: StudioFileName, bytes: z.number().int().nonnegative() }).strict()),
-  replaces: z.boolean()
+  replaces: z.boolean(),
+  // C1: the origin the package declared, which the import drops (only the app's duplicate sets provenance).
+  droppedOrigin: ComponentId.optional()
 }).strict()
 export type StudioImportPreview = z.infer<typeof StudioImportPreview>
 

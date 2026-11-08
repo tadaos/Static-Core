@@ -3,6 +3,7 @@ import { basename, isAbsolute, resolve } from 'node:path'
 import { z } from 'zod'
 import { LayoutSchema, WorkspaceNameSchema } from '../../../packages/protocol'
 import { isDirectory } from '../presets'
+import { keepComponentIdentity } from '../components/switch'
 import type { AutoResume } from '../auto-resume'
 import type { Core } from './core'
 import type { Launches } from './launches'
@@ -83,7 +84,8 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
   // so a save it sent before that (even one crossing the reply) does not remove them.
   const creating = new Map<string, Set<string>>()
   handle('layout:save', (workspace, layout) => {
-    const workspaceId = id.parse(workspace), parsed = LayoutSchema.parse(layout), pending = creating.get(workspaceId)
+    // C1: a component card's identity is main's (component:switch); a save crossing a switch keeps the switched one.
+    const workspaceId = id.parse(workspace), parsed = keepComponentIdentity(store.workspace(workspaceId).layout, LayoutSchema.parse(layout)), pending = creating.get(workspaceId)
     if (pending?.size) for (const node of store.workspace(workspaceId).layout.nodes) {
       if (!pending.has(node.id)) continue
       if (parsed.nodes.some(other => other.id === node.id)) pending.delete(node.id)

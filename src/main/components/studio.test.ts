@@ -143,10 +143,18 @@ describe('studio: files of a user package', () => {
     expect(await studio.duplicate('hello')).toEqual({ id: 'hello-copy', replaced: false })
     expect(await studio.duplicate('hello')).toEqual({ id: 'hello-copy-2', replaced: false })
     const copy = await loadPackage(directory, 'hello-copy-2')
-    expect(copy.manifest).toMatchObject({ id: 'hello-copy-2', name: 'Olá (cópia)' })
+    expect(copy.manifest).toMatchObject({ id: 'hello-copy-2', name: 'Olá (cópia)', origin: 'hello' })
+    // C1 (decision 3): a copy of a copy still descends from the factory; a new component and a user package with no
+    // origin give none.
+    expect(await studio.duplicate('hello-copy')).toEqual({ id: 'hello-copy-copy', replaced: false })
+    expect((await loadPackage(directory, 'hello-copy-copy')).manifest.origin).toBe('hello')
+    await studio.create({ id: 'mine', name: 'Meu' })
+    expect((await loadPackage(directory, 'mine')).manifest.origin).toBeUndefined()
+    await studio.duplicate('mine')
+    expect((await loadPackage(directory, 'mine-copy')).manifest.origin).toBeUndefined()
     await studio.writeFile({ componentId: 'hello-copy', name: 'index.html', encoding: 'utf8', data: 'editado' })
     expect(await readFile(path.join(factory, 'hello', 'index.html'), 'utf8')).not.toBe('editado')
-    expect((await listPackages([directory], factory)).packages.map(pkg => pkg.manifest.id)).toEqual(expect.arrayContaining(['hello', 'hello-copy', 'hello-copy-2']))
+    expect((await listPackages([directory], factory)).packages.map(pkg => pkg.manifest.id)).toEqual(expect.arrayContaining(['hello', 'hello-copy', 'hello-copy-2', 'hello-copy-copy']))
   })
   it('creates only under a valid, free id', async () => {
     const { studio } = await setup()
@@ -189,6 +197,11 @@ describe('studio: export and import', () => {
     expect(await readdir(directory)).toEqual([])
     await studio.import({ text: pack('fresh'), replace: false })
     expect((await studio.inspect(pack('fresh'))).replaces).toBe(true)
+    // C1: a declared origin is reported and dropped; only duplicate sets provenance.
+    expect(await studio.inspect(pack('claims', undefined, { origin: 'hello' }))).toEqual({ manifest: manifest('claims'), files: [{ name: 'index.html', bytes: 8 }], replaces: false, droppedOrigin: 'hello' })
+    await studio.import({ text: pack('claims', undefined, { origin: 'hello' }), replace: false })
+    expect((await loadPackage(directory, 'claims')).manifest.origin).toBeUndefined()
+    expect(await readFile(path.join(directory, 'claims', 'component.json'), 'utf8')).not.toContain('origin')
     expect(await code(studio.import({ text: pack('fresh'), replace: false }))).toBe('component_exists')
   })
   it.each([

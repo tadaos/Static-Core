@@ -6,7 +6,7 @@ import { SECRET_PROMISE } from '../menus/ComponentGrants'
 import { Modal } from '../menus/Modal'
 import { componentIdError, componentNameError, studioErrorCode, studioErrorMessage, suggestId } from './files'
 import { REPLACE_WARNING, importReview } from './import-review'
-import type { StudioTarget } from './Studio'
+import type { StudioSwitch, StudioTarget } from './Studio'
 
 // The studio's own chunk (it loads the editor's in turn): the app's start pays for neither.
 const Studio = lazy(() => import('./Studio'))
@@ -18,7 +18,7 @@ const EVENT = 'stcore:studio'
 export function openStudio(request: StudioRequest) { window.dispatchEvent(new CustomEvent<StudioRequest>(EVENT, { detail: request })) }
 
 // workspaceId: the active project, where the preview runs (none open: no preview).
-export function StudioHost({ workspaceId, componentOf }: { workspaceId: string | undefined; componentOf(workspaceId: string, nodeId: string): string | undefined }) {
+export function StudioHost({ workspaceId, componentOf, ...switching }: { workspaceId: string | undefined; componentOf(workspaceId: string, nodeId: string): string | undefined } & StudioSwitch) {
   const [request, setRequest] = useState<StudioRequest | null>(null)
   const [target, setTarget] = useState<StudioTarget | null>(null)
   const open = useRef(false); open.current = Boolean(target)
@@ -42,7 +42,7 @@ export function StudioHost({ workspaceId, componentOf }: { workspaceId: string |
       {request.kind === 'edit' && <DuplicateFactory component={request.component} onClose={() => setRequest(null)} onDuplicated={start}/>}
     </div>}
     {target && <Suspense fallback={<div className="studio studio-loading" role="status">Carregando o estúdio…</div>}>
-      <Studio key={target.componentId} target={target} workspaceId={workspaceId} componentOf={componentOf} onClose={() => setTarget(null)}/>
+      <Studio key={target.componentId} target={target} workspaceId={workspaceId} componentOf={componentOf} switching={switching} onClose={() => setTarget(null)}/>
     </Suspense>}
   </>
 }
@@ -121,6 +121,7 @@ function ImportFlow() {
       <h3>Pede acesso a</h3>
       {review.requests.length ? <ul>{review.requests.map(item => <li key={item}>{item}</li>)}</ul> : <p className="modal-note">Nada além de mostrar a página.</p>}
       <p className="modal-note">Cada acesso ainda é permitido ou negado por você, no card, em Permissões.</p>
+      {review.origin && <p className="modal-note">{review.origin}</p>}
       {review.secrets.length > 0 && <><h3>Chaves</h3><ul>{review.secrets.map(secret => <li key={secret.key}>
         <strong>{secret.label}</strong> <code>{secret.key}</code><small>header {secret.header}: <code>{secret.format}</code> · para {secret.origins.join(', ')}</small></li>)}</ul>
         <p className="modal-note">{SECRET_PROMISE}</p></>}
@@ -159,8 +160,8 @@ function DuplicateFactory({ component, onClose, onDuplicated }: { component: Com
   return <Modal label={`Editar ${component.name}`} onClose={onClose} onSubmit={() => {
     setBusy(true)
     void api.studioDuplicate(component.id).then(copy => onDuplicated({
-      componentId: copy.id, name: `${component.name} (cópia)`.slice(0, 80),
-      notice: `Esta é uma cópia de ${component.name} (${component.id}). Os cards que já existem continuam usando o original.`
+      // C1: the studio says the cards keep the original and offers to switch them (CopyNotice).
+      componentId: copy.id, name: `${component.name} (cópia)`.slice(0, 80), copyOf: { id: component.id, name: component.name }
     }), failure => { setBusy(false); setError(studioErrorMessage(failure)) })
   }}>
     <p>{component.name} é de fábrica e não pode ser editado. O estúdio cria uma cópia, <code>{component.id}-copy</code>, para você editar; os cards que já existem continuam usando o original.</p>

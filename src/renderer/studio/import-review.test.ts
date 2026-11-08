@@ -42,4 +42,8 @@ describe('import review', () => {
   it('carries replaces for the warning', () => {
     expect(importReview(preview({}, true)).replaces).toBe(true)
   })
+  it('notes an origin the import dropped, and nothing without one', () => {
+    expect(importReview(preview()).origin).toBeNull()
+    expect(importReview({ ...preview(), droppedOrigin: 'hello' }).origin).toContain('cópia de hello')
+  })
 })
