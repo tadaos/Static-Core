@@ -91,10 +91,12 @@ export function wireComponents(core: Core, launches: Launches, services: Service
         })
       } catch { return [] }
     },
-    cards: () => bridge.cards().map(value => ({ binding: value.binding, exposes: value.pkg.manifest.exposes ?? [] })),
+    cards: () => bridge.cards().map(value => ({ binding: value.binding, exposes: value.pkg.manifest.exposes ?? [], messages: value.pkg.manifest.messages })),
     exposed: host.router.exposed,
     live: liveAgent(core, launches),
-    connected: (agentId, nodeId) => core.requests.connected(agentId, nodeId)
+    connected: (agentId, nodeId) => core.requests.connected(agentId, nodeId),
+    // v1.3: component.send posts through the router's live connection (kind card only).
+    messages: host.router.messages
   }))
   protocol.handle(componentScheme.scheme, componentProtocol(bridge, theme))
   const stopTheme = componentTheme.onChange(() => host.router.themeChanged())

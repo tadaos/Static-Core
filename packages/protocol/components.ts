@@ -126,7 +126,22 @@ export const ComponentReadInput = z.object({
 }).strict()
 export type ComponentReadInput = z.infer<typeof ComponentReadInput>
 export type ComponentListedKey = { key: string, label: string | null, description: string | null, declared: boolean, bytes: number | null, updatedAt: number | null }
-export type ComponentListed = { nodeId: string, name: string, componentId: string, instance: string | null, generation: number | null, state: 'connected' | 'disconnected', keys: ComponentListedKey[] }
+// messages: per live instance (null when disconnected), v1.3.
+export type ComponentListed = { nodeId: string, name: string, componentId: string, instance: string | null, generation: number | null, state: 'connected' | 'disconnected', keys: ComponentListedKey[], messages: ComponentMessagesStatus | null }
+// v1.3 (plan decisions 2, 3 and 6): stcore component send, through the pipe (component.send). The exact binding, never
+// an actor: the dispatcher derives it from the authenticated session. data is the payload's text (kind text: the
+// string itself; json: JSON text); its caps are the host's, checked only after authorization (the generic refusal
+// comes first), so the schema bounds only its type here.
+export const ComponentSendInput = z.object({
+  nodeId: z.string().uuid(),
+  instance: z.string().uuid(),
+  generation: z.number().int().positive(),
+  kind: z.enum(['text', 'json']),
+  data: z.string()
+}).strict()
+export type ComponentSendInput = z.infer<typeof ComponentSendInput>
+// delivered: the host posted the envelope to the instance's live connection, not that the component processed it.
+export type ComponentSendResult = { delivered: true, id: string }
 export type ComponentReadValue = { value: unknown, updatedAt: number, declared: boolean, label?: string }
 export type ComponentReadResult = {
   component: { workspaceId: string, nodeId: string, name: string, componentId: string, instance: string, generation: number }

@@ -1,8 +1,9 @@
 import {
-  COMPONENT_READ_RESPONSE_BYTES, ComponentReadInput, componentSafeText, type ComponentBinding, type ComponentExpose, type ComponentListed,
-  type ComponentReadResult
+  COMPONENT_READ_RESPONSE_BYTES, ComponentReadInput, componentSafeText, ComponentSendInput, type ComponentBinding, type ComponentExpose, type ComponentListed,
+  type ComponentMessages, type ComponentMessagesStatus, type ComponentReadResult, type ComponentSendResult
 } from '../../../packages/protocol/components'
 import type { ComponentExposed } from './exposed'
+import type { ComponentInbox } from './messages'
 
 // v1.2 §13 (plan decision 5): what an agent reads of the components its card is connected to. Only live card instances
 // (never a preview: it has no node) whose node is in the current layout of the agent's own, open workspace; the actor
@@ -13,7 +14,7 @@ export type ComponentReadActor = { workspaceId: string, agentId: string, generat
 // A component node of the workspace's current layout (its card title is the name agents see).
 export type ComponentReadNode = { nodeId: string, title: string, componentId: string }
 // A live card instance of the bridge, with what its manifest documents.
-export type ComponentReadCard = { binding: ComponentBinding, exposes: readonly ComponentExpose[] }
+export type ComponentReadCard = { binding: ComponentBinding, exposes: readonly ComponentExpose[], messages?: ComponentMessages }
 export type ComponentReadsDeps = {
   // The component nodes of an open workspace's current layout; none for a closed or unknown workspace.
   nodes(workspaceId: string): ComponentReadNode[]
@@ -22,7 +23,11 @@ export type ComponentReadsDeps = {
   exposed: Pick<ComponentExposed, 'snapshot'>
   live(actor: ComponentReadActor): boolean
   connected(agentId: string, nodeId: string): boolean
+  // v1.3: the router's inbox (its live connections, listening state and limits).
+  messages: Pick<ComponentInbox, 'send' | 'status'>
 }
+// v1.3: the labels of the sender's own card (never from the arguments); identity is the actor's agentId.
+export type ComponentSendLabel = { name: string, provider: string }
 const NOT_CONNECTED = 'component_not_connected'
 const TOO_LARGE = `component_limit_exceeded: the values exceed ${COMPONENT_READ_RESPONSE_BYTES / 1024} KiB; read one key with --key <key>`
 export class ComponentReads {
@@ -45,29 +50,53 @@ export class ComponentReads {
   }
   list(actor: ComponentReadActor): ComponentListed[] {
     return this.visible(actor).flatMap(({ node, instances }): ComponentListed[] => {
-      if (!instances.length) return [{ nodeId: node.nodeId, name: node.title, componentId: node.componentId, instance: null, generation: null, state: 'disconnected' as const, keys: [] }]
+      if (!instances.length) return [{ nodeId: node.nodeId, name: node.title, componentId: node.componentId, instance: null, generation: null, state: 'disconnected' as const, keys: [], messages: null }]
       return instances.map(({ card, snapshot }) => {
         const declared = new Map(card.exposes.map(expose => [expose.key, expose]))
         const keys = [...new Set([...declared.keys(), ...Object.keys(snapshot.values)])].map(key => {
           const doc = declared.get(key), value = snapshot.values[key]
           return { key, label: doc?.label ?? null, description: doc?.description ?? null, declared: !!doc, bytes: value?.bytes ?? null, updatedAt: value?.updatedAt ?? null }
         })
-        return { nodeId: node.nodeId, name: node.title, componentId: node.componentId, instance: card.binding.instance, generation: card.binding.generation, state: 'connected' as const, keys }
+        return { nodeId: node.nodeId, name: node.title, componentId: node.componentId, instance: card.binding.instance, generation: card.binding.generation, state: 'connected' as const, keys, messages: this.messages(card) }
       })
     })
+  }
+  // v1.3: what an instance says about messages; a connection the router no longer holds is not listening.
+  private messages(card: ComponentReadCard): ComponentMessagesStatus {
+    try {
+      return this.deps.messages.status(card.binding, 'card')
+    } catch {
+      return { accepted: !!card.messages, listening: false, ...(card.messages?.description ? { description: card.messages.description } : {}) }
+    }
   }
   // The rows `stcore list` shows: one per connected node, its newest instance.
   summary(actor: ComponentReadActor) {
     return this.visible(actor).map(({ node, instances }) => ({ id: node.nodeId, nodeId: node.nodeId, title: node.title, type: 'component' as const, componentId: node.componentId,
-      state: instances.length ? 'connected' as const : 'disconnected' as const, keys: instances.length ? Object.keys(instances[0].snapshot.values).length : 0 }))
+      state: instances.length ? 'connected' as const : 'disconnected' as const, keys: instances.length ? Object.keys(instances[0].snapshot.values).length : 0,
+      messages: instances.length > 0 && !!instances[0].card.messages }))
+  }
+  // The exact binding asked for, checked now: the live, current actor, the edge, the node in the current layout, its
+  // componentId and the attached instance. A node the actor cannot see is the generic refusal (nothing says whether it
+  // exists); a stale binding is never redirected to the node's newer instance.
+  private exact(actor: ComponentReadActor, target: { nodeId: string, instance: string, generation: number }) {
+    const entry = this.visible(actor).find(each => each.node.nodeId === target.nodeId)
+    if (!entry) throw new Error(NOT_CONNECTED)
+    const current = entry.instances.find(each => each.card.binding.instance === target.instance)
+    if (!current || current.card.binding.generation !== target.generation) throw new Error('component_document_changed')
+    return { node: entry.node, ...current }
+  }
+  // v1.3 (plan decision 2): component.send. The read's authorization (exact) runs first, so a refusal before it reveals
+  // neither the listener nor the limits; then the inbox checks, against the router's live connection, this very binding
+  // and kind 'card' (a preview is never a target), the declaration, the listener, the payload and the limits, and
+  // posts. Nothing is awaited from the first check to the post, so nothing can change between them.
+  send(actor: ComponentReadActor, label: ComponentSendLabel, input: unknown): ComponentSendResult {
+    const parsed = ComponentSendInput.parse(input)
+    const { card } = this.exact(actor, parsed)
+    return this.deps.messages.send(card.binding, 'card', { agentId: actor.agentId, name: label.name, provider: label.provider }, { kind: parsed.kind, data: parsed.data })
   }
   read(actor: ComponentReadActor, input: unknown): ComponentReadResult {
     const parsed = ComponentReadInput.parse(input)
-    const entry = this.visible(actor).find(each => each.node.nodeId === parsed.nodeId)
-    if (!entry) throw new Error(NOT_CONNECTED)
-    // The exact binding asked for, or nothing: a stale one is never redirected to the node's newer instance.
-    const current = entry.instances.find(each => each.card.binding.instance === parsed.instance)
-    if (!current || current.card.binding.generation !== parsed.generation) throw new Error('component_document_changed')
+    const current = this.exact(actor, parsed)
     const { card, snapshot } = current
     const declared = new Map(card.exposes.map(expose => [expose.key, expose]))
     const keys = parsed.key === undefined ? Object.keys(snapshot.values) : Object.hasOwn(snapshot.values, parsed.key) ? [parsed.key] : []
@@ -77,7 +106,7 @@ export class ComponentReads {
     }))
     const binding = card.binding
     const result: ComponentReadResult = {
-      component: { workspaceId: binding.workspaceId, nodeId: binding.nodeId, name: entry.node.title, componentId: binding.componentId, instance: binding.instance, generation: binding.generation },
+      component: { workspaceId: binding.workspaceId, nodeId: binding.nodeId, name: current.node.title, componentId: binding.componentId, instance: binding.instance, generation: binding.generation },
       untrusted: true,
       revision: snapshot.revision,
       values

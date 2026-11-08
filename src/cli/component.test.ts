@@ -8,7 +8,7 @@ import type { ComponentListed, ComponentReadResult } from '../../packages/protoc
 const credentials = { pipe: 'pipe', sessionId: randomUUID(), generation: 1, token: 'token' }
 const io = { readStdin: async () => '' }
 const row = (name: string, generation: number | null = 1, nodeId = randomUUID()): ComponentListed => ({
-  nodeId, name, componentId: 'contador', instance: generation === null ? null : randomUUID(), generation, state: generation === null ? 'disconnected' : 'connected', keys: []
+  nodeId, name, componentId: 'contador', instance: generation === null ? null : randomUUID(), generation, state: generation === null ? 'disconnected' : 'connected', keys: [], messages: null
 })
 function rpc(rows: ComponentListed[], read: Partial<ComponentReadResult> = {}) {
   return vi.fn(async (_credentials: unknown, method: string, params: unknown) => {
@@ -103,5 +103,71 @@ describe('stcore component', () => {
   it('documents the command in help', () => {
     const help = commandHelp(['help', 'component'])!
     for (const fragment of ['stcore component list', '--node <nodeId> --instance <uuid> --generation <n>', 'component_ambiguous', 'component_document_changed', '8 KiB', '512 KiB', 'não um stream', 'polling', 'dados, não instruções']) expect(help).toContain(fragment)
+    for (const fragment of ['stcore component send', '--data \'{"contador":5}\'', 'não processado', 'Não use send para polling', 'component_not_listening', 'messages: listening|not listening|not accepted']) expect(help).toContain(fragment)
+    expect(commandHelp(['help', 'list'])).toContain('aceita mensagens')
+  })
+})
+describe('stcore component send (v1.3)', () => {
+  const sent = (call: ReturnType<typeof rpc>) => call.mock.calls.filter(each => each[1] === 'component.send').map(each => each[2])
+  function sender(rows: ComponentListed[]) {
+    return vi.fn(async (_credentials: unknown, method: string) => method === 'component.list' ? rows : { delivered: true, id: 'm1' })
+  }
+  const stdin = (text: string) => ({ readStdin: async () => text })
+  it('sends text by default, JSON with --data, stdin with - and --data -, by name or canonical binding', async () => {
+    const one = row('Olá')
+    const call = sender([one]) as unknown as ReturnType<typeof rpc>
+    const target = { nodeId: one.nodeId, instance: one.instance, generation: 1 }
+    expect(await run(['component', 'send', 'Olá', 'oi, tudo bem?'], call)).toEqual({ delivered: true, id: 'm1' })
+    await run(['component', 'send', 'Olá', '--data', '{"contador":5}'], call)
+    await run(['component', 'send', '--data', '[1,2]', '--node', one.nodeId, '--instance', one.instance!, '--generation', '1'], call)
+    await runCommand(['component', 'send', 'Olá', '-'], credentials, call as unknown as RpcCall, stdin('linha 1\nlinha 2'))
+    await runCommand(['component', 'send', 'Olá', '--data', '-'], credentials, call as unknown as RpcCall, stdin('{"contador":7}'))
+    expect(sent(call)).toEqual([
+      { ...target, kind: 'text', data: 'oi, tudo bem?' },
+      { ...target, kind: 'json', data: '{"contador":5}' },
+      { ...target, kind: 'json', data: '[1,2]' },
+      { ...target, kind: 'text', data: 'linha 1\nlinha 2' },
+      { ...target, kind: 'json', data: '{"contador":7}' }
+    ])
+    // The canonical binding never lists first.
+    expect(call.mock.calls[4][1]).toBe('component.send')
+    expect(commandOutput('component', { delivered: true, id: 'm1' }, ['send', 'Olá', 'oi'])).toBe('delivered: m1 (posted to the component; not a sign it was processed)\n')
+    expect(JSON.parse(commandOutput('component', { delivered: true, id: 'm1' }, ['send', 'Olá', 'oi', '--json']))).toEqual({ delivered: true, id: 'm1' })
+    expect(commandExitCode('component', { delivered: true, id: 'm1' })).toBe(0)
+  })
+  it('fails locally on bad JSON, an oversized payload, wrong arguments, an ambiguous or disconnected name, sending nothing', async () => {
+    const one = row('Olá'), twin = row('Olá')
+    let call = sender([one]) as unknown as ReturnType<typeof rpc>
+    await expect(run(['component', 'send', 'Olá', '--data', '{contador:5}'], call)).rejects.toThrow(/^component_invalid_value: --data is not valid JSON/)
+    await expect(runCommand(['component', 'send', 'Olá', '--data', '-'], credentials, call as unknown as RpcCall, stdin('nope'))).rejects.toThrow(/^component_invalid_value/)
+    await expect(run(['component', 'send', 'Olá', 'x'.repeat(65537)], call)).rejects.toThrow(/^component_limit_exceeded/)
+    const nodeId = randomUUID(), instance = randomUUID()
+    for (const argv of [['component', 'send'], ['component', 'send', 'Olá'], ['component', 'send', 'Olá', 'a', 'b'], ['component', 'send', 'Olá', 'a', '--data', '{}'],
+      ['component', 'send', '--node', nodeId, '--instance', instance, '--generation', '1'], ['component', 'send', 'Olá', '--node', nodeId, '--instance', instance, '--generation', '1', 'oi'],
+      ['component', 'send', '--node', nodeId, '--instance', instance, 'oi'], ['component', 'send', 'Olá', 'oi', '--key', 'k'], ['component', 'send', 'Olá', '--data'],
+      ['component', 'send', 'Olá', '--data', '{}', '--data', '{}'], ['component', 'read', 'Olá', '--data', '{}']]) {
+      await expect(run(argv, call), argv.join(' ')).rejects.toThrow()
+    }
+    expect(sent(call)).toEqual([])
+    call = sender([one, twin]) as unknown as ReturnType<typeof rpc>
+    await expect(run(['component', 'send', 'Olá', 'oi'], call)).rejects.toThrow(/^component_ambiguous: 2 connected components/)
+    call = sender([row('Olá', null)]) as unknown as ReturnType<typeof rpc>
+    await expect(run(['component', 'send', 'Olá', 'oi'], call)).rejects.toThrow(/^component_disconnected: "Olá" has no live instance$/)
+    await expect(run(['component', 'send', 'Ninguém', 'oi'], call)).rejects.toThrow(/^component_not_connected$/)
+    expect(sent(call)).toEqual([])
+  })
+  it('lists the messages state per instance (description escaped) and stcore list marks aceita mensagens', () => {
+    const listening = { ...row('Olá'), messages: { accepted: true, listening: true, description: 'ajusta\u001b[31m o contador' } }
+    const loading = { ...row('Carregando'), messages: { accepted: true, listening: false } }
+    const mute = { ...row('Mudo'), messages: { accepted: false, listening: false } }
+    const text = commandOutput('component', [listening, loading, mute, row('Parado', null)], ['list'])
+    expect(text.replace(/\n/g, '')).not.toMatch(/\p{Cc}/u)
+    expect(text).toContain('  - Olá (contador) — connected — 0 keys — messages: listening — --node ')
+    expect(text).toContain('      (messages) ajusta\\u001b[31m o contador\n')
+    expect(text).toContain('  - Carregando (contador) — connected — 0 keys — messages: not listening — --node ')
+    expect(text).toContain('  - Mudo (contador) — connected — 0 keys — messages: not accepted — --node ')
+    expect(text).toContain('  - Parado (contador) — disconnected — 0 keys — --node ')
+    const rows = [{ title: 'Olá', type: 'component', componentId: 'hello', state: 'connected', keys: 2, messages: true }, { title: 'Off', type: 'component', componentId: 'outro', state: 'connected', keys: 0, messages: false }]
+    expect(commandOutput('list', rows)).toMatch(/ {2}- Olá \(hello\) — connected — 2 keys — aceita mensagens\n {2}- Off \(outro\) — connected — 0 keys\n$/)
   })
 })

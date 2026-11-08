@@ -23,7 +23,7 @@ export function commandOutput(command: string | undefined, result: unknown, args
     lines.push('', 'Connected components:')
     const components = result.filter(row => row.type === 'component')
     if (!components.length) lines.push('  (none)')
-    for (const row of components) lines.push(`  - ${componentSafeText(String(row.title))} (${componentSafeText(String(row.componentId))}) — ${row.state} — ${row.keys} keys`)
+    for (const row of components) lines.push(`  - ${componentSafeText(String(row.title))} (${componentSafeText(String(row.componentId))}) — ${row.state} — ${row.keys} keys${row.messages === true ? ' — aceita mensagens' : ''}`)
     return lines.join('\n') + '\n'
   }
   if (command === 'component') return componentOutput(args, result)
@@ -124,7 +124,7 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     const input = PortalCommandInput.parse({ portalId: options.get('--portal'), instance: options.get('--instance'), generation: Number(options.get('--generation')), operation })
     return call(credentials, 'portal.command', input, { timeoutMs: 18000 })
   }
-  if (command === 'component') return runComponent(args, invoke)
+  if (command === 'component') return runComponent(args, invoke, io.readStdin)
   if(command==='queue') {
     if(args.length!==2)throw new Error('Usage: stcore queue <workspaceId> <nodeId>')
     return invoke('queue:state',QueueStateInput.parse({workspaceId:args[0],nodeId:args[1]}))

@@ -549,6 +549,11 @@ export class Dispatcher {
       if (!this.components) throw new Error('component_not_connected')
       return this.components.read(this.componentActor(session), input)
     }
+    // v1.3 (plan decision 2): the actor and its labels come from this authenticated session, never from the input.
+    if (method === 'component.send') {
+      if (!this.components) throw new Error('component_not_connected')
+      return this.components.send(this.componentActor(session), { name: this.cardName(session, session.id), provider: session.rawPreset ?? session.provider }, input)
+    }
     if(method==='queue:state') {
       const p=QueueStateInput.parse(input)
       if(p.workspaceId!==session.workspaceId)throw new Error('request_forbidden')
