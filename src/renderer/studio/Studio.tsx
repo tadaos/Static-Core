@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { STUDIO_FILE_BYTES, type StudioFileInfo } from '../../../packages/protocol/components'
 import { api } from '../api'
 import { ComponentDialog } from '../menus/ComponentGrants'
@@ -7,7 +7,7 @@ import { Modal } from '../menus/Modal'
 import type { StudioEditor } from './editor'
 import { MANIFEST, fileNameError, imageType, isBinary, studioErrorCode, studioErrorMessage, toBase64 } from './files'
 import { manifestErrors, type ManifestError } from './manifest'
-import { StudioPreview } from './PreviewPanel'
+import { StudioPreview, type PreviewDraftControl } from './PreviewPanel'
 import { NO_TABS, dirty, dirtyTabs, tabsReducer } from './tabs'
 
 // The component studio, part (a) (plan T5): a full-screen modal over the app with the package's files on the left, the
@@ -45,6 +45,8 @@ export default function Studio({ target, workspaceId, componentOf, switching, on
   const saving = useRef(new Set<string>())
   // The size each thumbnail was read at: read again only when it changed.
   const thumbSizes = useRef(new Map<string, number>())
+  // B2: the preview's draft (Ctrl+Shift+Enter, Ao vivo, the band); a save confirmed takes its revision out of it.
+  const draft = useRef<PreviewDraftControl | null>(null)
 
   // The package as it is on disk now: the list, each open tab (a clean one reloads, a dirty one may conflict) and the
   // thumbnails. One at a time; a call while one runs makes it run once more at the end.
@@ -100,7 +102,10 @@ export default function Studio({ target, workspaceId, componentOf, switching, on
   const save = async (name: string) => {
     const tab = stateRef.current.tabs.find(each => each.name === name)
     if (!tab || saving.current.has(name)) return false
-    if (!dirty(tab) && !tab.conflict) return true
+    // The draft's revisions taken until now are what this save covers (the disk has them or newer).
+    const mark = draft.current?.mark() ?? 0
+    // Clean already: the disk has this buffer, so a draft entry taken before now is stale.
+    if (!dirty(tab) && !tab.conflict) { draft.current?.saved(name, mark); return true }
     const text = tab.text
     saving.current.add(name)
     try {
@@ -109,6 +114,8 @@ export default function Studio({ target, workspaceId, componentOf, switching, on
         await api.studioFileCreate(componentId, name, 'utf8', text)
       }
       dispatch({ type: 'saved', name, text }); setError('')
+      // Only after the write was confirmed, and only for the revision written.
+      draft.current?.saved(name, mark)
       return true
     } catch (failure) {
       setError(`${name}: ${studioErrorMessage(failure)}`)
@@ -190,6 +197,7 @@ export default function Studio({ target, workspaceId, componentOf, switching, on
       const node = event.target instanceof Element ? event.target : null
       const inside = Boolean(node && root.current?.contains(node)), inEditor = Boolean(node?.closest('.cm-editor'))
       const letter = event.key.toLowerCase(), command = (event.ctrlKey || event.metaKey) && !event.altKey
+      if (command && event.shiftKey && event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); draft.current?.push(); return }
       if (command && letter === 's') { event.preventDefault(); event.stopPropagation(); const name = stateRef.current.active; if (name) void latest.current.save(name); return }
       if (command && letter === 'f' && !inEditor) { event.preventDefault(); event.stopPropagation(); latest.current.search(); return }
       if (inside) return
@@ -252,12 +260,13 @@ export default function Studio({ target, workspaceId, componentOf, switching, on
     }, failure => setError(`Exportar: ${studioErrorMessage(failure)}`))
   }
   const tabOf = (name: string) => state.tabs.find(tab => tab.name === name)
+  const dirtyNow = useMemo(() => dirtyTabs(state), [state.tabs])
   const deleted = active?.conflict?.kind === 'deleted'
 
   return <div ref={root} className="studio nokey nodrag nowheel" role="dialog" aria-modal="true" aria-label={`Estúdio: ${target.name}`} onKeyDown={keyDown}>
     <header className="studio-head">
       <h2>Estúdio <b>{target.name}</b> <code>{componentId}</code></h2>
-      <span className="studio-keys">Ctrl+S salva · Ctrl+F busca · Esc fora do editor fecha</span>
+      <span className="studio-keys">Ctrl+S salva · Ctrl+Shift+Enter rascunho na prévia · Ctrl+F busca · Esc fora do editor fecha</span>
       <button type="button" disabled={!workspaceId} title={workspaceId ? 'Configurações e chaves deste componente no projeto aberto' : 'Abra um projeto para definir configurações e chaves'}
         onClick={() => setDialog({ kind: 'component' })}>Configurações e chaves</button>
       <button type="button" title="Salva o componente (o que está gravado no disco) num arquivo para compartilhar, sem configurações, chaves nem permissões" onClick={exportFile}>Exportar</button>
@@ -311,7 +320,8 @@ export default function Studio({ target, workspaceId, componentOf, switching, on
       </section>
       <div className="studio-split" role="separator" aria-orientation="vertical" aria-label="Largura da prévia" tabIndex={0} onPointerDown={drag('right')} onKeyDown={nudge('right')}/>
       <StudioPreview workspaceId={workspaceId} componentId={componentId} name={target.name} manifestText={manifestText}
-        files={files ?? []} open={state.tabs}/>
+        files={files ?? []} open={state.tabs} dirty={dirtyNow} control={draft}
+        onSave={names => { void (async () => { for (const each of names) await save(each) })() }}/>
     </div>
     {dialog?.kind === 'new' && <FileName label="Novo arquivo" initial="" existing={names} onClose={() => setDialog(null)} submit={async name => {
       if (isBinary(name)) return 'Imagens e fontes entram por Adicionar arquivo.'
