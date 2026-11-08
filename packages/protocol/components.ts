@@ -92,6 +92,28 @@ export const ComponentExpose = z.object({
   description: z.string().max(280).regex(exposeText).optional()
 }).strict()
 export type ComponentExpose = z.infer<typeof ComponentExpose>
+// v1.3 messages (compatible: schemaVersion stays 1, messages is optional): the component accepts messages from the
+// agents connected to its card. Delivery needs this declaration and a live on('message') listener of the authenticated
+// connection; never a queue or a replay. The host's limits below (plan decisions 1, 3 and 4).
+export const ComponentMessages = z.object({ description: z.string().max(500) }).strict()
+export type ComponentMessages = z.infer<typeof ComponentMessages>
+// The raw text a payload arrives as, checked before JSON.parse; then the payload's own JSON text, its depth, and the
+// whole message to the iframe (envelope and event wrapper).
+export const COMPONENT_MESSAGE_RAW_BYTES = 65536
+export const COMPONENT_MESSAGE_PAYLOAD_BYTES = 16384
+export const COMPONENT_MESSAGE_DEPTH = 32
+export const COMPONENT_MESSAGE_ENVELOPE_BYTES = 65536
+// Per second: per (agent, instance), per instance, per agent across instances (fan-out). Excess refused, never queued.
+export const COMPONENT_MESSAGE_PAIR_RATE = 10
+export const COMPONENT_MESSAGE_INSTANCE_RATE = 60
+export const COMPONENT_MESSAGE_AGENT_RATE = 30
+// What staticcore.on('message') receives: built by the host only; payload nested, never merged; name and provider are
+// labels, agentId is the identity. The studio's test sender is the reserved agentId 'preview', never a real agent's.
+export type ComponentMessageSender = { agentId: string, name: string, provider: string }
+export type ComponentMessageEnvelope = { id: string, from: ComponentMessageSender, at: number, payload: unknown }
+export const COMPONENT_PREVIEW_SENDER: ComponentMessageSender = Object.freeze({ agentId: 'preview', name: 'Teste', provider: 'preview' })
+// What an instance says about messages (component list, M2): declared, listening now, the manifest's description.
+export type ComponentMessagesStatus = { accepted: boolean, listening: boolean, description?: string }
 // v1.2 §13: what the agents connected to a component card read (stcore component list|read, through the pipe). The
 // read's result is at most COMPONENT_READ_RESPONSE_BYTES with its envelope; the pipe frame adds the JSON-RPC wrapper.
 export const COMPONENT_READ_RESPONSE_BYTES = 524288
@@ -149,7 +171,8 @@ export const ComponentManifest = z.object({
   }).strict(),
   settings: z.array(ComponentSetting).max(16).optional(),
   secrets: z.array(ComponentSecret).max(8).optional(),
-  exposes: z.array(ComponentExpose).max(COMPONENT_EXPOSE_KEYS).optional()
+  exposes: z.array(ComponentExpose).max(COMPONENT_EXPOSE_KEYS).optional(),
+  messages: ComponentMessages.optional()
 }).strict().refine(value => !value.requests.context || value.requests.agents === true)
   .refine(value => !value.exposes || new Set(value.exposes.map(expose => expose.key)).size === value.exposes.length, { message: 'exposes keys must be unique', path: ['exposes'] })
   .refine(value => !value.settings || new Set(value.settings.map(setting => setting.key)).size === value.settings.length, { message: 'settings keys must be unique', path: ['settings'] })
@@ -206,6 +229,9 @@ export const ComponentWorkspaceInfo = z.object({
   id: z.string().uuid(), name: z.string().max(128), cwd: z.string().optional()
 }).strict()
 export const ComponentEventName = z.enum(['theme', 'agents', 'workspace', 'settings'])
+// v1.3: on/off also take 'message' (the connection's listening state); its events are the host's message envelopes.
+export const ComponentTopic = z.enum([...ComponentEventName.options, 'message'])
+export type ComponentTopic = z.infer<typeof ComponentTopic>
 // The host's settings IPC (main frame only, core.handle), no proof: by component and workspace, so the user can fill
 // them even while the card fails. The component must be an installed or factory package with a valid manifest.
 export const ComponentSettingsTarget = z.object({ workspaceId: z.string().uuid(), componentId: ComponentId }).strict()
@@ -303,8 +329,8 @@ export const ComponentRequest = z.discriminatedUnion('method', [
   request.extend({ method: z.literal('storage.remove'), params: z.object({ key: ComponentStorageKey }).strict() }).strict(),
   request.extend({ method: z.literal('http.request'), params: ComponentHttpInput }).strict(),
   request.extend({ method: z.literal('jira.search'), params: ComponentJiraInput }).strict(),
-  request.extend({ method: z.literal('on'), params: z.object({ event: ComponentEventName }).strict() }).strict(),
-  request.extend({ method: z.literal('off'), params: z.object({ event: ComponentEventName }).strict() }).strict(),
+  request.extend({ method: z.literal('on'), params: z.object({ event: ComponentTopic }).strict() }).strict(),
+  request.extend({ method: z.literal('off'), params: z.object({ event: ComponentTopic }).strict() }).strict(),
   // v1.2: key and value are checked by the host's exposed state (closed errors, never a protocol detach), so the
   // schema only bounds their shape here.
   request.extend({ method: z.literal('expose'), params: z.object({ key: z.string().max(256), value: z.unknown() }).strict() }).strict(),
@@ -318,7 +344,9 @@ export const ComponentReadError = z.enum([
   'component_git_not_repo', 'component_not_found', 'component_transport_failed',
   'component_storage_quota', 'component_storage_key', 'component_http_denied',
   'component_http_failed', 'component_credential_unavailable', 'component_jira_unavailable', 'component_cancelled',
-  'component_invalid_key', 'component_invalid_value'
+  'component_invalid_key', 'component_invalid_value',
+  // v1.3 messages (component.send, studio:preview-message): never sent to an iframe as a response.
+  'component_not_accepting', 'component_not_listening'
 ])
 export type ComponentReadError = z.infer<typeof ComponentReadError>
 export const ComponentGitResult = z.object({
@@ -342,7 +370,7 @@ export const ComponentResponse = z.object({
   ])
 }).strict()
 export const ComponentEvent = z.object({
-  version: z.literal(1), kind: z.literal('event'), seq: z.number().int().positive(), event: ComponentEventName, value: z.unknown()
+  version: z.literal(1), kind: z.literal('event'), seq: z.number().int().positive(), event: ComponentTopic, value: z.unknown()
 }).strict()
 
 // The studio (§6.4 §11): the host's file IPC on the user's packages (main frame only, no proof). Flat names only:
@@ -390,6 +418,9 @@ export type StudioImportPreview = z.infer<typeof StudioImportPreview>
 export const StudioPreviewReserve = z.object({ workspaceId: z.string().uuid(), componentId: ComponentId }).strict()
 export const StudioPreviewHello = z.object({ instance: z.string().uuid() }).strict()
 export const StudioPreviewGrant = z.object({ capability: z.string().min(1).max(2100), allowed: z.boolean() }).strict()
+// v1.3 (plan decision 7): the studio's test message to its own live preview only (studio:preview-message). text: the
+// payload is that string; json: data is JSON text. Both bounded by the raw cap before anything else.
+export const StudioPreviewMessage = z.object({ instance: z.string().uuid(), kind: z.enum(['text', 'json']), data: z.string().max(COMPONENT_MESSAGE_RAW_BYTES) }).strict()
 // What the studio receives: at is the host's epoch milliseconds when it accepted the line.
 export const StudioPreviewLogEvent = z.object({ instance: z.string().uuid(), level: ComponentLogLevel, text: z.string(), at: z.number().int() }).strict()
 export type StudioPreviewLogEvent = z.infer<typeof StudioPreviewLogEvent>

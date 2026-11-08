@@ -3,7 +3,7 @@ import { createServer, type RequestListener, type Server } from 'node:http'
 import { once } from 'node:events'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID, webcrypto } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
@@ -101,7 +101,7 @@ async function setup(origin = 'https://api.test') {
     load: () => loadPackage(directory, 'demo'),
     gate,
     watch: (_root, node, changed, invalidate) => { const each = { changed: (event: Parameters<typeof changed>[0]) => changed(event), invalidate, stop: vi.fn(), node }; watches.push(each); return each.stop },
-    send, router, http, closed: () => false, now: () => clock
+    send, router, messages: router.messages, http, closed: () => false, now: () => clock
   })
   const serveDocument = componentProtocol(bridge, () => ({}))
   // The renderer's part of the handshake: the authorized navigation, the document load, hello and echo.
@@ -279,6 +279,38 @@ describe('studio preview: session grants and storage', () => {
     expect(await body()).toEqual({ authorization: `Bearer ${SECRET}` })
     s.previews.grant({ capability: 'secret:token', allowed: false })
     expect(await body()).toEqual({ authorization: null })
+    s.bridge.close()
+  })
+})
+
+describe('studio preview: test message (v1.3)', () => {
+  it('reaches only this window\'s live preview, as the reserved test sender, with the host rules', async () => {
+    const s = await setup()
+    const manifestPath = path.join(s.directory, 'demo', 'component.json')
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+    // Without the declaration: not accepting (even while listening).
+    const plain = await s.connect()
+    await plain.call('on', { event: 'message' })
+    const route = previewHandlers(s.previews)['studio:preview-message']
+    await expect(route({ instance: plain.instance, kind: 'text', data: 'oi' })).rejects.toThrow('component_not_accepting')
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, messages: { description: 'Teste' } }))
+    const preview = await s.connect()
+    await expect(route({ instance: preview.instance, kind: 'text', data: 'oi' })).rejects.toThrow('component_not_listening')
+    await preview.call('on', { event: 'message' })
+    const result = await route({ instance: preview.instance, kind: 'json', data: '{"contador":5}' }) as { delivered: true, id: string }
+    expect(result).toEqual({ delivered: true, id: expect.any(String) })
+    const events = preview.port.postMessage.mock.calls.map(([message]) => message as { kind: string, event?: string, value?: unknown }).filter(message => message.kind === 'event' && message.event === 'message')
+    expect(events).toEqual([expect.objectContaining({ value: { id: result.id, from: { agentId: 'preview', name: 'Teste', provider: 'preview' }, at: expect.any(Number), payload: { contador: 5 } } })])
+    // The previous preview, a card's instance or an invalid input: never a target.
+    await expect(route({ instance: plain.instance, kind: 'text', data: 'oi' })).rejects.toThrow('component_document_changed')
+    const card = s.bridge.reserve(s.workspaces[0], randomUUID(), s.bridge.preview(preview.instance)!.pkg, 10)
+    await expect(route({ instance: card.binding.instance, kind: 'text', data: 'oi' })).rejects.toThrow('component_document_changed')
+    await expect(route({ instance: preview.instance, kind: 'html', data: 'oi' })).rejects.toThrow('component_protocol_invalid')
+    await expect(route({ instance: preview.instance, kind: 'json', data: '{bad' })).rejects.toThrow('component_invalid_value')
+    await expect(route({ instance: preview.instance, kind: 'text', data: 'x'.repeat(16383) })).rejects.toThrow('component_limit_exceeded')
+    // No preview at all (the studio closed it).
+    s.previews.destroy()
+    await expect(route({ instance: preview.instance, kind: 'text', data: 'oi' })).rejects.toThrow('component_not_found')
     s.bridge.close()
   })
 })

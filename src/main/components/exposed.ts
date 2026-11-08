@@ -34,8 +34,9 @@ function fail(code: 'component_invalid_key' | 'component_invalid_value' | 'compo
   throw new Error(code)
 }
 // Only JSON data: null, booleans, strings, finite numbers, arrays and plain objects (any realm), no cycle, at most
-// COMPONENT_EXPOSE_DEPTH nested containers. Returns the host's JSON text and its UTF-8 size.
-export function exposeJson(value: unknown) {
+// COMPONENT_EXPOSE_DEPTH nested containers. Returns the host's JSON text and its UTF-8 size (at most max: a message's
+// payload has its own, smaller cap).
+export function exposeJson(value: unknown, max = COMPONENT_EXPOSE_VALUE_BYTES) {
   const stack: object[] = []
   const walk = (item: unknown, depth: number) => {
     if (item === null || typeof item === 'boolean' || typeof item === 'string') return
@@ -62,7 +63,7 @@ export function exposeJson(value: unknown) {
     fail('component_invalid_value')
   }
   const bytes = Buffer.byteLength(json)
-  if (bytes > COMPONENT_EXPOSE_VALUE_BYTES) fail('component_limit_exceeded')
+  if (bytes > max) fail('component_limit_exceeded')
   return { json, bytes }
 }
 export class ComponentExposed {

@@ -1,4 +1,5 @@
-import { ComponentHandshake, StudioPreviewGrant, StudioPreviewHello, StudioPreviewReserve, type ComponentBinding, type ComponentChanged, type ComponentLogLevel } from '../../../packages/protocol/components'
+import { COMPONENT_PREVIEW_SENDER, ComponentHandshake, StudioPreviewGrant, StudioPreviewHello, StudioPreviewMessage, StudioPreviewReserve, type ComponentBinding, type ComponentChanged, type ComponentLogLevel } from '../../../packages/protocol/components'
+import type { ComponentInbox } from './messages'
 import type { StudioPreviewStatus } from '../../../packages/protocol'
 import type { z } from 'zod'
 import type { ComponentBridge, ComponentInstance } from './bridge'
@@ -34,6 +35,8 @@ export class ComponentPreviews {
     watch: Watch
     send: (channel: string, value: unknown) => void
     router?: { grantChanged(instance: string, capability: string): void }
+    // v1.3: the router's inbox; the test route sends only to this window's live preview (kind 'preview').
+    messages?: Pick<ComponentInbox, 'send'>
     http?: { cancelSecret(target: { componentId: string; workspaceId: string; manifestHash?: string; instance?: string }, key: string, reason: 'component_permission_denied'): void }
     closed: () => boolean
     now?: () => number
@@ -169,6 +172,17 @@ export class ComponentPreviews {
     if (!allowed && capability.startsWith('secret:')) this.deps.http?.cancelSecret(value.binding, capability.slice(7), 'component_permission_denied')
     return this.status()
   }
+  // v1.3 (plan decision 7): Enviar mensagem de teste. Only this window's live preview, named by the studio and checked
+  // against the session; the inbox then requires a preview connection with that exact binding, so this route never
+  // reaches a card. The sender is the reserved test one, never a real agent's. Same rules as an agent's message.
+  message(input: unknown) {
+    const parsed = StudioPreviewMessage.safeParse(input)
+    if (!parsed.success) throw new Error('component_protocol_invalid')
+    const value = this.current()
+    if (value.binding.instance !== parsed.data.instance) throw new Error('component_document_changed')
+    if (!this.deps.messages) throw new Error('component_not_found')
+    return this.deps.messages.send(value.binding, 'preview', COMPONENT_PREVIEW_SENDER, { kind: parsed.data.kind, data: parsed.data.data })
+  }
   // The window or the app closes: the same end as destroy, without telling the studio.
   close() {
     this.destroy()
@@ -187,6 +201,7 @@ export function previewHandlers(previews: ComponentPreviews) {
     'studio:preview-echo': guard((input: unknown) => { previews.echo(input) }),
     'studio:preview-destroy': guard(() => { previews.destroy() }),
     'studio:preview-grant': guard((input: unknown) => previews.grant(input)),
-    'studio:preview-status': guard(() => previews.status())
+    'studio:preview-status': guard(() => previews.status()),
+    'studio:preview-message': guard((input: unknown) => previews.message(input))
   }
 }

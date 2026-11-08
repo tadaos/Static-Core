@@ -304,6 +304,7 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     watch: watchComponent,
     send,
     router: host.router,
+    messages: host.router.messages,
     http: host.http,
     closed: () => closed
   })

@@ -1,18 +1,22 @@
-import { COMPONENT_EXPOSE_MESSAGE_BYTES, ComponentReadError, ComponentRequest, type ComponentBinding, type ComponentReadCapability, type ComponentDecisionKey } from '../../../packages/protocol/components'
+import { COMPONENT_EXPOSE_MESSAGE_BYTES, COMPONENT_MESSAGE_ENVELOPE_BYTES, ComponentReadError, ComponentRequest, type ComponentBinding, type ComponentReadCapability, type ComponentDecisionKey } from '../../../packages/protocol/components'
 import type { ComponentManifest } from '../../../packages/protocol/components'
 import type { ComponentReadApi } from './api'
 import type { ComponentInstanceKind } from './bridge'
 import { ComponentExposed } from './exposed'
+import { ComponentInbox } from './messages'
 
+// 'message' is only a subscription (the connection listens); it never has a snapshot to emit.
 type Topic = 'theme' | 'agents' | 'workspace' | 'settings'
+type Subscription = Topic | 'message'
 type Connection = {
   binding: ComponentBinding
   manifest: ComponentManifest
+  kind: ComponentInstanceKind
   send: (message: unknown) => void
   alive: () => boolean
   inflight: Map<string, { controller: AbortController, capability?: ComponentReadCapability | 'http:*' }>
   seen: Map<string, number>
-  subscriptions: Set<Topic>
+  subscriptions: Set<Subscription>
   timers: Map<Topic, ReturnType<typeof setTimeout>>
   count: number
   window: number
@@ -23,12 +27,29 @@ export class ComponentRouter {
   private connections = new Map<string, Connection>()
   // v1.2: what each connection published (staticcore.expose); its lifetime is exactly the connection's.
   readonly exposed: ComponentExposed
+  // v1.3: messages to a live connection (component.send, the studio's test route); counters cleared at detach.
+  readonly messages: ComponentInbox
   constructor(private api: ComponentReadApi, private now = Date.now, exposed?: ComponentExposed) {
     this.exposed = exposed ?? new ComponentExposed({ now })
+    this.messages = new ComponentInbox({ now, target: instance => this.target(instance) })
+  }
+  // The live connection of an instance as the inbox sees it: listening is this connection's own on('message').
+  private target(instance: string) {
+    const connection = this.connections.get(instance)
+    if (!connection || !this.active(connection)) return
+    return {
+      binding: connection.binding, kind: connection.kind, manifest: connection.manifest,
+      listening: () => this.active(connection) && connection.subscriptions.has('message'),
+      post: (value: unknown) => {
+        if (!this.active(connection)) throw new Error('component_document_changed')
+        this.send(connection, { version: 1, kind: 'event', event: 'message', seq: connection.seq + 1, value }, COMPONENT_MESSAGE_ENVELOPE_BYTES)
+        connection.seq++
+      }
+    }
   }
   attach(binding: ComponentBinding, manifest: ComponentManifest, send: (message: unknown) => void, alive: () => boolean, kind: ComponentInstanceKind = 'card') {
     this.detach(binding.instance)
-    const connection: Connection = { binding, manifest, send, alive, inflight: new Map(), seen: new Map(), subscriptions: new Set(), timers: new Map(), count: 0, window: this.now(), seq: 0, abort: new AbortController() }
+    const connection: Connection = { binding, manifest, kind, send, alive, inflight: new Map(), seen: new Map(), subscriptions: new Set(), timers: new Map(), count: 0, window: this.now(), seq: 0, abort: new AbortController() }
     this.connections.set(binding.instance, connection)
     this.exposed.open(binding, kind)
   }
@@ -37,6 +58,7 @@ export class ComponentRouter {
     if (!connection) return
     this.connections.delete(instance)
     this.exposed.close(instance)
+    this.messages.forget(instance)
     connection.abort.abort('component_document_changed')
     for (const timer of connection.timers.values()) clearTimeout(timer)
     this.api.git.forget(instance)
@@ -145,7 +167,7 @@ export class ComponentRouter {
         value = { id: workspace.id, name: workspace.name.slice(0, 128) }
       }
       respond({ ok: true, value, ...(mutable ? { mayHaveActed: true } : {}) }, request.method === 'http.request' ? 7 * 1024 * 1024 : request.method === 'git.log' ? 1024 * 1024 : request.method === 'storage.get' ? 270336 : 65536)
-      if (request.method === 'on') this.notify(connection.binding.workspaceId, request.params.event, request.params.event === 'settings' ? connection.binding.componentId : undefined)
+      if (request.method === 'on' && request.params.event !== 'message') this.notify(connection.binding.workspaceId, request.params.event, request.params.event === 'settings' ? connection.binding.componentId : undefined)
     } catch (error) {
       const code = ComponentReadError.safeParse((error as Error)?.message)
       try {
