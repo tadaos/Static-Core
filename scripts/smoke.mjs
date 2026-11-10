@@ -41,7 +41,7 @@ userComponent('hello', 'Falso', {})
 const project = resolve(directory, 'projeto com espaço'); mkdirSync(project)
 const db = new DatabaseSync(resolve(directory, 'workspace.sqlite'))
 db.exec('CREATE TABLE workspaces(id TEXT PRIMARY KEY,name TEXT NOT NULL,cwd TEXT NOT NULL,layout TEXT NOT NULL)')
-for (const name of ['Projeto A', 'Projeto B']) db.prepare('INSERT INTO workspaces VALUES(?,?,?,?)').run(randomUUID(), name, project, JSON.stringify({ nodes: [], edges: [] }))
+for (const name of ['Projeto A', 'Projeto B', 'Projeto C']) db.prepare('INSERT INTO workspaces VALUES(?,?,?,?)').run(randomUUID(), name, project, JSON.stringify({ nodes: [], edges: [] }))
 db.close()
 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(ELECTRON_RUN_AS_NODE|CLAUDE|CODEX_|MAESTRI_|STCORE_)/.test(name)))
 // The app's Terminal shells must not write to the user's real PowerShell history (STCORE_SHELL_ISOLATION): every line
@@ -336,8 +336,10 @@ try {
   const linked = JSON.stringify([pair])
   const summary = async () => JSON.stringify((await edges()).map(edge => [edge.source, edge.target].sort().join('|')))
   await until('arrastar até o corpo do card liga', async () => await summary() === linked, 5000).catch(async () => {
-    if (await summary() === '[]') await dragToNote()
+    const first = await summary()
+    if (first === '[]') await dragToNote()
     await until('arrastar até o corpo do card liga', async () => await summary() === linked)
+      .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ first, now: await summary(), linked, alert: await page.locator('[role=alert]').allInnerTexts(), titles: (await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes)).map(node => node.data.title) })}`) })
   })
   // A2b: Conectar in the active card's menu lists the other cards. The menu's keys are its own: arrows do not move the
   // card and Escape closes the menu, the card staying active.
@@ -1326,11 +1328,68 @@ try {
   await removeDialog.getByRole('button', { name: 'Remover projeto', exact: true }).click()
   await until('projeto removido', async () => await stored() === null)
   if (await page.evaluate(async id => (await window.stcore.workspaces()).some(w => w.id === id), workspaceA) !== true) throw new Error('Remover levou outro projeto')
+  // Nomes únicos (N3): in the empty Projeto C, two Shell terminals from the canvas menu's preset are "Terminal" and
+  // "Terminal #2"; renaming one to another's name in other case is refused (in the card and by card:rename) and the
+  // title stays; Duplicar "Terminal #2" gives "Terminal #3"; two new notes are "Nota" and "Nota #2"; the numbered name
+  // in quotes reaches the right card from a shell (stcore note read / stcore list).
+  await page.getByRole('button', { name: 'Projeto C', exact: true }).click()
+  const workspaceC = await page.evaluate(async () => (await window.stcore.workspaces()).find(w => w.name === 'Projeto C').id)
+  const titlesC = () => page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id).layout.nodes.map(node => node.data.title), workspaceC)
+  const inC = name => shown('.card').filter({ has: page.getByRole('button', { name: `Renomear ${name}`, exact: true }) })
+  const paneMenu = async (x, y, ...path) => {
+    const box = await shown('.react-flow__pane').boundingBox()
+    await page.mouse.click(box.x + x, box.y + y, { button: 'right' })
+    for (const name of path) await page.getByRole('menuitem', { name, exact: true }).first().click()
+  }
+  await paneMenu(60, 80, 'Adicionar', 'Terminal', 'Shell')
+  await until('primeiro Terminal em C', async () => JSON.stringify(await titlesC()) === '["Terminal"]')
+  await paneMenu(560, 80, 'Adicionar', 'Terminal', 'Shell')
+  await until('Terminal e Terminal #2 em C', async () => JSON.stringify(await titlesC()) === '["Terminal","Terminal #2"]')
+    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await titlesC())}`) })
+  await inC('Terminal #2').waitFor()
+  await inC('Terminal #2').getByRole('button', { name: 'Renomear Terminal #2', exact: true }).press('Enter')
+  await page.getByRole('textbox', { name: 'Nome do card' }).fill('terminal')
+  await page.keyboard.press('Enter')
+  await page.getByRole('alert').filter({ hasText: 'Já existe outro card chamado "terminal" neste projeto.' }).waitFor()
+  await page.getByRole('alert').getByRole('button', { name: 'Fechar', exact: true }).click()
+  const byMain = await page.evaluate(async id => { const node = (await window.stcore.workspaces()).find(w => w.id === id).layout.nodes.find(node => node.data.title === 'Terminal #2'); return window.stcore.renameCard(id, node.id, 'TERMINAL').then(() => 'renamed', String) }, workspaceC)
+  if (!byMain.includes('Já existe outro card chamado') || JSON.stringify(await titlesC()) !== '["Terminal","Terminal #2"]' || !await inC('Terminal #2').count()) throw new Error('Renomear para o nome de outro card com outra caixa não foi recusado: ' + JSON.stringify({ byMain, titles: await titlesC() }))
+  await activate('Terminal #2')
+  await shown('[role=toolbar][aria-label="Ações de Terminal #2"]').getByRole('button', { name: 'Duplicar', exact: true }).click()
+  await until('Duplicar "Terminal #2" dá "Terminal #3"', async () => JSON.stringify(await titlesC()) === '["Terminal","Terminal #2","Terminal #3"]')
+    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await titlesC())}`) })
+  await inC('Terminal #3').waitFor()
+  for (const [x, y] of [[60, 420], [400, 420]]) {
+    await paneMenu(x, y, 'Adicionar', 'Nota')
+    await created('Opções da nota')
+  }
+  await until('Nota e Nota #2 em C', async () => JSON.stringify((await titlesC()).slice(3)) === '["Nota","Nota #2"]')
+    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await titlesC())}`) })
+  await inC('Nota #2').getByRole('textbox', { name: 'Conteúdo da nota' }).fill('marca da nota dois')
+  const nodesC = await page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id).layout.nodes, workspaceC)
+  await until('conteúdo da Nota #2 salvo', async () => page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id).layout.nodes.find(node => node.data.title === 'Nota #2').data.content === 'marca da nota dois', workspaceC))
+  const shellC = nodesC.find(node => node.data.title === 'Terminal'), noteC2 = nodesC.find(node => node.data.title === 'Nota #2')
+  await page.evaluate(async ({ id, source, target }) => { const layout = (await window.stcore.workspaces()).find(w => w.id === id).layout; await window.stcore.saveLayout(id, { ...layout, edges: [...layout.edges, { id: crypto.randomUUID(), source, target }] }) }, { id: workspaceC, source: shellC.id, target: noteC2.id })
+  const screenC = () => page.evaluate(id => window.stcore.snapshot(id), shellC.data.sessionId).then(snapshot => snapshot.data)
+  await until('prompt do pwsh em C', async () => (await screenC()).includes('PS '))
+  await page.evaluate(async id => { await window.stcore.input(id, "$r = stcore note read 'Nota #2' 2>&1; $l = @(stcore list --json | ConvertFrom-Json | Where-Object title -eq 'Nota #2');'CNAMED_' + ([string]$r -match 'nota dois') + '_' + $l.Count\r") }, shellC.data.sessionId)
+  await until('nome numerado entre aspas resolve o card certo', async () => (await screenC()).includes('CNAMED_True_1'), 20000)
+    .catch(async error => { throw new Error(`${error.message}: ${(await screenC()).slice(-600)}`) })
+  // stcore ask to the numbered Shell "Terminal #2" by its quoted name, through an edge: the line runs in that card (its
+  // own screen shows the result, "Terminal #3"'s does not) and the reply comes back to the asking shell.
+  const shellC2 = nodesC.find(node => node.data.title === 'Terminal #2'), shellC3 = nodesC.find(node => node.data.title === 'Terminal #3')
+  await page.evaluate(async ({ id, source, target }) => { const layout = (await window.stcore.workspaces()).find(w => w.id === id).layout; await window.stcore.saveLayout(id, { ...layout, edges: [...layout.edges, { id: crypto.randomUUID(), source, target }] }) }, { id: workspaceC, source: shellC.id, target: shellC2.id })
+  const screenOf = id => page.evaluate(id => window.stcore.snapshot(id), id).then(snapshot => snapshot.data)
+  await until('prompt do Terminal #2', async () => (await screenOf(shellC2.data.sessionId)).includes('PS '))
+  await page.evaluate(async id => { await window.stcore.input(id, "$a = stcore ask 'Terminal #2' \"'ASKED_' + (6*7)\" --timeout-ms 30000 2>&1; 'CASK_' + ([string]$a -match 'ASKED_42')\r") }, shellC.data.sessionId)
+  await until('stcore ask pelo nome numerado responde', async () => (await screenC()).includes('CASK_True'), 40000)
+    .catch(async error => { throw new Error(`${error.message}: ${(await screenC()).slice(-600)} | #2: ${(await screenOf(shellC2.data.sessionId)).slice(-300)}`) })
+  if (!(await screenOf(shellC2.data.sessionId)).includes('ASKED_42') || (await screenOf(shellC3.data.sessionId)).includes('ASKED_')) throw new Error('stcore ask "Terminal #2" não rodou no card certo')
   // Checked now (PSReadLine saves each line when it runs) and again once every shell of the app ended below (a profile
   // with SaveAtExit would write on exit).
   historyUntouched()
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close(); fixture.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, granted on connecting with no dialog, band, Interromper revokes, new agent in the same card inherits (B3.3b, 5.30b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight, credential manager from the menu creates, lists and deletes a profile without showing the token, credential chosen and unselected (Nenhuma) for jira (B2 part 2)', 'studio: Novo componente from the Olá template, preview connected with settings and theme.get, console relay, CodeMirror typing + Ctrl+S reloads the preview, preview CSP blocks an outside fetch and its self-navigation is refused (same instance, revoked), export by IPC, import under another id through the review screen, closing ends the preview (T8)', 'component exposes (E4): Olá exposes contador and saudacao, the agent connected by an edge reads them with stcore component list/read (text, --json envelope untrusted:true, --key, stcore list section), component_not_connected revealing nothing without the edge and after removing it, Recarregar clears and the old binding fails (component_document_changed), the studio preview is never listed', 'component messages (Mensagens M4, §14): the connected agent sends text by name (shown by Olá) and --data {contador:7} by binding (read back by component read), a parallel burst gets component_limit_exceeded without the payload, the old binding after Recarregar is component_document_changed, the studio preview takes Enviar mensagem de teste (from Teste) and never a CLI send, no edge is component_not_connected, a manifest without messages is component_not_accepting and declared without on(message) is component_not_listening', 'card indicators (Acabamentos A1, §15): none without an edge, expose and messages buttons (counts only) with it, opening the dialog on Agentes, gone when the edge is removed', 'switch card to the copy (C1): Editar duplicates Tarefas with origin, the studio notice, Usar cópia… and Voltar ao original in the card menu open new instances, the grant is not copied and the original keeps its own, an imported package drops origin (shown in the review) and is not offered as a copy', 'draft in the preview (B1/B2): Ctrl+Shift+Enter shows the unsaved file in the preview with the disk untouched, Ctrl+S clears the band, an invalid draft manifest blocks the preview and Ver última prévia válida resumes', 'real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, granted on connecting with no dialog, band, Interromper revokes, new agent in the same card inherits (B3.3b, 5.30b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight, credential manager from the menu creates, lists and deletes a profile without showing the token, credential chosen and unselected (Nenhuma) for jira (B2 part 2)', 'studio: Novo componente from the Olá template, preview connected with settings and theme.get, console relay, CodeMirror typing + Ctrl+S reloads the preview, preview CSP blocks an outside fetch and its self-navigation is refused (same instance, revoked), export by IPC, import under another id through the review screen, closing ends the preview (T8)', 'component exposes (E4): Olá exposes contador and saudacao, the agent connected by an edge reads them with stcore component list/read (text, --json envelope untrusted:true, --key, stcore list section), component_not_connected revealing nothing without the edge and after removing it, Recarregar clears and the old binding fails (component_document_changed), the studio preview is never listed', 'component messages (Mensagens M4, §14): the connected agent sends text by name (shown by Olá) and --data {contador:7} by binding (read back by component read), a parallel burst gets component_limit_exceeded without the payload, the old binding after Recarregar is component_document_changed, the studio preview takes Enviar mensagem de teste (from Teste) and never a CLI send, no edge is component_not_connected, a manifest without messages is component_not_accepting and declared without on(message) is component_not_listening', 'card indicators (Acabamentos A1, §15): none without an edge, expose and messages buttons (counts only) with it, opening the dialog on Agentes, gone when the edge is removed', 'switch card to the copy (C1): Editar duplicates Tarefas with origin, the studio notice, Usar cópia… and Voltar ao original in the card menu open new instances, the grant is not copied and the original keeps its own, an imported package drops origin (shown in the review) and is not offered as a copy', 'draft in the preview (B1/B2): Ctrl+Shift+Enter shows the unsaved file in the preview with the disk untouched, Ctrl+S clears the band, an invalid draft manifest blocks the preview and Ver última prévia válida resumes', 'unique card names (N3): two Shell presets are Terminal and Terminal #2, renaming to another card\'s name in other case is refused in the card and by card:rename, Duplicar Terminal #2 gives Terminal #3, two new notes are Nota and Nota #2, the numbered name in quotes reaches the right connected note (stcore note read / list) and the right Shell (stcore ask "Terminal #2" runs the line there and replies)', 'real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)

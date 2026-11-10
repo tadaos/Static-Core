@@ -20,6 +20,8 @@ M1 em implementação. Canvas, múltiplos workspaces, terminais, roles e notas c
 
 Terminais gerenciados recebem `stcore` no PATH e credenciais da própria sessão. A CLI exige Node 24 externo também no pacote Windows. Exemplos: `stcore list`, `stcore send <alvo> "pedido"`, `stcore ask <alvo> "pedido" --timeout-ms 60000`, `stcore status <requestId>` e `stcore reply <requestId> -` (resposta pelo stdin). Para consultar a tela de um peer autorizado, use `stcore check <alvo>`; isso é diagnóstico. `unknown` não é sucesso e não deve ser reenviado automaticamente. Tokens não são sandbox.
 
+**Nomes de cards.** O nome de cada card (terminal, nota, Portal, componente) é único no projeto, sem diferenciar maiúsculas: "claude" colide com "Claude". Cards criados automaticamente (preset no menu do canvas, Nota, Portal, Componente, Duplicar, `stcore note create`) ganham o próximo número livre: Claude, Claude #2; Duplicar "X #2" dá "X #3". Renomear ou escolher no modal um nome já usado é recusado com "Já existe outro card chamado ... neste projeto." e nada muda. Na CLI, use o nome exatamente como aparece no `stcore list`, entre aspas: `stcore ask "Claude #2" "pedido"`. Projetos antigos com nomes repetidos são numerados no boot. Contrato em §6.1 §10.
+
 Hooks são configurados por invocação. O Codex pode exigir revisão de trust para o comando exato; o aplicativo não o aceita automaticamente. Versões Claude não reconhecidas ficam sem entrega automática por padrão. Abrir um agente pode consumir sua assinatura/créditos; os smokes atuais usam apenas PowerShell.
 
 ## Componentes customizados e Estúdio
