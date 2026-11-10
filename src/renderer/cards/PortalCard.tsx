@@ -5,7 +5,7 @@ import { api } from '../api'
 import { CardTitle } from '../card-title'
 import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
 import type { MenuEntry } from '../menus/ContextMenu'
-import { Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
+import { CardHeader, Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
 
 type Attach = Awaited<ReturnType<DesktopApi['portalCreate']>>
 const clean = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
@@ -150,8 +150,8 @@ export function PortalBody({ id, data, dropTarget, ports, active = true, moved =
   return <article className={`card portal${dropTarget ? ' drop-target' : ''}`} onContextMenu={event => menu.show(event, pageEntries)}>
     {menu.element}
     <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)}/>
-    <header><span className="card-icon" aria-hidden>◎</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
-      <small className="card-state portal-title" title={progress?.title ?? undefined}><i className={`state-dot tone-${problem || stalled ? 'error' : loading || !progress?.attached ? 'progress' : 'ok'}`} aria-hidden/>{progress?.title || (problem || stalled ? 'erro' : loading || !progress?.attached ? 'carregando' : 'carregado')}</small></header>
+    <CardHeader id={id} title={String(data.title)}><span className="card-icon" aria-hidden>◎</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
+      <small className="card-state portal-title" title={progress?.title ?? undefined}><i className={`state-dot tone-${problem || stalled ? 'error' : loading || !progress?.attached ? 'progress' : 'ok'}`} aria-hidden/>{progress?.title || (problem || stalled ? 'erro' : loading || !progress?.attached ? 'carregando' : 'carregado')}</small></CardHeader>
     <form className="portal-bar nodrag nokey" onSubmit={event => { event.preventDefault(); go(address ?? progress?.url ?? '') }}>
       <button type="button" aria-label="Voltar" title="Voltar" disabled={!progress?.canGoBack} onClick={() => history('back')}>←</button>
       <button type="button" aria-label="Avançar" title="Avançar" disabled={!progress?.canGoForward} onClick={() => history('forward')}>→</button>

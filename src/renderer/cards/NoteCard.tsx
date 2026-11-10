@@ -4,7 +4,7 @@ import type { DesktopApi } from '../../../packages/protocol'
 import { api } from '../api'
 import { CardTitle } from '../card-title'
 import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
-import { Context, Ports, Shield, useDropTarget, type CardBodyProps } from './context'
+import { CardHeader, Context, Ports, Shield, useDropTarget, type CardBodyProps } from './context'
 
 export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBodyProps) {
   const context = useContext(Context)
@@ -61,7 +61,7 @@ export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBod
     onContextMenu={event => menu.show(event, [{ label: 'Copiar conteúdo', disabled: !text, onSelect: () => void navigator.clipboard.writeText(text).catch(() => {}) }])}>
     {menu.element}
     <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)}/>
-    <header><span className="card-icon" aria-hidden>≡</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/> <small className="card-state" title={conflict ? 'Conflito de revisão' : saving ? 'Salvando' : 'Salvo'}><i className={`state-dot tone-${conflict ? 'error' : saving ? 'progress' : 'ok'}`} aria-hidden/>r{revision}</small></header>{ports}
+    <CardHeader id={id} title={String(data.title)}><span className="card-icon" aria-hidden>≡</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/> <small className="card-state" title={conflict ? 'Conflito de revisão' : saving ? 'Salvando' : 'Salvo'}><i className={`state-dot tone-${conflict ? 'error' : saving ? 'progress' : 'ok'}`} aria-hidden/>r{revision}</small></CardHeader>{ports}
     <div className="card-body"><textarea ref={field} className="nodrag nowheel" value={text} onChange={e => edit(e.target.value)} onBlur={save} placeholder="Nota em Markdown" aria-label="Conteúdo da nota"/><Shield active={active}/></div>
     {(message || conflict) && <footer><small>{message}</small>{conflict && <button className="nodrag" onClick={() => void readCurrent()}>Ler revisão atual</button>}</footer>}
   </article>

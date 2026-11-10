@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
-import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, MiniMap, ConnectionMode, NodeResizer, Panel, applyNodeChanges, useReactFlow, useStore, type NodeProps, type Viewport } from '@xyflow/react'
+import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, MiniMap, ConnectionMode, NodeResizer, Panel, ViewportPortal, applyNodeChanges, useReactFlow, useStore, type NodeProps, type Viewport } from '@xyflow/react'
 import type { CanvasNode, GridSplit, Layout, LayoutView, Preset } from '../../../packages/protocol'
-import { Context, OffGrid, Ports } from '../cards/context'
+import { Context, Maximize, OffGrid, Ports } from '../cards/context'
+import { maximizedRect } from './maximize'
 import { canvasCommands } from '../menus/CommandPalette'
 import { TOPBAR_SLOT } from '../menus/Toolbar'
 import { createPortal } from 'react-dom'
@@ -25,9 +26,9 @@ function UnknownNode({ data }: NodeProps) { return <article className="card"><he
 const GridMode = createContext(false)
 function resizable(Card: ComponentType<NodeProps>, minWidth: number, minHeight: number) {
   return function Resizable(props: NodeProps) {
-    const grid = useContext(GridMode)
+    const grid = useContext(GridMode), maximized = useContext(Maximize)?.maximized ?? null
     // While resizing, pages (a Portal's webview, a component's iframe) let the pointer through so the drag never stalls.
-    return <><NodeResizer isVisible={!grid} minWidth={minWidth} minHeight={minHeight}
+    return <><NodeResizer isVisible={!grid && maximized === null}minWidth={minWidth} minHeight={minHeight}
       onResizeStart={() => document.body.classList.add('card-resizing')} onResizeEnd={() => document.body.classList.remove('card-resizing')}/><Card {...props}/></>
   }
 }
@@ -76,6 +77,11 @@ export function Canvas(props: { layout: Layout; onChange(layout: Layout): void; 
 function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area, preset?: Preset): void }) {
   const [tool, setTool] = useState<ToolKind | null>(null)
   const [active, setActive] = useState<string | null>(null)
+  // Maximizar (plano-maximizar-card): the card risen over the canvas, in memory only, never saved. `maximizedRef` is
+  // the effective one (below), for listeners.
+  const [maximizedId, setMaximized] = useState<string | null>(null)
+  const maximizedRef = useRef<string | null>(null)
+  const toggleMaximized = useCallback((nodeId: string) => { if (maximizedRef.current === nodeId) setMaximized(null); else { setActive(nodeId); setMaximized(nodeId) } }, [])
   // Remembered in this renderer's localStorage, like the sidebar.
   const [minimap, setMinimap] = useState(() => { try { return localStorage.getItem(MINIMAP) === '1' } catch { return false } })
   const showMinimap = (shown: boolean) => { setMinimap(shown); try { localStorage.setItem(MINIMAP, shown ? '1' : '0') } catch { /* kept for this run */ } }
@@ -90,13 +96,18 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     return { live: new Set(Object.values(busy).flatMap(({ pairs }) => pairs.map(pair => pair.split('>').map(normalize).join('>')))), report }
   }, [busy, report])
   useEffect(() => {
-    const leave = (event: KeyboardEvent) => { if (event.key === 'Escape' && !(event.target instanceof Element && event.target.closest(OWNS_ESCAPE))) setActive(null) }
+    // The canvas's Esc: a maximized card is restored first (and stays active), the next Esc lets it go.
+    const leave = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || (event.target instanceof Element && event.target.closest(OWNS_ESCAPE))) return
+      if (maximizedRef.current !== null) setMaximized(null); else setActive(null)
+    }
     window.addEventListener('keydown', leave)
-    const portal = api.onPortalDeactivate(node => setActive(current => current === node.portalId ? null : current))
-    const component = api.onComponentEscape(node => setActive(current => current === node.nodeId ? null : current))
+    // Esc in a Portal's page or a component's iframe also restores that card when it is the maximized one.
+    const portal = api.onPortalDeactivate(node => { setActive(current => current === node.portalId ? null : current); setMaximized(current => current === node.portalId ? null : current) })
+    const component = api.onComponentEscape(node => { setActive(current => current === node.nodeId ? null : current); setMaximized(current => current === node.nodeId ? null : current) })
     return () => { window.removeEventListener('keydown', leave); portal(); component() }
   }, [])
-  const choose = (kind: ToolKind | null) => { setActive(null); setTool(kind) }
+  const choose = (kind: ToolKind | null) => { setMaximized(null); setActive(null); setTool(kind) }
   // The canvas's right-click menu (like the Maestri's): Adicionar puts the card at the clicked point in its default
   // size (a preset's Terminal is created at once, Novo terminal… opens its options), then the view's own toggles.
   const flow = useReactFlow()
@@ -132,7 +143,15 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
   useEffect(() => { if (!grid) return; const next = withSlots(layout, count); if (next) onChange(next) }, [grid, layout, count])
   const width = useStore(state => state.width), height = useStore(state => state.height)
   const area = { x: 0, y: GRID_TOP, width: Math.max(0, width - (placement.off.length ? OFF_WIDTH : 0)), height: Math.max(0, height - GRID_TOP) }
-  const nodes = layout.nodes.map(n => {
+  const shownWorkspace = useContext(Context).visible !== false
+  // The effective maximized card: none while its workspace is hidden, once it is removed or, in the grid, off it; the
+  // state follows (restored for good), and so does switching canvas ↔ grade.
+  const maximized = maximizedId !== null && shownWorkspace && layout.nodes.some(node => node.id === maximizedId) && (!grid || placement.slots[maximizedId] !== undefined) ? maximizedId : null
+  maximizedRef.current = maximized
+  useEffect(() => { if (maximizedId !== null && maximized === null) setMaximized(null) }, [maximizedId, maximized])
+  const shownGrid = useRef(grid)
+  useEffect(() => { if (shownGrid.current !== grid) { shownGrid.current = grid; setMaximized(null) } }, [grid])
+  const placed = (n: CanvasNode) => {
     const shown = { ...n, type: n.type in nodeTypes ? n.type : 'unknown', selected: n.id === active }
     if (!grid) return { ...shown, className: n.width && n.height ? 'sized' : undefined }
     const slot = placement.slots[n.id]
@@ -140,10 +159,40 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     if (slot === undefined) return { ...shown, draggable: false, className: 'off-grid' }
     const cell = cellRect(split, slot, area)
     return { ...shown, position: { x: cell.x, y: cell.y }, width: cell.width, height: cell.height, draggable: false, className: 'sized in-grid' }
+  }
+  // Maximized: that card takes the central rectangle at zoom 1, above the backdrop (zIndex on the node: React Flow
+  // writes it inline); the others stay mounted and alive but inert. The saved place and size are never touched.
+  const nodes = layout.nodes.map(n => {
+    const node = placed(n)
+    if (maximized === null) return node
+    if (n.id !== maximized) return { ...node, draggable: false, domAttributes: { inert: true } }
+    const rect = maximizedRect({ x: 0, y: 0, width, height }, MINIMUM[node.type as keyof typeof MINIMUM] ?? MINIMUM.unknown)
+    return { ...node, position: { x: rect.x, y: rect.y }, width: rect.width, height: rect.height, draggable: false, zIndex: 2000, className: 'sized maximized' }
   })
+  // Focus goes to the maximized card and comes back where it was on restore; the change is announced.
+  const domNode = useStore(state => state.domNode)
+  const [announced, setAnnounced] = useState('')
+  useEffect(() => {
+    if (maximized === null) return
+    const before = document.activeElement, title = (id: string) => String(layout.nodes.find(node => node.id === id)?.data.title ?? 'Card')
+    const element = domNode?.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(maximized)}"]`)
+    if (!element?.contains(before)) element?.focus({ preventScroll: true })
+    setAnnounced(`${title(maximized)} maximizado`)
+    const shown = maximized
+    return () => {
+      setAnnounced(`${title(shown)} restaurado`)
+      if (before instanceof HTMLElement && before !== document.body && before.isConnected && !before.closest('[inert]')) before.focus({ preventScroll: true })
+      else element?.focus({ preventScroll: true })
+    }
+  }, [maximized])
+  // The palette's viewport commands restore first and act once the canvas's viewport is back (GridViewport's effect,
+  // a child's, runs before this one).
+  const afterRestore = useRef<(() => void) | null>(null)
+  const restoreThen = (action: () => void) => { if (maximizedRef.current === null) return action(); afterRestore.current = action; setMaximized(null) }
+  useEffect(() => { const run = afterRestore.current; if (run && maximized === null) { afterRestore.current = null; run() } })
+  const maximize = useMemo(() => ({ maximized, toggle: toggleMaximized }), [maximized, toggleMaximized])
   const view = (next: LayoutView) => { setTool(null); onChange({ ...layout, view: next }) }
   // The palette's canvas actions, for the visible workspace only (re-registered on each render, so never stale).
-  const shownWorkspace = useContext(Context).visible !== false
   // The component menu and the mode switch live in the topbar, for the visible workspace only.
   const [slot, setSlot] = useState<HTMLElement | null>(null)
   useEffect(() => { setSlot(shownWorkspace ? document.getElementById(TOPBAR_SLOT) : null) }, [shownWorkspace])
@@ -151,8 +200,8 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     if (!shownWorkspace) return
     canvasCommands.current = {
       cards: () => layout.nodes.map(node => ({ id: node.id, title: String(node.data.title ?? node.type) })), grid,
-      focus: nodeId => { const node = flow.getNode(nodeId); if (!node) return; setActive(nodeId); void flow.fitView({ nodes: [{ id: nodeId }], maxZoom: 1, duration: 200 }) },
-      fit: () => void flow.fitView(), toggleView: () => view({ mode: grid ? 'canvas' : 'grid', split }), add: choose
+      focus: nodeId => restoreThen(() => { const node = flow.getNode(nodeId); if (!node) return; setActive(nodeId); void flow.fitView({ nodes: [{ id: nodeId }], maxZoom: 1, duration: 200 }) }),
+      fit: () => restoreThen(() => void flow.fitView()), toggleView: () => view({ mode: grid ? 'canvas' : 'grid', split }), add: choose
     }
     return () => { canvasCommands.current = null }
   })
@@ -161,9 +210,11 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     const slot = active !== null && placement.slots[active] !== undefined ? placement.slots[active] : count - 1
     onChange(placeInGrid(layout, nodeId, slot, count)); setActive(nodeId)
   }
-  return <GridMode.Provider value={grid}><OffGrid.Provider value={off}><ActivityContext.Provider value={activity}><ReactFlow ariaLabelConfig={ARIA} minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: grid }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
-    panOnDrag={!tool && !grid} zoomOnScroll={false} panOnScroll={!grid}zoomOnPinch={!grid} zoomOnDoubleClick={!grid} nodesDraggable={!grid} nodesConnectable={!grid}
-    multiSelectionKeyCode={null} selectionKeyCode={null} onPaneClick={() => setActive(null)} className={grid ? 'grid-mode' : undefined}
+  // Grid or maximized: the view is fixed at zoom 1 and nothing moves, connects or zooms.
+  const fixed = grid || maximized !== null
+  return <GridMode.Provider value={grid}><OffGrid.Provider value={off}><Maximize.Provider value={maximize}><ActivityContext.Provider value={activity}><ReactFlow ariaLabelConfig={ARIA} minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: fixed }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
+    panOnDrag={!tool && !fixed} zoomOnScroll={false} panOnScroll={!fixed} zoomOnPinch={!fixed} zoomOnDoubleClick={!fixed} nodesDraggable={!fixed} nodesConnectable={!fixed}
+    multiSelectionKeyCode={null} selectionKeyCode={null} onPaneClick={() => setActive(null)} className={[grid && 'grid-mode', maximized !== null && 'maximizing'].filter(Boolean).join(' ') || undefined}
     // T7: a component file dropped on the canvas's empty area opens the import review. Only an OS file drag (the
     // connection drag is React Flow's pointer events, not HTML drag and drop) and never over a card, whose body
     // (a terminal, a note, a component's own page) keeps the drop to itself.
@@ -174,7 +225,10 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
       // §11: the focused card itself (not a terminal or field inside it) moves by arrows, 8 px or 32 with Shift, and
       // resizes with Alt down to its kind's D9 minimum; saved like a drag or a NodeResizer change.
       const step = ARROWS[event.key], target = event.target as HTMLElement
-      if (grid || !step || !target.classList?.contains('react-flow__node') || event.ctrlKey || event.metaKey) return
+      // The canvas's first Esc on a maximized card restores and keeps it active: taken here, before React Flow's node
+      // wrapper (its Esc unselects) and the window listener; Esc owned by a terminal, field or menu stays theirs.
+      if (event.key === 'Escape' && maximized !== null && !target.closest?.(OWNS_ESCAPE)) { event.preventDefault(); event.stopPropagation(); setMaximized(null); return }
+      if (fixed || !step || !target.classList?.contains('react-flow__node') || event.ctrlKey || event.metaKey) return
       const nodeId = target.getAttribute('data-id'), node = layout.nodes.find(item => item.id === nodeId)
       if (!node) return
       event.preventDefault(); event.stopPropagation()
@@ -189,8 +243,8 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     }}
     onNodesChange={changes => {
       for (const change of changes) if (change.type === 'select') setActive(current => change.selected ? change.id : current === change.id ? null : current)
-      // In the grid the nodes' place and size are the grid's: only the canvas's changes are saved.
-      const kept = grid ? [] : changes.filter(change => change.type !== 'select')
+      // In the grid (or maximized) the nodes' place and size are the view's: only the canvas's changes are saved.
+      const kept = fixed ? [] : changes.filter(change => change.type !== 'select')
       if (kept.length) onChange({ ...layout, nodes: applyNodeChanges(kept, layout.nodes) as CanvasNode[] })
     }}
     connectionMode={ConnectionMode.Loose} connectionRadius={40}
@@ -202,27 +256,35 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
       const nodeId = document.elementFromPoint(point.clientX, point.clientY)?.closest('.react-flow__node')?.getAttribute('data-id')
       if (nodeId && nodeId !== connection.fromNode.id) connect(connection.fromNode.id, nodeId)
     }}>
-    <GridViewport grid={grid}/>
+    <GridViewport identity={fixed}/>
     {paneMenu.element}
-    {!grid && <><Background gap={24} size={2} color="var(--sc-dot)"/><Zoom minimap={minimap} onMinimap={showMinimap}/>{minimap && <Minimap/>}</>}
-    <Panel position="top-center" className="component-panel"><ComponentMenu tool={tool} disabled={false} choose={choose}/></Panel>
+    {/* The backdrop lives in the viewport (zoom 1 here, so screen coordinates), between the other cards and the maximized
+        one; .maximizing lifts the renderer over the panels. A click restores and never reaches the pane. */}
+    {maximized !== null && <ViewportPortal><div className="maximize-backdrop nopan" aria-hidden="true" style={{ width, height }}
+      onMouseDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
+      onContextMenu={event => { event.preventDefault(); event.stopPropagation() }}
+      onClick={event => { event.stopPropagation(); setMaximized(null) }}/></ViewportPortal>}
+    <p className="sr-only" role="status" aria-live="polite">{announced}</p>
+    {!fixed && <><Background gap={24} size={2} color="var(--sc-dot)"/><Zoom minimap={minimap} onMinimap={showMinimap}/>{minimap && <Minimap/>}</>}
+    <Panel position="top-center" className="component-panel" inert={maximized !== null}><ComponentMenu tool={tool} disabled={false} choose={choose}/></Panel>
     {slot && createPortal(<ViewSwitch grid={grid} split={split} onView={view}/>, slot)}
-    {grid && placement.off.length > 0 && <Panel position="top-right" className="off-grid-list">
+    {grid && placement.off.length > 0 && <Panel position="top-right" className="off-grid-list" inert={maximized !== null}>
       <p id="off-grid-title">Fora da grade</p>
       <ul aria-labelledby="off-grid-title">{placement.off.map(nodeId => { const title = String(layout.nodes.find(node => node.id === nodeId)?.data.title)
         return <li key={nodeId}><button title={active && placement.slots[active] !== undefined ? 'Troca com o card ativo' : 'Vai para a última vaga'} onClick={() => bring(nodeId)}>{title}</button></li> })}</ul>
     </Panel>}
     {tool && <DrawLayer tool={tool} onCancel={cancel} onDraw={area => { setTool(null); create(tool, area) }}/>}
-  </ReactFlow></ActivityContext.Provider></OffGrid.Provider></GridMode.Provider>
+  </ReactFlow></ActivityContext.Provider></Maximize.Provider></OffGrid.Provider></GridMode.Provider>
 }
 
-// The canvas's viewport is kept while the grid shows (at zoom 1, unmoved) and comes back with the canvas.
-function GridViewport({ grid }: { grid: boolean }) {
+// The canvas's viewport is kept while the grid or a maximized card shows (at zoom 1, unmoved) and comes back with the
+// canvas: one condition, so switching between the two never saves the identity over the real viewport.
+function GridViewport({ identity }: { identity: boolean }) {
   const flow = useReactFlow(), saved = useRef<Viewport | null>(null)
   useEffect(() => {
-    if (grid) { saved.current = flow.getViewport(); void flow.setViewport({ x: 0, y: 0, zoom: 1 }) }
+    if (identity) { saved.current = flow.getViewport(); void flow.setViewport({ x: 0, y: 0, zoom: 1 }) }
     else if (saved.current) { void flow.setViewport(saved.current); saved.current = null }
-  }, [grid])
+  }, [identity])
   return null
 }
 // Canvas ↔ grade for this workspace (saved with its layout), and the grid's split.

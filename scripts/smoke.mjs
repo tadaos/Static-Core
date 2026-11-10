@@ -182,20 +182,18 @@ try {
   await until('stcore list pelo pipe, sem token', async () => (await screen()).includes('LIST_pwsh_True_TOKEN_False'), 20000)
   // Card names (L1.2), renamed in the UI and persisted in the layout. Before the edge below, which is saved through
   // IPC behind the renderer's back: a later layout save from the UI would drop it.
-  // L4.5: the three ways in, pencil, double click on the name and Renomear in the card menu, for both card kinds.
-  // The pencil by keyboard; the double click once real (the note) and once dispatched (the terminal).
+  // L4.5: the ways in, pencil (by keyboard and by click) and Renomear in the card menu, for both card kinds. A double
+  // click on the name no longer renames (it maximizes the card: plano-maximizar-card).
   const card = name => page.locator('.card', { has: page.getByRole('button', { name: `Renomear ${name}`, exact: true }) })
   const ways = {
     pencil: name => page.getByRole('button', { name: `Renomear ${name}`, exact: true }).press('Enter'),
-    // A real double click on the note, so the canvas's zoom handler sees it; a dispatched one on the terminal (it
-    // never reaches d3-zoom, so it checks only the rename).
-    doubleClick: name => name === 'Rascunho' ? card(name).locator('span.card-title').dblclick() : card(name).locator('span.card-title').dispatchEvent('dblclick'),
+    pencilClick: name => page.getByRole('button', { name: `Renomear ${name}`, exact: true }).click(),
     // A2b: Renomear in the active card's menu.
     menu: async name => { await activate(name); await actions(name).getByRole('button', { name: 'Renomear', exact: true }).click() }
   }
-  // The double click must not also reach the canvas's double-click zoom.
+  // No way in may move the canvas's viewport.
   const viewport = () => shown('.react-flow__viewport').evaluate(element => element.style.transform)
-  for (const [way, from, to] of [['pencil', 'Nota', 'Rascunho'], ['doubleClick', 'Rascunho', 'Lista'], ['menu', 'Lista', 'Plano do dia'], ['menu', 'Terminal', 'Tela'], ['doubleClick', 'Tela', 'Servidor']]) {
+  for (const [way, from, to] of [['pencil', 'Nota', 'Rascunho'], ['pencilClick', 'Rascunho', 'Lista'], ['menu', 'Lista', 'Plano do dia'], ['menu', 'Terminal', 'Tela'], ['pencilClick', 'Tela', 'Servidor']]) {
     const before = await viewport()
     await ways[way](from)
     await page.waitForTimeout(600)

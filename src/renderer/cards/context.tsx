@@ -3,6 +3,7 @@ import { Handle, Position, useConnection } from '@xyflow/react'
 import type { AutoResumeProgress } from '../../../packages/protocol'
 import type { ComponentCardNodeSummary } from '../../../packages/protocol/components'
 import type { CardMenuItem } from '../card-title'
+import { ignoresDoubleClick } from '../canvas/maximize'
 
 // links: the cards this one can be connected to (L4.3, Conectar); options: opens the card's options modal (A1b);
 // autoResume: the card's item in the boot's auto-resume (§6.5), and its cancel; capture: this run may collect a
@@ -19,6 +20,19 @@ export const Context = createContext<CardContext>({ workspace: '', noteSaved() {
 export const OffGrid = createContext<ReadonlySet<string>>(new Set())
 // A card is on screen when its workspace is and, in the grid, it has a slot.
 export function useVisible(id: string) { return useContext(Context).visible !== false && !useContext(OffGrid).has(id) }
+// Maximizar (plano-maximizar-card): the canvas's maximized card and its toggle; null outside the canvas, where the
+// header neither toggles nor shows the button.
+export const Maximize = createContext<{ maximized: string | null; toggle(id: string): void } | null>(null)
+// A card's header: its double click (not on its controls) and its ⤢ button toggle this card. `nopan` keeps the native
+// dblclick from React Flow's double-click zoom (d3 listens below React's root, so stopPropagation alone is too late);
+// the header stays a drag handle (React Flow drags by noDragClassName only).
+export function CardHeader({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+  const maximize = useContext(Maximize)
+  if (!maximize) return <header>{children}</header>
+  const on = maximize.maximized === id
+  return <header className="nopan" onDoubleClick={event => { if (ignoresDoubleClick(event.target)) return; event.stopPropagation(); maximize.toggle(id) }}>{children}
+    <button className="card-maximize nodrag" aria-pressed={on} aria-label={`${on ? 'Restaurar' : 'Maximizar'} ${title}`} title={on ? 'Restaurar (duplo clique no cabeçalho)' : 'Maximizar (duplo clique no cabeçalho)'} onClick={() => maximize.toggle(id)}>⤢</button></header>
+}
 export function Shield({ active }: { active: boolean }) { return active ? null : <div className="card-shield" aria-hidden="true"/> }
 
 // The React Flow side of a card, used only by the node wrappers: a card body renders the same outside the canvas.

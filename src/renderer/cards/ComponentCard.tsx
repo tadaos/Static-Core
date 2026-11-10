@@ -12,7 +12,7 @@ import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
 import type { MenuEntry } from '../menus/ContextMenu'
 import { Modal } from '../menus/Modal'
 import { SWITCH_WARNING, switchOptions } from '../menus/component-switch'
-import { Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
+import { CardHeader, Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
 
 const clean = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 // What the card says for each closed code (§6.4 §5); anything else is shown as a generic failure, never raw text.
@@ -159,10 +159,10 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   return <article className={`card component${dropTarget ? ' drop-target' : ''}`} data-phase={phase} onContextMenu={showMenu}>
     {menu.element}
     <CardToolbar id={id} title={title} active={active} end={end} onRename={() => setRenaming(true)} onOptions={onOptions} actions={actions}/>
-    <header><span className="card-icon" aria-hidden>▥</span><CardTitle title={title} editing={renaming} onEditing={setRenaming} onRename={next => context.rename(id, next)}/><small className="card-state"><i className={`state-dot tone-${TONES[phase]}`} aria-hidden/>{PHASES[phase]}</small>
+    <CardHeader id={id} title={title}><span className="card-icon" aria-hidden>▥</span><CardTitle title={title} editing={renaming} onEditing={setRenaming} onRename={next => context.rename(id, next)}/><small className="card-state"><i className={`state-dot tone-${TONES[phase]}`} aria-hidden/>{PHASES[phase]}</small>
       {componentId && indicators.exposed && <button className="nodrag component-indicator" aria-label={indicators.exposed} title={indicators.exposed} {...indicatorEvents}><span aria-hidden>◈</span></button>}
       {componentId && indicators.messages && <button className="nodrag component-indicator" aria-label={indicators.messages} title={indicators.messages} {...indicatorEvents}><span aria-hidden>✉</span></button>}
-      {status && status.grants.length > 0 && <button className="nodrag component-grants-open" onClick={() => openDialog('grants')}>Permissões</button>}</header>
+      {status && status.grants.length > 0 && <button className="nodrag component-grants-open" onClick={() => openDialog('grants')}>Permissões</button>}</CardHeader>
     {problem && <p className="card-hint" role="status">{problem}<button className="nodrag" onClick={() => setAttempt(value => value + 1)}>Recarregar</button>
       {phase === 'error' && recordedOrigin && context.switchComponent && <button className="nodrag" title={`Volta a usar ${recordedOrigin}`} onClick={() => ask({ id: recordedOrigin, name: recordedOrigin }, true)}>Voltar ao original</button>}</p>}
     {!problem && status && undecided.length > 0 && <p className="card-hint" role="status">Este componente pede acesso a: {undecided.map(grant => capabilityLabel(grant.capability)).join(', ')}.<button className="nodrag" onClick={() => openDialog('grants')}>Revisar</button></p>}
