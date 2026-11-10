@@ -11,6 +11,8 @@ export function normalizeTitle(input: string, others: string[]): { title: string
   return others.includes(title) ? { title, warning: `Já existe outro card chamado "${title}" neste projeto: pedidos por esse nome vão falhar até você renomear um deles.` } : { title }
 }
 
+// The IPC error prefix ("Error invoking remote method 'x': Error: ") says nothing to the user.
+export const ipcMessage = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 // Terminal cards from before data.program carry the program only in their title: keep it before the title changes,
 // or the Fila button and Reabrir would follow the new name.
 export function renamedData(type: string, data: Record<string, unknown>, title: string): Record<string, unknown> {

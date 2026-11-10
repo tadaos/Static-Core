@@ -1,6 +1,7 @@
 import type { CanvasNode, CardArea, TerminalOptions as Options } from '../../../packages/protocol'
+import { cleanName } from '../../../packages/protocol/card-names'
 import { api } from '../api'
-import { normalizeTitle, renamedData } from '../card-title'
+import { ipcMessage, normalizeTitle, renamedData } from '../card-title'
 import type { Layouts } from '../card-actions'
 import { startupMessage } from '../startup-message'
 import { NoteOptions } from './NoteOptions'
@@ -19,10 +20,10 @@ export function CardOptions({ target, workspaceCwd, layouts, warn, onClose }: { 
     await layouts.settled()
     const created = await api.createTerminal(workspaceId, options, area)
     const layout = layouts.get(workspaceId)
-    const node: CanvasNode = { id: created.nodeId, type: 'terminal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { ...options, program: 'pwsh', sessionId: created.sessionId } }
+    const node: CanvasNode = { id: created.nodeId, type: 'terminal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { ...options, title: created.title, program: 'pwsh', sessionId: created.sessionId } }
     if (layout) layouts.set(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
     const message = startupMessage(created.startup)
-    if (message) warn(`${options.title}: ${message}`)
+    if (message) warn(`${created.title}: ${message}`)
   }}/>
   const { workspaceId, nodeId } = target
   const node = layouts.get(workspaceId)?.nodes.find(node => node.id === nodeId)
@@ -41,11 +42,16 @@ export function CardOptions({ target, workspaceCwd, layouts, warn, onClose }: { 
   if (node.type === 'terminal') return <TerminalOptions data={node.data} workspaceCwd={workspaceCwd} normalize={normalize} onClose={onClose} save={async (options: Options) => {
     await layouts.settled()
     await api.configureCard(workspaceId, nodeId, options)
-    // The local copy follows what main saved; a later layout save keeps main's values anyway.
-    change(node => { const { cwd: _, ...data } = node.data; return { ...data, ...options } })
+    // The local copy follows what main saved (title cleaned as main does); a later layout save keeps main's values anyway.
+    change(node => { const { cwd: _, ...data } = node.data; return { ...data, ...options, title: cleanName(options.title) } })
   }}/>
-  return <NoteOptions data={node.data} normalize={normalize} onClose={onClose} save={({ title, color }) => change(node => {
-    const { color: _, ...data } = renamedData(node.type, node.data, title)
-    return color ? { ...data, color } : data
-  })}/>
+  // The name is main's (card:rename, only when it changed); the color is the renderer's. A refused name changes nothing.
+  return <NoteOptions data={node.data} normalize={normalize} onClose={onClose} save={({ title, color }) => void (async () => {
+    await layouts.settled()
+    const saved = title === node.data.title ? title : (await api.renameCard(workspaceId, nodeId, title)).title
+    change(node => {
+      const { color: _, ...data } = renamedData(node.type, node.data, saved)
+      return color ? { ...data, color } : data
+    })
+  })().catch(error => warn(ipcMessage(error)))}/>
 }

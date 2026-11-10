@@ -1,8 +1,8 @@
 import { app } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { CardAreaSchema, LaunchSchema, TerminalOptionsSchema, type Layout, type ReopenResult, type StartupResult } from '../../../packages/protocol'
-import { configureTerminal } from '../card-data'
+import { CardAreaSchema, LaunchSchema, TerminalOptionsSchema, uniqueName, type Layout, type ReopenResult, type StartupResult } from '../../../packages/protocol'
+import { assertNameFree, configureTerminal, renameCard } from '../card-data'
 import { checkStartup, effectiveCwd, isDirectory, loadPresets, secretWarning } from '../presets'
 import { preferredRole } from '../session-services'
 import { cardReopener } from '../reopen'
@@ -12,6 +12,7 @@ import type { Core } from './core'
 import type { Launches } from './launches'
 import type { CardSync } from './card-sync'
 
+const TerminalCreateSchema = TerminalOptionsSchema.extend({ naming: z.enum(['auto', 'exact']).optional() })
 // Terminal cards: create, options, Reabrir/Continuar, and the PTY's own channel (snapshot, input, resize, stop).
 export function wireTerminals(core: Core, launches: Launches, cards: CardSync, creating: Map<string, Set<string>>, autoResume: () => AutoResume) {
   const { store, id, registry, terminals, roleList, handle, links } = core
@@ -19,26 +20,40 @@ export function wireTerminals(core: Core, launches: Launches, cards: CardSync, c
   // A drawn Terminal (A1c, §6.1 §8): the shell starts in the card's effective cwd, main saves the node (as Reabrir
   // does) and runs its startup with Enter.
   handle('terminal:create', async (workspace, input, rawArea) => {
-    const workspaceId = id.parse(workspace), options = TerminalOptionsSchema.parse(input), area = CardAreaSchema.parse(rawArea)
+    const workspaceId = id.parse(workspace), { naming, ...rest } = TerminalCreateSchema.parse(input), options = TerminalOptionsSchema.parse(rest), area = CardAreaSchema.parse(rawArea)
     const workspaceCwd = store.workspace(workspaceId).cwd, presets = loadPresets(app.getPath('userData')).presets
     const nodeId = randomUUID()
     const cwd = options.cwd?.trim() ? options.cwd.trim() : undefined
-    // Validated as card:configure does, before anything starts.
-    const draft: Layout = { nodes: [{ id: nodeId, type: 'terminal', schemaVersion: 1, position: { x: 0, y: 0 }, data: { title: options.title, program: 'pwsh' } }], edges: [] }
+    // Validated as card:configure does, before anything starts ('exact': a name another card has is refused here).
+    const draft: Layout = { nodes: [{ id: nodeId, type: 'terminal', schemaVersion: 1, position: { x: 0, y: 0 }, data: { title: '', program: 'pwsh' } }], edges: [] }
     configureTerminal(draft, nodeId, options, presets, isDirectory)
+    if (naming !== 'auto') assertNameFree(store.workspace(workspaceId).layout, null, String(draft.nodes[0].data.title))
     const session = await launch(workspaceId, 'pwsh', null, undefined, effectiveCwd(cwd, workspaceCwd))
     const pending = creating.get(workspaceId) ?? new Set<string>()
     creating.set(workspaceId, pending.add(nodeId))
+    let title: string
     try {
-      const layout = store.workspace(workspaceId).layout
-      layout.nodes.push({ id: nodeId, type: 'terminal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { ...draft.nodes[0].data, sessionId: session.id } })
+      // Chosen (or checked again) with the node's save, no await in between: a create that raced keeps its own name.
+      const layout = store.workspace(workspaceId).layout, others = layout.nodes.map(node => typeof node.data.title === 'string' ? node.data.title : '')
+      title = String(draft.nodes[0].data.title)
+      if (naming === 'auto') title = uniqueName(title, others)
+      else assertNameFree(layout, null, title)
+      layout.nodes.push({ id: nodeId, type: 'terminal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { ...draft.nodes[0].data, title, sessionId: session.id } })
       store.saveLayout(workspaceId, layout)
       links.componentCards(workspaceId)
     } catch (error) { pending.delete(nodeId); void terminals.stop(session.id).catch(() => {}); throw error }
     // The node is saved: the renderer must learn it, so a startup that throws is reported as not run.
     const startup: StartupResult = await launchStartup({ workspaceId, nodeId, sessionId: session.id, preset: options.preset }, options.startup)
       .catch(() => ({ prefilled: false, submitted: false, reason: 'rejected' }) as const)
-    return { nodeId, sessionId: session.id, startup }
+    return { nodeId, sessionId: session.id, title, startup }
+  })
+  // Any card's name: refused (nothing changes) when empty, too long, an id, or another card's (nameKey).
+  handle('card:rename', (workspace, node, input) => {
+    const workspaceId = id.parse(workspace), layout = store.workspace(workspaceId).layout
+    const title = renameCard(layout, id.parse(node), z.string().max(1000).parse(input))
+    store.saveLayout(workspaceId, layout)
+    links.componentCards(workspaceId)
+    return { title }
   })
   handle('presets:list', () => loadPresets(app.getPath('userData')))
   handle('presets:check', startup => checkStartup(startup))

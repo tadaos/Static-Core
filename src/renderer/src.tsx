@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import type { AutoResumeProgress, CanvasNode, Layout, Preset, Workspace } from '../../packages/protocol'
 import { startupMessage } from './startup-message'
 import { api } from './api'
-import { normalizeTitle, renamedData, type CardMenuItem } from './card-title'
+import { ipcMessage, normalizeTitle, renamedData, type CardMenuItem } from './card-title'
 import { connectCards, linkTargets, reopenCard, removeCard, switchCard, type Layouts } from './card-actions'
 import { cardsUsing } from './menus/component-switch'
 import { Context, type CardContext } from './cards/context'
@@ -96,7 +96,7 @@ function App() {
   }, [])
   const updateIn = (workspaceId: string, layout: Layout) => {
     replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout } : w))
-    saveQueue.current = saveQueue.current.catch(() => {}).then(() => api.saveLayout(workspaceId, layout)).catch(error => setError(String(error)))
+    saveQueue.current = saveQueue.current.catch(() => {}).then(() => api.saveLayout(workspaceId, layout)).then(() => {}).catch(error => setError(String(error)))
   }
   const layouts: Layouts = { get: workspaceId => workspacesRef.current.find(w => w.id === workspaceId)?.layout, set: updateIn, settled: () => saveQueue.current }
   // Shown only over its own workspace: switching while a card is created leaves its modal there.
@@ -122,8 +122,11 @@ function App() {
       if (!layout) return
       const result = normalizeTitle(input, layout.nodes.filter(node => node.id !== nodeId).map(node => String(node.data.title)))
       if ('error' in result) return setError(result.error)
-      if (result.warning) setError(result.warning)
-      updateIn(workspaceId, { ...layout, nodes: layout.nodes.map(node => node.id === nodeId ? { ...node, data: renamedData(node.type, node.data, result.title) as CanvasNode['data'] } : node) })
+      // The name is main's: the local title changes only after card:rename saved it (a refusal leaves it as it was).
+      void layouts.settled().then(() => api.renameCard(workspaceId, nodeId, result.title)).then(({ title }) => {
+        const current = layouts.get(workspaceId)
+        if (current) updateIn(workspaceId, { ...current, nodes: current.nodes.map(node => node.id === nodeId ? { ...node, data: renamedData(node.type, node.data, title) as CanvasNode['data'] } : node) })
+      }, error => setError(ipcMessage(error)))
     }
     const links = (nodeId: string): CardMenuItem[] => {
       const layout = layouts.get(workspaceId)

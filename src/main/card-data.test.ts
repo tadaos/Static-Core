@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { configureTerminal, migrateLayout, migrateTerminal, withMainData, type LiveCardData } from './card-data'
+import { configureTerminal, migrateLayout, migrateTerminal, migrateTitles, withMainData, type LiveCardData } from './card-data'
 import type { Layout } from '../../packages/protocol'
 
 const node = (id: string, type: string, data: Record<string, unknown>) => ({ id, type, schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title: id, ...data } })
@@ -103,6 +103,21 @@ describe('Terminal migration and options (§6.1 §5, card:configure)', () => {
     const once = migrateLayout(layout, CWD)
     expect(once.changed).toBe(true)
     expect(migrateLayout(once.layout, CWD)).toEqual({ layout: once.layout, changed: false })
+  })
+  it('nomes únicos: the boot migration fixes empty and repeated names once, keeping a legacy program', () => {
+    const layout: Layout = { nodes: [node('a', 'note', { title: 'A' }), node('b', 'portal', { title: 'a' }), node('c', 'note', { title: 'A #2' }), node('d', 'terminal', { title: 'claude' }), node('e', 'terminal', { title: 'Claude', program: 'pwsh' }), node('f', 'component', { title: '' })], edges: [] }
+    const once = migrateTitles(layout)
+    expect(once.layout.nodes.map(each => each.data.title)).toEqual(['A', 'a #3', 'A #2', 'claude', 'Claude #2', 'Componente'])
+    expect(once.changes.map(change => change.nodeId)).toEqual(['b', 'e', 'f'])
+    const legacy: Layout = { nodes: [node('x', 'note', { title: 'claude' }), node('y', 'terminal', { title: 'claude' })], edges: [] }
+    expect(migrateTitles(legacy).layout.nodes[1].data).toEqual({ title: 'claude #2', program: 'claude' })
+    expect(migrateTitles(once.layout)).toEqual({ layout: once.layout, changes: [] })
+  })
+  it('nomes únicos: configure refuses another card’s name (any case), its own in another case is fine', () => {
+    const layout: Layout = { nodes: [node(ID, 'terminal', { title: 'T', program: 'pwsh', preset: 'shell', startup: '', autoResume: false }), node(OTHER, 'note', { title: 'Nota' })], edges: [] }
+    const options = { title: 'nota', preset: 'shell', startup: '', autoResume: false }
+    expect(() => configureTerminal(clone(layout), ID, options, [{ id: 'shell' }], () => true)).toThrow('Já existe outro card chamado "nota"')
+    expect(configureTerminal(clone(layout), ID, { ...options, title: ' t ' }, [{ id: 'shell' }], () => true).nodes[0].data.title).toBe('t')
   })
   it('configures only an existing Terminal, with a known preset and an existing absolute cwd', () => {
     const presets = [{ id: 'shell' }, { id: 'claude' }], exists = (path: string) => path === 'C:\\outro'

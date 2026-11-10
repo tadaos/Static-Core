@@ -10,6 +10,7 @@ export * from './delivery'
 export * from './auto-resume'
 export * from './delivery-capture'
 export * from './hook-diagnostics'
+export * from './card-names'
 export * from './portal'
 export const PROTOCOL_VERSION = 1
 export const NoteChanged = z.object({
@@ -44,7 +45,8 @@ export const StartupSchema = z.string().max(512).regex(/^[^\p{Cc}\p{Cf}]*$/u)
 export const ConversationIdSchema = z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/)
 export const CardAgentSchema = z.object({ provider: PresetIdSchema, providerId: ConversationIdSchema, cwd: z.string().min(1).max(1024) })
 export const TerminalOptionsSchema = z.object({
-  title: z.string().min(1).max(80),
+  // 80 code points, as card-names counts (an emoji is one); the UTF-16 bound only guards the parse.
+  title: z.string().min(1).max(320).refine(title => [...title].length <= 80, 'Use até 80 caracteres no nome.'),
   preset: PresetIdSchema,
   startup: StartupSchema,
   cwd: z.string().max(1024).optional(),
@@ -132,7 +134,8 @@ export interface DesktopApi {
   removeWorkspace(workspace: string, typedName: string): Promise<void>
   liveTerminals(): Promise<Record<string, number>>
   onLiveTerminals(callback: (live: Record<string, number>) => void): () => void
-  saveLayout(id: string, layout: Layout): Promise<void>
+  // titles: the nodes whose saved title differs from the one sent (a saved node keeps its own; a new one is made unique).
+  saveLayout(id: string, layout: Layout): Promise<{ titles: Record<string, string> }>
   saveNote(workspace: string, id: string, content: string, revision: number): Promise<{ revision: number }>
   onNoteChanged(callback: (change: NoteChanged) => void): () => void
   onNoteCard(callback: (change: NoteCardChanged) => void): () => void
@@ -151,8 +154,11 @@ export interface DesktopApi {
   checkStartup(startup: string): Promise<{ warning: string | null; error?: string }>
   // The only way to change a Terminal card's preset, startup, cwd and autoResume (and its title from the modal).
   configureCard(workspace: string, node: string, options: TerminalOptions): Promise<{ warning: string | null }>
+  // Any card's name (plano-nomes-unicos): main cleans it and refuses one another card has; returns the saved name.
+  renameCard(workspace: string, node: string, title: string): Promise<{ title: string }>
   // A drawn Terminal (A1c): main launches the shell in the card's cwd, saves the node and runs its startup.
-  createTerminal(workspace: string, options: TerminalOptions, area: CardArea): Promise<{ nodeId: string; sessionId: string; startup: StartupResult }>
+  // naming: 'exact' (default) refuses a name another card has; 'auto' numbers it. title: the name main saved.
+  createTerminal(workspace: string, options: TerminalOptions & { naming?: 'auto' | 'exact' }, area: CardArea): Promise<{ nodeId: string; sessionId: string; title: string; startup: StartupResult }>
   // The card's Fila by its stable node (6.2 §5), with no agent too while an uncertain request blocks it. Pause, cancel
   // (queued only) and trust go by card (its PTY's session id) and name the agent the user saw (agent.binding.agentId);
   // another one in the card by then refuses them with agent_changed.

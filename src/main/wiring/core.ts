@@ -10,7 +10,7 @@ import { roles } from '../roles'
 import { SessionRegistry, type ManagedSession } from '../session-registry'
 import { instancePipe } from '../pipe'
 import { releaseClaudeLaunch } from '../claude-launch'
-import { migrateLayout } from '../card-data'
+import { migrateLayout, migrateTitles } from '../card-data'
 import { edgeConnections } from '../connections'
 import type { AgentCommand } from '../agent-invocation'
 import type { LaunchBaseline } from '../delivery/host'
@@ -37,6 +37,13 @@ export function createCore(env: Environment) {
   const requests = new Requests(store.db)
   // §6.1 §5: Terminal cards from before v5 get their preset and startup, once, before any launch.
   for (const workspace of store.list()) { const { layout, changed } = migrateLayout(workspace.layout, workspace.cwd); if (changed) store.saveLayout(workspace.id, layout) }
+  // plano-nomes-unicos: names unique per workspace (open or closed), once, before any name reaches a component.
+  for (const workspace of store.list()) {
+    const { layout, changes } = migrateTitles(workspace.layout)
+    if (!changes.length) continue
+    store.saveLayout(workspace.id, layout)
+    console.log(`[names] workspace ${workspace.id}: ${changes.map(change => `${change.nodeId} ${JSON.stringify(change.from)} → ${JSON.stringify(change.to)}`).join('; ')}`)
+  }
   // §6.5 §3: the Terminal cards the boot restores, in the saved order of workspaces and nodes, taken before any launch.
   // A closed workspace (A4) is not restored.
   const bootCards = store.list().filter(workspace => !workspace.closed).flatMap(workspace => workspace.layout.nodes.filter(node => node.type === 'terminal').map(node => ({ workspaceId: workspace.id, nodeId: node.id })))

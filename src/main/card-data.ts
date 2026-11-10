@@ -13,7 +13,7 @@
 // - data.preset, data.startup, data.cwd, data.autoResume (§6.1 §1): what runs by itself when the card opens. Only
 //   card:configure changes them; a save keeps the saved values, and a Terminal new to main starts as a Shell.
 import { isAbsolute } from 'node:path'
-import { PresetIdSchema, type Layout, type TerminalOptions } from '../../packages/protocol'
+import { DEFAULT_NAMES, PresetIdSchema, cleanName, dedupeTitles, duplicateNameError, nameError, nameKey, uniqueName, type Layout, type TerminalOptions } from '../../packages/protocol'
 import { agentCommandLine, type AgentCommand } from './agent-invocation'
 import { validProviderId } from './presets'
 import { associate, type Association } from './resume/identity'
@@ -103,9 +103,62 @@ export function configureTerminal(layout: Layout, nodeId: string, options: Termi
   if (!presets.some(preset => preset.id === options.preset) && options.preset !== node.data.preset) throw new Error(`Preset ${options.preset} não existe`)
   const cwd = options.cwd?.trim()
   if (cwd && !(isAbsolute(cwd) && isDirectory(cwd))) throw new Error('A pasta do terminal precisa ser um caminho absoluto existente')
+  const title = cleanName(options.title), error = nameError(title)
+  if (error) throw new Error(error)
+  assertNameFree(layout, nodeId, title)
   const { cwd: _, ...data } = node.data
-  node.data = { ...data, title: options.title, preset: options.preset, startup: options.startup, autoResume: options.autoResume, ...(cwd ? { cwd } : {}) }
+  node.data = { ...data, title, preset: options.preset, startup: options.startup, autoResume: options.autoResume, ...(cwd ? { cwd } : {}) }
   return layout
+}
+// Card names (plano-nomes-unicos): the title is main's. A name the user typed that collides with another card's is
+// refused; automatic ones are numbered (uniqueName).
+const titleOf = (node: Layout['nodes'][number]) => typeof node.data.title === 'string' ? node.data.title : ''
+export function assertNameFree(layout: Layout, nodeId: string | null, title: string): void {
+  const key = nameKey(title)
+  if (layout.nodes.some(node => node.id !== nodeId && nameKey(titleOf(node)) === key)) throw new Error(duplicateNameError(title))
+}
+// A legacy Terminal without data.program keeps its program, only in its title until now (as renamedData).
+function withTitle(node: Layout['nodes'][number], title: string): Record<string, unknown> {
+  const legacy = node.type === 'terminal' && node.data.program === undefined && ['pwsh', 'claude', 'codex'].includes(String(node.data.title))
+  return { ...node.data, ...(legacy ? { program: node.data.title } : {}), title }
+}
+// card:rename: one line, 1–80, not an id, free among the other cards. Throws without changing anything.
+export function renameCard(layout: Layout, nodeId: string, input: string): string {
+  const node = layout.nodes.find(node => node.id === nodeId)
+  if (!node) throw new Error('Card inexistente')
+  const title = cleanName(input), error = nameError(title)
+  if (error) throw new Error(error)
+  assertNameFree(layout, nodeId, title)
+  node.data = withTitle(node, title) as typeof node.data
+  return title
+}
+// layout:save: a node already saved keeps its SAVED title (a late save never undoes a rename); a node new to main gets
+// its title cleaned (empty or an id → the type's default) and made unique against the final layout. Returns the
+// titles that differ from the ones sent.
+export function settleTitles(layout: Layout, saved: Layout, sent: Map<string, unknown>): Record<string, string> {
+  const before = new Map(saved.nodes.map(node => [node.id, node]))
+  const fresh = layout.nodes.filter(node => !before.has(node.id))
+  for (const node of layout.nodes) { const previous = before.get(node.id); if (previous) node.data.title = previous.data.title }
+  const taken = layout.nodes.filter(node => before.has(node.id)).map(titleOf)
+  for (const node of fresh) {
+    const cleaned = cleanName(titleOf(node)), base = cleaned && !nameError(cleaned) ? cleaned : DEFAULT_NAMES[node.type] ?? 'Card'
+    node.data.title = uniqueName(base, taken)
+    taken.push(node.data.title)
+  }
+  const changed: Record<string, string> = {}
+  for (const node of layout.nodes) if (sent.has(node.id) && sent.get(node.id) !== node.data.title) changed[node.id] = titleOf(node)
+  return changed
+}
+// Boot (after migrateLayout): empty names get the type's default and repeated ones a " #N" (dedupeTitles).
+export function migrateTitles(layout: Layout): { layout: Layout; changes: { nodeId: string; from: unknown; to: string }[] } {
+  const titles = dedupeTitles(layout.nodes.map(node => ({ type: node.type, title: node.data.title })))
+  const changes: { nodeId: string; from: unknown; to: string }[] = []
+  const nodes = layout.nodes.map((node, index) => {
+    if (node.data.title === titles[index]) return node
+    changes.push({ nodeId: node.id, from: node.data.title, to: titles[index] })
+    return { ...node, data: withTitle(node, titles[index]) as typeof node.data }
+  })
+  return { layout: changes.length ? { ...layout, nodes } : layout, changes }
 }
 export function migrateLayout(layout: Layout, workspaceCwd: string): { layout: Layout; changed: boolean } {
   let changed = false

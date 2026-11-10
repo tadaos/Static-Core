@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { LayoutSchema, WorkspaceNameSchema } from '../../../packages/protocol'
 import { isDirectory } from '../presets'
 import { keepComponentIdentity } from '../components/switch'
+import { settleTitles } from '../card-data'
 import type { AutoResume } from '../auto-resume'
 import type { Core } from './core'
 import type { Launches } from './launches'
@@ -85,15 +86,20 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
   const creating = new Map<string, Set<string>>()
   handle('layout:save', (workspace, layout) => {
     // C1: a component card's identity is main's (component:switch); a save crossing a switch keeps the switched one.
-    const workspaceId = id.parse(workspace), parsed = keepComponentIdentity(store.workspace(workspaceId).layout, LayoutSchema.parse(layout)), pending = creating.get(workspaceId)
-    if (pending?.size) for (const node of store.workspace(workspaceId).layout.nodes) {
+    const workspaceId = id.parse(workspace), saved = store.workspace(workspaceId).layout, parsed = keepComponentIdentity(saved, LayoutSchema.parse(layout)), pending = creating.get(workspaceId)
+    const sent = new Map(parsed.nodes.map(node => [node.id, node.data.title as unknown]))
+    if (pending?.size) for (const node of saved.nodes) {
       if (!pending.has(node.id)) continue
       if (parsed.nodes.some(other => other.id === node.id)) pending.delete(node.id)
       else parsed.nodes.push(node)
     }
-    store.saveLayout(workspaceId, cards.withProviderIds(workspaceId, core.noteCards.reconcile(workspaceId, parsed)))
+    const final = core.noteCards.reconcile(workspaceId, parsed)
+    // The title is main's (plano-nomes-unicos): a saved node keeps its own, a new one is made unique.
+    const titles = settleTitles(final, saved, sent)
+    store.saveLayout(workspaceId, cards.withProviderIds(workspaceId, final))
     // Card names are part of a component's agents; a move, a resize or an edge is not (componentCards compares).
     links.componentCards(workspaceId)
+    return { titles }
   })
   return { creating }
 }

@@ -25,6 +25,7 @@ const api: DesktopApi = {
   presets: () => ipcRenderer.invoke('presets:list'),
   checkStartup: startup => ipcRenderer.invoke('presets:check', startup),
   configureCard: (workspace, node, options) => ipcRenderer.invoke('card:configure', workspace, node, options),
+  renameCard: (workspace, node, title) => ipcRenderer.invoke('card:rename', workspace, node, title),
   createTerminal: (workspace, options, area) => ipcRenderer.invoke('terminal:create', workspace, options, area),
   queue: (workspace, node) => ipcRenderer.invoke('queue:state', workspace, node),
   pauseQueue: (card, expectedAgentId, paused) => ipcRenderer.invoke('queue:pause', card, expectedAgentId, paused),

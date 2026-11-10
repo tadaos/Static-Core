@@ -59,6 +59,16 @@ describe('workspace persistence', () => {
     store.saveLayout(workspace.id, layout)
     expect(store.workspace(workspace.id).layout.nodes[0].data).toMatchObject({ content: 'ação 🙂', revision: 1 })
   })
+  it('nomes únicos: note create numbers " #N" without case, the base without a final #N', () => {
+    const store = open(), workspace = store.create('A', 'C:/A'), card = randomUUID()
+    store.saveLayout(workspace.id, { nodes: [{ id: card, type: 'terminal', schemaVersion: 1, position: { x: 400, y: 50 }, data: { title: 'Outro' } }], edges: [] })
+    expect(store.createNote(workspace.id, card, '', 'outro').node.data.title).toBe('outro #2')
+    expect(store.createNote(workspace.id, card, '', 'Outro #2').node.data.title).toBe('Outro #3')
+    // 80 code points with an emoji at the edge: kept whole, never half a surrogate pair.
+    const edge = `${'a'.repeat(79)}😀`
+    expect(store.createNote(workspace.id, card, '', `${edge}b`).node.data.title).toBe(edge)
+    expect(store.createNote(workspace.id, card, '', edge).node.data.title).toBe(`${'a'.repeat(77)} #2`)
+  })
   it('5.62: creates a note left of a card with its edge and text in one write, deletes it with its edges and text', () => {
     const store = open(), workspace = store.create('A', 'C:/A'), card = randomUUID(), other = randomUUID()
     store.saveLayout(workspace.id, { nodes: [{ id: card, type: 'terminal', schemaVersion: 1, position: { x: 400, y: 50 }, data: { title: 'Nota' } }, { id: other, type: 'terminal', schemaVersion: 1, position: { x: 0, y: 0 }, data: { title: 'Outro' } }], edges: [] })
@@ -68,8 +78,8 @@ describe('workspace persistence', () => {
     const { node, edges } = store.createNote(workspace.id, card, '\n## Plano\u0007 do dia\nresto')
     // The first non-empty line, without its heading marks and controls; "Nota" is taken by the card.
     expect(node.data.title).toBe('Plano do dia')
-    expect(store.createNote(workspace.id, card, '', '  ').node.data.title).toBe('Nota 2')
-    expect(store.createNote(workspace.id, card, '', randomUUID()).node.data.title).toBe('Nota 3')
+    expect(store.createNote(workspace.id, card, '', '  ').node.data.title).toBe('Nota #2')
+    expect(store.createNote(workspace.id, card, '', randomUUID()).node.data.title).toBe('Nota #3')
     const saved = store.workspace(workspace.id).layout
     expect(saved.nodes.find(each => each.id === node.id)).toMatchObject({ position: { x: 400 - 320 - 40, y: 50 }, width: 320, height: 240, data: { title: 'Plano do dia', content: '\n## Plano\u0007 do dia\nresto', revision: 0 } })
     expect(saved.edges).toContainEqual(edges[0])

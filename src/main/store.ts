@@ -1,12 +1,13 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
-import { LayoutSchema, type CanvasNode, type Layout, type NoteCardChanged, type NoteChanged, type Workspace } from '../../packages/protocol'
+import { LayoutSchema, uniqueName, type CanvasNode, type Layout, type NoteCardChanged, type NoteChanged, type Workspace } from '../../packages/protocol'
 import { migrate } from './database'
 
 type Row = { id: string; name: string; cwd: string; layout: string; closed: number }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 // A card name as the renderer keeps it (card-title.tsx): one line, at most 80 characters, never an id.
-const noteName = (value: string) => { const title = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80).trim(); return UUID.test(title) ? '' : title }
+// Cut by code points (never half a surrogate pair), as card-names counts the 80.
+const noteName = (value: string) => { const title = [...value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()].slice(0, 80).join('').trim(); return UUID.test(title) ? '' : title }
 
 export class Store {
   private noteListeners = new Set<(change: NoteChanged) => void>()
@@ -108,9 +109,8 @@ export class Store {
     const layout = this.workspace(workspaceId).layout, card = layout.nodes.find(node => node.id === nextTo)
     if (!card) throw new Error('Card not in workspace')
     if (layout.nodes.length >= 100) throw new Error('Workspace has too many cards')
-    const base = noteName(name ?? (content.split('\n').find(line => line.trim()) ?? '').replace(/^\s*#+\s*/, '')) || 'Nota', titles = new Set(layout.nodes.map(node => String(node.data.title)))
-    let title = base
-    for (let n = 2; titles.has(title); n++) title = `${base.slice(0, 76)} ${n}`
+    const base = noteName(name ?? (content.split('\n').find(line => line.trim()) ?? '').replace(/^\s*#+\s*/, '')) || 'Nota'
+    const title = uniqueName(base, layout.nodes.map(node => typeof node.data.title === 'string' ? node.data.title : ''))
     const width = 320, height = 240
     const node: CanvasNode = { id: randomUUID(), type: 'note', schemaVersion: 1, position: { x: card.position.x - width - 40, y: card.position.y }, width, height, data: { title } }
     const edges = [{ id: randomUUID(), source: node.id, target: card.id }]
