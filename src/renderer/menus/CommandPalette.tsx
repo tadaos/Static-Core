@@ -8,7 +8,8 @@ import { PRESETS, applyTheme } from '../theme'
 
 // The command palette (prototype §9, ctrl/cmd+K): only actions the app already has. The visible workspace's canvas
 // registers what it can do (Flow), the app adds the workspaces.
-export type CanvasCommands = { cards(): { id: string; title: string }[]; focus(nodeId: string): void; fit(): void; grid: boolean; toggleView(): void; add(tool: ToolKind): void }
+export type CanvasCommands = { cards(): { id: string; title: string }[]; focus(nodeId: string): void; fit(): void; grid: boolean; toggleView(): void; add(tool: ToolKind): void
+  maximizable(): { id: string; title: string; maximized: boolean } | null; toggleMaximize(nodeId: string): void }
 export const canvasCommands: { current: CanvasCommands | null } = { current: null }
 
 export function CommandPalette({ workspaces, onSelect, onCreate, onCredentials, onThemeEditor, onSettings }: { workspaces: { id: string; name: string }[]; onSelect(id: string): void; onCreate(): void; onCredentials(): void; onThemeEditor(): void; onSettings(): void }) {
@@ -28,6 +29,9 @@ export function CommandPalette({ workspaces, onSelect, onCreate, onCredentials, 
     for (const workspace of workspaces) list.push({ id: `ws:${workspace.id}`, group: 'Workspaces', label: `Ir para ${workspace.name}`, run: () => onSelect(workspace.id) })
     list.push({ id: 'ws:new', group: 'Ações', label: 'Novo workspace', run: onCreate })
     if (canvas) {
+      // Maximizar (plano-maximizar-card): the active card, or the maximized one, toggles.
+      const target = canvas.maximizable()
+      if (target) list.push({ id: 'maximize', group: 'Ações', label: `${target.maximized ? 'Restaurar' : 'Maximizar'} ${target.title}`, run: () => canvas.toggleMaximize(target.id) })
       if (!canvas.grid) list.push({ id: 'fit', group: 'Ações', label: 'Ajustar zoom', run: canvas.fit })
       list.push({ id: 'view', group: 'Ações', label: canvas.grid ? 'Alternar para canvas' : 'Alternar para grade', run: canvas.toggleView })
     }

@@ -323,10 +323,15 @@ try {
   const dragToNote = async () => {
     let handle = null
     await until('alça parada', async () => { const box = await shellCard.locator('.react-flow__handle.source').boundingBox(); const still = box && handle && box.x === handle.x && box.y === handle.y; handle = box; return still }, 5000)
-    const header = await noteCard.locator('header').boundingBox()
+    // A point of the note's header that is its own (not under another card's floating toolbar, not on a control).
+    const target = await noteCard.locator('header').evaluate(header => {
+      const box = header.getBoundingClientRect(), y = box.top + box.height / 2
+      for (let x = box.left + 40; x < box.right - 8; x += 8) { const hit = document.elementFromPoint(x, y); if (hit && header.contains(hit) && !hit.closest('button, input')) return { x, y } }
+      return { x: box.left + 40, y }
+    })
     await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2)
     await page.mouse.down()
-    await page.mouse.move(header.x + 40, header.y + header.height / 2, { steps: 12 })
+    await page.mouse.move(target.x, target.y, { steps: 12 })
     await page.mouse.up()
   }
   await dragToNote()
@@ -576,6 +581,16 @@ try {
     return window.stcore.captureDelivery({ workspaceId: workspace, nodeId: target.id, binding: { ...agent.binding, generation: agent.binding.generation + 1 }, version: '0.0.0' }).then(() => 'captured', String)
   }, ends)
   if (!/capture_target_changed/.test(forged) || existsSync(fixtureFile)) throw new Error('Captura de fixture aceitou o que devia recusar: ' + forged)
+  // Maximizar X2: raising and restoring the agent's card while its request waits neither delivers, duplicates nor loses it.
+  const waiting = async what => { const queue = await delivery(); if (queue.requests.length !== 1 || !held.requests[0].id || queue.requests[0].id !== held.requests[0].id || queue.requests[0].deliveryState !== 'queued' || existsSync(received)) throw new Error(`${what}: ` + JSON.stringify(queue.requests)) }
+  await page.getByRole('button', { name: 'Maximizar Legado', exact: true }).press('Enter')
+  await page.locator('.workspace-canvas:not([hidden]) .react-flow__node.maximized').filter({ has: titled('Legado') }).waitFor()
+  await page.waitForTimeout(1200)
+  await waiting('Maximizar durante a entrega mexeu no pedido')
+  await page.getByRole('button', { name: 'Restaurar Legado', exact: true }).press('Enter')
+  await page.locator('.workspace-canvas:not([hidden]) .react-flow__node.maximized').waitFor({ state: 'detached' })
+  await page.waitForTimeout(1200)
+  await waiting('Restaurar durante a entrega mexeu no pedido')
   // A4: two projects open. Projeto B gets a terminal of its own; `stcore list` there sees only B's card. Projeto A's
   // terminals keep running while hidden (a line run meanwhile shows when A is back) and the sidebar counts them.
   // Projeto B is renamed in its modal, closed (its terminal ends, nothing deleted), opened again from Fechados, closed
@@ -684,6 +699,62 @@ try {
   const back = { positions: Object.fromEntries((await layoutB()).nodes.map(node => [node.id, node.position])), viewport: await shown('.react-flow__viewport').evaluate(element => element.style.transform), portal: (await portal()).progress }
   if (JSON.stringify(back.positions) !== JSON.stringify(canvasB.positions) || back.viewport !== canvasB.viewport) throw new Error('Voltar ao canvas não restaurou as posições: ' + JSON.stringify({ canvasB, back }))
   if (hits['/b'] !== canvasB.loads || back.portal.binding.instance !== canvasB.portal.binding.instance || back.portal.epoch !== canvasB.portal.epoch || !back.portal.attached) throw new Error('A grade recarregou o Portal: ' + JSON.stringify({ before: canvasB.portal, after: back.portal }))
+  // Maximizar X2 (plano-maximizar-card): a real double click on the terminal's header raises it over the canvas at zoom
+  // 1 (same session, a wider PTY); the first Esc restores and keeps it active (its toolbar), the second lets it go; the
+  // saved place and size and the viewport are as before. Maximizar in the toolbar, then a click on the backdrop,
+  // restores too. The note rises by double click and is renamed by its pencil while maximized; the palette restores
+  // it. The Portal rises from its right-click menu without reloading.
+  const maximizedB = () => shown('.react-flow__node.maximized')
+  // `has` is relative to the node: no workspace prefix inside it.
+  const maxOf = name => maximizedB().filter({ has: page.getByRole('button', { name: `Renomear ${name}`, exact: true }) })
+  const boxesB = async () => JSON.stringify((await layoutB()).nodes.map(node => [node.id, node.position, node.width, node.height]))
+  const savedB = await boxesB(), sessionB = terminalOf => terminalOf.nodes.find(node => node.type === 'terminal').data.sessionId
+  const colsB = async () => (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).cols
+  await inB('Terminal').locator('header span.card-title').dblclick()
+  await maxOf('Terminal').waitFor()
+  await until('PTY do terminal maximizado com mais colunas', async () => await colsB() > canvasB.cols, 5000)
+  if (sessionB(await layoutB()) !== projectB.session || (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).exited || !(await inB('Terminal').locator('.xterm-rows').innerText()).includes('GRID_42')) throw new Error('Maximizar trocou ou perdeu a sessão do terminal de B')
+  if (await shown('.react-flow__viewport').evaluate(element => element.style.transform) !== 'translate(0px, 0px) scale(1)') throw new Error('Maximizado fora do zoom 1')
+  await actionsB('Terminal').getByRole('button', { name: 'Restaurar', exact: true }).waitFor()
+  // The canvas's Esc (a terminal keeps its own): from the card's node.
+  await maximizedB().focus()
+  await page.keyboard.press('Escape')
+  await maximizedB().waitFor({ state: 'detached' })
+  await actionsB('Terminal').waitFor()
+  await page.keyboard.press('Escape')
+  await actionsB('Terminal').waitFor({ state: 'hidden' })
+  await until('terminal de B de volta às colunas do canvas', async () => await colsB() === canvasB.cols, 5000)
+  if (await boxesB() !== savedB || await shown('.react-flow__viewport').evaluate(element => element.style.transform) !== canvasB.viewport) throw new Error('Restaurar não devolveu posição, tamanho ou viewport: ' + JSON.stringify({ savedB, now: await boxesB() }))
+  await activateB('Terminal')
+  await actionsB('Terminal').getByRole('button', { name: 'Maximizar', exact: true }).click()
+  await maxOf('Terminal').waitFor()
+  await shown('.maximize-backdrop').click({ position: { x: 4, y: 4 } })
+  await maximizedB().waitFor({ state: 'detached' })
+  await inB('Rascunho B').locator('header span.card-title').dblclick()
+  await maxOf('Rascunho B').waitFor()
+  await page.getByRole('button', { name: 'Renomear Rascunho B', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Nome do card' }).fill('Rascunho M')
+  await page.keyboard.press('Enter')
+  await maxOf('Rascunho M').waitFor()
+  await until('nota renomeada pelo lápis enquanto maximizada', async () => (await layoutB()).nodes.some(node => node.data.title === 'Rascunho M'))
+  await page.getByRole('button', { name: 'Renomear Rascunho M', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Nome do card' }).fill('Rascunho B')
+  await page.keyboard.press('Enter')
+  await until('nota com o nome de volta', async () => (await layoutB()).nodes.some(node => node.data.title === 'Rascunho B'))
+  await page.keyboard.press('Control+Shift+P')
+  await page.getByPlaceholder(/^Buscar comando/).fill('Restaurar Rascunho B')
+  await page.keyboard.press('Enter')
+  await maximizedB().waitFor({ state: 'detached' })
+  const portalMax = { loads: hits['/b'], progress: (await portal()).progress }
+  await shown('.card.portal header').click({ button: 'right', position: { x: 8, y: 8 } })
+  await page.getByRole('menuitem', { name: 'Maximizar', exact: true }).click()
+  await maximizedB().filter({ has: page.locator('.card.portal') }).waitFor()
+  await until('webview do Portal dentro do card maximizado', () => shown('.card.portal').evaluate(card => { const node = card.closest('.react-flow__node').getBoundingClientRect(), body = card.querySelector('.card-body').getBoundingClientRect(), view = card.querySelector('webview').getBoundingClientRect(); return node.width > 600 && Math.abs(view.width - body.width) < 2 && view.left >= body.left - 1 && view.top >= body.top - 1 }), 5000)
+  await shown('.card.portal').getByRole('button', { name: /^Restaurar /, pressed: true }).click()
+  await maximizedB().waitFor({ state: 'detached' })
+  const portalBack = (await portal()).progress
+  if (hits['/b'] !== portalMax.loads || portalBack.binding.instance !== portalMax.progress.binding.instance || portalBack.epoch !== portalMax.progress.epoch || !portalBack.attached) throw new Error('Maximizar recarregou o Portal: ' + JSON.stringify({ before: portalMax, after: portalBack }))
+  if (await boxesB() !== savedB) throw new Error('Maximizar mexeu no layout salvo de B')
   // B3.3b + 5.34: a (fake) agent in B's terminal drives the Portal. `stcore portal list` shows its binding; with no
   // edge a command is refused; Conectar is all it takes (no dialog), then navigate/read/type/click act on a local page
   // and the card shows the band; Interromper stops the agent's commands but keeps the connection; a new agent in the
@@ -900,6 +971,16 @@ try {
   const firstOla = await olaInstance()
   await activateB('Olá')
   for (let i = 0; i < 2; i++) await (await olaFrame()).locator('#add').click()
+  await (await olaFrame()).locator('#count', { hasText: /^2$/ }).waitFor()
+  // Maximizar X2: the component rises and comes back without a new handshake: same instance, same page (its count).
+  await ola.locator('header span.card-title').dblclick()
+  await shown('.react-flow__node.maximized').filter({ has: page.getByRole('button', { name: 'Renomear Olá', exact: true }) }).waitFor()
+  await page.waitForTimeout(500)
+  if (await olaInstance() !== firstOla || await olaConnected.count() !== 1) throw new Error('Maximizar o Olá abriu outra instância')
+  await (await olaFrame()).locator('#count', { hasText: /^2$/ }).waitFor()
+  await ola.locator('header span.card-title').dblclick()
+  await shown('.react-flow__node.maximized').waitFor({ state: 'detached' })
+  if (await olaInstance() !== firstOla) throw new Error('Restaurar o Olá abriu outra instância')
   await (await olaFrame()).locator('#count', { hasText: /^2$/ }).waitFor()
   const componentList = async () => { const result = await agentRun(['component', 'list', '--json']); if (result.status !== 0 || !Array.isArray(result.json)) throw new Error('stcore component list: ' + JSON.stringify(result)); return result.json }
   // A refusal says only component_not_connected: no name, key, label nor instance.

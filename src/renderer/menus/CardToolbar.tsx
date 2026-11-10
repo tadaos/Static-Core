@@ -1,10 +1,11 @@
 import { useContext, useState } from 'react'
 import { NodeToolbar, Position, useStoreApi } from '@xyflow/react'
 import { CardMenu, type CardMenuItem } from '../card-title'
-import { Context } from '../cards/context'
+import { Context, Maximize, OffGrid } from '../cards/context'
 import { useContextMenu, type MenuEntry } from './ContextMenu'
 
-type End = { label: 'Fechar' | 'Remover'; run(): void; confirm?: boolean }
+const useMaximizable = (id: string) => { const maximize = useContext(Maximize), off = useContext(OffGrid); return maximize && !off.has(id) ? maximize : null }
+type End ={ label: 'Fechar' | 'Remover'; run(): void; confirm?: boolean }
 const entries = (items: CardMenuItem[]): MenuEntry[] => items.map(item => ({ label: item.label, hint: item.hint, disabled: item.disabled, onSelect: item.onSelect, ...(item.children ? { children: async () => entries(item.children!()) } : {}) }))
 // The card's right-click menu (like the Maestri's node menu): its kind's own entries first (a terminal's clipboard),
 // then what its floating menu offers, the end last. A right click also makes it the active card, as a first click.
@@ -12,12 +13,14 @@ const entries = (items: CardMenuItem[]): MenuEntry[] => items.map(item => ({ lab
 export function useCardMenu({ id, title, end, onRename, onOptions, actions = [] }: { id: string; title: string; end: End; onRename(): void; onOptions?(): void; actions?: { label: string; title: string; run(): void }[] }) {
   const context = useContext(Context)
   const store = useStoreApi()
+  const maximize = useMaximizable(id)
   const { open, element } = useContextMenu()
   const show = (event: { clientX: number; clientY: number; preventDefault(): void; stopPropagation(): void }, own: MenuEntry[] = []) => {
     store.getState().addSelectedNodes([id])
     const connections = context.connections?.(id) ?? []
     open(event, `Menu de ${title}`, [
       ...own, ...(own.length ? ['separator' as const] : []),
+      ...(maximize ? [{ label: maximize.maximized === id ? 'Restaurar' : 'Maximizar', onSelect: () => maximize.toggle(id) }] : []),
       { label: 'Renomear', onSelect: onRename },
       { label: 'Opções…', onSelect: () => onOptions ? onOptions() : context.options(id) },
       ...actions.map(action => ({ label: action.label, hint: action.title, onSelect: action.run })),
@@ -42,6 +45,8 @@ export function useCardMenu({ id, title, end, onRename, onOptions, actions = [] 
 export function CardToolbar({ id, title, active, end, onRename, onOptions, dev = [], actions = [] }: { id: string; title: string; active: boolean; end: End; onRename(): void; onOptions?(): void; dev?: CardMenuItem[]; actions?: { label: string; title: string; run(): void }[] }) {
   const context = useContext(Context)
   const [confirming, setConfirming] = useState(false)
+  // Maximizar (plano-maximizar-card): null outside the canvas; in the grid only a card in a slot rises.
+  const maximize = useMaximizable(id)
   const links = active ? context.links(id) : []
   // The edges carry no label (5.34): Conexões lists the card's connections, each with Remover conexão, in both views.
   const connections = active ? context.connections?.(id) ?? [] : null
@@ -50,6 +55,7 @@ export function CardToolbar({ id, title, active, end, onRename, onOptions, dev =
       onKeyDown={event => { if (event.key === 'Escape' && !(event.target as Element).closest('[role=menu]')) document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`)?.focus() }}>
       <CardMenu label="Conectar" name="Conectar" hint={context.grid ? 'Liga a outro card' : 'Liga a outro card (ou arraste de uma alça até ele)'} items={links.length ? links : [{ label: 'Nenhum outro card neste projeto', disabled: true }]}/>
       {connections && <CardMenu label="Conexões" name="Conexões" hint="As conexões deste card" items={connections.length ? connections : [{ label: 'Nenhuma conexão', disabled: true }]}/>}
+      {maximize && <button aria-pressed={maximize.maximized === id} onClick={() => maximize.toggle(id)}>{maximize.maximized === id ? 'Restaurar' : 'Maximizar'}</button>}
       <button onClick={onRename}>Renomear</button>
       <button onClick={() => onOptions ? onOptions() : context.options(id)}>Opções</button>
       {actions.map(action => <button key={action.label} title={action.title} onClick={action.run}>{action.label}</button>)}

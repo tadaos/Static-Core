@@ -201,7 +201,14 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     canvasCommands.current = {
       cards: () => layout.nodes.map(node => ({ id: node.id, title: String(node.data.title ?? node.type) })), grid,
       focus: nodeId => restoreThen(() => { const node = flow.getNode(nodeId); if (!node) return; setActive(nodeId); void flow.fitView({ nodes: [{ id: nodeId }], maxZoom: 1, duration: 200 }) }),
-      fit: () => restoreThen(() => void flow.fitView()), toggleView: () => view({ mode: grid ? 'canvas' : 'grid', split }), add: choose
+      fit: () => restoreThen(() => void flow.fitView()), toggleView: () => view({ mode: grid ? 'canvas' : 'grid', split }), add: choose,
+      // The maximized card, else the active one when it can rise (in the grid, only in a slot).
+      maximizable: () => {
+        const id = maximized ?? (active !== null && (!grid || placement.slots[active] !== undefined) ? active : null)
+        const node = id === null ? undefined : layout.nodes.find(item => item.id === id)
+        return node ? { id: node.id, title: String(node.data.title ?? node.type), maximized: node.id === maximized } : null
+      },
+      toggleMaximize: toggleMaximized
     }
     return () => { canvasCommands.current = null }
   })
