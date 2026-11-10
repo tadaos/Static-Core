@@ -53,7 +53,7 @@ export function TerminalOptions({ data, workspaceCwd, normalize, save, onClose }
       {!known && <option value={preset}>{preset} (não existe mais)</option>}
     </select></label>
     {!known && <p className="modal-note" role="status">Preset {preset} não existe mais. O comando salvo continua rodando, sem retomada de conversa.</p>}
-    <label>Nome<input aria-label="Nome do componente" value={title} maxLength={80} onChange={event => setTitle(event.target.value)}/></label>
+    <label>Nome<input aria-label="Nome do componente" value={title} onChange={event => setTitle(event.target.value)}/></label>
     <label>Comando de inicialização<input aria-label="Comando de inicialização" className="mono" spellCheck={false} value={startup} maxLength={512} placeholder="Vazio: só o PowerShell" onChange={event => setStartup(event.target.value)}/></label>
     {check.error ? <p className="modal-error" role="alert">{check.error}</p> : check.warning && <p className="modal-warning" role="status">{check.warning}</p>}
     <label>Pasta<input aria-label="Pasta do terminal" spellCheck={false} value={cwd} maxLength={1024} placeholder={`Vazio: a do projeto (${workspaceCwd})`} onChange={event => setCwd(event.target.value)}/></label>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { normalizeTitle, renamedData } from './card-title'
+import { freeName, normalizeTitle, renamedData } from './card-title'
 
 describe('card title', () => {
   it('keeps one trimmed line', () => {
@@ -20,9 +20,20 @@ describe('card title', () => {
     expect(renamedData('terminal', { title: 'Algo' }, 'X')).toEqual({ title: 'X' })
     expect(renamedData('note', { title: 'pwsh' }, 'Nota')).toEqual({ title: 'Nota' })
   })
-  it('accepts a repeated name with a warning, since the dispatcher refuses it as ambiguous', () => {
-    const result = normalizeTitle('codex', ['claude', 'codex'])
-    expect(result).toMatchObject({ title: 'codex' })
-    expect('warning' in result && result.warning).toMatch(/vão falhar/)
+  it('refuses a repeated name by nameKey (case, spaces, NFC), with no warning path', () => {
+    expect(normalizeTitle('codex', ['claude', 'codex'])).toEqual({ error: 'Já existe outro card chamado "codex" neste projeto.' })
+    expect(normalizeTitle('  CLAUDE ', ['claude'])).toEqual({ error: 'Já existe outro card chamado "CLAUDE" neste projeto.' })
+    expect(normalizeTitle('Ação', ['Ação'])).toHaveProperty('error')
+    expect(normalizeTitle('Claude #2', ['Claude'])).toEqual({ title: 'Claude #2' })
+  })
+  it('counts 80 by code points', () => {
+    expect(normalizeTitle('🙂'.repeat(80), [])).toEqual({ title: '🙂'.repeat(80) })
+    expect(normalizeTitle('🙂'.repeat(81), [])).toHaveProperty('error')
+  })
+  it('numbers automatic names', () => {
+    const layout = (...titles: string[]) => ({ nodes: titles.map(title => ({ data: { title } })) })
+    expect(freeName(layout(), 'Nota')).toBe('Nota')
+    expect(freeName(layout('nota'), 'Nota')).toBe('Nota #2')
+    expect(freeName(layout('X', 'X #2'), 'X #2')).toBe('X #3')
   })
 })

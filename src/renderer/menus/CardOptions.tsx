@@ -1,7 +1,7 @@
 import type { CanvasNode, CardArea, TerminalOptions as Options } from '../../../packages/protocol'
-import { cleanName } from '../../../packages/protocol/card-names'
+import { cleanName, uniqueName } from '../../../packages/protocol/card-names'
 import { api } from '../api'
-import { ipcMessage, normalizeTitle, renamedData } from '../card-title'
+import { normalizeTitle, renamedData } from '../card-title'
 import type { Layouts } from '../card-actions'
 import { startupMessage } from '../startup-message'
 import { NoteOptions } from './NoteOptions'
@@ -15,7 +15,9 @@ const DRAFT = { title: 'Terminal', preset: 'shell', startup: '', autoResume: fal
 // note's name and color are the renderer's own data. A drawn Terminal is created by main with its options
 // (terminal:create), which also runs its startup; the card joins the local layout as main saved it.
 export function CardOptions({ target, workspaceCwd, layouts, warn, onClose }: { target: OptionsTarget; workspaceCwd: string; layouts: Layouts; warn(message: string): void; onClose(): void }) {
-  if ('area' in target) return <TerminalOptions data={DRAFT} workspaceCwd={workspaceCwd} onClose={onClose} normalize={input => normalizeTitle(input, (layouts.get(target.workspaceId)?.nodes ?? []).map(other => String(other.data.title)))} save={async options => {
+  const titles = (except?: string) => (layouts.get(target.workspaceId)?.nodes ?? []).filter(other => other.id !== except).map(other => String(other.data.title))
+  // A new Terminal's name is explicit (terminal:create exact): it starts as a free default; a repeated one is refused.
+  if ('area' in target) return <TerminalOptions data={{ ...DRAFT, title: uniqueName(DRAFT.title, titles()) }} workspaceCwd={workspaceCwd} onClose={onClose} normalize={input => normalizeTitle(input, titles())} save={async options => {
     const { workspaceId, area } = target
     await layouts.settled()
     const created = await api.createTerminal(workspaceId, options, area)
@@ -28,16 +30,10 @@ export function CardOptions({ target, workspaceCwd, layouts, warn, onClose }: { 
   const { workspaceId, nodeId } = target
   const node = layouts.get(workspaceId)?.nodes.find(node => node.id === nodeId)
   if (!node) return null
-  let duplicate = ''
-  const normalize = (input: string): Named => {
-    const result = normalizeTitle(input, (layouts.get(workspaceId)?.nodes ?? []).filter(other => other.id !== nodeId).map(other => String(other.data.title)))
-    duplicate = 'warning' in result && result.warning ? result.warning : ''
-    return result
-  }
+  const normalize = (input: string): Named => normalizeTitle(input, titles(nodeId))
   const change = (data: (node: CanvasNode) => Record<string, unknown>) => {
     const layout = layouts.get(workspaceId)
     if (layout) layouts.set(workspaceId, { ...layout, nodes: layout.nodes.map(node => node.id === nodeId ? { ...node, data: data(node) as CanvasNode['data'] } : node) })
-    if (duplicate) warn(duplicate)
   }
   if (node.type === 'terminal') return <TerminalOptions data={node.data} workspaceCwd={workspaceCwd} normalize={normalize} onClose={onClose} save={async (options: Options) => {
     await layouts.settled()
@@ -45,13 +41,14 @@ export function CardOptions({ target, workspaceCwd, layouts, warn, onClose }: { 
     // The local copy follows what main saved (title cleaned as main does); a later layout save keeps main's values anyway.
     change(node => { const { cwd: _, ...data } = node.data; return { ...data, ...options, title: cleanName(options.title) } })
   }}/>
-  // The name is main's (card:rename, only when it changed); the color is the renderer's. A refused name changes nothing.
-  return <NoteOptions data={node.data} normalize={normalize} onClose={onClose} save={({ title, color }) => void (async () => {
+  // The name is main's (card:rename, only when it changed); the color is the renderer's. A refused name changes nothing
+  // and its error stays in the modal (NoteOptions shows what save throws).
+  return <NoteOptions data={node.data} normalize={normalize} onClose={onClose} save={async ({ title, color }) => {
     await layouts.settled()
     const saved = title === node.data.title ? title : (await api.renameCard(workspaceId, nodeId, title)).title
     change(node => {
       const { color: _, ...data } = renamedData(node.type, node.data, saved)
       return color ? { ...data, color } : data
     })
-  })().catch(error => warn(ipcMessage(error)))}/>
+  }}/>
 }

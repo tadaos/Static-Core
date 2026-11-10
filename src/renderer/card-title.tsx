@@ -1,15 +1,20 @@
 import React, { useRef, useState } from 'react'
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-// The title is what agents type in `stcore ask <name>`: one line, never mistaken for an id. Uniqueness is not
-// enforced here; the dispatcher refuses an ambiguous name, so a repeated one only gets a warning.
-export function normalizeTitle(input: string, others: string[]): { title: string; warning?: string } | { error: string } {
-  const title = input.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
-  if (!title) return { error: 'O nome não pode ficar vazio.' }
-  if (title.length > 80) return { error: 'Use até 80 caracteres no nome.' }
-  if (UUID.test(title)) return { error: 'O nome não pode ter o formato de um id.' }
-  return others.includes(title) ? { title, warning: `Já existe outro card chamado "${title}" neste projeto: pedidos por esse nome vão falhar até você renomear um deles.` } : { title }
+import { cleanName, duplicateNameError, nameError, nameKey, uniqueName } from '../../packages/protocol/card-names'
+
+// The title is what agents type in `stcore ask <name>`: one line, at most 80 code points, never mistaken for an id,
+// unique in the workspace by nameKey (plano-nomes-unicos; main refuses the same). `others`: the other cards' titles.
+export function normalizeTitle(input: string, others: string[]): { title: string } | { error: string } {
+  const title = cleanName(input)
+  const error = nameError(title)
+  if (error) return { error }
+  const key = nameKey(title)
+  return others.some(other => nameKey(other) === key) ? { error: duplicateNameError(title) } : { title }
 }
+
+// An automatic name (new note/portal/component, Duplicar): `base` itself when free, else numbered " #N" (uniqueName).
+// Shown at once; layout:save may still return main's choice if another card took it meanwhile.
+export const freeName = (layout: { nodes: { data: { title?: unknown } }[] }, base: string) => uniqueName(base, layout.nodes.map(node => String(node.data.title ?? '')))
 
 // The IPC error prefix ("Error invoking remote method 'x': Error: ") says nothing to the user.
 export const ipcMessage = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
@@ -32,7 +37,7 @@ function TitleField({ title, onClose }: { title: string; onClose(draft: string |
   // The input may still blur while unmounting after Enter or Esc; only the first close counts.
   const closed = useRef(false)
   const close = (save: boolean) => { if (closed.current) return; closed.current = true; onClose(save ? draft : null) }
-  return <input className="card-title nodrag" aria-label="Nome do card" autoFocus maxLength={80} value={draft} onChange={event => setDraft(event.target.value)} onBlur={() => close(true)}
+  return <input className="card-title nodrag" aria-label="Nome do card" autoFocus value={draft} onChange={event => setDraft(event.target.value)} onBlur={() => close(true)}
     onKeyDown={event => { if (event.key === 'Enter') close(true); else if (event.key === 'Escape') close(false) }}/>
 }
 

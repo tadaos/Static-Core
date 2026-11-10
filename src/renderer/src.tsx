@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import type { AutoResumeProgress, CanvasNode, Layout, Preset, Workspace } from '../../packages/protocol'
 import { startupMessage } from './startup-message'
 import { api } from './api'
-import { ipcMessage, normalizeTitle, renamedData, type CardMenuItem } from './card-title'
+import { freeName, ipcMessage, normalizeTitle, renamedData, type CardMenuItem } from './card-title'
 import { connectCards, linkTargets, reopenCard, removeCard, switchCard, type Layouts } from './card-actions'
 import { cardsUsing } from './menus/component-switch'
 import { Context, type CardContext } from './cards/context'
@@ -96,7 +96,13 @@ function App() {
   }, [])
   const updateIn = (workspaceId: string, layout: Layout) => {
     replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout } : w))
-    saveQueue.current = saveQueue.current.catch(() => {}).then(() => api.saveLayout(workspaceId, layout)).then(() => {}).catch(error => setError(String(error)))
+    saveQueue.current = saveQueue.current.catch(() => {}).then(() => api.saveLayout(workspaceId, layout)).then(result => applyTitles(workspaceId, result?.titles)).catch(error => setError(String(error)))
+  }
+  // layout:save returns the titles main saved that differ from the ones sent (a new card renamed unique, an old save
+  // that lost to a rename): applied over the CURRENT state, only to data.title, without another save.
+  const applyTitles = (workspaceId: string, titles: Record<string, string> | undefined) => {
+    if (!titles || !Object.keys(titles).length) return
+    replaceWorkspaces(rows => rows.map(w => w.id !== workspaceId ? w : { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(node => node.id in titles && node.data.title !== titles[node.id] ? { ...node, data: { ...node.data, title: titles[node.id] } } : node) } }))
   }
   const layouts: Layouts = { get: workspaceId => workspacesRef.current.find(w => w.id === workspaceId)?.layout, set: updateIn, settled: () => saveQueue.current }
   // Shown only over its own workspace: switching while a card is created leaves its modal there.
@@ -146,7 +152,7 @@ function App() {
     const addNote = (area: Area) => {
       const layout = layouts.get(workspaceId)
       if (!layout) return
-      const node: CanvasNode = { id: crypto.randomUUID(), type: 'note', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title: 'Nota', content: '', revision: 0 } }
+      const node: CanvasNode = { id: crypto.randomUUID(), type: 'note', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title: freeName(layout, 'Nota'), content: '', revision: 0 } }
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
       setOptions({ workspaceId, nodeId: node.id })
     }
@@ -154,7 +160,7 @@ function App() {
     const addPortal = (area: Area) => {
       const layout = layouts.get(workspaceId)
       if (!layout) return
-      const node: CanvasNode = { id: crypto.randomUUID(), type: 'portal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title: 'Portal' } }
+      const node: CanvasNode = { id: crypto.randomUUID(), type: 'portal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title: freeName(layout, 'Portal') } }
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
     }
     // A custom component (§6.4) is drawn the same way, named after its manifest; its package gives it its page.
@@ -164,7 +170,7 @@ function App() {
       const layout = layouts.get(workspaceId)
       if (!layout) return
       // A user copy keeps its factory id (C1): Voltar ao original still works if the copy is deleted.
-      const node: CanvasNode = { id: crypto.randomUUID(), type: 'component', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title: name, componentId, ...(listed?.origin ? { componentOrigin: listed.origin } : {}) } }
+      const node: CanvasNode = { id: crypto.randomUUID(), type: 'component', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title: freeName(layout, name), componentId, ...(listed?.origin ? { componentOrigin: listed.origin } : {}) } }
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
     }
     // Duplicar (§6): a new card of the same kind beside it. A Terminal is created by main from the same options (its
@@ -176,15 +182,15 @@ function App() {
       const measured = document.querySelector<HTMLElement>(`.react-flow__node[data-id="${nodeId}"]`)
       const width = node.width ?? measured?.offsetWidth ?? 420, height = node.height ?? measured?.offsetHeight ?? 250
       const area = { x: node.position.x + width + 24, y: node.position.y, width, height }
-      const named = normalizeTitle(`${String(node.data.title)} (cópia)`.slice(0, 80), layout.nodes.map(other => String(other.data.title)))
-      const title = 'title' in named ? named.title : String(node.data.title)
+      // Automatic name: the origin's own, numbered " #N" ("X #2" → "X #3"); main has the last word (title/titles).
+      const title = freeName(layout, String(node.data.title))
       if (node.type === 'terminal') {
         const data = node.data as Record<string, unknown>
         await layouts.settled()
         const options = { title, preset: typeof data.preset === 'string' ? data.preset : 'shell', startup: typeof data.startup === 'string' ? data.startup : '', autoResume: data.autoResume === true, ...(typeof data.cwd === 'string' && data.cwd ? { cwd: data.cwd } : {}) }
-        const created = await api.createTerminal(workspaceId, options, area)
+        const created = await api.createTerminal(workspaceId, { ...options, naming: 'auto' }, area)
         const current = layouts.get(workspaceId)
-        if (current) layouts.set(workspaceId, { ...current, nodes: [...current.nodes, { id: created.nodeId, type: 'terminal', schemaVersion: 1, position: { x: area.x, y: area.y }, width, height, data: { ...options, program: 'pwsh', sessionId: created.sessionId } }] })
+        if (current) layouts.set(workspaceId, { ...current, nodes: [...current.nodes, { id: created.nodeId, type: 'terminal', schemaVersion: 1, position: { x: area.x, y: area.y }, width, height, data: { ...options, title: created.title, program: 'pwsh', sessionId: created.sessionId } }] })
         return
       }
       const data = node.type === 'note' ? { title, content: node.data.content ?? '', revision: 0, ...(node.data.color ? { color: node.data.color } : {}) }
@@ -209,18 +215,15 @@ function App() {
       cancelAutoResume: nodeId => api.cancelAutoResume(workspaceId, nodeId).then(() => {}, error => setError(String(error)))
     }
     // A preset chosen in the canvas's right-click menu (like the Maestri's quick create): the Terminal is created at once
-    // with the preset's name (made unique) and startup, without its options.
+    // with the preset's name (numbered " #N" by main, naming auto) and startup, without its options.
     const addPreset = async (preset: Preset, area: Area) => {
-      const titles = new Set((layouts.get(workspaceId)?.nodes ?? []).map(node => String(node.data.title)))
-      let title = preset.defaultName
-      for (let n = 2; titles.has(title); n++) title = `${preset.defaultName} ${n}`
-      const options = { title, preset: preset.id, startup: preset.startup, autoResume: preset.id !== 'shell' }
+      const options = { title: preset.defaultName, preset: preset.id, startup: preset.startup, autoResume: preset.id !== 'shell' }
       await layouts.settled()
-      const created = await api.createTerminal(workspaceId, options, area)
+      const created = await api.createTerminal(workspaceId, { ...options, naming: 'auto' }, area)
       const current = layouts.get(workspaceId)
-      if (current) layouts.set(workspaceId, { ...current, nodes: [...current.nodes, { id: created.nodeId, type: 'terminal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { ...options, program: 'pwsh', sessionId: created.sessionId } }] })
+      if (current) layouts.set(workspaceId, { ...current, nodes: [...current.nodes, { id: created.nodeId, type: 'terminal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { ...options, title: created.title, program: 'pwsh', sessionId: created.sessionId } }] })
       const message = startupMessage(created.startup)
-      if (message) setError(`${title}: ${message}`)
+      if (message) setError(`${created.title}: ${message}`)
     }
     const create = (tool: string, area: Area, preset?: Preset) => {
       if (tool.startsWith('component:')) return void addComponent(tool.slice('component:'.length), area)
