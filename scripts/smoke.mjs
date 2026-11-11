@@ -67,6 +67,10 @@ writeFileSync(resolve(fakeScript, 'codex.js'), [
   "const cli = (process.env.PATH ?? process.env.Path ?? '').split(';').map(dir => join(dir, 'index.cjs')).find(file => existsSync(file) && existsSync(join(file, '..', 'stcore.cmd')))",
   "const inbox = process.env.SMOKE_AGENT_OUT && process.env.STCORE_SESSION ? join(process.env.SMOKE_AGENT_OUT, 'in', process.env.STCORE_SESSION) : null",
   "setInterval(() => {",
+  // F (plano-migracao S): what the smoke leaves in SMOKE_AGENT_OUT/emit-<its STCORE_SESSION> is written to its screen
+  // (OSC 7501 reports, lines that change the screen).
+  "  const emit = process.env.SMOKE_AGENT_OUT && join(process.env.SMOKE_AGENT_OUT, 'emit-' + process.env.STCORE_SESSION)",
+  "  if (emit && existsSync(emit)) { process.stdout.write(readFileSync(emit, 'utf8')); rmSync(emit) }",
   "  if (!inbox || !existsSync(inbox)) return",
   "  for (const name of readdirSync(inbox).filter(name => name.endsWith('.json')).sort()) {",
   "    const file = join(inbox, name), args = JSON.parse(readFileSync(file, 'utf8')); rmSync(file)",
@@ -1464,6 +1468,60 @@ try {
   await until('stcore ask pelo nome numerado responde', async () => (await screenC()).includes('CASK_True'), 40000)
     .catch(async error => { throw new Error(`${error.message}: ${(await screenC()).slice(-600)} | #2: ${(await screenOf(shellC2.data.sessionId)).slice(-300)}`) })
   if (!(await screenOf(shellC2.data.sessionId)).includes('ASKED_42') || (await screenOf(shellC3.data.sessionId)).includes('ASKED_')) throw new Error('stcore ask "Terminal #2" não rodou no card certo')
+  // F (plano-migracao R): `stcore ask --raw '\x03'` interrupts a long command that a delivery started in a connected
+  // shell (accepted, recorded on that request); a delivery to the target left unresolved refuses it (nothing written).
+  await page.evaluate(async id => { await window.stcore.input(id, "$s = stcore send 'Terminal #2' 'ping -n 120 127.0.0.1' | ConvertFrom-Json; 'CSEND_' + $s.outcome\r") }, shellC.data.sessionId)
+  await until('ping longo rodando no Terminal #2', async () => /(Reply from|Resposta de) 127\.0\.0\.1/.test(await screenOf(shellC2.data.sessionId)), 30000)
+    .catch(async error => { throw new Error(`${error.message}: ${(await screenC()).slice(-400)} | #2: ${(await screenOf(shellC2.data.sessionId)).slice(-400)}`) })
+  await page.evaluate(async id => { await window.stcore.input(id, "$r = stcore ask 'Terminal #2' --raw '\\x03' 2>&1; 'CRAW_' + $LASTEXITCODE + '_' + ([string]$r -match 'recorded on request')\r") }, shellC.data.sessionId)
+  await until('raw \\x03 aceito e registrado no pedido', async () => (await screenC()).includes('CRAW_0_True'), 20000)
+    .catch(async error => { throw new Error(`${error.message}: ${(await screenC()).slice(-600)}`) })
+  await page.evaluate(async id => { await window.stcore.input(id, "'BACK_' + (6*7)\r") }, shellC2.data.sessionId)
+  await until('ping interrompido: o Terminal #2 voltou ao prompt', async () => (await screenOf(shellC2.data.sessionId)).includes('BACK_42'), 20000)
+  const plantedRaw = randomUUID(), plant = new DatabaseSync(resolve(directory, 'workspace.sqlite'), { timeout: 5000 })
+  plant.prepare("INSERT INTO agent_requests(id,origin,target,body,body_hash,delivery_state,outcome,created_at,target_binding) VALUES(?,?,?,'x','x','injected_unconfirmed','unknown',?,?)").run(plantedRaw, shellC.data.sessionId, shellC2.data.sessionId, Date.now(), JSON.stringify({ workspaceId: workspaceC, nodeId: shellC2.id }))
+  await page.evaluate(async id => { await window.stcore.input(id, "$r = stcore ask 'Terminal #2' --raw 'RAWNO\\n' 2>&1; 'CINFLIGHT_' + ([string]$r -match 'delivery_in_flight')\r") }, shellC.data.sessionId)
+  await until('raw recusado com entrega não resolvida', async () => (await screenC()).includes('CINFLIGHT_True'), 20000)
+    .finally(() => { plant.prepare('DELETE FROM agent_requests WHERE id=?').run(plantedRaw); plant.close() })
+  if ((await screenOf(shellC2.data.sessionId)).includes('RAWNO')) throw new Error('raw recusado escreveu no alvo')
+  // F (plano-migracao T): `stcore terminal create --preset shell` from a card opens a card connected only to it; a
+  // layout save from the renderer afterwards (a rename in the UI) keeps both; the creator's `ask` reaches the new card.
+  await page.evaluate(async id => { await window.stcore.input(id, "$c = stcore terminal create --preset shell --name Criado 2>&1; 'CCREATE_' + $LASTEXITCODE\r") }, shellC.data.sessionId)
+  await until('terminal create respondeu', async () => (await screenC()).includes('CCREATE_0'), 30000)
+    .catch(async error => { throw new Error(`${error.message}: ${(await screenC()).slice(-600)}`) })
+  await inC('Criado').waitFor()
+  await inC('Nota').getByRole('button', { name: 'Renomear Nota', exact: true }).press('Enter')
+  await page.getByRole('textbox', { name: 'Nome do card' }).fill('Nota F')
+  await page.keyboard.press('Enter')
+  await until('renome salvo pelo renderer', async () => (await titlesC()).includes('Nota F'))
+  const layoutC = await page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id).layout, workspaceC), createdC = layoutC.nodes.find(node => node.data.title === 'Criado')
+  const createdEdges = layoutC.edges.filter(edge => edge.source === createdC?.id || edge.target === createdC?.id)
+  if (!createdC || createdEdges.length !== 1 || ![createdEdges[0].source, createdEdges[0].target].includes(shellC.id) || !await inC('Criado').count()) throw new Error('Card criado ou sua aresta não sobreviveram ao layout:save atrasado: ' + JSON.stringify(layoutC))
+  await page.evaluate(async id => { await window.stcore.input(id, "$a = stcore ask Criado \"'MADE_' + (6*7)\" --timeout-ms 30000 2>&1; 'CMADE_' + ([string]$a -match 'MADE_42')\r") }, shellC.data.sessionId)
+  await until('stcore ask ao card criado responde', async () => (await screenC()).includes('CMADE_True'), 40000)
+    .catch(async error => { throw new Error(`${error.message}: ${(await screenC()).slice(-600)}`) })
+  // F (plano-migracao S): the label follows what the (fake) agent declares by OSC 7501: idle while its screen keeps
+  // changing; working as declared; back at the prompt the report is gone.
+  const createdSession = createdC.data.sessionId, agentC = () => page.evaluate(({ workspace, node }) => window.stcore.queue(workspace, node), { workspace: workspaceC, node: createdC.id })
+  await page.evaluate(id => window.stcore.input(id, 'codex\r'), createdSession)
+  await until('agente falso no card criado', async () => (await agentC()).agent?.preset === 'codex', 20000)
+  const fakeC = (await agentC()).agent.binding.agentId, emit = text => writeFileSync(resolve(agentOut, `emit-${fakeC}`), text)
+  const labelC = async marker => { await page.evaluate(async ({ id, marker }) => { await window.stcore.input(id, `$l = @(stcore list --json | ConvertFrom-Json | Where-Object title -eq 'Criado'); '${marker}_' + $l[0].state + '_'\r`) }, { id: shellC.data.sessionId, marker }); let found; await until(`rótulo ${marker}`, async () => !!(found = (await screenC()).match(new RegExp(`${marker}_(\\w+)_`))), 20000); return found[1] }
+  emit('\x1b]7501;state=idle\x1b\\TICK_0\r\n')
+  await until('relato idle lido pelo agente falso', async () => !existsSync(resolve(agentOut, `emit-${fakeC}`)))
+  const ticking = setInterval(() => { try { emit(`TICK_${Date.now()}\r\n`) } catch {} }, 250)
+  let idleLabel
+  try { await page.waitForTimeout(1500); idleLabel = await labelC('CIDLE') } finally { clearInterval(ticking) }
+  if (idleLabel !== 'idle') throw new Error('Relato idle com a tela mudando não deu idle: ' + idleLabel + ' ' + (await screenC()).slice(-900))
+  emit('\x1b]7501;state=working\x1b\\')
+  await page.waitForTimeout(1500)
+  if (await labelC('CWORK') !== 'working') throw new Error('Relato working não deu working')
+  await page.evaluate(id => window.stcore.input(id, '\x03'), createdSession)
+  await until('agente falso do card criado encerrado', async () => !(await agentC()).agent, 20000)
+  // Without the report the shell's label is the screen's hash again: idle once it settles.
+  let clears = 0
+  await until('relato limpo na volta ao prompt', async () => await labelC(`CCLEAR${++clears}`) === 'idle', 20000)
+    .catch(async error => { throw new Error(`${error.message}: ${(await screenC()).slice(-900)}`) })
   // Checked now (PSReadLine saves each line when it runs) and again once every shell of the app ended below (a profile
   // with SaveAtExit would write on exit).
   historyUntouched()
