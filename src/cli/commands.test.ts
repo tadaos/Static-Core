@@ -164,6 +164,16 @@ it('passes names with spaces intact to server-side resolution, including ask',as
   expect(calls[1]).toEqual({m:'check',p:{target:'Revisor diário'}})
   expect(calls[2]).toEqual({m:'note.read',p:{noteId:'Plano diário'}})
 })
+it('ask --raw passes the escapes literally (decoded in the main), reads - from stdin, and prints the screen',async()=>{
+  const calls:{m:string;p:unknown}[]=[]
+  const call:RpcCall=async<T>(_c:unknown,m:string,p:unknown)=>{calls.push({m,p});return {written:6,screen:{lines:['> /clear','','']}} as T}
+  const result=await runCommand(['ask','Codex #2','--raw','/clear\\n'],credentials,call,{readStdin:async()=>'\\x03'})
+  await runCommand(['ask','Codex #2','--raw','-'],credentials,call,{readStdin:async()=>'\\x03'})
+  expect(calls).toEqual([{m:'raw',p:{target:'Codex #2',keys:'/clear\\n'}},{m:'raw',p:{target:'Codex #2',keys:'\\x03'}}])
+  expect(commandOutput('ask',result)).toBe('OK: 6 bytes written. Target screen 500 ms later:\n> /clear\n')
+  expect(commandExitCode('ask',result)).toBe(0)
+  await expect(runCommand(['ask','Codex','--raw'],credentials,call,{readStdin:async()=>''})).rejects.toThrow('Usage')
+})
 it('ask succeeds with a replied outcome from screen, ask back or compatibility reply',()=>{
   for(const outcome of ['pending','unknown','failed','cancelled'])expect(commandExitCode('ask',{outcome})).toBe(2)
   expect(commandExitCode('ask',{outcome:'replied'})).toBe(0)

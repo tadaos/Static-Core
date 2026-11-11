@@ -39,6 +39,8 @@ export function createDispatcher(core: Core, launches: Launches) {
     deliveryLaunchBaseline: launches.baselines.get,
     adapters: { opencode: commandAdapter('opencode'), antigravity: commandAdapter('antigravity') },
     // A plain shell card runs a request as one command line (5.35), through the same prefill/submit as a startup.
+    // stcore ask --raw (plano-migracao R): to the card's PTY, by terminals.write (not human typing).
+    raw: { guard: id => terminals.rawGuard(id), write: (id, data) => agentScreens.write(id, data) },
     shell: { prefill: (id, text, options) => terminals.prefill(id, text, options), submit: (id, text, ticket, beforeEnter) => terminals.submit(id, text, ticket, beforeEnter), inspect: id => terminals.inspect(id) },
     preset: agent => {
       const identity = sessionIdentity(agent)

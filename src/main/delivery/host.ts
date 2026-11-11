@@ -104,6 +104,10 @@ export class DeliveryHost {
     return true
   }
 
+  // An attempt to this card is in course, from its first inspection until it is confirmed or ends (attempt's finally):
+  // `stcore ask --raw` writes nothing meanwhile (plano-migracao R.4).
+  attempting(cardId: string): boolean { return this.cards.has(cardId) }
+
   // D61: hooks are only an accelerator. A Stop event settles the agent at once, while its screen stays as it was.
   stop(agentId: string): void { this.stops.set(agentId, this.now()) }
   private isSettled(agentId: string, screen: DeliveryScreen): boolean {

@@ -17,6 +17,8 @@ import type { PortalBroker } from './portal/broker'
 import type { PortalLifecycle } from './portal/lifecycle'
 import { publicPortalUrl } from './portal/navigation'
 import type { ComponentReads } from './components/agent-reads'
+import { performance } from 'node:perf_hooks'
+import { RAW_INPUT_MAX, decodeRawKeys } from './raw-keys'
 export type TuiDelivery = {
   terminal: HostDependencies
   deliveryLaunchBaseline(agentId:string): LaunchBaseline | undefined
@@ -26,7 +28,15 @@ export type TuiDelivery = {
   // A plain shell as a target (5.35): the request's text is pre-typed at its idle prompt and entered, and its screen
   // once the prompt is back is the reply. Without this, a shell with no agent refuses requests.
   shell?: ShellDelivery
+  // stcore ask --raw (plano-migracao R): the card PTY's synchronous guard state and the write (agentTerminal: an
+  // invocation's keys go to its shell's PTY). Without this, raw is refused.
+  raw?: { guard(ptyId: string): { exited: boolean; generation: number; prefilling: boolean; lastTypedAt: number | null } | undefined; write(id: string, data: string): void; now?(): number }
 }
+// R.4: human typing in the card this recently hands it to the human; raw writes nothing.
+export const RAW_HUMAN_QUIET_MS = 2000
+// R.6: the target's screen is read this long after the write.
+export const RAW_SCREEN_DELAY_MS = 500
+export type RawIntervention = { origin: string; target: string; bytes: number; at: number }
 export type ShellDelivery = {
   prefill(id: string, text: string, options?: { timeout?: number; quiet?: number }): Promise<PrefillResult>
   submit(id: string, text: string, ticket: PrefillTicket, beforeEnter: () => void): SubmitResult
@@ -61,6 +71,10 @@ export class Dispatcher {
     } catch { /* Diagnostics must never change delivery or cause a retry. */ }
   }
   private busy = new Set<string>()
+  // A shell delivery attempt in course (pumpShell, from prepare until it is entered or ends): raw refuses meanwhile.
+  private shellAttempts = new Set<string>()
+  // R.5: raw keys written while a confirmed request to that target was in flight, by request id (shown in status).
+  private interventions = new Map<string, RawIntervention[]>()
   private replyWaiting = new Map<string, 'user_permission' | 'user_choice'>()
   private timer?: ReturnType<typeof setInterval>
   private abort = new AbortController()
@@ -125,7 +139,9 @@ export class Dispatcher {
       this.requests.pendingTarget(agentId).some(row => row.outcome === 'pending' && (row.delivery_phase ?? 'queued') === 'queued')
   }
   // A sender's queued request to such an agent says so (send, ask, status): tell the user, do not resend.
-  private waitingRow<T extends Request>(row: T): T & { waiting?: 'user_permission' | 'user_choice' } {
+  private waitingRow<T extends Request>(input: T): T & { waiting?: 'user_permission' | 'user_choice' } {
+    const raw = this.interventions.get(input.id)
+    const row = raw ? { ...input, raw } : input
     if (row.outcome !== 'pending' || row.delivery_phase !== 'confirmed') this.replyWaiting.delete(row.id)
     const waiting = this.replyWaiting.get(row.id)
     if (waiting) return { ...row, waiting }
@@ -431,6 +447,7 @@ export class Dispatcher {
     const command = renderEnvelope(row)
     if (!shellCommandOk(command)) { this.requests.failDelivery(row.id, 'shell_command_unsupported'); return }
     this.busy.add(id)
+    this.shellAttempts.add(id)
     let attempted = false
     try {
       this.requests.delivery.transition(row.id, 'prepare')
@@ -467,7 +484,42 @@ export class Dispatcher {
       const reason = error instanceof Error ? error.message : 'delivery_error'
       if (attempted) this.requests.uncertain(row.id, reason)
       else try { this.requests.delivery.transition(row.id, 'defer', reason) } catch { /* already closed */ }
-    } finally { this.busy.delete(id) }
+    } finally { this.busy.delete(id); this.shellAttempts.delete(id) }
+  }
+  // stcore ask <alvo> --raw (plano-migracao R): keys written to the target card's PTY, outside the request queue.
+  // Authorized as check (the target's Terminal in the caller's workspace, connected to it, or itself) and alive.
+  // Every guard and the write run in one synchronous stretch: nothing can start an attempt or type in between.
+  private async raw(session: ManagedSession, input: unknown) {
+    const p = z.object({ target: z.string().min(1).max(200), keys: z.string().max(RAW_INPUT_MAX * 4) }).parse(input)
+    const keys = decodeRawKeys(p.keys)
+    const raw = this.tui?.raw
+    if (!raw) throw new Error('Raw keys unavailable')
+    const target = this.resolve(session, p.target, 'terminal'), peer = this.registry.get(target)
+    if (peer.workspaceId !== session.workspaceId) throw new Error('Target unavailable')
+    if (peer.id !== session.id && !this.requests.connected(session.id, target)) throw this.missingAsk(session, target)
+    if (!peer.active) throw new Error('Target unavailable')
+    // R.4: no await from the resolution above to the write below; the binding (target = the card's current
+    // invocation, agentTerminal refuses a replaced one) and the PTY's generation are read in this same stretch.
+    const cardId = peer.shellId ?? peer.id
+    const pty = raw.guard(cardId)
+    if (!pty || pty.exited) throw new Error('Target unavailable')
+    if (pty.generation !== this.registry.get(cardId).generation) throw new Error('agent_changed')
+    // Every session the card had that the registry still knows (earlier invocations included), and, by the stable
+    // node of the binding, requests to invocations or PTYs it no longer knows.
+    const ids = [...new Set([peer.id, cardId, ...this.registry.list(session.workspaceId).filter(s => s.id === cardId || s.shellId === cardId).map(s => s.id)])]
+    const rows = ids.flatMap(id => this.requests.pendingTarget(id))
+    const nodeId = this.names?.(session.workspaceId).find(n => n.type === 'terminal' && n.sessionId === cardId)?.nodeId
+    const unresolved = (nodeId !== undefined && this.requests.unresolvedForNode(session.workspaceId, nodeId).length > 0) || rows.some(r => (r.outcome === 'unknown' && !r.resolution && !r.operator_resolved_at) ||
+      (r.outcome === 'pending' && r.delivery_phase !== 'confirmed' && (r.attempted_at != null || ['attempting', 'attempted'].includes(r.delivery_phase ?? ''))))
+    if (this.host?.attempting(cardId) || ids.some(id => this.shellAttempts.has(id)) || pty.prefilling || unresolved) throw new Error('delivery_in_flight: a delivery to the target is in course or unresolved; nothing was written')
+    if (pty.lastTypedAt !== null && (raw.now?.() ?? performance.now()) - pty.lastTypedAt < RAW_HUMAN_QUIET_MS) throw new Error('human_control: the user typed in the target card in the last 2 s; nothing was written')
+    raw.write(peer.id, keys)
+    const bytes = Buffer.byteLength(keys), confirmed = rows.find(r => r.outcome === 'pending' && r.delivery_phase === 'confirmed')
+    console.log(`[raw] origin=${session.id} target=${peer.id} bytes=${bytes}${confirmed ? ` requestId=${confirmed.id}` : ''}`)
+    if (confirmed) this.interventions.set(confirmed.id, [...(this.interventions.get(confirmed.id) ?? []), { origin: session.id, target: peer.id, bytes, at: Date.now() }])
+    await new Promise(resolve => setTimeout(resolve, RAW_SCREEN_DELAY_MS))
+    const screen = this.services ? await this.services(session, 'check', { target }) : null
+    return { written: bytes, ...(confirmed ? { requestId: confirmed.id } : {}), screen }
   }
   hook(session: ManagedSession, input: unknown) {
     const sessionStart = !!input && typeof input === 'object' && (input as { event?: unknown }).event === 'SessionStart'
@@ -590,6 +642,7 @@ export class Dispatcher {
       if(!this.services) throw new Error('Terminal diagnostics unavailable')
       return this.services(session,method,{target})
     }
+    if (method === 'raw') return this.raw(session, input)
     if (method === 'reply') {
       const p = z.object({ requestId: z.string(), result: z.string() }).parse(input); const row = this.requests.reply(session.id, p.requestId, p.result); void this.pump(session.id); return row
     }

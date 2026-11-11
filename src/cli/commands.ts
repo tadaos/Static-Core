@@ -28,6 +28,12 @@ export function commandOutput(command: string | undefined, result: unknown, args
   }
   if (command === 'component') return componentOutput(args, result)
   if ((command === 'note' || command === 'notify') && typeof result === 'string') return result + '\n'
+  if (command === 'ask' && typeof (result as { written?: unknown } | null)?.written === 'number') {
+    const raw = result as { written: number; requestId?: string; screen?: { lines?: string[] } | null }
+    const lines = [...(raw.screen?.lines ?? [])]
+    while (lines.length && !lines.at(-1)!.trim()) lines.pop()
+    return `OK: ${raw.written} bytes written${raw.requestId ? ` (recorded on request ${raw.requestId})` : ''}. Target screen 500 ms later:\n` + lines.map(line => line.trimEnd()).join('\n') + '\n'
+  }
   if (command === 'ask' && (result as RequestStatus | null)?.askBack) return ((result as RequestStatus).note ?? '') + '\n'
   if (command === 'ask' && (result as RequestStatus | null)?.outcome === 'replied') return ((result as RequestStatus).result ?? '') + '\n'
   return JSON.stringify(result) + '\n'
@@ -45,6 +51,7 @@ export function commandFailureMessage(command: string | undefined, result: unkno
 }
 export function commandExitCode(command: string|undefined, result: unknown): number {
   if (command === 'ask' && (result as RequestStatus | null)?.askBack) return 0
+  if (command === 'ask' && typeof (result as { written?: unknown } | null)?.written === 'number') return 0
   if (command === 'portal' && (result as { ok?: unknown } | null)?.ok === false) return 3
   if (command === 'send' && (result as { outcome?: unknown } | null)?.outcome === 'failed') return 3
   return command==='ask' && (result as {outcome?:unknown}|null)?.outcome!=='replied'?2:0
@@ -149,6 +156,14 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     if(values.has('--new-request-id'))input.newRequestId=values.get('--new-request-id')
     if(values.has('--expected-target'))input.expectedTarget=json('--expected-target')
     return invoke('delivery.resolve',ResolveDelivery.parse(input))
+  }
+  // plano-migracao R: keys to the target's terminal, escapes passed literally (decoded in the main); no request.
+  if (command === 'ask' && args.includes('--raw')) {
+    const target = required(args.shift(),'target'), at = args.indexOf('--raw')
+    args.splice(at,1)
+    if (args.length !== 1) throw new Error("Usage: stcore ask <target> --raw '<keys with escapes \\n \\r \\t \\e \\xHH \\\\>' (or - for stdin)")
+    const keys = args[0] === '-' ? await io.readStdin() : args[0]
+    return invoke('raw',{target,keys})
   }
   if (command === 'send' || command === 'ask') {
     const target = required(args.shift(),'target')

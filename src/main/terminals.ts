@@ -267,6 +267,12 @@ export class Terminals {
     if (data.includes('\r')) s.atPrompt = false
     s.pty.write(data)
   }
+  // What `stcore ask --raw` checks synchronously right before its write (plano-migracao R.4): a prefill (startup or
+  // shell delivery) in course or its held resize, and the last human typing (performance.now clock).
+  rawGuard(id: string): { exited: boolean; generation: number; prefilling: boolean; lastTypedAt: number | null } | undefined {
+    const s = this.sessions.get(id)
+    return s && { exited: s.exited, generation: s.generation, prefilling: s.prefilling || !!s.resizeHold, lastTypedAt: s.lastTypedAt }
+  }
   // Supervisor-originated writes (delivery); never counted as human input.
   write(id: string, data: string) { const s = this.get(id); if (s.exited) throw new Error('Terminal encerrado'); if (data.includes('\r')) s.atPrompt = false; s.pty.write(data) }
   // Pre-types a fixed command at the shell's idle prompt, without Enter (L4.4): only on a pwsh card whose shell marked

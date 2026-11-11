@@ -45,6 +45,11 @@ export class Requests {
   get(id: string): Request { const row = this.db.prepare('SELECT * FROM agent_requests WHERE id=?').get(id) as Request | undefined; if (!row) throw new Error('Pedido inexistente'); return row }
   list(actor?: string): Request[] { return this.db.prepare(actor ? 'SELECT * FROM agent_requests WHERE origin=? OR target=? ORDER BY created_at DESC LIMIT 200' : 'SELECT * FROM agent_requests ORDER BY created_at DESC LIMIT 200').all(...(actor ? [actor, actor] : [])) as Request[] }
   pendingTarget(target: string): Request[] { return this.db.prepare("SELECT * FROM agent_requests WHERE target=? AND outcome IN ('pending','unknown') ORDER BY created_at,rowid").all(target) as Request[] }
+  // plano-migracao R.4: requests to a stable card (its node), from any invocation or PTY it had, whose delivery is
+  // unknown or attempted and unresolved: raw keys are refused while any exists.
+  unresolvedForNode(workspaceId: string, nodeId: string): Request[] {
+    return this.db.prepare("SELECT * FROM agent_requests WHERE target_binding IS NOT NULL AND json_extract(target_binding,'$.workspaceId')=? AND json_extract(target_binding,'$.nodeId')=? AND resolution IS NULL AND operator_resolved_at IS NULL AND (outcome='unknown' OR (outcome='pending' AND delivery_phase<>'confirmed' AND (attempted_at IS NOT NULL OR delivery_phase IN ('attempting','attempted'))))").all(workspaceId, nodeId) as Request[]
+  }
   inFlight(actors: string[]): number {
     if (!actors.length) return 0
     const placeholders = actors.map(() => '?').join(',')
