@@ -12,6 +12,16 @@ import { settled, AGENT_SETTLE, SHELL_SETTLE } from './delivery/settle'
 import { ScreenReplyObserver } from './delivery/screen-reply'
 import { abortableResumeStep } from './resume/abortable'
 
+// S.3: the label an OSC 7501 report gives, only for the invocation it arrived under. Never a delivery input (S.5).
+const BLOCKED_KIND={permission:'user_permission',question:'user_choice',auth:'user_auth'} as const
+export function declaredState(screen:Pick<Inspection,'reported'|'reportedInvocation'>, invocation:string|null):{state:TargetState,waiting?:string}|null {
+  const reported=screen.reported
+  if(!reported || (screen.reportedInvocation??null)!==invocation) return null
+  if(reported.state==='idle'||reported.state==='done') return {state:'idle'}
+  if(reported.state==='working') return {state:'working'}
+  if(reported.state==='blocked') return {state:'waiting',...(reported.kind?{waiting:BLOCKED_KIND[reported.kind]}:{})}
+  return null
+}
 // Read-only projection shared by CLI list/send/status; it never changes the delivery queue or terminal.
 export function targetVisibility(registry: SessionRegistry, inspect: (id:string)=>Promise<Inspection>, now=()=>performance.now()) {
   return async (id: string, waiting?: string) => {
@@ -23,8 +33,12 @@ export function targetVisibility(registry: SessionRegistry, inspect: (id:string)
         if(!screen.exited && screen.generation===session.generation && session.active) {
           const observer=new ScreenReplyObserver()
           observer.observe(identity.preset??'codex',{...screen,parsedAt:now(),lastTypedAt:null,styled:(screen.styled??[]).map(row=>({row:row.row,cells:row.runs}))})
-          choice=observer.waiting??waiting
-          state=choice?'waiting':settled(screen,now(),identity.isAgent?AGENT_SETTLE:SHELL_SETTLE)?'idle':'working'
+          // S (D70): a report of the current invocation (a legacy card's own, null) gives the label; a menu seen on
+          // screen still wins over it. error, no report or another invocation's report: the screen's hash, as before.
+          const declared=declaredState(screen,session.shellId?session.id:null)
+          if(observer.waiting) { choice=observer.waiting; state='waiting' }
+          else if(declared) { choice=declared.waiting??(declared.state==='waiting'?waiting:undefined); state=declared.state }
+          else { choice=observer.waiting??waiting; state=choice?'waiting':settled(screen,now(),identity.isAgent?AGENT_SETTLE:SHELL_SETTLE)?'idle':'working' }
         } else state='exited'
       } catch { /* A live terminal with an unavailable inspection is never declared idle. */ }
     }

@@ -65,6 +65,7 @@ export function createCore(env: Environment) {
     try { const session = registry.get(id); if (session.active) registry.revoke(id); if (session.provider === 'claude') releaseClaudeLaunch(runtimeDir, id) } catch {}
     links.publishLive()
   }, undefined, transport)
+  terminals.invocationOf = ptyId => registry.activeInvocation(ptyId)?.id ?? null
   // Each shell's last prompt (OSC 633;A), registered before any launch: the baseline of a raw launch (§6.2 §7) and
   // the end of the raw agent running in it.
   const shellPrompts = new Map<string, LaunchBaseline & { generation: number }>()

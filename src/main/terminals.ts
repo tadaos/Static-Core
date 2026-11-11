@@ -115,13 +115,15 @@ export type Inspection = {
   textBeforeCursor?: string
   // D73: what the program declared by OSC 7501, null when nothing (or clear); known only, never a delivery input yet.
   reported?: ProgramStatus | null
+  // S.2: the invocation active in this PTY when the report arrived (null: none, a legacy agent card or a plain shell).
+  reportedInvocation?: string | null
 }
 // The state a prefill wrote over (§6.1 §4); submit presses Enter only if nothing of it changed since.
 export type PrefillTicket = { generation: number; humanInputRevision: number; promptRevision: number; seq: number }
 export type PrefillResult = { ok: true; ticket: PrefillTicket } | { ok: false; reason: 'busy' | 'timeout' | 'exited' | 'rejected' | 'human_typed' | 'cancelled' }
 export type SubmitResult = { submitted: true; seq: number } | { submitted: false; reason: 'human_typed' | 'changed' | 'prompt_changed' | 'generation_changed' | 'exited' | 'reserve_failed' } | { submitted: 'unknown'; reason: 'write_failed' }
 export type ShellPrompt = { sessionId: string; generation: number; seq: number; promptRevision: number }
-type Session = { id: string; workspaceId: string; generation: number; pty: pty.IPty; terminal: InstanceType<typeof headless.Terminal>; serialize: InstanceType<typeof serializer.SerializeAddon>; seq: number; parsed: number; parsing: number; pending: Promise<void>; exited: boolean; exit: Promise<void>; ending: Promise<void> | null; queuedBytes: number; paused: boolean; lastOutputAt: number | null; lastHumanInputAt: number | null; lastTypedAt: number | null; program: 'pwsh' | 'claude' | 'codex'; prefilling: boolean; resizeHold: ReturnType<typeof setTimeout> | null; heldSize: { cols: number; rows: number } | null; atPrompt: boolean; humanInputRevision: number; promptRevision: number; promptSeq: number; settle: SettleTracker; scrolled: number; reported: ProgramStatus | null }
+type Session = { id: string; workspaceId: string; generation: number; pty: pty.IPty; terminal: InstanceType<typeof headless.Terminal>; serialize: InstanceType<typeof serializer.SerializeAddon>; seq: number; parsed: number; parsing: number; pending: Promise<void>; exited: boolean; exit: Promise<void>; ending: Promise<void> | null; queuedBytes: number; paused: boolean; lastOutputAt: number | null; lastHumanInputAt: number | null; lastTypedAt: number | null; program: 'pwsh' | 'claude' | 'codex'; prefilling: boolean; resizeHold: ReturnType<typeof setTimeout> | null; heldSize: { cols: number; rows: number } | null; atPrompt: boolean; humanInputRevision: number; promptRevision: number; promptSeq: number; settle: SettleTracker; scrolled: number; reported: ProgramStatus | null; reportedInvocation: string | null }
 export class Terminals {
   private sessions = new Map<string, Session>()
   private promptListeners = new Set<(event: ShellPrompt) => void>()
@@ -129,6 +131,8 @@ export class Terminals {
   private closing = false
   // The WT_SESSION every PTY of this run presents (terminalIdentity).
   private wtSessionId = randomUUID()
+  // S.2: the invocation active in a PTY now (main sets it from the registry); asked when a report arrives.
+  invocationOf: (ptyId: string) => string | null = () => null
   constructor(private emit: (event: TerminalEvent) => void, private exited: (id: string) => void = () => {}, private limits = { live: 12, retainedExited: 20 }, private transport?: Transport) {}
   launch(workspaceId: string, program: 'pwsh' | 'claude' | 'codex', cwd: string, options: string[] | LaunchOptions = {}) {
     const { args = [], env = {}, id = randomUUID(), generation = 1, pathPrepend = [] } = Array.isArray(options) ? { args: options } : options
@@ -155,7 +159,7 @@ export class Terminals {
       })
     } catch (error) { terminal.dispose(); throw error }
     let exit!: () => void
-    const s: Session = { id, workspaceId, generation, pty: child, terminal, serialize, seq: 0, parsed: 0, parsing: 0, pending: Promise.resolve(), exited: false, exit: new Promise<void>(resolve => { exit = resolve }), ending: null, queuedBytes: 0, paused: false, lastOutputAt: null, lastHumanInputAt: null, lastTypedAt: null, program, prefilling: false, resizeHold: null, heldSize: null, atPrompt: false, humanInputRevision: 0, promptRevision: 0, promptSeq: 0, settle: new SettleTracker(), scrolled: 0, reported: null }
+    const s: Session = { id, workspaceId, generation, pty: child, terminal, serialize, seq: 0, parsed: 0, parsing: 0, pending: Promise.resolve(), exited: false, exit: new Promise<void>(resolve => { exit = resolve }), ending: null, queuedBytes: 0, paused: false, lastOutputAt: null, lastHumanInputAt: null, lastTypedAt: null, program, prefilling: false, resizeHold: null, heldSize: null, atPrompt: false, humanInputRevision: 0, promptRevision: 0, promptSeq: 0, settle: new SettleTracker(), scrolled: 0, reported: null, reportedInvocation: null }
     this.sessions.set(s.id, s)
     terminal.onScroll(() => { s.scrolled++ })
     // The Terminal card's shell marks each prompt it draws (shell-launch PROMPT_MARK); Enter leaves it (input/write).
@@ -163,6 +167,12 @@ export class Terminals {
     terminal.parser.registerOscHandler(633, data => {
       if (data !== 'A') return true
       s.atPrompt = true; s.promptRevision++; s.promptSeq = s.parsing
+      // S.1 (D70): the program that reported has exited; a report never outlives the return to the prompt.
+      if (s.reported) {
+        s.reported = null; s.reportedInvocation = null
+        console.log(`[7501] ${s.id} ${s.program} clear (prompt) seq=${s.parsing}`)
+        this.emit({ sessionId: s.id, reported: null })
+      }
       const event = { sessionId: s.id, generation: s.generation, seq: s.parsing, promptRevision: s.promptRevision }
       for (const listener of this.promptListeners) { try { listener(event) } catch {} }
       return true
@@ -174,10 +184,13 @@ export class Terminals {
       if (!report) return true
       if ('probe' in report) { if (!s.exited) { try { child.write(PROGRAM_STATUS_REPLY) } catch {} } return true }
       const next = 'clear' in report ? null : { ...report, at: Date.now() }
-      const previous = s.reported
-      s.reported = next
-      if (JSON.stringify(previous && { ...previous, at: 0 }) === JSON.stringify(next && { ...next, at: 0 })) return true
-      console.log(`[7501] ${s.id} ${s.program} ${next ? `${next.state}${next.kind ? ':' + next.kind : ''}${next.app ? ' app=' + next.app : ''}${next.message ? ' msg=' + JSON.stringify(next.message) : ''}` : 'clear'} seq=${s.parsing}`)
+      const previous = s.reported, previousInvocation = s.reportedInvocation
+      // S.2: the invocation active when the report arrived; only that invocation's label may use it.
+      let invocation: string | null = null
+      if (next) { try { invocation = this.invocationOf(s.id) } catch {} }
+      s.reported = next; s.reportedInvocation = invocation
+      if (previousInvocation === invocation && JSON.stringify(previous && { ...previous, at: 0 }) === JSON.stringify(next && { ...next, at: 0 })) return true
+      console.log(`[7501] ${s.id} ${s.program} ${next ? `${next.state}${next.kind ? ':' + next.kind : ''}${next.app ? ' app=' + next.app : ''}${next.message ? ' msg=' + JSON.stringify(next.message) : ''}` : 'clear'} invocation=${invocation ?? '-'} seq=${s.parsing}`)
       this.emit({ sessionId: s.id, reported: next })
       return true
     })
@@ -245,7 +258,7 @@ export class Terminals {
       bracketedPaste: s.terminal.modes.bracketedPasteMode, altScreen: buffer.type === 'alternate',
       lastOutputAt: s.lastOutputAt, lastHumanInputAt: s.lastHumanInputAt, textBeforeCursor: textBeforeCursor(s.terminal),
       humanInputRevision: s.humanInputRevision, promptRevision: s.promptRevision, promptSeq: s.promptSeq,
-      hash: s.settle.hash, hashChangedAt: s.settle.hashChangedAt, hashChanges: s.settle.hashChanges, reported: s.reported,
+      hash: s.settle.hash, hashChangedAt: s.settle.hashChangedAt, hashChanges: s.settle.hashChanges, reported: s.reported, reportedInvocation: s.reportedInvocation,
       ...(styled ? { styled: rows.map(row => ({ row, runs: styledRuns(s.terminal, row) })) } : {}),
       ...(past ? { history: past } : {})
     }

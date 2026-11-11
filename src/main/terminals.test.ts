@@ -52,6 +52,26 @@ describe('program status by OSC 7501 (D73)', () => {
       expect(events.filter(event => 'reported' in event).map(event => event.reported?.state ?? null)).toEqual(['working', 'blocked', null])
     } finally { await terminals.close() }
   }, 30000)
+  it('keeps the invocation active when a report arrives and clears the report when the shell draws its prompt (S)', async () => {
+    const script = join(mkdtempSync(join(tmpdir(), 'stcore-7501-')), 'prompt.js')
+    writeFileSync(script, [
+      "const ESC = '\\x1b', ST = ESC + '\\\\'",
+      "process.stdout.write(ESC + ']7501;state=idle' + ST + 'REPORTED\\r\\n')",
+      "setTimeout(() => process.stdout.write(ESC + ']633;A' + ST + 'PROMPT\\r\\n'), 1500)",
+      "setTimeout(() => {}, 20000)"
+    ].join('\n'))
+    const events: any[] = []
+    const terminals = new Terminals(event => events.push(event))
+    terminals.invocationOf = () => 'invocation-1'
+    try {
+      const { id } = terminals.launch(randomUUID(), 'pwsh', process.cwd(), { args: ['-NoProfile', '-Command', `& '${process.execPath}' '${script}'`] })
+      await until(async () => (await terminals.inspect(id)).lines.some(line => line === 'REPORTED'), 15000)
+      expect(await terminals.inspect(id)).toMatchObject({ reported: { state: 'idle' }, reportedInvocation: 'invocation-1' })
+      await until(async () => (await terminals.inspect(id)).lines.some(line => line === 'PROMPT'))
+      expect(await terminals.inspect(id)).toMatchObject({ reported: null, reportedInvocation: null })
+      expect(events.filter(event => 'reported' in event).map(event => event.reported?.state ?? null)).toEqual(['idle', null])
+    } finally { await terminals.close() }
+  }, 30000)
 })
 
 describe('the screen the delivery reads is the screen the card shows (D71)', () => {
