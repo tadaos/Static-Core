@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AutoResumeProgress, DesktopApi, NoteCardChanged, NoteChanged, PortalNode, PortalProgress, TerminalEvent } from '../../packages/protocol'
+import type { AutoResumeProgress, CanvasCardChanged, DesktopApi, NoteCardChanged, NoteChanged, PortalNode, PortalProgress, TerminalEvent } from '../../packages/protocol'
 const api: DesktopApi = {
   workspaces: () => ipcRenderer.invoke('workspace:list'),
   createWorkspace: () => ipcRenderer.invoke('workspace:create'),
@@ -14,6 +14,7 @@ const api: DesktopApi = {
   saveNote: (workspace, id, content, revision) => ipcRenderer.invoke('note:save', workspace, id, content, revision),
   onNoteChanged: callback => { const listener = (_event: unknown, change: NoteChanged) => callback(change); ipcRenderer.on('note:changed', listener); return () => ipcRenderer.removeListener('note:changed', listener) },
   onNoteCard: callback => { const listener = (_event: unknown, change: NoteCardChanged) => callback(change); ipcRenderer.on('note:card', listener); return () => ipcRenderer.removeListener('note:card', listener) },
+  onCanvasCard: callback => { const listener = (_event: unknown, change: CanvasCardChanged) => callback(change); ipcRenderer.on('canvas:card', listener); return () => ipcRenderer.removeListener('canvas:card', listener) },
   launch: input => ipcRenderer.invoke('terminal:launch', input),
   roles: workspace => ipcRenderer.invoke('role:list', workspace),
   snapshot: id => ipcRenderer.invoke('terminal:snapshot', id),

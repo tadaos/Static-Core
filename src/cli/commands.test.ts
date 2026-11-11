@@ -174,6 +174,20 @@ it('ask --raw passes the escapes literally (decoded in the main), reads - from s
   expect(commandExitCode('ask',result)).toBe(0)
   await expect(runCommand(['ask','Codex','--raw'],credentials,call,{readStdin:async()=>''})).rejects.toThrow('Usage')
 })
+it('terminal create passes only --preset and --name, and prints the assigned name and the startup',async()=>{
+  const calls:{m:string;p:unknown}[]=[]
+  let startup:unknown={prefilled:true,submitted:true,seq:1}
+  const call:RpcCall=async<T>(_c:unknown,m:string,p:unknown)=>{calls.push({m,p});return {name:'Codex #2',nodeId:'n',sessionId:'s',startup} as T}
+  const result=await runCommand(['terminal','create','--preset','codex','--name','Codex'],credentials,call,{readStdin:async()=>''})
+  expect(calls).toEqual([{m:'terminal.create',p:{preset:'codex',name:'Codex'}}])
+  expect(commandOutput('terminal',result)).toBe('Created terminal "Codex #2", linked to your card; startup ran. Use this exact name in later commands.\n')
+  startup={prefilled:false,submitted:false,reason:'rejected'}
+  expect(commandOutput('terminal',await runCommand(['terminal','create','--preset','shell'],credentials,call,{readStdin:async()=>''}))).toContain('startup not run (rejected)')
+  for(const argv of [['terminal'],['terminal','create'],['terminal','create','--preset'],['terminal','create','--preset','a','--cwd','C:/'],['terminal','create','--preset','a','--preset','b'],['terminal','delete','--preset','a']])
+    await expect(runCommand(argv,credentials,call,{readStdin:async()=>''})).rejects.toThrow(/Usage: stcore terminal create|Missing --preset/)
+  expect(calls).toHaveLength(2)
+  expect(commandHelp(['help','terminal'])).toContain('stcore terminal create --preset <preset>')
+})
 it('ask succeeds with a replied outcome from screen, ask back or compatibility reply',()=>{
   for(const outcome of ['pending','unknown','failed','cancelled'])expect(commandExitCode('ask',{outcome})).toBe(2)
   expect(commandExitCode('ask',{outcome:'replied'})).toBe(0)

@@ -36,7 +36,9 @@ export type TuiDelivery = {
 export const RAW_HUMAN_QUIET_MS = 2000
 // R.6: the target's screen is read this long after the write.
 export const RAW_SCREEN_DELAY_MS = 500
-export type RawIntervention = { origin: string; target: string; bytes: number; at: number }
+// The caller's card is its Terminal (an invocation's shell); only a preset name and a card name come from the caller.
+export type TerminalCreateService = (caller: { workspaceId: string; cardSession: string }, input: { preset: string; name?: string }) => Promise<unknown>
+export type RawIntervention ={ origin: string; target: string; bytes: number; at: number }
 export type ShellDelivery = {
   prefill(id: string, text: string, options?: { timeout?: number; quiet?: number }): Promise<PrefillResult>
   submit(id: string, text: string, ticket: PrefillTicket, beforeEnter: () => void): SubmitResult
@@ -91,6 +93,12 @@ export class Dispatcher {
   useComponents(reads: ComponentReads): void {
     if (this.components) throw new Error('components_already_started')
     this.components = reads
+  }
+  // plano-migracao T: `stcore terminal create` (main's terminal-create); wired once the renderer's IPC exists.
+  private terminalCreate?: TerminalCreateService
+  useTerminalCreate(create: TerminalCreateService): void {
+    if (this.terminalCreate) throw new Error('terminal_create_already_started')
+    this.terminalCreate = create
   }
   private componentActor(session: ManagedSession) { return { workspaceId: session.workspaceId, agentId: session.id, generation: session.generation } }
   constructor(readonly registry: SessionRegistry, readonly requests: Requests, private delivery: Partial<Record<'claude'|'codex', Deliver>> = {}, private services?: (session: ManagedSession, method: string, params: unknown) => unknown|Promise<unknown>, private names?: (workspaceId: string) => WorkspaceName[], tui?:TuiDelivery) {
@@ -643,6 +651,11 @@ export class Dispatcher {
       return this.services(session,method,{target})
     }
     if (method === 'raw') return this.raw(session, input)
+    if (method === 'terminal.create') {
+      const p = z.object({ preset: z.string().regex(/^[a-z0-9-]{1,32}$/), name: z.string().min(1).max(320).optional() }).strict().parse(input)
+      if (!this.terminalCreate) throw new Error('Terminal creation unavailable')
+      return this.terminalCreate({ workspaceId: session.workspaceId, cardSession: session.shellId ?? session.id }, p)
+    }
     if (method === 'reply') {
       const p = z.object({ requestId: z.string(), result: z.string() }).parse(input); const row = this.requests.reply(session.id, p.requestId, p.result); void this.pump(session.id); return row
     }

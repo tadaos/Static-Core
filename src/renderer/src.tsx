@@ -78,8 +78,10 @@ function App() {
   }, [active])
   const [live, setLive] = useState<Record<string, number>>({})
   useEffect(() => { const unsubscribe = api.onLiveTerminals(setLive); void api.liveTerminals().then(setLive, () => {}); return unsubscribe }, [])
-  // 5.62: a note an agent created (`stcore note create`, linked to its card) or deleted. Main saved it already.
-  useEffect(() => api.onNoteCard?.(change => replaceWorkspaces(rows => rows.map(w => {
+  // 5.62: a note an agent created (`stcore note create`, linked to its card) or deleted; a Terminal an agent created
+  // (`stcore terminal create`, plano-migracao T), its PTY already live: the card only attaches, as after Reabrir.
+  // Main saved it already.
+  useEffect(() => api.onCanvasCard?.(change => replaceWorkspaces(rows => rows.map(w => {
     if (w.id !== change.workspaceId) return w
     if ('removed' in change) return { ...w, layout: { ...w.layout, nodes: w.layout.nodes.filter(node => node.id !== change.removed), edges: w.layout.edges.filter(edge => edge.source !== change.removed && edge.target !== change.removed) } }
     if (w.layout.nodes.some(node => node.id === change.added.node.id)) return w

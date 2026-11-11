@@ -136,6 +136,8 @@ export class Store {
     } catch (error) { this.db.exec('ROLLBACK'); throw error }
     this.announce({ workspaceId, removed: nodeId })
   }
+  // A card main saved outside the renderer (plano-migracao T: an agent's Terminal), told as a note's is.
+  announceCard(change: NoteCardChanged) { this.announce(change) }
   private announce(change: NoteCardChanged) {
     for (const listener of this.cardListeners) {
       try { listener(change) } catch { /* Committed: a closed view must not make it look failed. */ }

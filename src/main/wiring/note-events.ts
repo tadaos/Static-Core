@@ -14,9 +14,9 @@ export function forwardNoteChanges(store: Pick<Store, 'onNoteChanged'>, window: 
   return stop
 }
 
-// 5.62: a note card main added or removed (`stcore note create/delete`) reaches the renderer at once (note:card). A
-// layout save the renderer sent before it learned of one keeps the note created (and its edge) and drops the note
-// deleted (and its edges), until a save of its own agrees.
+// 5.62: a card main added or removed (`stcore note create/delete`, `stcore terminal create`) reaches the renderer at
+// once (canvas:card). A layout save the renderer sent before it learned of one keeps the card created (and its edges)
+// and drops the note deleted (and its edges), until a save of its own agrees.
 export function forwardNoteCards(store: Pick<Store, 'onNoteCard'>, window: View) {
   const pending = new Map<string, { added: Map<string, { node: Layout['nodes'][number]; edges: Layout['edges'] }>; removed: Set<string> }>()
   const of = (workspaceId: string) => pending.get(workspaceId) ?? pending.set(workspaceId, { added: new Map(), removed: new Set() }).get(workspaceId)!
@@ -24,7 +24,8 @@ export function forwardNoteCards(store: Pick<Store, 'onNoteCard'>, window: View)
     const known = of(change.workspaceId)
     if ('added' in change) known.added.set(change.added.node.id, change.added)
     else { known.added.delete(change.removed); known.removed.add(change.removed) }
-    if (!window.isDestroyed()) window.webContents.send('note:card', change)
+    // canvas:card (plano-migracao T) is the renderer's; note:card stays as its alias.
+    if (!window.isDestroyed()) { window.webContents.send('canvas:card', change); window.webContents.send('note:card', change) }
   })
   window.once('closed', stop)
   function reconcile(workspaceId: string, layout: Layout): Layout {

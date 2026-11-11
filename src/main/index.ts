@@ -9,6 +9,8 @@ import { wireCardSync } from './wiring/card-sync'
 import { startPipeServer } from './wiring/pipe-server'
 import { wireWorkspaces } from './wiring/ipc-workspaces'
 import { wireTerminals } from './wiring/ipc-terminals'
+import { agentTerminalCreator } from './wiring/terminal-create'
+import { loadPresets } from './presets'
 import { wireBoot } from './wiring/boot'
 import { wireDelivery } from './wiring/ipc-delivery'
 import { wireShutdown } from './wiring/shutdown'
@@ -38,7 +40,8 @@ else void app.whenReady().then(() => {
   const boot = () => autoResume!
   const pipe = startPipeServer(core, launches, services, cards, boot)
   const { creating } = wireWorkspaces(core, launches, edges, cards, boot)
-  const { reopen } = wireTerminals(core, launches, cards, creating, boot)
+  const { reopen, createTerminal } = wireTerminals(core, launches, cards, creating, boot)
+  services.dispatcher.useTerminalCreate(agentTerminalCreator(core.store, createTerminal, () => loadPresets(app.getPath('userData')).presets))
   autoResume = wireBoot(core, launches, services, reopen)
   wireDelivery(core, services, pipe)
   const components = wireComponents(core, launches, services)

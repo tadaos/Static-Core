@@ -27,7 +27,7 @@ export function commandOutput(command: string | undefined, result: unknown, args
     return lines.join('\n') + '\n'
   }
   if (command === 'component') return componentOutput(args, result)
-  if ((command === 'note' || command === 'notify') && typeof result === 'string') return result + '\n'
+  if ((command === 'note' || command === 'notify' || command === 'terminal') && typeof result === 'string') return result + '\n'
   if (command === 'ask' && typeof (result as { written?: unknown } | null)?.written === 'number') {
     const raw = result as { written: number; requestId?: string; screen?: { lines?: string[] } | null }
     const lines = [...(raw.screen?.lines ?? [])]
@@ -273,7 +273,24 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     await invoke('notify',{message})
     return 'OK: notification sent.'
   }
+  // plano-migracao T: a new Terminal card of a preset, linked to the caller's; nothing else comes from the caller.
+  if (command === 'terminal') {
+    const usage = 'Usage: stcore terminal create --preset <preset> [--name "Name"]'
+    if (args.shift() !== 'create') throw new Error(usage)
+    let preset: string | undefined, name: string | undefined
+    while (args.length) {
+      const flag = args.shift()
+      if (flag === '--preset' && preset === undefined) preset = required(args.shift(),'--preset')
+      else if (flag === '--name' && name === undefined) name = required(args.shift(),'--name')
+      else throw new Error(usage)
+    }
+    if (!preset) throw new Error(usage)
+    const created = await invoke<{name:string;startup?:{submitted?:boolean|'unknown';reason?:string}}>('terminal.create',{preset,...(name !== undefined ? {name} : {})})
+    const reason = created.startup?.reason ? ` (${created.startup.reason})` : ''
+    const startup = created.startup?.submitted === true ? 'startup ran' : created.startup?.submitted === 'unknown' ? `startup may not have run${reason}: check the card` : `startup not run${reason}`
+    return `Created terminal ${JSON.stringify(created.name)}, linked to your card; ${startup}. Use this exact name in later commands.`
+  }
   if (command === 'role' && args[0] === 'show') return invoke('role.show',{})
   if (command === 'role' && args[0] === 'set') return invoke('role.set',{name:required(args[1],'role name')})
-  throw new Error('Usage: stcore list|send|ask|reply|status|check|cancel|pause|resume|note|notify|role|portal|component|hook; target/note: workspace id or unique exact name (quote names with spaces); use - for stdin body')
+  throw new Error('Usage: stcore list|send|ask|reply|status|check|cancel|pause|resume|note|notify|role|terminal|portal|component|hook; target/note: workspace id or unique exact name (quote names with spaces); use - for stdin body')
 }

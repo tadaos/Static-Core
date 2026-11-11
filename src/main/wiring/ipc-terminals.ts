@@ -1,9 +1,9 @@
 import { app } from 'electron'
-import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { CardAreaSchema, LaunchSchema, TerminalOptionsSchema, uniqueName, type Layout, type ReopenResult, type StartupResult } from '../../../packages/protocol'
-import { assertNameFree, configureTerminal, renameCard } from '../card-data'
-import { checkStartup, effectiveCwd, isDirectory, loadPresets, secretWarning } from '../presets'
+import { CardAreaSchema, LaunchSchema, TerminalOptionsSchema, type ReopenResult } from '../../../packages/protocol'
+import { configureTerminal, renameCard } from '../card-data'
+import { checkStartup, isDirectory, loadPresets, secretWarning } from '../presets'
+import { terminalCreator } from './terminal-create'
 import { preferredRole } from '../session-services'
 import { cardReopener } from '../reopen'
 import type { AutoResume } from '../auto-resume'
@@ -17,35 +17,11 @@ const TerminalCreateSchema = TerminalOptionsSchema.extend({ naming: z.enum(['aut
 export function wireTerminals(core: Core, launches: Launches, cards: CardSync, creating: Map<string, Set<string>>, autoResume: () => AutoResume) {
   const { store, id, registry, terminals, roleList, handle, links } = core
   const { launch, launchStartup } = launches
-  // A drawn Terminal (A1c, §6.1 §8): the shell starts in the card's effective cwd, main saves the node (as Reabrir
-  // does) and runs its startup with Enter.
-  handle('terminal:create', async (workspace, input, rawArea) => {
+  // A drawn Terminal (A1c, §6.1 §8): created by main (terminalCreator), the renderer adds the node it returns.
+  const createTerminal = terminalCreator(core, launches, creating)
+  handle('terminal:create', (workspace, input, rawArea) => {
     const workspaceId = id.parse(workspace), { naming, ...rest } = TerminalCreateSchema.parse(input), options = TerminalOptionsSchema.parse(rest), area = CardAreaSchema.parse(rawArea)
-    const workspaceCwd = store.workspace(workspaceId).cwd, presets = loadPresets(app.getPath('userData')).presets
-    const nodeId = randomUUID()
-    const cwd = options.cwd?.trim() ? options.cwd.trim() : undefined
-    // Validated as card:configure does, before anything starts ('exact': a name another card has is refused here).
-    const draft: Layout = { nodes: [{ id: nodeId, type: 'terminal', schemaVersion: 1, position: { x: 0, y: 0 }, data: { title: '', program: 'pwsh' } }], edges: [] }
-    configureTerminal(draft, nodeId, options, presets, isDirectory)
-    if (naming !== 'auto') assertNameFree(store.workspace(workspaceId).layout, null, String(draft.nodes[0].data.title))
-    const session = await launch(workspaceId, 'pwsh', null, undefined, effectiveCwd(cwd, workspaceCwd))
-    const pending = creating.get(workspaceId) ?? new Set<string>()
-    creating.set(workspaceId, pending.add(nodeId))
-    let title: string
-    try {
-      // Chosen (or checked again) with the node's save, no await in between: a create that raced keeps its own name.
-      const layout = store.workspace(workspaceId).layout, others = layout.nodes.map(node => typeof node.data.title === 'string' ? node.data.title : '')
-      title = String(draft.nodes[0].data.title)
-      if (naming === 'auto') title = uniqueName(title, others)
-      else assertNameFree(layout, null, title)
-      layout.nodes.push({ id: nodeId, type: 'terminal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { ...draft.nodes[0].data, title, sessionId: session.id } })
-      store.saveLayout(workspaceId, layout)
-      links.componentCards(workspaceId)
-    } catch (error) { pending.delete(nodeId); void terminals.stop(session.id).catch(() => {}); throw error }
-    // The node is saved: the renderer must learn it, so a startup that throws is reported as not run.
-    const startup: StartupResult = await launchStartup({ workspaceId, nodeId, sessionId: session.id, preset: options.preset }, options.startup)
-      .catch(() => ({ prefilled: false, submitted: false, reason: 'rejected' }) as const)
-    return { nodeId, sessionId: session.id, title, startup }
+    return createTerminal(workspaceId, options, area, naming)
   })
   // Any card's name: refused (nothing changes) when empty, too long, an id, or another card's (nameKey).
   handle('card:rename', (workspace, node, input) => {
@@ -97,5 +73,5 @@ export function wireTerminals(core: Core, launches: Launches, cards: CardSync, c
   handle('terminal:prefill', async (session, text) => (await terminals.prefill(id.parse(session), z.string().max(512).parse(text))).ok)
   handle('terminal:resize', (session, cols, rows) => terminals.resize(id.parse(session), z.number().int().min(10).max(400).parse(cols), z.number().int().min(3).max(200).parse(rows)))
   handle('terminal:stop', session => terminals.stop(id.parse(session)))
-  return { reopen }
+  return { reopen, createTerminal }
 }
