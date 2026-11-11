@@ -15,7 +15,8 @@ export function staticCoreRunning() {
 }
 
 // Copies into a sibling folder first and swaps by rename, so a failed copy never leaves a half-installed app. The
-// previous install (.old) is deleted only after the swap; a run interrupted mid-swap is restored from it first.
+// previous install (.old) is kept after the swap and deleted by the next install; a run interrupted mid-swap is
+// restored from it first.
 // `ops` lets the tests inject failures.
 export function installStable({ source, target, running = staticCoreRunning, ops = { copy: cpSync, rename: renameSync } }) {
   for (const file of [EXE, join('resources', 'cli', 'index.cjs')]) {
@@ -26,7 +27,7 @@ export function installStable({ source, target, running = staticCoreRunning, ops
   refuseIfRunning()
   const staged = `${target}.new`, previous = `${target}.old`
   if (!existsSync(target) && existsSync(previous)) ops.rename(previous, target)
-  // With the install in place, a leftover .old is stale.
+  // With the install in place, .old is the version before it: replaced now.
   if (existsSync(target)) rmSync(previous, { recursive: true, force: true })
   rmSync(staged, { recursive: true, force: true })
   ops.copy(source, staged, { recursive: true })
@@ -37,13 +38,14 @@ export function installStable({ source, target, running = staticCoreRunning, ops
     if (existsSync(previous) && !existsSync(target)) ops.rename(previous, target)
     throw error
   }
-  rmSync(previous, { recursive: true, force: true })
-  return { exe: join(target, EXE), cli: join(target, 'resources', 'cli', 'index.cjs') }
+  // The previous install stays as .old until the next install: if the new one does not start, renaming it back is
+  // the way out (the agents that would fix it run inside this app).
+  return { exe: join(target, EXE), cli: join(target, 'resources', 'cli', 'index.cjs'), previous: existsSync(previous) ? previous : null }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   try {
-    const { exe, cli } = installStable({ source: resolve('release/win-unpacked'), target: defaultTarget() })
-    console.log(`Instalado: ${exe}\nCLI dos hooks: ${cli}`)
+    const { exe, cli, previous } = installStable({ source: resolve('release/win-unpacked'), target: defaultTarget() })
+    console.log(`Instalado: ${exe}\nCLI dos hooks: ${cli}${previous ? `\nVersão anterior: ${previous} (para voltar: feche o app e renomeie esta pasta para ${defaultTarget()})` : ''}`)
   } catch (error) { console.error(String(error?.message ?? error)); process.exitCode = 1 }
 }

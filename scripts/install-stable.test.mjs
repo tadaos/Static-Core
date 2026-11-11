@@ -26,7 +26,18 @@ describe('install:stable', () => {
     expect(version(target)).toBe('v2')
     expect(result.cli).toBe(join(target, 'resources', 'cli', 'index.cjs'))
     expect(existsSync(join(target, 'stale.txt'))).toBe(false)
-    expect(existsSync(`${target}.new`) || existsSync(`${target}.old`)).toBe(false)
+    expect(existsSync(`${target}.new`)).toBe(false)
+    // The version before stays for a manual rollback, and the next install replaces it.
+    expect(result.previous).toBe(`${target}.old`)
+    expect(version(`${target}.old`)).toBe('v1')
+    writeFileSync(join(source, 'staticCore.exe'), 'v3')
+    installStable({ source, target, running: () => false })
+    expect(version(target)).toBe('v3')
+    expect(version(`${target}.old`)).toBe('v2')
+  })
+  it('reports no previous version on a first install', () => {
+    const { source, target } = setup()
+    expect(installStable({ source, target, running: () => false }).previous).toBe(null)
   })
   it('refuses while staticCore.exe is running and leaves the installed copy untouched', () => {
     const { source, target } = setup('v1')
