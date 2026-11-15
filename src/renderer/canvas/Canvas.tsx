@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, MiniMap, ConnectionMode, NodeResizer, Panel, ViewportPortal, applyNodeChanges, useReactFlow, useStore, useStoreApi, useUpdateNodeInternals, type NodeProps, type Viewport } from '@xyflow/react'
-import { GRID_PRESETS, addEmpty, gridLinks, linkTags, type GridLink, placeNew, removeCell, takeOut, type Grid, type Side, applyPreset, dropOn, dropZone, equalize, type DropZone, type GridCellRect, layoutTree, placeFromOut, reconcile, resize, splitAt, type CanvasNode, type Gutter, type Tree, type GridPresetKey, type Layout, type LayoutView, type Preset, type Rect } from '../../../packages/protocol'
+import { GRID_PRESETS, addEmpty, gridLinks, linkTags, neighbor, swap, type GridLink, placeNew, removeCell, takeOut, type Grid, type Side, applyPreset, dropOn, dropZone, equalize, type DropZone, type GridCellRect, layoutTree, placeFromOut, reconcile, resize, splitAt, type CanvasNode, type Gutter, type Tree, type GridPresetKey, type Layout, type LayoutView, type Preset, type Rect } from '../../../packages/protocol'
 import { Context, GridBar, GridTags, Maximize, OffGrid, Ports } from '../cards/context'
 import { maximizedRect } from './maximize'
 import { snapViewport, wholePosition } from './snap'
@@ -282,6 +282,37 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     return () => window.removeEventListener('keydown', escape, true)
   }, [sendFrom])
   const sessionOf = (nodeId: string) => String(layout.nodes.find(node => node.id === nodeId)?.data.sessionId ?? nodeId)
+  // G6: a cell chosen by keys or the palette: its card becomes the active one and takes the focus (a terminal its
+  // typing, by its own activation); an empty one is selected.
+  const selectCell = (cellId: string) => {
+    const nodeId = all.find(cell => cell.id === cellId)?.nodeId ?? null
+    if (nodeId === null) { setActive(null); selectEmpty(cellId); return }
+    setActive(nodeId)
+    requestAnimationFrame(() => {
+      const element = document.querySelector<HTMLElement>(`.react-flow__node[data-id="${nodeId}"]`)
+      if (element && !element.contains(document.activeElement) && !element.querySelector('.xterm')) element.focus()
+    })
+  }
+  const addEdge = (edge: Side) => { if (!reconciled.grid) return; const added = addEmpty(reconciled.grid, { edge }); saveGrid(added.grid); setActive(null); selectEmpty(added.cell) }
+  // Ctrl+Alt+arrows select the neighbouring cell; with Shift the selected cell swaps with it (the selection follows
+  // it). Taken on the window, in capture, before the xterm's textarea: never typed into the PTY. Not over a modal or
+  // the palette, nor with a card maximized (linking is false then), nor for a hidden workspace.
+  useEffect(() => {
+    if (!linking || !shownWorkspace) return
+    const key = (event: KeyboardEvent) => {
+      const side = ({ ArrowLeft: 'l', ArrowRight: 'r', ArrowUp: 't', ArrowDown: 'b' } as Record<string, Side | undefined>)[event.key]
+      if (!side || !event.ctrlKey || !event.altKey || event.metaKey || document.querySelector('[aria-modal="true"], .palette, .studio')) return
+      event.preventDefault(); event.stopPropagation()
+      if (selectedCell === null) { if (all[0]) selectCell(all[0].id); return }
+      const to = neighbor(all, selectedCell, side)
+      if (to === null) return
+      if (!event.shiftKey) { selectCell(to); return }
+      if (reconciled.grid) saveGrid({ ...reconciled.grid, root: swap(reconciled.grid.root, selectedCell, to) })
+      if (active === null) selectEmpty(to)
+    }
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
+  })
   const placed = (n: CanvasNode) => {
     const shown = { ...n, type: n.type in nodeTypes ? n.type : 'unknown', selected: n.id === active }
     if (!grid) return { ...shown, className: n.width && n.height ? 'sized' : undefined }
@@ -338,7 +369,17 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
         const node = id === null ? undefined : layout.nodes.find(item => item.id === id)
         return node ? { id: node.id, title: String(node.data.title ?? node.type), maximized: node.id === maximized } : null
       },
-      toggleMaximize: toggleMaximized
+      toggleMaximize: toggleMaximized,
+      // G6: in the grid (not maximized), a command per cell, then the grid's own actions as the topbar and bar have them.
+      gridCommands: () => {
+        if (!linking) return []
+        let empties = 0
+        const list = all.map(cell => ({ id: `cell:${cell.id}`, label: `Ir para célula: ${cell.nodeId !== null ? titleOf(cell.nodeId) : `vazia ${++empties}`}`, run: () => selectCell(cell.id) }))
+        list.push({ id: 'grid:col', label: '+ coluna', run: () => addEdge('r') }, { id: 'grid:row', label: '+ linha', run: () => addEdge('b') })
+        if (active !== null && cells[active] && reconciled.grid) { const from = cells[active].id; list.push({ id: 'grid:out', label: `Tirar da grade: ${titleOf(active)}`, run: () => { if (reconciled.grid) { saveGrid(takeOut(reconciled.grid, from)); setActive(null); selectEmpty(from) } } }) }
+        for (const key of Object.keys(GRID_PRESETS) as GridPresetKey[]) list.push({ id: `grid:preset:${key}`, label: `Layout ${GRID_PRESETS[key].label}`, run: () => preset(key) })
+        return list
+      }
     }
     return () => { canvasCommands.current = null }
   })
@@ -425,7 +466,8 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     {/* G4: the bottom bar, for the selected cell: new empty cells around it, Tirar da grade, Remover célula, and the
         active card's own menu (CardToolbar renders into it). */}
     {grid && maximized === null && selectedCell !== null && <Panel position="bottom-center" className="grid-bar nodrag nopan">
-      <div role="toolbar" aria-label="Célula da grade">
+      <div role="toolbar" aria-label="Célula da grade" title="Ctrl+Alt+setas: célula vizinha · Ctrl+Alt+Shift+setas: trocar com ela"
+        aria-keyshortcuts="Control+Alt+ArrowLeft Control+Alt+ArrowRight Control+Alt+ArrowUp Control+Alt+ArrowDown Control+Alt+Shift+ArrowLeft Control+Alt+Shift+ArrowRight Control+Alt+Shift+ArrowUp Control+Alt+Shift+ArrowDown">
         <span className="grid-bar-name">{active !== null && cells[active] ? String(layout.nodes.find(node => node.id === active)?.data.title ?? 'Card') : 'célula vazia'}</span>
         <span className="grid-bar-group" role="group" aria-label="Nova célula vazia">{([['l', '←', 'à esquerda'], ['t', '↑', 'acima'], ['b', '↓', 'abaixo'], ['r', '→', 'à direita']] as [Side, string, string][]).map(([side, arrow, where]) =>
           <button key={side} aria-label={`Nova célula ${where}`} title={`Nova célula vazia ${where}`} onClick={() => cellAction((gridNow, cell) => { const added = addEmpty(gridNow, { cell, side }); return { grid: added.grid, select: added.cell ?? cell } })}>{arrow}</button>)}</span>
@@ -437,7 +479,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
         <div className="grid-bar-card" ref={setBar}/>
       </div>
     </Panel>}
-    {slot && createPortal(<ViewSwitch grid={grid} onView={view} onPreset={preset} onEdge={edge => { if (!reconciled.grid) return; const added = addEmpty(reconciled.grid, { edge }); saveGrid(added.grid); setActive(null); selectEmpty(added.cell) }}
+    {slot && createPortal(<ViewSwitch grid={grid} onView={view} onPreset={preset} onEdge={addEdge}
       outside={grid && out.length > 0 ? <OffGridMenu items={out.map(nodeId => ({ id: nodeId, title: String(layout.nodes.find(node => node.id === nodeId)?.data.title) }))} swaps={active !== null && !!cells[active]} onBring={bring} onPress={(event, nodeId) => startMove(event, { node: nodeId })}/> : null}/>, slot)}
     {tool && <DrawLayer tool={tool} onCancel={cancel} onDraw={area => { setTool(null); create(tool, area) }}/>}
   </ReactFlow></ActivityContext.Provider></Maximize.Provider></OffGrid.Provider></GridTags.Provider></GridBar.Provider></GridMode.Provider>

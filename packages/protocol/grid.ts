@@ -361,6 +361,26 @@ export function removeCell(grid: Grid, cellId: string, id: NewId = randomId): Gr
   return { ...grid, root, out: target.nodeId ? [...grid.out.filter(other => other !== target.nodeId), target.nodeId] : grid.out }
 }
 
+// G6: the cell next to `from` on `side`, by the laid-out rectangles (empty cells included): among the cells wholly on
+// that side, the ones beside it (sharing some of its span) first, then the nearest, then the best aligned center.
+export function neighbor(cells: readonly (Rect & { id: string })[], from: string, side: Side): string | null {
+  const a = cells.find(cell => cell.id === from)
+  if (!a) return null
+  const across = side === 'l' || side === 'r'
+  let best: string | null = null, bestKey: number[] = []
+  for (const b of cells) {
+    if (b.id === from) continue
+    const gap = side === 'r' ? b.x - (a.x + a.width) : side === 'l' ? a.x - (b.x + b.width) : side === 'b' ? b.y - (a.y + a.height) : a.y - (b.y + b.height)
+    if (gap < -0.5) continue
+    const overlap = across ? Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y) : Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
+    const off = across ? Math.abs(b.y + b.height / 2 - a.y - a.height / 2) : Math.abs(b.x + b.width / 2 - a.x - a.width / 2)
+    const key = [overlap > 0 ? 0 : 1, gap, off]
+    const differs = key.findIndex((value, index) => value !== bestKey[index])
+    if (!best || (differs !== -1 && key[differs] < bestKey[differs])) { best = b.id; bestKey = key }
+  }
+  return best
+}
+
 // G5: links in the grid are the same edges between cards (one connection is the whole permission, both ways); the grid
 // only shows them. The anchor is the middle of the side of a that faces b; the curve is a Bézier between the two
 // facing sides, its handles 40% of the span (at least 40 px) out along each side's normal. The canvas edge uses it too.

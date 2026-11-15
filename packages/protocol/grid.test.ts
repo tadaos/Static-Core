@@ -1,5 +1,27 @@
 import { describe, expect, it } from 'vitest'
-import { facingAnchor, facingCurve, gridLinks, linkTags } from './grid'
+import { facingAnchor, facingCurve, gridLinks, linkTags, neighbor } from './grid'
+
+describe('G6 neighbor', () => {
+  // 1+2: a tall left cell, two stacked on the right; plus, under everything, a full-width empty cell.
+  const area = { x: 0, y: 0, width: 400, height: 300 }
+  const tree = v(h(cell(1, 1), v(cell(2, 2), cell(3))), cell(4))
+  const rects = layoutTree(tree, area, 8).cells
+  const at = (n: number) => id(100 + n)
+  it('moves to the geometric neighbour on each side, empty cells included', () => {
+    expect(neighbor(rects, at(1), 'r')).toBe(at(2))
+    expect(neighbor(rects, at(2), 'b')).toBe(at(3))
+    expect(neighbor(rects, at(3), 'l')).toBe(at(1))
+    expect(neighbor(rects, at(3), 'b')).toBe(at(4))
+    expect(neighbor(rects, at(4), 't')).toBe(at(1))
+    expect(neighbor(rects, at(2), 't')).toBeNull()
+    expect(neighbor(rects, at(1), 'l')).toBeNull()
+    expect(neighbor(rects, 'missing', 'r')).toBeNull()
+  })
+  it('prefers a cell beside it over a nearer one off its span, then the best aligned', () => {
+    const cells = [{ id: 'a', x: 0, y: 0, width: 100, height: 100 }, { id: 'far', x: 300, y: 0, width: 100, height: 100 }, { id: 'off', x: 110, y: 200, width: 100, height: 100 }, { id: 'low', x: 300, y: 60, width: 100, height: 100 }]
+    expect(neighbor(cells, 'a', 'r')).toBe('far')
+  })
+})
 import { LayoutSchema, type CanvasNode, type Layout } from './index'
 import { GRID_PRESETS, GridSchema, addEmpty, applyPreset, placeNew, removeCell, takeOut, dropOn, dropZone, equalize, sameGrid, settleGrid, splitAt, type GridPresetKey, dock, dockRoot, empty, layoutTree, leaves, migrate, normalize, placeFromOut, readingOrder, reconcile, remove, resize, swap, type Cell, type Grid, type Tree } from './grid'
 

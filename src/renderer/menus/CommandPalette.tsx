@@ -9,7 +9,8 @@ import { PRESETS, applyTheme } from '../theme'
 // The command palette (prototype §9, ctrl/cmd+K): only actions the app already has. The visible workspace's canvas
 // registers what it can do (Flow), the app adds the workspaces.
 export type CanvasCommands = { cards(): { id: string; title: string }[]; focus(nodeId: string): void; fit(): void; grid: boolean; toggleView(): void; add(tool: ToolKind): void
-  maximizable(): { id: string; title: string; maximized: boolean } | null; toggleMaximize(nodeId: string): void }
+  maximizable(): { id: string; title: string; maximized: boolean } | null; toggleMaximize(nodeId: string): void
+  gridCommands(): { id: string; label: string; run(): void }[] }
 export const canvasCommands: { current: CanvasCommands | null } = { current: null }
 
 export function CommandPalette({ workspaces, onSelect, onCreate, onCredentials, onThemeEditor, onSettings }: { workspaces: { id: string; name: string }[]; onSelect(id: string): void; onCreate(): void; onCredentials(): void; onThemeEditor(): void; onSettings(): void }) {
@@ -24,6 +25,7 @@ export function CommandPalette({ workspaces, onSelect, onCreate, onCredentials, 
       const add = (tool: ToolKind, label: string) => list.push({ id: `add:${tool}`, group: 'Componentes', label: `Adicionar ${label}`, run: () => canvas.add(tool) })
       add('terminal', 'Terminal'); add('note', 'Nota'); add('portal', 'Portal')
       for (const item of custom) if (!item.error) add(`component:${item.id}`, item.name)
+      for (const command of canvas.gridCommands()) list.push({ ...command, group: 'Grade' })
       if (!canvas.grid) for (const card of canvas.cards()) list.push({ id: `focus:${card.id}`, group: 'No canvas', label: `Focar ${card.title}`, run: () => canvas.focus(card.id) })
     }
     for (const workspace of workspaces) list.push({ id: `ws:${workspace.id}`, group: 'Workspaces', label: `Ir para ${workspace.name}`, run: () => onSelect(workspace.id) })

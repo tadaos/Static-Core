@@ -731,6 +731,40 @@ try {
   await page.getByRole('menuitem', { name: /^↔ Extra B/ }).click()
   await page.getByRole('menuitem', { name: 'Remover conexão', exact: true }).click()
   await until('aresta de Enviar para… removida', async () => (await layoutB()).edges.length === 1 && (await drawnB()).length === 1)
+  // G6: Ctrl+Alt+arrow selects the card of the cell beside (by the drawn rectangles) and gives it the focus, back to the
+  // terminal its typing; Ctrl+Alt+Shift+arrow swaps the two cells (the same terminal lives on), twice puts them back;
+  // the palette's Ir para célula selects a card. No key reaches the PTY.
+  const selectedB = () => page.evaluate(() => [...document.querySelectorAll('.react-flow__node.selected')].find(node => node.offsetParent)?.getAttribute('data-id') ?? null)
+  const besideB = side => page.evaluate(({ side, id }) => {
+    const rect = node => node.getBoundingClientRect(), nodes = [...document.querySelectorAll('.react-flow__node.in-grid')].filter(node => node.offsetParent)
+    const from = rect(nodes.find(node => node.getAttribute('data-id') === id))
+    const found = nodes.map(node => [node.getAttribute('data-id'), rect(node)]).filter(([, box]) => (side === 'ArrowRight' ? box.left >= from.right - 1 : box.right <= from.left + 1) && Math.min(box.bottom, from.bottom) > Math.max(box.top, from.top))
+      .sort(([, a], [, b]) => Math.abs(a.left - from.left) - Math.abs(b.left - from.left))
+    return found[0]?.[0] ?? null
+  }, { side, id: idsB['Terminal'] })
+  const across = await besideB('ArrowRight') ? 'ArrowRight' : 'ArrowLeft', keyBack = across === 'ArrowRight' ? 'ArrowLeft' : 'ArrowRight', besideId = await besideB(across)
+  if (!besideId) throw new Error('Nenhuma célula ao lado do Terminal na grade')
+  const screenBefore = (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).data.slice(-200)
+  await activateB('Terminal')
+  await until('Terminal ativo antes do teclado', async () => await selectedB() === idsB['Terminal'])
+  await page.keyboard.press(`Control+Alt+${across}`)
+  await until('Ctrl+Alt+seta muda a célula ativa', async () => await selectedB() === besideId)
+  await page.keyboard.press(`Control+Alt+${keyBack}`)
+  await until('Ctrl+Alt+seta volta ao Terminal com o foco de digitação', async () => await selectedB() === idsB['Terminal'] && await inB('Terminal').evaluate(card => card.querySelector('.xterm')?.contains(document.activeElement) ?? false))
+  const cellIdOf = async nodeId => cellsOf((await layoutB()).grid.root).find(cell => cell.nodeId === nodeId)?.id
+  const keyTerminalCell = await cellIdOf(idsB['Terminal']), keyBesideCell = await cellIdOf(besideId)
+  await page.keyboard.press(`Control+Alt+Shift+${across}`)
+  await until('Ctrl+Alt+Shift+seta troca as duas células', async () => await cellIdOf(idsB['Terminal']) === keyBesideCell && await cellIdOf(besideId) === keyTerminalCell && await selectedB() === idsB['Terminal'])
+  if (!(await inB('Terminal').locator('.xterm-rows').innerText()).includes('GRID_42') || (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).exited) throw new Error('A troca pelo teclado perdeu o terminal de B')
+  await page.keyboard.press(`Control+Alt+Shift+${keyBack}`)
+  await until('a segunda troca devolve as células', async () => await cellIdOf(idsB['Terminal']) === keyTerminalCell && await cellIdOf(besideId) === keyBesideCell)
+  const screenAfter = (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).data.slice(-200)
+  if (screenAfter !== screenBefore) throw new Error('Os atalhos da grade chegaram ao PTY: ' + JSON.stringify({ screenBefore, screenAfter }))
+  await page.keyboard.press('Control+Shift+P')
+  await page.getByRole('combobox', { name: 'Buscar comando' }).fill('Ir para célula: Extra B')
+  await page.getByRole('option', { name: /Ir para célula: Extra B/ }).first().waitFor()
+  await page.keyboard.press('Enter')
+  await until('Ir para célula pela paleta', async () => await selectedB() === idsB['Extra B'])
   // G2: dragging the column gap grows the left column and shrinks the right one; saved on release; the terminal
   // lives on and its PTY refits once, after the release. A double click on the gap makes the columns equal again.
   const widthsB = () => page.evaluate(() => [...document.querySelectorAll('.react-flow__node.in-grid')].filter(node => node.offsetParent).map(node => [node.getBoundingClientRect().left, node.getBoundingClientRect().width]))
