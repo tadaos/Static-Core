@@ -1562,8 +1562,12 @@ try {
   if (await claudeSection.locator('svg.sp path.ln').count() !== 2 || await claudeSection.locator('.bars i').count() !== 7 || await claudeSection.locator('.bars i.none').count() !== 6
     || !(await claudeSection.locator('.note').allTextContents()).some(text => /^coletando desde \d\d:\d\d$/.test(text)) || await usageFrame.locator('section.ai[data-provider=codex] .charts').count())
     throw new Error('Gráficos do histórico do Uso das IAs inconsistentes: ' + await claudeSection.innerHTML())
+  // An update changes the section that is there (no rebuild, so no blink): a mark left on its nodes survives it.
+  await claudeSection.evaluate(node => { node.dataset.kept = '1'; node.querySelector('.rg').dataset.kept = '1' })
   writeFileSync(usageFake, JSON.stringify(usageState(75)))
   await until('anel muda com o evento usage', async () => await sessionRing.getAttribute('aria-label') === 'sessão 75%' && (await sessionRing.getAttribute('class')).includes('mid'), 20000)
+  if (await claudeSection.getAttribute('data-kept') !== '1' || await sessionRing.getAttribute('data-kept') !== '1') throw new Error('Uso das IAs reconstruiu a seção numa atualização')
+  await until('o número do anel conta até o valor', async () => await sessionRing.locator('.rv b').textContent() === '75%', 5000)
   for (let i = 0; i < 2; i++) await zoomIn.click()
   // Checked now (PSReadLine saves each line when it runs) and again once every shell of the app ended below (a profile
   // with SaveAtExit would write on exit).

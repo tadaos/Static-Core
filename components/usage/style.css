@@ -15,6 +15,7 @@
   --mono: var(--stcore-mono, ui-monospace, Menlo, Consolas, monospace);
 }
 *, *::before, *::after { box-sizing: border-box }
+[hidden] { display: none !important }
 html, body { height: 100% }
 body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.5 var(--mono) }
 button { font: inherit; color: inherit }
@@ -63,7 +64,7 @@ button { font: inherit; color: inherit }
 .sp .ar { fill: color-mix(in srgb, var(--accent2) 14%, transparent) }
 .sp .ln { fill: none; stroke: var(--accent2); stroke-width: 1.5; vector-effect: non-scaling-stroke }
 .bars { display: flex; align-items: flex-end; gap: 3px; height: 38px }
-.bars i { flex: 1; height: var(--h); background: var(--line-strong); transform: scaleY(0); transform-origin: bottom; transition: transform .7s cubic-bezier(.2, .8, .2, 1); transition-delay: calc(var(--k) * 70ms) }
+.bars i { flex: 1; height: var(--h); background: var(--line-strong); transform: scaleY(0); transform-origin: bottom; transition: transform .7s cubic-bezier(.2, .8, .2, 1), height .7s cubic-bezier(.2, .8, .2, 1); transition-delay: calc(var(--k) * 70ms) }
 .bars.on i { transform: none } .bars i:last-child { background: var(--accent) }
 /* A day without a sample is absent (dashed, never a zero bar); one covered only in part is lighter. */
 .bars i.none, .bars i.none:last-child { background: none; border: 1px dashed var(--line) }

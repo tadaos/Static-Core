@@ -3,6 +3,7 @@ import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, Mini
 import type { CanvasNode, GridSplit, Layout, LayoutView, Preset } from '../../../packages/protocol'
 import { Context, Maximize, OffGrid, Ports } from '../cards/context'
 import { maximizedRect } from './maximize'
+import { snapViewport, wholePosition } from './snap'
 import { canvasCommands } from '../menus/CommandPalette'
 import { TOPBAR_SLOT } from '../menus/Toolbar'
 import { createPortal } from 'react-dom'
@@ -221,7 +222,10 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
   const fixed = grid || maximized !== null
   return <GridMode.Provider value={grid}><OffGrid.Provider value={off}><Maximize.Provider value={maximize}><ActivityContext.Provider value={activity}><ReactFlow ariaLabelConfig={ARIA} minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: fixed }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
     panOnDrag={!tool && !fixed} zoomOnScroll={false} panOnScroll={!fixed} zoomOnPinch={!fixed} zoomOnDoubleClick={!fixed} nodesDraggable={!fixed} nodesConnectable={!fixed}
-    multiSelectionKeyCode={null} selectionKeyCode={null} onPaneClick={() => setActive(null)} className={[grid && 'grid-mode', maximized !== null && 'maximizing'].filter(Boolean).join(' ') || undefined}
+    // A pan or zoom that ends between device pixels leaves every card's page resampled (blurred text): put the
+    // translation on the pixel grid. Null when it already is, so the move this asks for does not ask for another.
+    onMoveEnd={(_, viewport) => { if (fixed) return; const snapped = snapViewport(viewport, window.devicePixelRatio); if (snapped) void flow.setViewport(snapped) }}
+    multiSelectionKeyCode={null} selectionKeyCode={null} onPaneClick={() => setActive(null)}className={[grid && 'grid-mode', maximized !== null && 'maximizing'].filter(Boolean).join(' ') || undefined}
     // T7: a component file dropped on the canvas's empty area opens the import review. Only an OS file drag (the
     // connection drag is React Flow's pointer events, not HTML drag and drop) and never over a card, whose body
     // (a terminal, a note, a component's own page) keeps the drop to itself.
@@ -251,7 +255,8 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     onNodesChange={changes => {
       for (const change of changes) if (change.type === 'select') setActive(current => change.selected ? change.id : current === change.id ? null : current)
       // In the grid (or maximized) the nodes' place and size are the view's: only the canvas's changes are saved.
-      const kept = fixed ? [] : changes.filter(change => change.type !== 'select')
+      // Card positions stay whole (snap.ts): a dragged card never rests on a fraction of a pixel.
+      const kept = fixed ? [] : changes.filter(change => change.type !== 'select').map(change => change.type === 'position' && change.position ? { ...change, position: wholePosition(change.position) } : change)
       if (kept.length) onChange({ ...layout, nodes: applyNodeChanges(kept, layout.nodes) as CanvasNode[] })
     }}
     connectionMode={ConnectionMode.Loose} connectionRadius={40}
