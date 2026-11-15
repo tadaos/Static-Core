@@ -835,6 +835,9 @@ try {
   await activateB('Terminal')
   await actionsB('Terminal').getByRole('button', { name: 'Conexões', exact: true }).click()
   await page.getByRole('menuitem', { name: /^↔ Rascunho B/ }).waitFor()
+  // The bar sits at the bottom of the window: its menus open upwards, whole inside the viewport.
+  const menuBox = await page.getByRole('menuitem', { name: /^↔ Rascunho B/ }).locator('xpath=ancestor::*[@role="menu"][1]').boundingBox(), windowSize = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+  if (menuBox.y < 0 || menuBox.x < 0 || menuBox.y + menuBox.height > windowSize.height || menuBox.x + menuBox.width > windowSize.width) throw new Error('Menu da barra da grade cortado: ' + JSON.stringify({ menuBox, windowSize }))
   await page.screenshot({ path: resolve(directory, 'grid-menu.png') })
   await page.keyboard.press('Escape')
   await applyLayout('Grade 1+2')
