@@ -1,0 +1,1 @@
+{"status":"SUCCESS","response":"","duration_seconds":4.0169974,"num_turns":1,"usage":{"input_tokens":8919,"output_tokens":186,"thinking_tokens":139,"cache_read_tokens":0,"total_tokens":9105},"denied_actions":[{"action":"command","display_name":"RunCommand"}]}

@@ -1,0 +1,1 @@
+{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","remaining_fraction":0.88,"reset_time":"2026-11-22T03:57:29Z","window":"weekly"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","remaining_fraction":1,"reset_time":"2026-11-22T03:57:29Z","window":"weekly"}]}]}}}
