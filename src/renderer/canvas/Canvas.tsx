@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, MiniMap, ConnectionMode, NodeResizer, Panel, ViewportPortal, applyNodeChanges, useReactFlow, useStore, type NodeProps, type Viewport } from '@xyflow/react'
-import type { CanvasNode, GridSplit, Layout, LayoutView, Preset } from '../../../packages/protocol'
+import { GRID_PRESETS, applyPreset, layoutTree, placeFromOut, reconcile, type CanvasNode, type GridPresetKey, type Layout, type LayoutView, type Preset, type Rect } from '../../../packages/protocol'
 import { Context, Maximize, OffGrid, Ports } from '../cards/context'
 import { maximizedRect } from './maximize'
 import { snapViewport, wholePosition } from './snap'
@@ -17,7 +17,6 @@ import { ComponentNode } from '../cards/ComponentCard'
 import { api } from '../api'
 import { importDropped } from '../studio/StudioHost'
 import { ActivityContext, CapabilityEdge } from './CapabilityEdge'
-import { SPLITS, cellRect, gridPlacement, placeInGrid, splitOf, withSlots } from './grid'
 
 const fileDrag = (event: { dataTransfer: DataTransfer; target: EventTarget }) =>
   event.dataTransfer.types.includes('Files') && !(event.target instanceof Element && event.target.closest('.react-flow__node'))
@@ -133,21 +132,29 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
       { label: minimap ? 'Ocultar minimapa' : 'Mostrar minimapa', onSelect: () => showMinimap(!minimap) }
     ])
   }
-  const grid = layout.view?.mode === 'grid', split = splitOf(layout), count = SPLITS[split].cells.length
-  const placement = gridPlacement(layout.nodes, count)
-  // A card that leaves the grid (a smaller split, a swap) stops being the active one, and its body knows it is off
+  // The grid (plano-modo-grade G1): the layout's tree, reconciled with its cards (a new card takes the first empty cell
+  // or a new column; only `out` stays off it). Saved when reconciling changes it (main reconciles again and agrees).
+  const grid = layout.view?.mode === 'grid'
+  const reconciled = useMemo(() => grid ? reconcile(layout) : layout, [grid, layout])
+  useEffect(() => { if (reconciled !== layout) onChange(reconciled) }, [reconciled, layout])
+  const out = grid ? reconciled.grid?.out ?? [] : []
+  const width = useStore(state => state.width), height = useStore(state => state.height)
+  const area = { x: 0, y: GRID_TOP, width: Math.max(0, width - (out.length ? OFF_WIDTH : 0)), height: Math.max(0, height - GRID_TOP) }
+  // Each card's cell in whole pixels, 8 px apart and 4 px from the area's edge (as B1's quadrants).
+  const cells = useMemo(() => {
+    const byNode: Record<string, Rect & { id: string }> = {}
+    if (grid && reconciled.grid) for (const cell of layoutTree(reconciled.grid.root, { x: area.x + 4, y: area.y + 4, width: Math.max(0, area.width - 8), height: Math.max(0, area.height - 8) }, 8).cells) if (cell.nodeId) byNode[cell.nodeId] = cell
+    return byNode
+  }, [grid, reconciled.grid, area.x, area.y, area.width, area.height])
+  // A card that leaves the grid (a smaller preset, a swap) stops being the active one, and its body knows it is off
   // screen (useVisible): a Portal is no longer announced visible, a terminal takes no keys.
-  const offKey = grid ? placement.off.join() : ''
+  const offKey = grid ? layout.nodes.filter(node => !cells[node.id]).map(node => node.id).join() : ''
   const off = useMemo(() => new Set(offKey ? offKey.split(',') : []), [offKey])
   useEffect(() => { if (active !== null && off.has(active)) setActive(null) }, [active, off])
-  // Slots are saved as the grid gives them (a card new to it takes the next free one).
-  useEffect(() => { if (!grid) return; const next = withSlots(layout, count); if (next) onChange(next) }, [grid, layout, count])
-  const width = useStore(state => state.width), height = useStore(state => state.height)
-  const area = { x: 0, y: GRID_TOP, width: Math.max(0, width - (placement.off.length ? OFF_WIDTH : 0)), height: Math.max(0, height - GRID_TOP) }
   const shownWorkspace = useContext(Context).visible !== false
   // The effective maximized card: none while its workspace is hidden, once it is removed or, in the grid, off it; the
   // state follows (restored for good), and so does switching canvas ↔ grade.
-  const maximized = maximizedId !== null && shownWorkspace && layout.nodes.some(node => node.id === maximizedId) && (!grid || placement.slots[maximizedId] !== undefined) ? maximizedId : null
+  const maximized = maximizedId !== null && shownWorkspace && layout.nodes.some(node => node.id === maximizedId) && (!grid || cells[maximizedId] !== undefined) ? maximizedId : null
   maximizedRef.current = maximized
   useEffect(() => { if (maximizedId !== null && maximized === null) setMaximized(null) }, [maximizedId, maximized])
   const shownGrid = useRef(grid)
@@ -155,10 +162,9 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
   const placed = (n: CanvasNode) => {
     const shown = { ...n, type: n.type in nodeTypes ? n.type : 'unknown', selected: n.id === active }
     if (!grid) return { ...shown, className: n.width && n.height ? 'sized' : undefined }
-    const slot = placement.slots[n.id]
+    const cell = cells[n.id]
     // Off the grid, a card stays mounted but out of sight (its terminal or page goes on, like a hidden workspace's).
-    if (slot === undefined) return { ...shown, draggable: false, className: 'off-grid' }
-    const cell = cellRect(split, slot, area)
+    if (!cell) return { ...shown, draggable: false, className: 'off-grid' }
     return { ...shown, position: { x: cell.x, y: cell.y }, width: cell.width, height: cell.height, draggable: false, className: 'sized in-grid' }
   }
   // Maximized: that card takes the central rectangle at zoom 1, above the backdrop (zIndex on the node: React Flow
@@ -202,10 +208,10 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     canvasCommands.current = {
       cards: () => layout.nodes.map(node => ({ id: node.id, title: String(node.data.title ?? node.type) })), grid,
       focus: nodeId => restoreThen(() => { const node = flow.getNode(nodeId); if (!node) return; setActive(nodeId); void flow.fitView({ nodes: [{ id: nodeId }], maxZoom: 1, duration: 200 }) }),
-      fit: () => restoreThen(() => void flow.fitView()), toggleView: () => view({ mode: grid ? 'canvas' : 'grid', split }), add: choose,
-      // The maximized card, else the active one when it can rise (in the grid, only in a slot).
+      fit: () => restoreThen(() => void flow.fitView()), toggleView: () => view({ mode: grid ? 'canvas' : 'grid' }), add: choose,
+      // The maximized card, else the active one when it can rise (in the grid, only in a cell).
       maximizable: () => {
-        const id = maximized ?? (active !== null && (!grid || placement.slots[active] !== undefined) ? active : null)
+        const id = maximized ?? (active !== null && (!grid || cells[active] !== undefined) ? active : null)
         const node = id === null ? undefined : layout.nodes.find(item => item.id === id)
         return node ? { id: node.id, title: String(node.data.title ?? node.type), maximized: node.id === maximized } : null
       },
@@ -213,10 +219,16 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     }
     return () => { canvasCommands.current = null }
   })
-  // A card from the list takes the active card's slot (that one leaves the grid) or, with none active, the last one.
+  // A card from the list takes the active card's cell (that one leaves the grid) or, with none active, the first empty
+  // one, else the last.
   const bring = (nodeId: string) => {
-    const slot = active !== null && placement.slots[active] !== undefined ? placement.slots[active] : count - 1
-    onChange(placeInGrid(layout, nodeId, slot, count)); setActive(nodeId)
+    if (!reconciled.grid) return
+    onChange({ ...reconciled, grid: placeFromOut(reconciled.grid, nodeId, active !== null ? cells[active]?.id ?? null : null) }); setActive(nodeId)
+  }
+  // The four old divisions are presets: the cards keep their reading order, the ones left over go off the grid.
+  const preset = (key: GridPresetKey) => {
+    const base = reconcile({ ...layout, view: { mode: 'grid' } })
+    setTool(null); onChange({ ...base, grid: applyPreset(base.grid!, key) })
   }
   // Grid or maximized: the view is fixed at zoom 1 and nothing moves, connects or zooms.
   const fixed = grid || maximized !== null
@@ -279,11 +291,11 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     <p className="sr-only" role="status" aria-live="polite">{announced}</p>
     {!fixed && <><Background gap={24} size={2} color="var(--sc-dot)"/><Zoom minimap={minimap} onMinimap={showMinimap}/>{minimap && <Minimap/>}</>}
     <Panel position="top-center" className="component-panel" inert={maximized !== null}><ComponentMenu tool={tool} disabled={false} choose={choose}/></Panel>
-    {slot && createPortal(<ViewSwitch grid={grid} split={split} onView={view}/>, slot)}
-    {grid && placement.off.length > 0 && <Panel position="top-right" className="off-grid-list" inert={maximized !== null}>
+    {slot && createPortal(<ViewSwitch grid={grid} onView={view} onPreset={preset}/>, slot)}
+    {grid && out.length > 0 && <Panel position="top-right" className="off-grid-list" inert={maximized !== null}>
       <p id="off-grid-title">Fora da grade</p>
-      <ul aria-labelledby="off-grid-title">{placement.off.map(nodeId => { const title = String(layout.nodes.find(node => node.id === nodeId)?.data.title)
-        return <li key={nodeId}><button title={active && placement.slots[active] !== undefined ? 'Troca com o card ativo' : 'Vai para a última vaga'} onClick={() => bring(nodeId)}>{title}</button></li> })}</ul>
+      <ul aria-labelledby="off-grid-title">{out.map(nodeId => { const title = String(layout.nodes.find(node => node.id === nodeId)?.data.title)
+        return <li key={nodeId}><button title={active && cells[active] ? 'Troca com o card ativo' : 'Vai para a primeira célula vazia, ou a última'} onClick={() => bring(nodeId)}>{title}</button></li> })}</ul>
     </Panel>}
     {tool && <DrawLayer tool={tool} onCancel={cancel} onDraw={area => { setTool(null); create(tool, area) }}/>}
   </ReactFlow></ActivityContext.Provider></Maximize.Provider></OffGrid.Provider></GridMode.Provider>
@@ -299,12 +311,12 @@ function GridViewport({ identity }: { identity: boolean }) {
   }, [identity])
   return null
 }
-// Canvas ↔ grade for this workspace (saved with its layout), and the grid's split.
-function ViewSwitch({ grid, split, onView }: { grid: boolean; split: GridSplit; onView(view: LayoutView): void }) {
+// Canvas ↔ grade for this workspace (saved with its layout), and the layout presets (the old divisions).
+function ViewSwitch({ grid, onView, onPreset }: { grid: boolean; onView(view: LayoutView): void; onPreset(key: GridPresetKey): void }) {
   return <div className="view-switch" role="group" aria-label="Modo de exibição">
-    <button aria-pressed={!grid} onClick={() => { if (grid) onView({ mode: 'canvas', split }) }}>Canvas</button>
-    <button aria-pressed={grid} onClick={() => { if (!grid) onView({ mode: 'grid', split }) }}>Grade</button>
-    {grid && <span role="group" aria-label="Divisão da grade">{(Object.keys(SPLITS) as GridSplit[]).map(key =>
-      <button key={key} aria-pressed={split === key} aria-label={`Grade ${SPLITS[key].label}`} onClick={() => { if (split !== key) onView({ mode: 'grid', split: key }) }}>{SPLITS[key].label}</button>)}</span>}
+    <button aria-pressed={!grid} onClick={() => { if (grid) onView({ mode: 'canvas' }) }}>Canvas</button>
+    <button aria-pressed={grid} onClick={() => { if (!grid) onView({ mode: 'grid' }) }}>Grade</button>
+    {grid && <span role="group" aria-label="Layout da grade">{(Object.keys(GRID_PRESETS) as GridPresetKey[]).map(key =>
+      <button key={key} aria-label={`Grade ${GRID_PRESETS[key].label}`} title="Aplica este layout (os cards que não couberem saem da grade)" onClick={() => onPreset(key)}>{GRID_PRESETS[key].label}</button>)}</span>}
   </div>
 }

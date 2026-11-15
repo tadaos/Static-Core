@@ -692,7 +692,9 @@ try {
   const canvasB = { positions: Object.fromEntries((await layoutB()).nodes.map(node => [node.id, node.position])), viewport: await shown('.react-flow__viewport').evaluate(element => element.style.transform), cols: (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).cols, portal: (await portal()).progress, loads: hits['/b'] }
   const modes = page.locator('.topbar [role=group][aria-label="Modo de exibição"]')
   await modes.getByRole('button', { name: 'Grade', exact: true }).click()
-  await until('grade salva com uma vaga por card', async () => { const layout = await layoutB(); const slots = layout.nodes.map(node => node.data.grid?.slot); return layout.view?.mode === 'grid' && new Set(slots).size === 4 && slots.every(slot => slot >= 0 && slot < 4) })
+  // G1: the grid is the layout's tree (layout.grid), each card in one cell.
+  const cellsOf = tree => tree.kind === 'cell' ? [tree] : tree.children.flatMap(cellsOf)
+  await until('grade salva com uma célula por card', async () => { const layout = await layoutB(); const held = layout.grid ? cellsOf(layout.grid.root).map(cell => cell.nodeId).filter(Boolean) : []; return layout.view?.mode === 'grid' && held.length === 4 && new Set(held).size === 4 && layout.nodes.every(node => held.includes(node.id)) })
   if (await shown('.react-flow__edge').count()) throw new Error('A grade desenhou as arestas')
   await until('xterm refez fit na grade', async () => (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).cols !== canvasB.cols)
   if (!(await inB('Terminal').locator('.xterm-rows').innerText()).includes('GRID_42') || (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).exited) throw new Error('A grade perdeu o terminal de B')
@@ -707,11 +709,16 @@ try {
   await modes.getByRole('button', { name: 'Grade 1+2', exact: true }).click()
   const offList = shown('.off-grid-list')
   await offList.getByRole('button', { name: 'Extra B', exact: true }).waitFor()
+  // Applying a preset moves cards between cells of the same React Flow: the terminal and the Portal go on.
+  if ((await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).exited || !(await inB('Terminal').locator('.xterm-rows').innerText()).includes('GRID_42')) throw new Error('Aplicar o layout 1+2 perdeu o terminal de B')
+  if (hits['/b'] !== canvasB.loads || (await portal()).progress.binding.instance !== canvasB.portal.binding.instance) throw new Error('Aplicar o layout 1+2 recarregou o Portal')
+  const presetB = await layoutB(), terminalCell = cellsOf(presetB.grid.root).find(cell => cell.nodeId === presetB.nodes.find(node => node.data.title === 'Terminal').id)
   await activateB('Terminal')
   await offList.getByRole('button', { name: 'Extra B', exact: true }).click()
   await offList.getByRole('button', { name: 'Terminal', exact: true }).waitFor()
   const swapped = await layoutB(), byTitle = title => swapped.nodes.find(node => node.data.title === title)
-  if (JSON.stringify(byTitle('Terminal').data.grid) !== JSON.stringify({ slot: 0, out: true }) || byTitle('Extra B').data.grid?.slot !== 0 || (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).exited) throw new Error('Troca com a lista fora da grade inconsistente: ' + JSON.stringify(swapped.nodes.map(node => [node.data.title, node.data.grid])))
+  const swappedCell = cellsOf(swapped.grid.root).find(cell => cell.id === terminalCell?.id)
+  if (!swapped.grid.out.includes(byTitle('Terminal').id) || swappedCell?.nodeId !== byTitle('Extra B').id || (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).exited) throw new Error('Troca com a lista fora da grade inconsistente: ' + JSON.stringify(swapped.grid))
   await modes.getByRole('button', { name: 'Canvas', exact: true }).click()
   await until('canvas restaurado', async () => (await layoutB()).view?.mode === 'canvas' && await shown('.react-flow__edge').count() === 1)
   const back = { positions: Object.fromEntries((await layoutB()).nodes.map(node => [node.id, node.position])), viewport: await shown('.react-flow__viewport').evaluate(element => element.style.transform), portal: (await portal()).progress }

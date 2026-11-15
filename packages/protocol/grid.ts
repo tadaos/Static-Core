@@ -1,0 +1,270 @@
+import { z } from 'zod'
+import type { CanvasNode, Layout } from './index'
+
+// Grid mode in a tree (plano-modo-grade G1, spec §7): a cell holds at most one card; a split lays its children side by
+// side ('h') or stacked ('v') with its own weights (sum 1). `out` lists the cards taken off the grid on purpose. Pure
+// and immutable: shared by main (validates and reconciles every save) and the renderer (renders and edits).
+export type Cell = { kind: 'cell'; id: string; nodeId: string | null }
+export type Split = { kind: 'split'; axis: 'h' | 'v'; children: Tree[]; weights: number[] }
+export type Tree = Cell | Split
+// rev: main's revision of the grid (+1 on each accepted change); a save with another rev does not replace it. A grid
+// from before it reads as 0.
+export type Grid = { version: 1; rev: number; root: Tree; out: string[] }
+export type Side = 'l' | 'r' | 't' | 'b'
+export type Rect = { x: number; y: number; width: number; height: number }
+export const GRID_MAX_DEPTH = 16, GRID_MAX_CELLS = 100, GRID_MIN_WEIGHT = 0.08
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+type NewId = () => string
+const randomId: NewId = () => globalThis.crypto.randomUUID()
+const unit = (weights: number[]) => { const sum = weights.reduce((a, b) => a + b, 0); return weights.map(weight => weight / sum) }
+// Weights as received stay in a sane range (no overflow in a sum, no underflow in a share); every weight a tree ends
+// with is finite and positive, or it is refused (input) or the change is not made (operations).
+// One rule for input and for every operation: what counts is the share (after unit and normalize), never the raw
+// weight. A tree whose normalized shares are all >= GRID_MIN_SHARE is valid, stays valid through JSON and reads back the
+// same.
+export const GRID_MIN_SHARE = 1e-4
+const sound = (weights: number[]) => weights.every(weight => Number.isFinite(weight) && weight >= GRID_MIN_SHARE * (1 - 1e-9))
+export const validTree = (tree: Tree): boolean => tree.kind === 'cell' || (sound(tree.weights) && tree.children.every(validTree))
+const guarded = (before: Tree, after: Tree) => validTree(after) ? after : before
+export const emptyCell = (id: NewId = randomId, nodeId: string | null = null): Cell => ({ kind: 'cell', id: id(), nodeId })
+
+// Parse with the budget checked before each recursion: depth, cells left, 2+ children, finite positive weights.
+function parseTree(value: unknown, depth: number, budget: { left: number; ids: Set<string> }): Tree {
+  if (depth > GRID_MAX_DEPTH) throw new Error('grade profunda demais')
+  if (!value || typeof value !== 'object') throw new Error('nó da grade inválido')
+  const node = value as Record<string, unknown>
+  if (node.kind === 'cell') {
+    if (budget.left < 1) throw new Error('células demais na grade')
+    budget.left--
+    if (typeof node.id !== 'string' || !UUID.test(node.id) || budget.ids.has(node.id)) throw new Error('id de célula inválido')
+    budget.ids.add(node.id)
+    if (node.nodeId !== null && (typeof node.nodeId !== 'string' || !UUID.test(node.nodeId))) throw new Error('card da célula inválido')
+    return { kind: 'cell', id: node.id, nodeId: node.nodeId }
+  }
+  if (node.kind !== 'split' || (node.axis !== 'h' && node.axis !== 'v')) throw new Error('divisão da grade inválida')
+  const { children, weights } = node
+  if (!Array.isArray(children) || children.length < 2 || children.length > budget.left) throw new Error('filhos da divisão inválidos')
+  if (!Array.isArray(weights) || weights.length !== children.length || !weights.every(w => typeof w === 'number' && Number.isFinite(w) && w > 0)) throw new Error('pesos da divisão inválidos')
+  const shares = unit(weights as number[])
+  if (!shares.every(Number.isFinite)) throw new Error('pesos da divisão inválidos')
+  return { kind: 'split', axis: node.axis, children: children.map(child => parseTree(child, depth + 1, budget)), weights: shares }
+}
+export const GridSchema = z.object({
+  version: z.literal(1),
+  rev: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).default(0),
+  root: z.unknown().transform((value, ctx): Tree => {
+    // Parsed, then normalized: the tree kept is the normalized one, valid only when all its shares are.
+    try {
+      const tree = shape(parseTree(value, 0, { left: GRID_MAX_CELLS, ids: new Set() }), randomId)
+      if (!validTree(tree)) throw new Error('fração da grade pequena demais')
+      return tree
+    } catch (error) { ctx.addIssue({ code: 'custom', message: (error as Error).message }); return z.NEVER }
+  }),
+  out: z.array(z.string().uuid()).max(100)
+})
+
+export const leaves = (tree: Tree): Cell[] => tree.kind === 'cell' ? [tree] : tree.children.flatMap(leaves)
+export const depth = (tree: Tree): number => tree.kind === 'cell' ? 0 : 1 + Math.max(...tree.children.map(depth))
+const mapCells = (tree: Tree, change: (cell: Cell) => Cell): Tree => tree.kind === 'cell' ? change(tree) : { ...tree, children: tree.children.map(child => mapCells(child, change)) }
+
+// A unary split becomes its child, a child split on its parent's axis is flattened into it (weights proportional), an
+// empty one is an empty cell; weights sum 1.
+// A result with a weight that is not finite and positive (flattening deep shares can underflow) is not made: the tree
+// given comes back.
+export const normalize = (tree: Tree, id: NewId = randomId): Tree => guarded(tree, shape(tree, id))
+function shape(tree: Tree, id: NewId): Tree {
+  if (tree.kind === 'cell') return tree
+  const children: Tree[] = [], weights: number[] = []
+  tree.children.forEach((child, index) => {
+    const shaped = shape(child, id), weight = tree.weights[index]
+    if (shaped.kind === 'split' && shaped.axis === tree.axis) shaped.children.forEach((inner, j) => { children.push(inner); weights.push(weight * shaped.weights[j]) })
+    else { children.push(shaped); weights.push(weight) }
+  })
+  if (!children.length) return emptyCell(id)
+  if (children.length === 1) return children[0]
+  return { kind: 'split', axis: tree.axis, children, weights: unit(weights) }
+}
+
+function without(tree: Tree, cellId: string): Tree | null {
+  if (tree.kind === 'cell') return tree.id === cellId ? null : tree
+  const children: Tree[] = [], weights: number[] = []
+  tree.children.forEach((child, index) => { const kept = without(child, cellId); if (kept) { children.push(kept); weights.push(tree.weights[index]) } })
+  return children.length ? { ...tree, children, weights } : null
+}
+// The cell goes and its neighbours take its space; the last one leaves an empty cell.
+export const remove = (tree: Tree, cellId: string, id: NewId = randomId): Tree => { const kept = without(tree, cellId); return kept ? guarded(tree, shape(kept, id)) : emptyCell(id) }
+export const empty = (tree: Tree, cellId: string): Tree => mapCells(tree, cell => cell.id === cellId ? { ...cell, nodeId: null } : cell)
+// The contents of two cells trade places (the cells, and so the shape, stay).
+export function swap(tree: Tree, a: string, b: string): Tree {
+  const cells = leaves(tree), first = cells.find(cell => cell.id === a), second = cells.find(cell => cell.id === b)
+  if (!first || !second || a === b) return tree
+  return mapCells(tree, cell => cell.id === a ? { ...cell, nodeId: second.nodeId } : cell.id === b ? { ...cell, nodeId: first.nodeId } : cell)
+}
+// `source` (a cell not in the tree, or one in it, which moves) on the `side` of `targetId`: in the target's split when
+// it runs on that axis (the target's weight shared), else the target becomes a split of the two.
+export function dock(tree: Tree, source: Cell, targetId: string, side: Side, id: NewId = randomId): Tree {
+  if (source.id === targetId || !leaves(tree).some(cell => cell.id === targetId)) return tree
+  const axis = side === 'l' || side === 'r' ? 'h' : 'v', before = side === 'l' || side === 't'
+  const from = leaves(tree).some(cell => cell.id === source.id) ? without(tree, source.id)! : tree
+  const at = (node: Tree): Tree => {
+    if (node.kind === 'cell') return node.id === targetId ? { kind: 'split', axis, children: before ? [source, node] : [node, source], weights: [0.5, 0.5] } : node
+    const index = node.children.findIndex(child => child.kind === 'cell' && child.id === targetId)
+    if (index < 0 || node.axis !== axis) return { ...node, children: node.children.map(at) }
+    const half = node.weights[index] / 2, children = [...node.children], weights = [...node.weights]
+    weights[index] = half
+    children.splice(before ? index : index + 1, 0, source); weights.splice(before ? index : index + 1, 0, half)
+    return { ...node, children, weights }
+  }
+  return guarded(tree, shape(at(from), id))
+}
+// `source` as a full-height column or full-width row at the grid's outer edge (also the start).
+export function dockRoot(tree: Tree, source: Cell, side: Side, id: NewId = randomId): Tree {
+  const axis = side === 'l' || side === 'r' ? 'h' : 'v', before = side === 'l' || side === 't'
+  const root = leaves(tree).some(cell => cell.id === source.id) ? without(tree, source.id) : tree
+  if (!root) return source
+  if (root.kind === 'split' && root.axis === axis) {
+    const mean = 1 / root.children.length
+    return guarded(tree, shape({ ...root, children: before ? [source, ...root.children] : [...root.children, source], weights: before ? [mean, ...root.weights] : [...root.weights, mean] }, id))
+  }
+  return guarded(tree, shape({ kind: 'split', axis, children: before ? [source, root] : [root, source], weights: before ? [1, 3] : [3, 1] }, id))
+}
+// Moves the boundary between children `index` and `index + 1` of the split at `path` by `delta` (in the split's
+// weights); each keeps at least 8% (or what it had, when it had less). Only those two change.
+export function resize(tree: Tree, path: number[], index: number, delta: number): Tree {
+  if (!path.length) {
+    if (tree.kind !== 'split' || index < 0 || index + 1 >= tree.children.length || !Number.isFinite(delta)) return tree
+    const a = tree.weights[index], b = tree.weights[index + 1], total = a + b
+    const next = Math.min(total - Math.min(b, GRID_MIN_WEIGHT), Math.max(Math.min(a, GRID_MIN_WEIGHT), a + delta)), weights = [...tree.weights]
+    weights[index] = next; weights[index + 1] = total - next
+    return guarded(tree, { ...tree, weights })
+  }
+  if (tree.kind !== 'split' || !tree.children[path[0]]) return tree
+  return { ...tree, children: tree.children.map((child, i) => i === path[0] ? resize(child, path.slice(1), index, delta) : child) }
+}
+
+// Every cell and gap in whole pixels of `area` (cells `gap` apart): boundaries are rounded once, so neighbours meet.
+export type GridCellRect = Rect & { id: string; nodeId: string | null }
+export type Gutter = Rect & { path: number[]; index: number; axis: 'h' | 'v' }
+export function layoutTree(tree: Tree, area: Rect, gap = 8): { cells: GridCellRect[]; gutters: Gutter[] } {
+  const cells: GridCellRect[] = [], gutters: Gutter[] = []
+  const walk = (node: Tree, x0: number, y0: number, x1: number, y1: number, path: number[]) => {
+    if (node.kind === 'cell') { cells.push({ id: node.id, nodeId: node.nodeId, x: x0, y: y0, width: Math.max(1, x1 - x0), height: Math.max(1, y1 - y0) }); return }
+    const across = node.axis === 'h', start = across ? x0 : y0, size = (across ? x1 : y1) - start, count = node.children.length
+    const room = Math.max(0, size - gap * (count - 1))
+    let sum = 0
+    node.children.forEach((child, i) => {
+      const a = Math.round(start + sum * room + i * gap); sum += node.weights[i]
+      const b = i === count - 1 ? Math.round(start + size) : Math.round(start + sum * room + i * gap)
+      if (across) walk(child, a, y0, b, y1, [...path, i]); else walk(child, x0, a, x1, b, [...path, i])
+      if (i < count - 1) { const next = Math.round(start + sum * room + (i + 1) * gap); gutters.push({ path, index: i, axis: node.axis, ...(across ? { x: b, y: y0, width: next - b, height: y1 - y0 } : { x: x0, y: b, width: x1 - x0, height: next - b }) }) }
+    })
+  }
+  walk(tree, Math.round(area.x), Math.round(area.y), Math.round(area.x + area.width), Math.round(area.y + area.height), [])
+  return { cells, gutters }
+}
+// The cells in reading order (top to bottom, left to right).
+export const readingOrder = (tree: Tree): Cell[] => {
+  const shown = layoutTree(tree, { x: 0, y: 0, width: 100000, height: 100000 }, 0).cells
+  return shown.sort((a, b) => a.y - b.y || a.x - b.x).map(({ id, nodeId }) => ({ kind: 'cell', id, nodeId }))
+}
+
+// The four divisions before the tree (B1), now presets; their cells in the old slot order.
+export type GridPresetKey = '2x2' | '3x3' | '1+2' | '2+1'
+export const GRID_PRESETS: Record<GridPresetKey, { label: string; cells: number; build(cells: Cell[]): Tree }> = {
+  '2x2': { label: '2×2', cells: 4, build: c => ({ kind: 'split', axis: 'h', weights: [0.5, 0.5], children: [0, 1].map(col => ({ kind: 'split', axis: 'v', weights: [0.5, 0.5], children: [c[col], c[col + 2]] })) }) },
+  '3x3': { label: '3×3', cells: 9, build: c => ({ kind: 'split', axis: 'h', weights: [1 / 3, 1 / 3, 1 / 3], children: [0, 1, 2].map(col => ({ kind: 'split', axis: 'v', weights: [1 / 3, 1 / 3, 1 / 3], children: [c[col], c[col + 3], c[col + 6]] })) }) },
+  '1+2': { label: '1+2', cells: 3, build: c => ({ kind: 'split', axis: 'h', weights: [0.5, 0.5], children: [c[0], { kind: 'split', axis: 'v', weights: [0.5, 0.5], children: [c[1], c[2]] }] }) },
+  '2+1': { label: '2+1', cells: 3, build: c => ({ kind: 'split', axis: 'h', weights: [0.5, 0.5], children: [{ kind: 'split', axis: 'v', weights: [0.5, 0.5], children: [c[0], c[1]] }, c[2]] }) }
+}
+const presetTree = (key: GridPresetKey, nodeIds: (string | null)[], id: NewId) => GRID_PRESETS[key].build(Array.from({ length: GRID_PRESETS[key].cells }, (_, slot) => emptyCell(id, nodeIds[slot] ?? null)))
+// A preset over the current grid: its cards in reading order fill the new cells; the ones left over go out.
+export function applyPreset(grid: Grid, key: GridPresetKey, id: NewId = randomId): Grid {
+  const cards = readingOrder(grid.root).flatMap(cell => cell.nodeId ? [cell.nodeId] : []), count = GRID_PRESETS[key].cells
+  return { version: 1, rev: grid.rev, root: presetTree(key, cards.slice(0, count), id), out: [...grid.out.filter(nodeId => !cards.includes(nodeId)), ...cards.slice(count)] }
+}
+
+// Legacy (B1): view.split and each card's data.grid {slot, out}, placed as gridPlacement did.
+type LegacySlot = { slot: number; out?: true }
+function legacyOf(node: CanvasNode): LegacySlot | undefined {
+  const grid = node.data.grid as Partial<LegacySlot> | undefined
+  return grid && Number.isInteger(grid.slot) && grid.slot! >= 0 ? { slot: grid.slot!, ...(grid.out === true ? { out: true } : {}) } : undefined
+}
+export function legacyPlacement(nodes: CanvasNode[], count: number): { slots: Record<string, number>; off: string[] } {
+  const slots: Record<string, number> = {}, taken = new Set<number>()
+  const claim = (node: CanvasNode, slot: number) => { slots[node.id] = slot; taken.add(slot) }
+  const inGrid = nodes.filter(node => !legacyOf(node)?.out), out = nodes.filter(node => legacyOf(node)?.out)
+  for (const node of inGrid) { const slot = legacyOf(node)?.slot; if (slot !== undefined && slot < count && !taken.has(slot)) claim(node, slot) }
+  for (const node of out) { const slot = legacyOf(node)!.slot; if (slot < count && !taken.has(slot)) claim(node, slot) }
+  for (const node of [...inGrid, ...out]) {
+    if (node.id in slots) continue
+    const slot = Array.from({ length: count }, (_, index) => index).find(index => !taken.has(index))
+    if (slot !== undefined) claim(node, slot)
+  }
+  return { slots, off: nodes.filter(node => !(node.id in slots)).map(node => node.id) }
+}
+// The tree a layout without one starts from: the legacy split with the cards where the old grid showed them and the
+// ones it left off in `out`; a layout that never was a grid starts as an empty 2×2 (reconcile fills it).
+export function migrate(layout: Layout, id: NewId = randomId): Grid {
+  const legacy = layout.view !== undefined || layout.nodes.some(node => legacyOf(node))
+  const key: GridPresetKey = (layout.view?.split as GridPresetKey | undefined) ?? '2x2'
+  if (!legacy) return { version: 1, rev: 0, root: presetTree('2x2', [], id), out: [] }
+  const { slots, off } = legacyPlacement(layout.nodes, GRID_PRESETS[key].cells), bySlot: (string | null)[] = []
+  for (const [nodeId, slot] of Object.entries(slots)) bySlot[slot] = nodeId
+  return { version: 1, rev: 0, root: presetTree(key, bySlot, id), out: off }
+}
+
+// What the renderer does when a save returns (plano-modo-grade G1, P2). Accepted: main's grid when nothing changed
+// locally since, else the local tree with main's rev. Refused (another rev) while the local tree differs from main's:
+// the local tree is kept on main's rev and sent again (`retry`; the caller reconciles it with the current cards), at
+// most GRID_RETRIES times in a row; after that main's grid is adopted and the user told (`gaveUp`).
+export const GRID_RETRIES = 2
+export type GridSettlement = { grid: Grid | undefined; retry?: true; gaveUp?: true }
+export function settleGrid(current: Grid | undefined, sent: Grid | undefined, saved: Grid | undefined, accepted: boolean, retries = 0): GridSettlement {
+  if (!saved) return { grid: current }
+  if (accepted) return { grid: current === sent || !current ? saved : current.rev === saved.rev ? current : { ...current, rev: saved.rev } }
+  if (!current || (current.out.length === saved.out.length && current.out.every((nodeId, i) => nodeId === saved.out[i]) && sameTree(current.root, saved.root))) return { grid: saved }
+  if (retries >= GRID_RETRIES) return { grid: saved, gaveUp: true }
+  return { grid: { ...current, rev: saved.rev }, retry: true }
+}
+
+// A card in a cell: the first empty one, else a new column at the right of the root; null when the grid is full.
+function place(root: Tree, nodeId: string, id: NewId): Tree | null {
+  const free = readingOrder(root).find(cell => cell.nodeId === null)
+  if (free) return mapCells(root, cell => cell.id === free.id ? { ...cell, nodeId } : cell)
+  if (leaves(root).length >= GRID_MAX_CELLS || (!(root.kind === 'split' && root.axis === 'h') && depth(root) + 1 > GRID_MAX_DEPTH)) return null
+  const docked = dockRoot(root, emptyCell(id, nodeId), 'r', id)
+  return leaves(docked).some(cell => cell.nodeId === nodeId) ? docked : null
+}
+// Same shape, cards and `out`, weights equal to rounding (so reconciling a reconciled layout never loops on floats).
+const sameTree = (a: Tree, b: Tree): boolean => a.kind === 'cell' ? b.kind === 'cell' && a.id === b.id && a.nodeId === b.nodeId
+  : b.kind === 'split' && a.axis === b.axis && a.children.length === b.children.length && a.children.every((child, i) => sameTree(child, b.children[i]) && Math.abs(a.weights[i] - b.weights[i]) < 1e-9)
+export const sameGrid = (a: Grid | undefined, b: Grid | undefined) => !!a && !!b && a.rev === b.rev && a.out.length === b.out.length && a.out.every((nodeId, i) => nodeId === b.out[i]) && sameTree(a.root, b.root)
+// The grid that matches the layout's cards: a removed card leaves its cell empty, a card twice keeps the first cell, a
+// card in a cell leaves `out`, a card in neither is placed (or goes out when the grid is full). The same layout when
+// nothing changes. Never touches nodes, edges or the canvas positions.
+export function reconcile(layout: Layout, id: NewId = randomId): Layout {
+  const grid = layout.grid ?? migrate(layout, id), present = new Set(layout.nodes.map(node => node.id)), seen = new Set<string>()
+  let root = mapCells(grid.root, cell => {
+    if (cell.nodeId === null) return cell
+    if (!present.has(cell.nodeId) || seen.has(cell.nodeId)) return { ...cell, nodeId: null }
+    seen.add(cell.nodeId); return cell
+  })
+  const out = [...new Set(grid.out)].filter(nodeId => present.has(nodeId) && !seen.has(nodeId))
+  for (const node of layout.nodes) {
+    if (seen.has(node.id) || out.includes(node.id)) continue
+    const placed = place(root, node.id, id)
+    if (placed) root = placed; else out.push(node.id)
+    seen.add(node.id)
+  }
+  const next: Grid = { version: 1, rev: grid.rev ?? 0, root: normalize(root, id), out }
+  return sameGrid(layout.grid, next) ? layout : { ...layout, grid: next }
+}
+// A card from `out` into a cell (the given one, else the first empty, else the last in reading order); the card that
+// was there goes out.
+export function placeFromOut(grid: Grid, nodeId: string, cellId: string | null): Grid {
+  const cells = readingOrder(grid.root), target = cells.find(cell => cell.id === cellId) ?? cells.find(cell => cell.nodeId === null) ?? cells[cells.length - 1]
+  const displaced = target.nodeId
+  const root = mapCells(grid.root, cell => cell.id === target.id ? { ...cell, nodeId } : cell.nodeId === nodeId ? { ...cell, nodeId: null } : cell)
+  return { version: 1, rev: grid.rev, root, out: [...grid.out.filter(other => other !== nodeId), ...(displaced && displaced !== nodeId ? [displaced] : [])] }
+}

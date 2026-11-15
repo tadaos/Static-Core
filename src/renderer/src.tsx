@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { AutoResumeProgress, CanvasNode, Layout, Preset, Workspace } from '../../packages/protocol'
+import { reconcile, sameGrid, settleGrid, type AutoResumeProgress, type CanvasNode, type Layout, type Preset, type Workspace } from '../../packages/protocol'
 import { startupMessage } from './startup-message'
 import { api } from './api'
 import { freeName, ipcMessage, normalizeTitle, renamedData, type CardMenuItem } from './card-title'
@@ -98,8 +98,43 @@ function App() {
   }, [])
   const updateIn = (workspaceId: string, layout: Layout) => {
     replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout } : w))
-    saveQueue.current = saveQueue.current.catch(() => {}).then(() => api.saveLayout(workspaceId, layout)).then(result => applyTitles(workspaceId, result?.titles)).catch(error => setError(String(error)))
+    saveQueue.current = saveQueue.current.catch(() => {}).then(async () => { const sending = withRev(workspaceId, layout); return { sending, result: await api.saveLayout(workspaceId, sending) } }).then(({ sending, result }) => { applyTitles(workspaceId, result?.titles); adoptGrid(workspaceId, layout.grid, sending.grid?.rev, result) }).catch(error => setError(String(error)))
   }
+  // Grid revisions (plano-modo-grade G1, P2): an accepted save moves rev r to r'; a save queued before that reply was
+  // made on r and goes with r' (it follows this renderer's own accepted edits), never past a refused one.
+  const revs = useRef(new Map<string, Map<number, number>>())
+  const withRev = (workspaceId: string, layout: Layout): Layout => {
+    if (!layout.grid) return layout
+    const chain = revs.current.get(workspaceId)
+    let rev = layout.grid.rev
+    for (let step = 0; chain?.has(rev) && step < 1000; step++) rev = chain.get(rev)!
+    return rev === layout.grid.rev ? layout : { ...layout, grid: { ...layout.grid, rev } }
+  }
+  const adoptGrid = (workspaceId: string, sent: Layout['grid'], sentRev: number | undefined, result: { grid?: Layout['grid']; gridAccepted?: boolean } | undefined) => {
+    const saved = result?.grid, accepted = result?.gridAccepted === true
+    if (!saved) return
+    if (accepted && sentRev !== undefined && sentRev !== saved.rev) { const chain = revs.current.get(workspaceId) ?? new Map<number, number>(); chain.set(sentRev, saved.rev); revs.current.set(workspaceId, chain) }
+    const current = workspacesRef.current.find(w => w.id === workspaceId)?.layout
+    if (!current) return
+    const settled = settleGrid(current.grid, sent, saved, accepted, retries.current.get(workspaceId) ?? 0)
+    if (accepted) retries.current.delete(workspaceId)
+    if (settled.retry) {
+      // The local edit again, on main's rev and reconciled with the cards as they are now (main's new card goes in, a
+      // removed one leaves), sent again.
+      retries.current.set(workspaceId, (retries.current.get(workspaceId) ?? 0) + 1)
+      updateIn(workspaceId, reconcile({ ...current, grid: settled.grid }))
+      return
+    }
+    if (settled.gaveUp) {
+      retries.current.delete(workspaceId)
+      console.warn('[grade] a grade mudou em outro lugar; a edição local foi descartada')
+      setError('A grade deste projeto mudou em outro lugar e a sua última mudança nela não foi salva.')
+    }
+    const grid = settled.grid
+    if (grid === current.grid || sameGrid(grid, current.grid)) return
+    replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout: { ...w.layout, grid } } : w))
+  }
+  const retries = useRef(new Map<string, number>())
   // layout:save returns the titles main saved that differ from the ones sent (a new card renamed unique, an old save
   // that lost to a rename): applied over the CURRENT state, only to data.title, without another save.
   const applyTitles = (workspaceId: string, titles: Record<string, string> | undefined) => {

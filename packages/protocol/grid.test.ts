@@ -1,0 +1,218 @@
+import { describe, expect, it } from 'vitest'
+import { LayoutSchema, type CanvasNode, type Layout } from './index'
+import { GRID_PRESETS, GridSchema, applyPreset, sameGrid, settleGrid, type GridPresetKey, dock, dockRoot, empty, layoutTree, leaves, migrate, normalize, placeFromOut, readingOrder, reconcile, remove, resize, swap, type Cell, type Grid, type Tree } from './grid'
+
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+// One counter for the whole file: cell ids never repeat between calls, as random ones would not.
+let nextCell = 900
+const cellIds = () => () => id(nextCell++)
+const cell = (n: number, node: number | null = null): Cell => ({ kind: 'cell', id: id(100 + n), nodeId: node === null ? null : id(node) })
+const node = (n: number, grid?: Record<string, unknown>): CanvasNode => ({ id: id(n), type: 'note', schemaVersion: 1, position: { x: n * 100, y: n * 50 }, data: { title: `c${n}`, ...(grid ? { grid } : {}) } })
+const h = (...children: Tree[]): Tree => ({ kind: 'split', axis: 'h', children, weights: children.map(() => 1 / children.length) })
+const v = (...children: Tree[]): Tree => ({ kind: 'split', axis: 'v', children, weights: children.map(() => 1 / children.length) })
+const cardsOf = (tree: Tree) => leaves(tree).map(each => each.nodeId)
+
+describe('grid schema', () => {
+  it('accepts a tree and normalizes its weights', () => {
+    const parsed = GridSchema.parse({ version: 1, root: { kind: 'split', axis: 'h', children: [cell(1), cell(2)], weights: [2, 6] }, out: [] })
+    expect(parsed.root).toMatchObject({ weights: [0.25, 0.75] })
+  })
+  it('rejects a too deep tree, too many cells, a unary split, bad weights and repeated cell ids', () => {
+    let deep: Tree = cell(0)
+    for (let i = 1; i <= 17; i++) deep = { kind: 'split', axis: i % 2 ? 'h' : 'v', children: [deep, cell(i)], weights: [1, 1] }
+    expect(GridSchema.safeParse({ version: 1, root: deep, out: [] }).success).toBe(false)
+    const many = { kind: 'split', axis: 'h', children: Array.from({ length: 101 }, (_, i) => ({ kind: 'cell', id: id(1000 + i), nodeId: null })), weights: Array(101).fill(1) }
+    expect(GridSchema.safeParse({ version: 1, root: many, out: [] }).success).toBe(false)
+    expect(GridSchema.safeParse({ version: 1, root: { kind: 'split', axis: 'h', children: [cell(1)], weights: [1] }, out: [] }).success).toBe(false)
+    expect(GridSchema.safeParse({ version: 1, root: { kind: 'split', axis: 'h', children: [cell(1), cell(2)], weights: [1, 0] }, out: [] }).success).toBe(false)
+    expect(GridSchema.safeParse({ version: 1, root: h(cell(1), cell(1)), out: [] }).success).toBe(false)
+  })
+  it('keeps view.split readable and the grid optional in a layout', () => {
+    expect(LayoutSchema.parse({ nodes: [], edges: [], view: { mode: 'grid', split: '1+2' } }).view).toEqual({ mode: 'grid', split: '1+2' })
+    expect(LayoutSchema.parse({ nodes: [], edges: [], view: { mode: 'grid' } }).grid).toBeUndefined()
+  })
+})
+
+describe('normalize and operations', () => {
+  it('collapses unary splits and flattens a child on the same axis, weights proportional', () => {
+    const tree: Tree = { kind: 'split', axis: 'h', weights: [0.5, 0.5], children: [cell(1), { kind: 'split', axis: 'h', weights: [0.5, 0.5], children: [cell(2), { kind: 'split', axis: 'v', weights: [1], children: [cell(3)] }] }] }
+    expect(normalize(tree)).toEqual({ kind: 'split', axis: 'h', weights: [0.5, 0.25, 0.25], children: [cell(1), cell(2), cell(3)] })
+  })
+  it('removes a cell (neighbours take its space) and the last one leaves an empty cell', () => {
+    expect(remove(h(cell(1), v(cell(2), cell(3))), id(102))).toEqual({ kind: 'split', axis: 'h', weights: [0.5, 0.5], children: [cell(1), cell(3)] })
+    expect(remove(cell(1, 5), id(101), cellIds())).toEqual({ kind: 'cell', id: id(900), nodeId: null })
+  })
+  it('empties and swaps contents', () => {
+    const tree = h(cell(1, 1), cell(2, 2))
+    expect(cardsOf(empty(tree, id(101)))).toEqual([null, id(2)])
+    expect(cardsOf(swap(tree, id(101), id(102)))).toEqual([id(2), id(1)])
+  })
+  it('docks on the target split when the axis matches, else splits the target; a moved cell leaves no hole', () => {
+    expect(dock(h(cell(1), cell(2)), cell(3), id(101), 'r')).toEqual({ kind: 'split', axis: 'h', weights: [0.25, 0.25, 0.5], children: [cell(1), cell(3), cell(2)] })
+    expect(dock(h(cell(1), cell(2)), cell(3), id(102), 't')).toEqual({ kind: 'split', axis: 'h', weights: [0.5, 0.5], children: [cell(1), { kind: 'split', axis: 'v', weights: [0.5, 0.5], children: [cell(3), cell(2)] }] })
+    expect(dock(h(cell(1), cell(2), cell(3)), cell(1), id(103), 'b')).toEqual({ kind: 'split', axis: 'h', weights: [0.5, 0.5], children: [cell(2), { kind: 'split', axis: 'v', weights: [0.5, 0.5], children: [cell(3), cell(1)] }] })
+  })
+  it('docks a full column or row at the outer edge, also at the start', () => {
+    expect(dockRoot(h(cell(1), cell(2)), cell(3), 'l')).toMatchObject({ axis: 'h', children: [cell(3), cell(1), cell(2)] })
+    expect(dockRoot(h(cell(1), cell(2)), cell(3), 'b')).toEqual({ kind: 'split', axis: 'v', weights: [0.75, 0.25], children: [h(cell(1), cell(2)), cell(3)] })
+  })
+  it('resizes only the two neighbours, with an 8% floor', () => {
+    const tree = v(cell(1), h(cell(2), cell(3), cell(4)))
+    const moved = resize(tree, [1], 0, 0.1) as Extract<Tree, { kind: 'split' }>
+    expect((moved.children[1] as Extract<Tree, { kind: 'split' }>).weights.map(w => +w.toFixed(4))).toEqual([0.4333, 0.2333, 0.3333])
+    const floored = resize(tree, [1], 0, 5) as Extract<Tree, { kind: 'split' }>
+    expect((floored.children[1] as Extract<Tree, { kind: 'split' }>).weights.map(w => +w.toFixed(4))).toEqual([0.5867, 0.08, 0.3333])
+  })
+})
+
+describe('layoutTree', () => {
+  it('gives whole pixels, the gaps between cells, and matches the old quadrants', () => {
+    const area = { x: 4, y: 104, width: 992, height: 692 }
+    const { cells, gutters } = layoutTree(GRID_PRESETS['2x2'].build([cell(0), cell(1), cell(2), cell(3)]), area)
+    // B1's cellRect for 2×2 in 1000×800 below 100: (4,104,492,392), (504,104,…), (4,504,…), (504,504,…).
+    expect(cells.map(({ x, y, width, height }) => [x, y, width, height])).toEqual([[4, 104, 492, 342], [4, 454, 492, 342], [504, 104, 492, 342], [504, 454, 492, 342]])
+    expect(gutters.find(each => !each.path.length)).toMatchObject({ path: [], index: 0, axis: 'h', x: 496, width: 8 })
+    const thirds = layoutTree(h(cell(1), cell(2), cell(3)), { x: 0, y: 0, width: 1001, height: 10 }).cells
+    expect(thirds.every(each => Number.isInteger(each.x) && Number.isInteger(each.width))).toBe(true)
+    expect(thirds[2].x + thirds[2].width).toBe(1001)
+  })
+  it('orders cells for reading (rows, then columns)', () => {
+    expect(readingOrder(GRID_PRESETS['2x2'].build([cell(0), cell(1), cell(2), cell(3)])).map(each => each.id)).toEqual([0, 1, 2, 3].map(n => id(100 + n)))
+  })
+})
+
+describe('migrate, reconcile, presets', () => {
+  const legacy = (split: string, ...nodes: CanvasNode[]): Layout => ({ nodes, edges: [], view: { mode: 'grid', split: split as '2x2' } })
+  it('migrates the legacy slots and out where the old grid showed them', () => {
+    const grid = migrate(legacy('1+2', node(1, { slot: 2 }), node(2), node(3, { slot: 0, out: true }), node(4)), cellIds())
+    // As gridPlacement: a card taken off returns to its preferred slot when it is free; the one left over is off.
+    expect(readingOrder(grid.root).map(each => each.nodeId)).toEqual([id(3), id(2), id(1)])
+    expect(grid.out).toEqual([id(4)])
+    expect(migrate({ nodes: [node(1)], edges: [] }, cellIds()).root).toMatchObject({ axis: 'h' })
+  })
+  it('places a new card in the first empty cell, then as a new column; a removed card leaves its cell empty', () => {
+    const start = reconcile({ nodes: [node(1), node(2), node(3), node(4)], edges: [] }, cellIds())
+    expect(readingOrder(start.grid!.root).map(each => each.nodeId)).toEqual([id(1), id(2), id(3), id(4)])
+    const grown = reconcile({ ...start, nodes: [...start.nodes, node(5)] }, cellIds())
+    expect(leaves(grown.grid!.root)).toHaveLength(5)
+    expect(grown.grid!.root).toMatchObject({ axis: 'h', weights: [0.25, 0.25, 0.5].map(() => expect.any(Number)) })
+    const gone = reconcile({ ...grown, nodes: grown.nodes.filter(each => each.id !== id(2)) })
+    expect(cardsOf(gone.grid!.root).filter(Boolean)).toHaveLength(4)
+    expect(reconcile(gone)).toBe(gone)
+  })
+  it('a card in a cell wins over out, a duplicate keeps the first cell, out loses deleted cards', () => {
+    const grid: Grid = { version: 1, rev: 0, root: h(cell(1, 1), cell(2, 1), cell(3, null)), out: [id(1), id(2), id(9)] }
+    const fixed = reconcile({ nodes: [node(1), node(2)], edges: [], grid })
+    expect(cardsOf(fixed.grid!.root)).toEqual([id(1), null, null])
+    expect(fixed.grid!.out).toEqual([id(2)])
+  })
+  it('a full grid sends the card that does not fit out, without failing', () => {
+    const full: Grid = { version: 1, rev: 0, root: { kind: 'split', axis: 'h', children: Array.from({ length: 100 }, (_, i) => ({ kind: 'cell', id: id(1000 + i), nodeId: id(2000 + i) })), weights: Array(100).fill(0.01) }, out: [] }
+    const nodes = [...Array.from({ length: 100 }, (_, i) => ({ ...node(1), id: id(2000 + i) })), node(5)]
+    expect(reconcile({ nodes, edges: [], grid: full }).grid!.out).toEqual([id(5)])
+  })
+  it('a preset keeps the cards in reading order; the extra go out; a card from out takes a cell', () => {
+    const grid = reconcile({ nodes: [node(1), node(2), node(3), node(4)], edges: [] }, cellIds()).grid!
+    const small = applyPreset(grid, '1+2', cellIds())
+    expect(readingOrder(small.root).map(each => each.nodeId)).toEqual([id(1), id(2), id(3)])
+    expect(small.out).toEqual([id(4)])
+    const first = readingOrder(small.root)[0]
+    const swapped = placeFromOut(small, id(4), first.id)
+    expect(readingOrder(swapped.root).map(each => each.nodeId)).toEqual([id(4), id(2), id(3)])
+    expect(swapped.out).toEqual([id(1)])
+    expect(readingOrder(applyPreset(swapped, '3x3', cellIds()).root).map(each => each.nodeId).slice(0, 4)).toEqual([id(4), id(2), id(3), null])
+  })
+  // B1's SPLITS, as fractions of the area, in slot order; cellRect put each slot there, 4 px in from every side.
+  const third = 1 / 3, OLD: Record<GridPresetKey, [number, number, number, number][]> = {
+    '2x2': [[0, 0, 0.5, 0.5], [0.5, 0, 0.5, 0.5], [0, 0.5, 0.5, 0.5], [0.5, 0.5, 0.5, 0.5]],
+    '3x3': Array.from({ length: 9 }, (_, slot) => [(slot % 3) * third, Math.floor(slot / 3) * third, third, third] as [number, number, number, number]),
+    '1+2': [[0, 0, 0.5, 1], [0.5, 0, 0.5, 0.5], [0.5, 0.5, 0.5, 0.5]],
+    '2+1': [[0, 0, 0.5, 0.5], [0, 0.5, 0.5, 0.5], [0.5, 0, 0.5, 1]]
+  }
+  it.each(Object.keys(OLD) as GridPresetKey[])('migrates %s with each slot in the rectangle SPLITS gave it', key => {
+    const cards = OLD[key].map((_, slot) => node(slot + 1, { slot }))
+    const grid = migrate(legacy(key, ...cards), cellIds()), area = { x: 0, y: 100, width: 1201, height: 701 }
+    const shown = layoutTree(grid.root, { x: area.x + 4, y: area.y + 4, width: area.width - 8, height: area.height - 8 }, 8).cells
+    OLD[key].forEach(([fx, fy, fw, fh], slot) => {
+      const rect = shown.find(each => each.nodeId === id(slot + 1))!
+      const old = { x: area.x + fx * area.width + 4, y: area.y + fy * area.height + 4, width: fw * area.width - 8, height: fh * area.height - 8 }
+      for (const side of ['x', 'y', 'width', 'height'] as const) expect(Math.abs(rect[side] - old[side])).toBeLessThanOrEqual(1)
+    })
+    expect(grid.out).toEqual([])
+  })
+})
+
+describe('shares, not raw weights (P1)', () => {
+  const two = (weights: unknown[], children: unknown[] = [cell(1), cell(2)]) => GridSchema.safeParse({ version: 1, root: { kind: 'split', axis: 'h', children, weights }, out: [] })
+  it('takes any finite positive raw weights whose shares are big enough', () => {
+    for (const weights of [[1e308, 1e308], [Number.NaN, 1], [0, 1], [-1, 2], [1e-6, 1e6], [1, 1e5]]) expect(two(weights).success).toBe(false)
+    for (const weights of [[1e300, 1e300], [2e-9, 1e-9], [1, 9999]]) expect(two(weights).success).toBe(true)
+  })
+  it('judges the share after flattening: at the limit it passes, just under it does not', () => {
+    const nested = (inner: number) => GridSchema.safeParse({ version: 1, out: [], root: { kind: 'split', axis: 'h', weights: [1, 99], children: [{ kind: 'split', axis: 'h', weights: [1, inner], children: [cell(1), cell(2)] }, cell(3)] } })
+    expect(nested(99).success).toBe(true)
+    expect(nested(99.5).success).toBe(false)
+    // On another axis nothing is flattened: each split's own shares count.
+    expect(GridSchema.safeParse({ version: 1, out: [], root: { kind: 'split', axis: 'h', weights: [1, 99], children: [{ kind: 'split', axis: 'v', weights: [1, 99.5], children: [cell(1), cell(2)] }, cell(3)] } }).success).toBe(true)
+  })
+  it('property: whatever the schema takes survives reconcile and JSON, and reads back the same tree', () => {
+    let seed = 7, cellsMade = 5000
+    const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
+    const RAW = [1, 2, 0.5, 99, 1e-3, 1e-4, 1e4, 9999, 1e-6, 1e6, 1e300, 3e-9]
+    const make = (depth: number): unknown => {
+      if (depth >= 5 || random() < 0.35) return { kind: 'cell', id: id(cellsMade++), nodeId: null }
+      const count = 2 + Math.floor(random() * 3)
+      return { kind: 'split', axis: random() < 0.5 ? 'h' : 'v', children: Array.from({ length: count }, () => make(depth + 1)), weights: Array.from({ length: count }, () => RAW[Math.floor(random() * RAW.length)]) }
+    }
+    let taken = 0
+    for (let round = 0; round < 400; round++) {
+      const first = GridSchema.safeParse({ version: 1, root: make(0), out: [] })
+      if (!first.success) continue
+      taken++
+      const saved = reconcile({ nodes: [], edges: [], grid: first.data }).grid!
+      const again = GridSchema.safeParse(JSON.parse(JSON.stringify(saved)))
+      expect(again.success).toBe(true)
+      expect(sameGrid(again.data, saved)).toBe(true)
+      expect(sameGrid(again.data, first.data)).toBe(true)
+    }
+    expect(taken).toBeGreaterThan(50)
+  })
+  it('an operation whose flattening would underflow leaves the tree as it was', () => {
+    const tiny: Tree = { kind: 'split', axis: 'h', weights: [1e-200, 1], children: [{ kind: 'split', axis: 'h', weights: [1e-200, 1], children: [cell(1), cell(2)] }, cell(3)] }
+    expect(normalize(tiny)).toBe(tiny)
+    expect(dock(tiny, cell(4), id(103), 'r')).toBe(tiny)
+    expect(remove(tiny, id(103))).toBe(tiny)
+    expect(resize(h(cell(1), cell(2)), [], 0, Number.NaN)).toEqual(h(cell(1), cell(2)))
+  })
+})
+
+describe('settleGrid: the renderer and a save that returns (P2)', () => {
+  const grid = (rev: number, n: number): Grid => ({ version: 1, rev, root: cell(n, n), out: [] })
+  it('adopts main when nothing changed locally since the save', () => {
+    const sent = grid(3, 1), saved = grid(4, 1)
+    expect(settleGrid(sent, sent, saved, true)).toEqual({ grid: saved })
+  })
+  it('keeps a later local edit and takes the rev of an accepted save', () => {
+    const sent = grid(3, 1), local = grid(3, 2), saved = grid(4, 1)
+    expect(settleGrid(local, sent, saved, true)).toEqual({ grid: { ...local, rev: 4 } })
+  })
+  it('a refused save with a local edit keeps it on main\'s rev and retries, twice in a row at most, then adopts main and says so', () => {
+    const sent = grid(3, 1), local = grid(3, 2), saved = grid(7, 5)
+    expect(settleGrid(sent, sent, saved, false)).toEqual({ grid: { ...sent, rev: 7 }, retry: true })
+    expect(settleGrid(local, sent, saved, false, 1)).toEqual({ grid: { ...local, rev: 7 }, retry: true })
+    expect(settleGrid(local, sent, saved, false, 2)).toEqual({ grid: saved, gaveUp: true })
+  })
+  it('a refused save that matches main, or with nothing local, just adopts main', () => {
+    const saved = grid(7, 5)
+    expect(settleGrid({ ...saved, rev: 2 }, undefined, saved, false)).toEqual({ grid: saved })
+    expect(settleGrid(undefined, undefined, saved, false)).toEqual({ grid: saved })
+    expect(settleGrid(grid(3, 2), grid(3, 1), undefined, true)).toEqual({ grid: grid(3, 2) })
+  })
+  it('a retried edit reconciled with the current cards: main\'s new card goes in, a removed one leaves', () => {
+    const local: Grid = { version: 1, rev: 3, root: h(cell(1, 1), cell(2, 2)), out: [] }
+    const retried = settleGrid(local, local, { ...local, rev: 9, root: h(cell(1, 1), cell(2, 2), cell(3, 3)) }, false)
+    const layout = reconcile({ nodes: [node(1), node(3)], edges: [], grid: retried.grid }, cellIds())
+    expect(layout.grid!.rev).toBe(9)
+    expect(cardsOf(layout.grid!.root)).toEqual([id(1), id(3)])
+  })
+})

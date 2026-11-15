@@ -96,10 +96,11 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
     const final = core.noteCards.reconcile(workspaceId, parsed)
     // The title is main's (plano-nomes-unicos): a saved node keeps its own, a new one is made unique.
     const titles = settleTitles(final, saved, sent)
-    store.saveLayout(workspaceId, cards.withProviderIds(workspaceId, final))
+    const canonical = store.saveLayout(workspaceId, cards.withProviderIds(workspaceId, final))
     // Card names are part of a component's agents; a move, a resize or an edge is not (componentCards compares).
     links.componentCards(workspaceId)
-    return { titles }
+    // The grid as saved (reconciled with main's cards) and whether the one sent was accepted: the renderer settles on it.
+    return { titles, grid: canonical.grid, gridAccepted: canonical.gridAccepted }
   })
   return { creating }
 }

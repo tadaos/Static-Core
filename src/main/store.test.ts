@@ -99,3 +99,40 @@ describe('workspace persistence', () => {
     expect(() => store.createNote(workspace.id, randomUUID(), '')).toThrow('Card not in workspace')
   })
 })
+describe('grid in the layout (plano-modo-grade G1)', () => {
+  const card = (title: string) => ({ id: randomUUID(), type: 'note', schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title } })
+  const held = (layout: { grid?: { root: unknown } }) => JSON.stringify(layout.grid?.root ?? null)
+  it('reconciles every save, keeps the saved grid when a save comes without one, and rejects a bad tree', () => {
+    const store = open(), workspace = store.create('G', 'C:/G'), a = card('a'), b = card('b')
+    const first = store.saveLayout(workspace.id, { nodes: [a], edges: [], view: { mode: 'grid' } })
+    expect(held(first)).toContain(a.id)
+    const grid = { ...first.grid!, out: [a.id] }
+    // a in out: a save without the grid (an older writer) keeps it; a new card takes a cell.
+    expect(first.grid!.rev).toBe(0)
+    const moved = store.saveLayout(workspace.id, { ...first, grid: { ...grid, root: JSON.parse(held(first).replace(a.id, 'null').replace('"null"', 'null')) } })
+    expect(moved).toMatchObject({ gridAccepted: true, grid: { rev: 1, out: [a.id] } })
+    const later = store.saveLayout(workspace.id, { nodes: [a, b], edges: [], view: { mode: 'grid' } })
+    expect(later.gridAccepted).toBe(false)
+    expect(later.grid!.out).toEqual([a.id])
+    expect(held(later)).toContain(b.id)
+    expect(later.grid!.rev).toBe(2)
+    const { gridAccepted: _, ...stored } = later
+    expect(store.workspace(workspace.id).layout.grid).toEqual(stored.grid)
+    expect(() => store.saveLayout(workspace.id, { ...stored, grid: { version: 1, rev: 2, root: { kind: 'split', axis: 'h', children: [], weights: [] } as never, out: [] } })).toThrow()
+  })
+  it('a save with a stale rev keeps the saved tree and out, reconciled with the cards it brings', () => {
+    const store = open(), workspace = store.create('S', 'C:/S'), a = card('a'), b = card('b'), c = card('c')
+    const first = store.saveLayout(workspace.id, { nodes: [a, b], edges: [], view: { mode: 'grid' } })
+    const current = store.saveLayout(workspace.id, { ...first, grid: { ...first.grid!, out: [b.id], root: JSON.parse(held(first).replace(b.id, 'null').replace('"null"', 'null')) } })
+    expect(current.grid).toMatchObject({ rev: 1, out: [b.id] })
+    // A snapshot from rev 0 (another writer, a stale dev/stable) with b back in the grid and a new card c.
+    const stale = store.saveLayout(workspace.id, { nodes: [a, b, c], edges: [], view: { mode: 'grid' }, grid: first.grid })
+    expect(stale.gridAccepted).toBe(false)
+    expect(stale.grid!.out).toEqual([b.id])
+    expect(held(stale)).toContain(c.id)
+    expect(stale.grid!.rev).toBe(2)
+    // Same tree again with the right rev: accepted, no change, the rev stays.
+    const same = store.saveLayout(workspace.id, { ...stale, grid: stale.grid })
+    expect(same).toMatchObject({ gridAccepted: true, grid: { rev: 2 } })
+  })
+})

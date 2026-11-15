@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
-import { LayoutSchema, uniqueName, type CanvasNode, type Layout, type NoteCardChanged, type NoteChanged, type Workspace } from '../../packages/protocol'
+import { LayoutSchema, reconcile, sameGrid, uniqueName, type CanvasNode, type Layout, type NoteCardChanged, type NoteChanged, type Workspace } from '../../packages/protocol'
 import { migrate } from './database'
 
 type Row = { id: string; name: string; cwd: string; layout: string; closed: number }
@@ -83,14 +83,25 @@ export class Store {
       this.db.exec('COMMIT')
     } catch (error) { this.db.exec('ROLLBACK'); throw error }
   }
-  saveLayout(id: string, input: Layout) {
-    const layout = LayoutSchema.parse(input)
+  // Every writer goes through here: the grid (plano-modo-grade G1) is validated by the schema and reconciled with the
+  // cards that are saved. Its rev guards it: a save without a grid (an older writer) or with another rev than the saved
+  // one (a stale snapshot) keeps the saved grid (reconciled with the cards received) and is not `accepted`; an accepted
+  // change of the grid takes rev + 1. The canonical layout is returned (the renderer settles its grid on it).
+  saveLayout(id: string, input: Layout): Layout & { gridAccepted: boolean } {
+    const parsed = LayoutSchema.parse(input)
+    const row = this.db.prepare('SELECT layout FROM workspaces WHERE id=?').get(id) as { layout: string } | undefined
+    const stored = row ? LayoutSchema.safeParse(JSON.parse(row.layout)) : undefined, saved = stored?.success ? stored.data.grid : undefined
+    const accepted = !saved || (!!parsed.grid && parsed.grid.rev === saved.rev)
+    if (!accepted) parsed.grid = saved
+    const reconciled = reconcile(parsed)
+    const layout = saved && reconciled.grid && !sameGrid(saved, reconciled.grid) ? { ...reconciled, grid: { ...reconciled.grid, rev: saved.rev + 1 } } : reconciled
     // Notes live in their own CAS records; layout saves never overwrite text.
     for (const node of layout.nodes) if (node.type === 'note') { delete node.data.content; delete node.data.revision }
     if (!this.db.prepare('UPDATE workspaces SET layout=? WHERE id=?').run(JSON.stringify(layout), id).changes) throw new Error('Workspace inexistente')
     for (const listener of this.layoutListeners) {
       try { listener(id) } catch { /* A saved layout must not appear to fail because a view closed. */ }
     }
+    return { ...layout, gridAccepted: accepted }
   }
   saveNote(workspace: string, id: string, content: string, revision: number) {
     this.workspace(workspace)

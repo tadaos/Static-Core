@@ -12,6 +12,8 @@ export * from './delivery-capture'
 export * from './hook-diagnostics'
 export * from './card-names'
 export * from './portal'
+export * from './grid'
+import { GridSchema } from './grid'
 export const PROTOCOL_VERSION = 1
 export const NoteChanged = z.object({
   workspaceId: z.string().uuid(), nodeId: z.string().uuid(), content: z.string().max(65536), revision: z.number().int().positive()
@@ -29,15 +31,16 @@ export const NodeSchema = z.object({
   width: z.number().finite().min(1).max(20000).optional(), height: z.number().finite().min(1).max(20000).optional(),
   data: z.object({ title: z.string().max(200), content: z.string().max(65536).optional(), revision: z.number().int().nonnegative().optional(), sessionId: z.string().uuid().optional() }).passthrough()
 })
-// Grid mode (B1, plano §4.6): the workspace's view, saved with its layout (absent = the canvas). A card's place in the
-// grid is its data.grid (GridDataSchema), next to its position on the canvas, which the grid never changes.
+// Grid mode (B1, plano §4.6): the workspace's view, saved with its layout (absent = the canvas). The grid itself is
+// Layout.grid (plano-modo-grade G1: a tree of cells, ./grid), next to the canvas positions, which it never changes.
+// Legacy, read only by migrate: view.split and each card's data.grid (GridDataSchema).
 export const GridSplitSchema = z.enum(['2x2', '3x3', '1+2', '2+1'])
-export const LayoutViewSchema = z.object({ mode: z.enum(['canvas', 'grid']), split: GridSplitSchema })
+export const LayoutViewSchema = z.object({ mode: z.enum(['canvas', 'grid']), split: GridSplitSchema.optional() })
 // out: taken off the grid by the user; slot stays its preferred place.
 export const GridDataSchema = z.object({ slot: z.number().int().nonnegative().max(8), out: z.literal(true).optional() })
 // An edge is the whole permission (5.34): two connected cards interact freely, in both directions. It carries no
 // capability selection any more; a `data` left by earlier versions is ignored.
-export const LayoutSchema = z.object({ nodes: z.array(NodeSchema).max(100), edges: z.array(z.object({ id: z.string().max(200), source: z.string().uuid(), target: z.string().uuid(), data: z.record(z.string(), z.unknown()).optional() })).max(500), view: LayoutViewSchema.optional() })
+export const LayoutSchema = z.object({ nodes: z.array(NodeSchema).max(100), edges: z.array(z.object({ id: z.string().max(200), source: z.string().uuid(), target: z.string().uuid(), data: z.record(z.string(), z.unknown()).optional() })).max(500), view: LayoutViewSchema.optional(), grid: GridSchema.optional() })
 export type GridSplit = z.infer<typeof GridSplitSchema>
 export type LayoutView = z.infer<typeof LayoutViewSchema>
 export const LaunchSchema = z.object({ workspaceId: z.string().uuid(), program: z.enum(['pwsh', 'claude', 'codex']), role: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).nullable().optional() })
@@ -139,7 +142,7 @@ export interface DesktopApi {
   liveTerminals(): Promise<Record<string, number>>
   onLiveTerminals(callback: (live: Record<string, number>) => void): () => void
   // titles: the nodes whose saved title differs from the one sent (a saved node keeps its own; a new one is made unique).
-  saveLayout(id: string, layout: Layout): Promise<{ titles: Record<string, string> }>
+  saveLayout(id: string, layout: Layout): Promise<{ titles: Record<string, string>; grid?: Layout['grid']; gridAccepted?: boolean }>
   saveNote(workspace: string, id: string, content: string, revision: number): Promise<{ revision: number }>
   onNoteChanged(callback: (change: NoteChanged) => void): () => void
   onNoteCard(callback: (change: NoteCardChanged) => void): () => void

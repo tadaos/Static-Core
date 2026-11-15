@@ -77,7 +77,7 @@ describe('card names in main', () => {
     for (const bad of [' ', 'x'.repeat(81), randomUUID()]) await expect(w.call('card:rename', w.workspace.id, a.id, bad)).rejects.toThrow()
     // Case of its own name only: allowed.
     expect(await w.call('card:rename', w.workspace.id, b.id, 'b')).toEqual({ title: 'b' })
-    expect(await w.call('layout:save', w.workspace.id, { nodes: [a, b], edges: [] })).toEqual({ titles: { [a.id]: 'Plano do dia', [b.id]: 'b' } })
+    expect((await w.call('layout:save', w.workspace.id, { nodes: [a, b], edges: [] }) as { titles: unknown }).titles).toEqual({ [a.id]: 'Plano do dia', [b.id]: 'b' })
     expect(w.titles()).toEqual(['Plano do dia', 'b'])
   })
   it('card:configure refuses another card’s name; a late save keeps the configured one', async () => {
