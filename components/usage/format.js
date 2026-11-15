@@ -40,6 +40,33 @@
     if (p.state === 'reading' && !p.windows.length) return { tone: '', text: 'Lendo…' }
     return null
   }
+  // U5: the session line in a 100 × 28 box, x by time; one path per run of points (a null in the series is a gap).
+  function sparkPaths(points) {
+    const real = (points || []).filter(Boolean)
+    if (!real.length) return []
+    const t0 = Date.parse(real[0].at), t1 = Math.max(Date.parse(real[real.length - 1].at), t0 + 1)
+    const x = p => (real.length === 1 ? 100 : ((Date.parse(p.at) - t0) / (t1 - t0)) * 100).toFixed(1)
+    const y = p => (27 - Math.min(100, Math.max(0, p.usedPercent)) * 0.26).toFixed(1)
+    const runs = [], current = []
+    for (const p of points) {
+      if (p) { current.push(p); continue }
+      if (current.length) runs.push(current.splice(0))
+    }
+    if (current.length) runs.push(current.splice(0))
+    return runs.map(run => run.length === 1 ? 'M' + x(run[0]) + ',' + y(run[0]) + 'h0.01' : run.map((p, i) => (i ? 'L' : 'M') + x(p) + ',' + y(p)).join(''))
+  }
+  // The 7 days' bars: height relative to the busiest observed day; absent days and partial ones are marked.
+  function bars(items) {
+    const max = Math.max(1, ...(items || []).map(d => d.rise || 0))
+    return (items || []).map(d => ({ date: d.date, rise: d.rise, partial: d.partial, absent: d.rise === null, height: d.rise === null ? 100 : Math.max(3, Math.round((d.rise / max) * 100)) }))
+  }
+  // "coletando desde HH:MM" while every day before today is still absent (the first day of observation).
+  function collecting(history) {
+    if (!history || !history.since) return ''
+    const items = history.days ? history.days.items : []
+    return items.slice(0, -1).every(d => d.rise === null) ? 'coletando desde ' + clock(history.since) : ''
+  }
+  const dayLabel = d => { const [, m, day] = d.date.split('-'); return day + '/' + m + (d.rise === null ? ': sem amostra' : ': +' + d.rise + '%' + (d.partial ? ' (parcial)' : '')) }
   const latest = providers => providers.reduce((best, p) => (p.sampledAt && (!best || p.sampledAt > best) ? p.sampledAt : best), null)
-  globalThis.UsageFormat = Object.freeze({ level, near, ringLabel, reset, ago, notice, latest, clock })
+  globalThis.UsageFormat = Object.freeze({ level, near, ringLabel, reset, ago, notice, latest, clock, sparkPaths, bars, collecting, dayLabel })
 })()

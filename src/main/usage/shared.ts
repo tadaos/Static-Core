@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
+import { addSamples, type ProviderSamples, type UsageSample } from './history'
 import type { UsageErrorCode, UsageReading } from './types'
 
 // State shared by every staticCore instance on this account (stable and dev): the last reading of each provider in
@@ -12,6 +13,7 @@ import type { UsageErrorCode, UsageReading } from './types'
 // closes it or dies. No lock is ever judged stale and removed by someone else, so there is no take-over race.
 
 export const CACHE_FORMAT = 1
+export const SAMPLES_FORMAT = 1
 
 export interface SharedEntry {
   attemptedAt: string
@@ -72,8 +74,12 @@ export class SharedUsage {
 
   entry(id: string): SharedEntry | undefined { return this.read()[id] }
 
-  /** Read-modify-write of one provider's entry under the state lock, written atomically (temp + rename). */
-  async write(id: string, entry: SharedEntry): Promise<void> {
+  /**
+   * Read-modify-write of one provider's entry under the state lock, written atomically (temp + rename). sample (U5):
+   * the reading this instance just made, added to samples.json under the same lock; a reading reused from the cache
+   * never passes it, so it is sampled once, by whoever ran it.
+   */
+  async write(id: string, entry: SharedEntry, sample?: { reading: UsageReading; at: string }): Promise<void> {
     mkdirSync(this.dir, { recursive: true })
     let release: Release | null = null
     for (let attempt = 0; attempt < 100 && !release; attempt++) {
@@ -82,11 +88,36 @@ export class SharedUsage {
     }
     if (!release) throw new Error('usage_shared_busy')
     try {
-      const providers = { ...this.read(), [id]: entry }
-      const temp = join(this.dir, `state.${process.pid}.${++this.serial}.tmp`)
-      const fd = openSync(temp, 'w')
-      try { writeSync(fd, JSON.stringify({ format: CACHE_FORMAT, providers })) } finally { closeSync(fd) }
-      renameSync(temp, this.statePath)
+      if (sample) {
+        const all = this.samplesAll()
+        this.atomic(this.samplesPath, { format: SAMPLES_FORMAT, providers: { ...all, [id]: addSamples(all[id] ?? {}, sample.reading, sample.at) } })
+      }
+      this.atomic(this.statePath, { format: CACHE_FORMAT, providers: { ...this.read(), [id]: entry } })
     } finally { release() }
+  }
+
+  private get samplesPath() { return join(this.dir, 'samples.json') }
+
+  private atomic(path: string, value: unknown) {
+    const temp = join(this.dir, `write.${process.pid}.${++this.serial}.tmp`)
+    const fd = openSync(temp, 'w')
+    try { writeSync(fd, JSON.stringify(value)) } finally { closeSync(fd) }
+    renameSync(temp, path)
+  }
+
+  private samplesAll(): Record<string, ProviderSamples> {
+    try {
+      const data = JSON.parse(readFileSync(this.samplesPath, 'utf8')) as { format?: unknown; providers?: unknown }
+      if (data.format !== SAMPLES_FORMAT || typeof data.providers !== 'object' || data.providers === null || Array.isArray(data.providers)) return {}
+      return data.providers as Record<string, ProviderSamples>
+    } catch { return {} }
+  }
+
+  /** One provider's samples (by window id); unknown format or unreadable file = none. */
+  samples(id: string): ProviderSamples {
+    const value = this.samplesAll()[id]
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
+    return Object.fromEntries(Object.entries(value).filter(([, list]) => Array.isArray(list)).map(([key, list]) => [key, (list as UsageSample[]).filter(s =>
+      s && typeof s.at === 'string' && typeof s.usedPercent === 'number' && Number.isFinite(s.usedPercent) && (s.resetsAt === null || typeof s.resetsAt === 'string'))]))
   }
 }

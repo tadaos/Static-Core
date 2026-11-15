@@ -12,6 +12,15 @@ export interface ComponentUsageProvider {
   state: 'ready' | 'stale' | 'unavailable' | 'not_signed_in' | 'error' | 'reading'
   version?: string, plan?: string, limitsApply: boolean, windows: ComponentUsageWindow[], sampledAt: string | null
   error?: 'timeout' | 'output_too_large' | 'invalid_output' | 'spawn_failed' | 'exit_failed' | 'not_signed_in'
+  history?: ComponentUsageHistory
+}
+// v1.5 (U5): what staticCore observed from its own readings, never data from the source. since: the oldest sample;
+// session.points: the short window since its last reset, null = a gap; days.items: today and the 6 local days before,
+// rise = sum of the weekly percent's increases that day (null = no sample, never zero), partial = covered in part.
+export interface ComponentUsageHistory {
+  since: string | null
+  session: { windowId: string, points: ({ at: string, usedPercent: number } | null)[] } | null
+  days: { windowId: string, items: { date: string, rise: number | null, partial: boolean }[] } | null
 }
 export interface ComponentUsageState { providers: ComponentUsageProvider[], scannedAt: string | null }
 

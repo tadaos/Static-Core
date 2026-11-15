@@ -8,6 +8,8 @@ type Format = {
   level(p: number): string; near(p: unknown): boolean; ringLabel(w: unknown): string
   reset(at: string | null, now: number): string; ago(at: string | null, now: number): string
   notice(p: unknown): { tone: string; text: string } | null; latest(ps: unknown[]): string | null
+  sparkPaths(points: unknown[]): string[]; bars(items: unknown[]): { absent: boolean; partial: boolean; height: number }[]
+  collecting(history: unknown): string; dayLabel(day: unknown): string
 }
 const root = join(__dirname, '..', '..', '..', 'components', 'usage')
 let F: Format
@@ -45,6 +47,24 @@ describe('components/usage', () => {
     expect(F.reset(null, now)).toBe('')
     expect([F.ago('2026-11-15T10:00:00.000Z', now), F.ago('2026-11-15T09:59:15.000Z', now), F.ago(null, now)]).toEqual(['atualizado agora', 'atualizado há 45s', ''])
     expect(F.latest([provider({ sampledAt: null }), provider({ sampledAt: '2026-11-15T09:00:00.000Z' }), provider()])).toBe('2026-11-15T10:00:00.000Z')
+  })
+  it('U5 sparkline: one path per run of points, a gap splits it, x by time', () => {
+    const p = (at: string, usedPercent: number) => ({ at, usedPercent })
+    const paths = F.sparkPaths([p('2026-11-15T10:00:00.000Z', 0), p('2026-11-15T10:30:00.000Z', 50), null, p('2026-11-15T11:00:00.000Z', 100)])
+    expect(paths).toEqual(['M0.0,27.0L50.0,14.0', 'M100.0,1.0h0.01'])
+    expect(F.sparkPaths([])).toEqual([])
+  })
+  it('U5 bars: relative to the busiest observed day; absent and partial marked; never a zero bar for no sample', () => {
+    const items = [{ date: '2026-11-14', rise: null, partial: false }, { date: '2026-11-15', rise: 2, partial: true }, { date: '2026-11-16', rise: 8, partial: false }]
+    expect(F.bars(items).map(b => [b.absent, b.partial, b.height])).toEqual([[true, false, 100], [false, true, 25], [false, false, 100]])
+    expect(F.dayLabel(items[0])).toBe('14/11: sem amostra')
+    expect(F.dayLabel(items[1])).toBe('15/11: +2% (parcial)')
+  })
+  it('U5 first day: "coletando desde HH:MM" while every day before today is absent', () => {
+    const days = (before: number | null) => ({ windowId: 'w', items: [{ date: '2026-11-14', rise: before, partial: false }, { date: '2026-11-15', rise: 1, partial: true }] })
+    expect(F.collecting({ since: '2026-11-15T10:05:00.000Z', session: null, days: days(null) })).toMatch(/^coletando desde \d\d:\d\d$/)
+    expect(F.collecting({ since: '2026-11-14T10:05:00.000Z', session: null, days: days(3) })).toBe('')
+    expect(F.collecting({ since: null, session: null, days: null })).toBe('')
   })
   it('one notice per state: not signed in, API, stale with time, error, unavailable, reading; ready has none', () => {
     expect(F.notice(provider({ state: 'not_signed_in' }))?.text).toMatch(/^Não logado/)

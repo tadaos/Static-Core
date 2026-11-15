@@ -159,6 +159,21 @@ describe('UsageService', () => {
     expect(dev.reads).toEqual([])
     expect(dev.service.get().providers[0]).toMatchObject({ state: 'ready', version: '1.2.3', windows: [{ usedPercent: 33 }] })
   })
+  it('U5: only the instance that ran the reading samples it; the other shows the same history without a duplicate', async () => {
+    const clock = { now: Date.parse('2026-11-15T10:00:00Z') }
+    const root = mkdtempSync(join(tmpdir(), 'stcore-usage-hist-'))
+    const stable = harness({ root, clock, instance: 'stable', pid: 1, results: { claude: [ok(33)] } })
+    const dev = harness({ root, clock, instance: 'dev', pid: 2 })
+    stable.service.retain()
+    await stable.advance(0)
+    clock.now += 30_000
+    dev.service.retain()
+    await dev.advance(0)
+    expect(dev.reads).toEqual([])
+    expect(new MemoryShared(root).samples('claude').five_hour.length).toBe(1)
+    expect(dev.service.get().providers[0].history?.session?.points).toEqual([{ at: '2026-11-15T10:00:00.000Z', usedPercent: 33 }])
+    expect(dev.service.get().providers[0].history?.since).toBe('2026-11-15T10:00:00.000Z')
+  })
   it('a provider locked by another live instance is not read; it retries later', async () => {
     const clock = { now: Date.parse('2026-11-15T10:00:00Z') }
     const root = mkdtempSync(join(tmpdir(), 'stcore-usage-lock-'))

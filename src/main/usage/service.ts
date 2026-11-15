@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import { parseVersion, resolveExe, VersionCache, type ResolvedExe } from './exe'
+import { usageHistory, type Calendar } from './history'
 import type { UsageProviderDef } from './providers/common'
 import type { Runner } from './run'
 import type { SharedEntry, SharedUsage } from './shared'
@@ -24,6 +25,8 @@ export interface UsageServiceOptions {
   stateDir?: string
   resolve?: (def: UsageProviderDef) => ResolvedExe | null
   isEnabled?: (id: string) => boolean
+  /** Local days for the history (tests); the system's local calendar by default. */
+  calendar?: Calendar
   now?: () => number
   random?: () => number
   setTimer?: (fn: () => void, ms: number) => unknown
@@ -250,7 +253,8 @@ export class UsageService {
       const entry: SharedEntry = result.ok
         ? { attemptedAt: at, sampledAt: at, version, outcome: 'ready', reading: result.reading }
         : { attemptedAt: at, sampledAt: slot.good?.sampledAt ?? null, version, outcome: result.error === 'not_signed_in' ? 'not_signed_in' : 'error', error: result.error, reading: slot.good?.reading }
-      try { await this.options.shared.write(slot.def.id, entry) } catch { /* the instance still shows its own reading */ }
+      // Only a reading this instance ran is sampled (U5); the cache path (fromCache) never writes.
+      try { await this.options.shared.write(slot.def.id, entry, result.ok ? { reading: result.reading, at } : undefined) } catch { /* the instance still shows its own reading */ }
       this.adopt(slot, entry)
       const now = this.now()
       if (entry.outcome === 'ready') { slot.failures = 0; slot.nextAt = now + this.interval(slot) }
@@ -277,6 +281,12 @@ export class UsageService {
       slot.view = { ...base, state: 'stale', ...(plan ? { plan } : {}), limitsApply, windows, sampledAt: slot.good.sampledAt, ...(entry.error ? { error: entry.error } : {}) }
     } else {
       slot.view = { ...base, state: entry.error === 'spawn_failed' ? 'unavailable' : 'error', limitsApply: true, windows: [], sampledAt: null, ...(entry.error ? { error: entry.error } : {}) }
+    }
+    // U5: the observed history of the windows shown (any instance's samples, in the shared folder).
+    if (slot.view.windows.length && slot.view.limitsApply) {
+      let samples = {}
+      try { samples = this.options.shared.samples(slot.def.id) } catch { /* no history then */ }
+      slot.view = { ...slot.view, history: usageHistory(samples, slot.view.windows, this.now(), this.options.calendar) }
     }
   }
 

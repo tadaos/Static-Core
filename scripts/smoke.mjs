@@ -104,7 +104,11 @@ const usageState = session => ({ scannedAt: '2026-11-15T10:00:00.000Z', provider
   { id: 'claude', name: 'Claude Code', state: 'ready', version: '2.1.322', plan: 'Max', limitsApply: true, sampledAt: new Date().toISOString(), windows: [
     { id: 'five_hour', kind: 'session', usedPercent: session, resetsAt: new Date(Date.now() + 2 * 3600e3).toISOString(), durationSeconds: 18000 },
     { id: 'seven_day', kind: 'weekly', usedPercent: 31, resetsAt: new Date(Date.now() + 4 * 86400e3).toISOString(), durationSeconds: 604800 },
-    { id: 'model:Fable', kind: 'extra', label: 'Fable', usedPercent: 12, resetsAt: null, durationSeconds: null }] },
+    { id: 'model:Fable', kind: 'extra', label: 'Fable', usedPercent: 12, resetsAt: null, durationSeconds: null }],
+    // U5: the first day of observation (six absent days, today partial), the session line with a gap.
+    history: { since: new Date(Date.now() - 3600e3).toISOString(),
+      session: { windowId: 'five_hour', points: [{ at: new Date(Date.now() - 3600e3).toISOString(), usedPercent: 4 }, { at: new Date(Date.now() - 3300e3).toISOString(), usedPercent: 9 }, null, { at: new Date().toISOString(), usedPercent: session }] },
+      days: { windowId: 'seven_day', items: Array.from({ length: 7 }, (_, k) => ({ date: new Date(Date.now() - (6 - k) * 86400e3).toISOString().slice(0, 10), rise: k === 6 ? 3 : null, partial: k === 6 })) } } },
   { id: 'codex', name: 'Codex CLI', state: 'ready', version: '0.167.1', plan: 'Plus', limitsApply: true, sampledAt: new Date().toISOString(), windows: [
     { id: 'primary', kind: 'session', usedPercent: 5, resetsAt: null, durationSeconds: 18000 }] }] })
 writeFileSync(usageFake, JSON.stringify(usageState(20)))
@@ -1553,6 +1557,11 @@ try {
   await until('Uso das IAs mostra dois providers', async () => await usageFrame.locator('section.ai').count() === 2, 20000)
   const sessionRing = usageFrame.locator('section.ai[data-provider=claude] .rg[role=img]').first()
   if (await sessionRing.getAttribute('aria-label') !== 'sessão 20%' || !(await usageFrame.locator('section.ai[data-provider=claude] .rv i').allTextContents()).includes('Fable')) throw new Error('Anel da sessão do Claude inconsistente: ' + await sessionRing.getAttribute('aria-label'))
+  // U5: the observed charts (the line in two runs, 7 bars with 6 absent) and the first day's note; Codex has none.
+  const claudeSection = usageFrame.locator('section.ai[data-provider=claude]')
+  if (await claudeSection.locator('svg.sp path.ln').count() !== 2 || await claudeSection.locator('.bars i').count() !== 7 || await claudeSection.locator('.bars i.none').count() !== 6
+    || !(await claudeSection.locator('.note').allTextContents()).some(text => /^coletando desde \d\d:\d\d$/.test(text)) || await usageFrame.locator('section.ai[data-provider=codex] .charts').count())
+    throw new Error('Gráficos do histórico do Uso das IAs inconsistentes: ' + await claudeSection.innerHTML())
   writeFileSync(usageFake, JSON.stringify(usageState(75)))
   await until('anel muda com o evento usage', async () => await sessionRing.getAttribute('aria-label') === 'sessão 75%' && (await sessionRing.getAttribute('class')).includes('mid'), 20000)
   for (let i = 0; i < 2; i++) await zoomIn.click()

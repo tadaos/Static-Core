@@ -75,9 +75,50 @@ function section(provider, index) {
     for (const window of provider.windows) rings.append(ring(provider, window))
     node.append(rings)
   }
+  if (provider.limitsApply && provider.windows.length && provider.history) node.append(charts(provider.history))
   if (note) node.append(el('p', 'note ' + note.tone, note.text))
   else if (provider.state === 'reading') node.append(el('p', 'note', 'Lendo…'))
   return node
+}
+// U5: the two charts of the prototype, from what staticCore observed (labelled so): the session line and the 7 days.
+function charts(history) {
+  const box = el('div', 'charts')
+  const spark = el('div')
+  spark.append(el('span', 'cl', 'consumo na sessão · observado'))
+  const paths = F.sparkPaths(history.session ? history.session.points : [])
+  if (paths.length) {
+    const svg = document.createElementNS(SVG, 'svg')
+    svg.setAttribute('class', 'sp'); svg.setAttribute('viewBox', '0 0 100 28'); svg.setAttribute('preserveAspectRatio', 'none'); svg.setAttribute('aria-hidden', 'true')
+    for (const d of paths) {
+      const area = document.createElementNS(SVG, 'path')
+      area.setAttribute('class', 'ar'); area.setAttribute('d', d + 'V28H' + (d.match(/^M([\d.]+)/) || [0, 0])[1] + 'Z')
+      const line = document.createElementNS(SVG, 'path')
+      line.setAttribute('class', 'ln'); line.setAttribute('d', d)
+      svg.append(area, line)
+    }
+    spark.append(svg)
+    if (REDUCE) svg.classList.add('on'); else requestAnimationFrame(() => requestAnimationFrame(() => svg.classList.add('on')))
+  } else spark.append(el('span', 'none-text', 'sem amostras ainda'))
+  const days = el('div')
+  days.append(el('span', 'cl', 'últimos 7 dias · observado'))
+  const row = el('div', 'bars')
+  row.setAttribute('role', 'img')
+  const items = history.days ? F.bars(history.days.items) : []
+  row.setAttribute('aria-label', 'Últimos 7 dias, uso observado: ' + (history.days ? history.days.items.map(F.dayLabel).join('; ') : 'sem dados'))
+  items.forEach((item, k) => {
+    const bar = el('i', item.absent ? 'none' : item.partial ? 'part' : '')
+    bar.style.setProperty('--h', item.height + '%'); bar.style.setProperty('--k', String(k))
+    bar.title = F.dayLabel(item)
+    row.append(bar)
+  })
+  days.append(row)
+  if (REDUCE) row.classList.add('on'); else requestAnimationFrame(() => requestAnimationFrame(() => row.classList.add('on')))
+  box.append(spark, days)
+  const wrap = el('div', 'history')
+  wrap.append(box)
+  const first = F.collecting(history)
+  if (first) wrap.append(el('p', 'note', first))
+  return wrap
 }
 function header() {
   const st = $('st')

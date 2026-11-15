@@ -298,6 +298,17 @@ export const ComponentUsageWindow = z.object({
   resetsAt: z.string().datetime().nullable(),
   durationSeconds: z.number().int().positive().nullable()
 }).strict()
+export const ComponentUsageHistory = z.object({
+  since: z.string().datetime().nullable(),
+  session: z.object({
+    windowId: z.string().min(1).max(128),
+    points: z.array(z.object({ at: z.string().datetime(), usedPercent: z.number().finite().min(0).max(100000) }).strict().nullable()).max(240)
+  }).strict().nullable(),
+  days: z.object({
+    windowId: z.string().min(1).max(128),
+    items: z.array(z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), rise: z.number().finite().min(0).max(100000).nullable(), partial: z.boolean() }).strict()).max(7)
+  }).strict().nullable()
+}).strict()
 export const ComponentUsageProvider = z.object({
   id: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
   name: z.string().min(1).max(64),
@@ -307,7 +318,11 @@ export const ComponentUsageProvider = z.object({
   limitsApply: z.boolean(),
   windows: z.array(ComponentUsageWindow).max(16),
   sampledAt: z.string().datetime().nullable(),
-  error: z.enum(['timeout', 'output_too_large', 'invalid_output', 'spawn_failed', 'exit_failed', 'not_signed_in']).optional()
+  error: z.enum(['timeout', 'output_too_large', 'invalid_output', 'spawn_failed', 'exit_failed', 'not_signed_in']).optional(),
+  // U5: what staticCore observed from its own readings (no source gives history). since: the oldest sample kept;
+  // session: the short window's line since its last reset (null = a gap); days: the last 7 local days of the weekly
+  // window, rise = sum of the increases that day (null = no sample that day, never zero), partial = covered in part.
+  history: ComponentUsageHistory.optional()
 }).strict()
 export const ComponentUsageState = z.object({ providers: z.array(ComponentUsageProvider).max(16), scannedAt: z.string().datetime().nullable() }).strict()
 export type ComponentUsageState = z.infer<typeof ComponentUsageState>

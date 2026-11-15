@@ -1,5 +1,5 @@
 /* Uso das IAs: the prototype's look (design/Uso das IAs · componente do Orquestra.html) on the host's theme tokens
-   (/__sdk/theme.css). No external fonts; the histories (sparkline, 7 days) come with U5. */
+   (/__sdk/theme.css). No external fonts. The histories (U5) are what staticCore observed. */
 :root {
   --bg: var(--stcore-bg, #090c10);
   --surface: var(--stcore-surface, #12161b);
@@ -55,9 +55,23 @@ button { font: inherit; color: inherit }
 .rv i { font-style: normal; color: var(--muted); font-size: 10px; max-width: 90%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .rw.ex .rv i { color: var(--accent) }
 .sb { color: var(--muted); font-size: 11px } .sb em { font-style: normal; color: var(--text) }
+.charts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px }
+.cl { display: block; color: var(--muted); font-size: 11px; margin-bottom: 3px }
+.none-text { display: block; height: 38px; color: var(--muted); font-size: 11px; border: 1px dashed var(--line); border-radius: var(--r); padding: 0 6px; line-height: 36px }
+.sp { display: block; width: 100%; height: 38px; overflow: visible; clip-path: inset(-4px 100% -4px 0); transition: clip-path 1.4s ease .2s }
+.sp.on { clip-path: inset(-4px 0 -4px 0) }
+.sp .ar { fill: color-mix(in srgb, var(--accent2) 14%, transparent) }
+.sp .ln { fill: none; stroke: var(--accent2); stroke-width: 1.5; vector-effect: non-scaling-stroke }
+.bars { display: flex; align-items: flex-end; gap: 3px; height: 38px }
+.bars i { flex: 1; height: var(--h); background: var(--line-strong); transform: scaleY(0); transform-origin: bottom; transition: transform .7s cubic-bezier(.2, .8, .2, 1); transition-delay: calc(var(--k) * 70ms) }
+.bars.on i { transform: none } .bars i:last-child { background: var(--accent) }
+/* A day without a sample is absent (dashed, never a zero bar); one covered only in part is lighter. */
+.bars i.none, .bars i.none:last-child { background: none; border: 1px dashed var(--line) }
+.bars i.part { opacity: .55 }
 .empty { padding: 14px; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: var(--r) }
 .ft { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 3px 10px; border-top: 1px solid var(--line); background: var(--raised); color: var(--muted); font-size: 11px }
 .ft .sp2 { flex: 1 } .tag { border: 1px solid var(--line-strong); color: var(--accent); border-radius: var(--r); padding: 0 5px }
 @container card (max-width: 520px) { .bd { padding: 8px } .hd .lbl { display: none } }
+@container ai (max-width: 300px) { .charts { grid-template-columns: 1fr } }
 @container ai (max-width: 230px) { .rv i { display: none } }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important } .sp { clip-path: none } .bars i { transform: none } }
