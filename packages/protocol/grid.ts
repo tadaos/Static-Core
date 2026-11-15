@@ -131,6 +131,19 @@ export function dockRoot(tree: Tree, source: Cell, side: Side, id: NewId = rando
 }
 // Moves the boundary between children `index` and `index + 1` of the split at `path` by `delta` (in the split's
 // weights); each keeps at least 8% (or what it had, when it had less). Only those two change.
+// The split at `path` with its children's weights equal (double click on one of its gaps).
+export function equalize(tree: Tree, path: number[]): Tree {
+  if (tree.kind !== 'split') return tree
+  if (!path.length) return guarded(tree, { ...tree, weights: tree.children.map(() => 1 / tree.children.length) })
+  const child = tree.children[path[0]], even = child && equalize(child, path.slice(1))
+  return !child || even === child ? tree : { ...tree, children: tree.children.map((each, i) => i === path[0] ? even : each) }
+}
+// The split at `path`, or undefined.
+export function splitAt(tree: Tree, path: number[]): Split | undefined {
+  let node: Tree | undefined = tree
+  for (const index of path) node = node?.kind === 'split' ? node.children[index] : undefined
+  return node?.kind === 'split' ? node : undefined
+}
 export function resize(tree: Tree, path: number[], index: number, delta: number): Tree {
   if (!path.length) {
     if (tree.kind !== 'split' || index < 0 || index + 1 >= tree.children.length || !Number.isFinite(delta)) return tree
@@ -145,7 +158,8 @@ export function resize(tree: Tree, path: number[], index: number, delta: number)
 
 // Every cell and gap in whole pixels of `area` (cells `gap` apart): boundaries are rounded once, so neighbours meet.
 export type GridCellRect = Rect & { id: string; nodeId: string | null }
-export type Gutter = Rect & { path: number[]; index: number; axis: 'h' | 'v' }
+// room: the split's length along its axis without its gaps, in px (a drag of d px is a share of d / room).
+export type Gutter = Rect & { path: number[]; index: number; axis: 'h' | 'v'; room: number }
 export function layoutTree(tree: Tree, area: Rect, gap = 8): { cells: GridCellRect[]; gutters: Gutter[] } {
   const cells: GridCellRect[] = [], gutters: Gutter[] = []
   const walk = (node: Tree, x0: number, y0: number, x1: number, y1: number, path: number[]) => {
@@ -157,7 +171,7 @@ export function layoutTree(tree: Tree, area: Rect, gap = 8): { cells: GridCellRe
       const a = Math.round(start + sum * room + i * gap); sum += node.weights[i]
       const b = i === count - 1 ? Math.round(start + size) : Math.round(start + sum * room + i * gap)
       if (across) walk(child, a, y0, b, y1, [...path, i]); else walk(child, x0, a, x1, b, [...path, i])
-      if (i < count - 1) { const next = Math.round(start + sum * room + (i + 1) * gap); gutters.push({ path, index: i, axis: node.axis, ...(across ? { x: b, y: y0, width: next - b, height: y1 - y0 } : { x: x0, y: b, width: x1 - x0, height: next - b }) }) }
+      if (i < count - 1) { const next = Math.round(start + sum * room + (i + 1) * gap); gutters.push({ path, index: i, axis: node.axis, room, ...(across ? { x: b, y: y0, width: next - b, height: y1 - y0 } : { x: x0, y: b, width: x1 - x0, height: next - b }) }) }
     })
   }
   walk(tree, Math.round(area.x), Math.round(area.y), Math.round(area.x + area.width), Math.round(area.y + area.height), [])

@@ -700,6 +700,23 @@ try {
   if (!(await inB('Terminal').locator('.xterm-rows').innerText()).includes('GRID_42') || (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).exited) throw new Error('A grade perdeu o terminal de B')
   const gridded = await shown('.card.portal').evaluate(card => { const node = card.closest('.react-flow__node').getBoundingClientRect(), body = card.querySelector('.card-body').getBoundingClientRect(), view = card.querySelector('webview').getBoundingClientRect(); return { node: [node.width, node.height], inside: view.left >= body.left - 1 && view.top >= body.top - 1 && view.right <= body.right + 1 && view.bottom <= body.bottom + 1 } })
   if (!gridded.inside || gridded.node[0] < pane.width / 2 - 40) throw new Error('O Portal não ocupa sua vaga na grade: ' + JSON.stringify(gridded))
+  // G2: dragging the column gap grows the left column and shrinks the right one; saved on release; the terminal
+  // lives on and its PTY refits once, after the release. A double click on the gap makes the columns equal again.
+  const widthsB = () => page.evaluate(() => [...document.querySelectorAll('.react-flow__node.in-grid')].filter(node => node.offsetParent).map(node => [node.getBoundingClientRect().left, node.getBoundingClientRect().width]))
+  const colGap = shown('.grid-gutter.cols').first(), gapBox = await colGap.boundingBox(), widthsBefore = await widthsB(), colsBefore = (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).cols
+  await page.mouse.move(gapBox.x + gapBox.width / 2, gapBox.y + gapBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(gapBox.x + gapBox.width / 2 + 60, gapBox.y + gapBox.height / 2, { steps: 6 })
+  await page.mouse.move(gapBox.x + gapBox.width / 2 + 120, gapBox.y + gapBox.height / 2, { steps: 6 })
+  if ((await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).cols !== colsBefore) throw new Error('O PTY mudou de tamanho durante o arrasto do vão')
+  await page.mouse.up()
+  const widthsAfter = await widthsB(), wider = widthsAfter.filter(([left], i) => left < gapBox.x && widthsAfter[i][1] > widthsBefore[i][1] + 100), narrower = widthsAfter.filter(([left], i) => left > gapBox.x && widthsAfter[i][1] < widthsBefore[i][1] - 100)
+  if (wider.length !== 2 || narrower.length !== 2) throw new Error('Arrastar o vão não mudou as duas colunas: ' + JSON.stringify({ widthsBefore, widthsAfter }))
+  await until('vão salvo no layout', async () => { const root = (await layoutB()).grid.root; return root.kind === 'split' && root.weights[0] > 0.55 })
+  await until('PTY refez fit depois de soltar', async () => (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).cols !== colsBefore)
+  if ((await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).exited || !(await inB('Terminal').locator('.xterm-rows').innerText()).includes('GRID_42')) throw new Error('Arrastar o vão perdeu o terminal de B')
+  await colGap.dblclick()
+  await until('duplo clique iguala as colunas', async () => { const root = (await layoutB()).grid.root; return root.kind === 'split' && Math.abs(root.weights[0] - 0.5) < 1e-6 })
   await page.screenshot({ path: resolve(directory, 'grid.png') })
   await activateB('Terminal')
   await actionsB('Terminal').getByRole('button', { name: 'Conexões', exact: true }).click()

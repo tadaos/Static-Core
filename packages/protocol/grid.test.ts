@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { LayoutSchema, type CanvasNode, type Layout } from './index'
-import { GRID_PRESETS, GridSchema, applyPreset, sameGrid, settleGrid, type GridPresetKey, dock, dockRoot, empty, layoutTree, leaves, migrate, normalize, placeFromOut, readingOrder, reconcile, remove, resize, swap, type Cell, type Grid, type Tree } from './grid'
+import { GRID_PRESETS, GridSchema, applyPreset, equalize, sameGrid, settleGrid, splitAt, type GridPresetKey, dock, dockRoot, empty, layoutTree, leaves, migrate, normalize, placeFromOut, readingOrder, reconcile, remove, resize, swap, type Cell, type Grid, type Tree } from './grid'
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 // One counter for the whole file: cell ids never repeat between calls, as random ones would not.
@@ -62,6 +62,24 @@ describe('normalize and operations', () => {
     expect((moved.children[1] as Extract<Tree, { kind: 'split' }>).weights.map(w => +w.toFixed(4))).toEqual([0.4333, 0.2333, 0.3333])
     const floored = resize(tree, [1], 0, 5) as Extract<Tree, { kind: 'split' }>
     expect((floored.children[1] as Extract<Tree, { kind: 'split' }>).weights.map(w => +w.toFixed(4))).toEqual([0.5867, 0.08, 0.3333])
+  })
+})
+
+describe('G2: equalize and the gap room', () => {
+  it('equalizes only the split at the path', () => {
+    const tree: Tree = { kind: 'split', axis: 'v', weights: [0.7, 0.3], children: [cell(1), { kind: 'split', axis: 'h', weights: [0.6, 0.3, 0.1], children: [cell(2), cell(3), cell(4)] }] }
+    const even = equalize(tree, [1]) as Extract<Tree, { kind: 'split' }>
+    expect(even.weights).toEqual([0.7, 0.3])
+    expect(splitAt(even, [1])!.weights).toEqual([1 / 3, 1 / 3, 1 / 3])
+    expect(equalize(tree, []) ).toMatchObject({ weights: [0.5, 0.5] })
+    expect(equalize(tree, [0])).toBe(tree)
+    expect(splitAt(tree, [0])).toBeUndefined()
+  })
+  it('a gap knows its split\'s room, so a drag of d px is a share of d / room', () => {
+    const { gutters } = layoutTree(h(cell(1), cell(2), cell(3)), { x: 0, y: 0, width: 316, height: 100 }, 8)
+    expect(gutters.map(each => each.room)).toEqual([300, 300])
+    const moved = resize(h(cell(1), cell(2), cell(3)), gutters[0].path, gutters[0].index, 30 / gutters[0].room) as Extract<Tree, { kind: 'split' }>
+    expect(moved.weights.map(w => +w.toFixed(4))).toEqual([0.4333, 0.2333, 0.3333])
   })
 })
 

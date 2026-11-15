@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, MiniMap, ConnectionMode, NodeResizer, Panel, ViewportPortal, applyNodeChanges, useReactFlow, useStore, type NodeProps, type Viewport } from '@xyflow/react'
-import { GRID_PRESETS, applyPreset, layoutTree, placeFromOut, reconcile, type CanvasNode, type GridPresetKey, type Layout, type LayoutView, type Preset, type Rect } from '../../../packages/protocol'
+import { GRID_PRESETS, applyPreset, equalize, layoutTree, placeFromOut, reconcile, resize, splitAt, type CanvasNode, type Gutter, type Tree, type GridPresetKey, type Layout, type LayoutView, type Preset, type Rect } from '../../../packages/protocol'
 import { Context, Maximize, OffGrid, Ports } from '../cards/context'
 import { maximizedRect } from './maximize'
 import { snapViewport, wholePosition } from './snap'
@@ -140,12 +140,18 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
   const out = grid ? reconciled.grid?.out ?? [] : []
   const width = useStore(state => state.width), height = useStore(state => state.height)
   const area = { x: 0, y: GRID_TOP, width: Math.max(0, width - (out.length ? OFF_WIDTH : 0)), height: Math.max(0, height - GRID_TOP) }
-  // Each card's cell in whole pixels, 8 px apart and 4 px from the area's edge (as B1's quadrants).
-  const cells = useMemo(() => {
+  // G2: while a gap is dragged the tree lives here (the cards follow); it is saved on release, dropped on Esc.
+  const [sizing, setSizing] = useState<Tree | null>(null)
+  const root = grid ? sizing ?? reconciled.grid?.root : undefined
+  // Each card's cell in whole pixels, 8 px apart and 4 px from the area's edge (as B1's quadrants), and the gaps.
+  const { cells, gutters } = useMemo(() => {
     const byNode: Record<string, Rect & { id: string }> = {}
-    if (grid && reconciled.grid) for (const cell of layoutTree(reconciled.grid.root, { x: area.x + 4, y: area.y + 4, width: Math.max(0, area.width - 8), height: Math.max(0, area.height - 8) }, 8).cells) if (cell.nodeId) byNode[cell.nodeId] = cell
-    return byNode
-  }, [grid, reconciled.grid, area.x, area.y, area.width, area.height])
+    if (!root) return { cells: byNode, gutters: [] as Gutter[] }
+    const shown = layoutTree(root, { x: area.x + 4, y: area.y + 4, width: Math.max(0, area.width - 8), height: Math.max(0, area.height - 8) }, 8)
+    for (const cell of shown.cells) if (cell.nodeId) byNode[cell.nodeId] = cell
+    return { cells: byNode, gutters: shown.gutters }
+  }, [root, area.x, area.y, area.width, area.height])
+  const saveRoot = (next: Tree) => { if (reconciled.grid && next !== reconciled.grid.root) onChange({ ...reconciled, grid: { ...reconciled.grid, root: next } }) }
   // A card that leaves the grid (a smaller preset, a swap) stops being the active one, and its body knows it is off
   // screen (useVisible): a Portal is no longer announced visible, a terminal takes no keys.
   const offKey = grid ? layout.nodes.filter(node => !cells[node.id]).map(node => node.id).join() : ''
@@ -291,6 +297,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     <p className="sr-only" role="status" aria-live="polite">{announced}</p>
     {!fixed && <><Background gap={24} size={2} color="var(--sc-dot)"/><Zoom minimap={minimap} onMinimap={showMinimap}/>{minimap && <Minimap/>}</>}
     <Panel position="top-center" className="component-panel" inert={maximized !== null}><ComponentMenu tool={tool} disabled={false} choose={choose}/></Panel>
+    {grid && root && maximized === null && <ViewportPortal><GridGutters root={root} gutters={gutters} onSizing={setSizing} onSave={saveRoot}/></ViewportPortal>}
     {slot && createPortal(<ViewSwitch grid={grid} onView={view} onPreset={preset}/>, slot)}
     {grid && out.length > 0 && <Panel position="top-right" className="off-grid-list" inert={maximized !== null}>
       <p id="off-grid-title">Fora da grade</p>
@@ -310,6 +317,60 @@ function GridViewport({ identity }: { identity: boolean }) {
     else if (saved.current) { void flow.setViewport(saved.current); saved.current = null }
   }, [identity])
   return null
+}
+// G2: a handle on each gap of the grid, over the pane at zoom 1 (screen coordinates, outside the nodes). A drag moves
+// only the two neighbours (resize, 8% floor): the tree is the canvas's local state while it lasts, saved on release,
+// dropped by Esc; body.card-resizing holds every terminal's fit and PTY resize until then (use-terminal-view). A double
+// click makes the split's weights equal; with focus, the arrows of its axis move it 2%.
+function GridGutters({ root, gutters, onSizing, onSave }: { root: Tree; gutters: Gutter[]; onSizing(tree: Tree | null): void; onSave(tree: Tree): void }) {
+  const drag = useRef<{ pointer: number; from: number; start: Tree; gutter: Gutter; tree: Tree; element: HTMLElement; escape(event: KeyboardEvent): void } | null>(null)
+  const end = (save: boolean) => {
+    const current = drag.current
+    if (!current) return
+    drag.current = null
+    document.body.classList.remove('card-resizing')
+    if (current.element.hasPointerCapture(current.pointer)) current.element.releasePointerCapture(current.pointer)
+    window.removeEventListener('keydown', current.escape, true)
+    onSizing(null)
+    if (save && current.tree !== current.start) onSave(current.tree)
+  }
+  // Unmounted mid-drag (maximized, canvas, workspace closed): nothing is saved and the terminals may fit again.
+  useEffect(() => () => { const current = drag.current; if (!current) return; drag.current = null; document.body.classList.remove('card-resizing'); window.removeEventListener('keydown', current.escape, true) }, [])
+  return <>{gutters.map(gutter => {
+    const split = splitAt(root, gutter.path), across = gutter.axis === 'h'
+    const pair = split ? split.weights[gutter.index] + split.weights[gutter.index + 1] : 1
+    const value = split ? Math.round(split.weights[gutter.index] / pair * 100) : 50
+    return <div key={`${gutter.path.join('.')}:${gutter.index}`} className={`grid-gutter nodrag nopan ${across ? 'cols' : 'rows'}`} role="separator" tabIndex={0}
+      aria-orientation={across ? 'vertical' : 'horizontal'} aria-label={across ? 'Redimensionar colunas' : 'Redimensionar linhas'}
+      aria-valuenow={value} aria-valuemin={0} aria-valuemax={100}
+      style={{ left: gutter.x, top: gutter.y, width: gutter.width, height: gutter.height }}
+      onPointerDown={event => {
+        if (event.button !== 0 || drag.current) return
+        event.preventDefault(); event.stopPropagation()
+        const element = event.currentTarget
+        element.setPointerCapture(event.pointerId)
+        const escape = (key: KeyboardEvent) => { if (key.key === 'Escape') { key.preventDefault(); key.stopPropagation(); end(false) } }
+        drag.current = { pointer: event.pointerId, from: across ? event.clientX : event.clientY, start: root, gutter, tree: root, element, escape }
+        document.body.classList.add('card-resizing')
+        window.addEventListener('keydown', escape, true)
+      }}
+      onPointerMove={event => {
+        const current = drag.current
+        if (!current || event.pointerId !== current.pointer || current.gutter.room <= 0) return
+        current.tree = resize(current.start, current.gutter.path, current.gutter.index, ((across ? event.clientX : event.clientY) - current.from) / current.gutter.room)
+        onSizing(current.tree)
+      }}
+      onPointerUp={event => { if (drag.current?.pointer === event.pointerId) end(true) }}
+      onPointerCancel={event => { if (drag.current?.pointer === event.pointerId) end(false) }}
+      onLostPointerCapture={event => { if (drag.current?.pointer === event.pointerId) end(true) }}
+      onDoubleClick={event => { event.stopPropagation(); onSave(equalize(root, gutter.path)) }}
+      onKeyDown={event => {
+        const step = across ? { ArrowLeft: -0.02, ArrowRight: 0.02 }[event.key] : { ArrowUp: -0.02, ArrowDown: 0.02 }[event.key]
+        if (step === undefined || drag.current) return
+        event.preventDefault(); event.stopPropagation()
+        onSave(resize(root, gutter.path, gutter.index, step))
+      }}/>
+  })}</>
 }
 // Canvas ↔ grade for this workspace (saved with its layout), and the layout presets (the old divisions).
 function ViewSwitch({ grid, onView, onPreset }: { grid: boolean; onView(view: LayoutView): void; onPreset(key: GridPresetKey): void }) {
