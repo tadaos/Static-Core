@@ -175,7 +175,7 @@ function App() {
       const layout = layouts.get(workspaceId)
       return layout ? linkTargets(layout, nodeId).map(target => ({ label: target.title, hint: target.hint, disabled: Boolean(target.hint), onSelect: () => connect(nodeId, target.id) })) : []
     }
-    // The card's menu lists its connections, each with Remover conexão (the edges carry no label; the grid draws none).
+    // The card's menu lists its connections, each with Remover conexão (the edges carry no label; the grid tags its headers with them, G5).
     const connections = (nodeId: string): CardMenuItem[] => {
       const layout = layouts.get(workspaceId)
       if (!layout) return []

@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, MiniMap, ConnectionMode, NodeResizer, Panel, ViewportPortal, applyNodeChanges, useReactFlow, useStore, useStoreApi, useUpdateNodeInternals, type NodeProps, type Viewport } from '@xyflow/react'
-import { GRID_PRESETS, addEmpty, placeNew, removeCell, takeOut, type Grid, type Side, applyPreset, dropOn, dropZone, equalize, type DropZone, type GridCellRect, layoutTree, placeFromOut, reconcile, resize, splitAt, type CanvasNode, type Gutter, type Tree, type GridPresetKey, type Layout, type LayoutView, type Preset, type Rect } from '../../../packages/protocol'
-import { Context, GridBar, Maximize, OffGrid, Ports } from '../cards/context'
+import { GRID_PRESETS, addEmpty, gridLinks, linkTags, type GridLink, placeNew, removeCell, takeOut, type Grid, type Side, applyPreset, dropOn, dropZone, equalize, type DropZone, type GridCellRect, layoutTree, placeFromOut, reconcile, resize, splitAt, type CanvasNode, type Gutter, type Tree, type GridPresetKey, type Layout, type LayoutView, type Preset, type Rect } from '../../../packages/protocol'
+import { Context, GridBar, GridTags, Maximize, OffGrid, Ports } from '../cards/context'
 import { maximizedRect } from './maximize'
 import { snapViewport, wholePosition } from './snap'
 import { canvasCommands } from '../menus/CommandPalette'
@@ -16,7 +16,7 @@ import { PortalNode } from '../cards/PortalCard'
 import { ComponentNode } from '../cards/ComponentCard'
 import { api } from '../api'
 import { importDropped } from '../studio/StudioHost'
-import { ActivityContext, CapabilityEdge } from './CapabilityEdge'
+import { ActivityContext, CapabilityEdge, busyPair } from './CapabilityEdge'
 
 const fileDrag = (event: { dataTransfer: DataTransfer; target: EventTarget }) =>
   event.dataTransfer.types.includes('Files') && !(event.target instanceof Element && event.target.closest('.react-flow__node'))
@@ -265,6 +265,23 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
   useEffect(() => { if (maximizedId !== null && maximized === null) setMaximized(null) }, [maximizedId, maximized])
   const shownGrid = useRef(grid)
   useEffect(() => { if (shownGrid.current !== grid) { shownGrid.current = grid; setMaximized(null) } }, [grid])
+  // G5: links in the grid are the canvas's edges (the same permission in main); the grid only shows them, drawn from
+  // the cells in use (a gap being dragged included), and tags each header. "Enviar para…" picks another occupied cell
+  // and connects through the canvas's own path (connect, with the Portal's confirmation). Gone while maximized.
+  const linking = grid && maximized === null
+  const titleOf = (nodeId: string) => String(layout.nodes.find(node => node.id === nodeId)?.data.title ?? 'Card')
+  const links = useMemo(() => linking ? gridLinks(layout.edges, cells) : [], [linking, layout.edges, cells])
+  const tags = useMemo(() => linking ? (nodeId: string) => cells[nodeId] ? linkTags(layout.edges, nodeId, titleOf) : [] : null, [linking, layout.edges, layout.nodes, cells])
+  const [sending, setSending] = useState<string | null>(null)
+  const sendFrom = sending !== null && linking && cells[sending] ? sending : null
+  useEffect(() => { if (sending !== null && sendFrom === null) setSending(null) }, [sending, sendFrom])
+  useEffect(() => {
+    if (sendFrom === null) return
+    const escape = (key: KeyboardEvent) => { if (key.key === 'Escape') { key.preventDefault(); key.stopPropagation(); setSending(null) } }
+    window.addEventListener('keydown', escape, true)
+    return () => window.removeEventListener('keydown', escape, true)
+  }, [sendFrom])
+  const sessionOf = (nodeId: string) => String(layout.nodes.find(node => node.id === nodeId)?.data.sessionId ?? nodeId)
   const placed = (n: CanvasNode) => {
     const shown = { ...n, type: n.type in nodeTypes ? n.type : 'unknown', selected: n.id === active }
     if (!grid) return { ...shown, className: n.width && n.height ? 'sized' : undefined }
@@ -338,7 +355,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
   }
   // Grid or maximized: the view is fixed at zoom 1 and nothing moves, connects or zooms.
   const fixed = grid || maximized !== null
-  return <GridMode.Provider value={grid}><GridBar.Provider value={grid && maximized === null ? bar : null}><OffGrid.Provider value={off}><Maximize.Provider value={maximize}><ActivityContext.Provider value={activity}><ReactFlow ariaLabelConfig={ARIA} minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: fixed }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
+  return <GridMode.Provider value={grid}><GridBar.Provider value={grid && maximized === null ? bar : null}><GridTags.Provider value={tags}><OffGrid.Provider value={off}><Maximize.Provider value={maximize}><ActivityContext.Provider value={activity}><ReactFlow ariaLabelConfig={ARIA} minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: fixed }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
     panOnDrag={!tool && !fixed} zoomOnScroll={false} panOnScroll={!fixed} zoomOnPinch={!fixed} zoomOnDoubleClick={!fixed} nodesDraggable={!fixed} nodesConnectable={!fixed}
     // A pan or zoom that ends between device pixels leaves every card's page resampled (blurred text): put the
     // translation on the pixel grid. Null when it already is, so the move this asks for does not ask for another.
@@ -397,6 +414,9 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     <p className="sr-only" role="status" aria-live="polite">{announced}</p>
     {!fixed && <><Background gap={24} size={2} color="var(--sc-dot)"/><Zoom minimap={minimap} onMinimap={showMinimap}/>{minimap && <Minimap/>}</>}
     <Panel position="top-center" className="component-panel" inert={maximized !== null}><ComponentMenu tool={tool} disabled={false} choose={choose}/></Panel>
+    {linking && <ViewportPortal><GridLinks links={links} width={width} height={height} sessionOf={sessionOf}/></ViewportPortal>}
+    {sendFrom !== null && <ViewportPortal><GridSend from={cells[sendFrom]} targets={all.filter(cell => cell.nodeId !== null && cell.nodeId !== sendFrom).map(cell => ({ ...cell, nodeId: cell.nodeId!, title: titleOf(cell.nodeId!) }))}
+      width={width} height={height} domNode={domNode} onPick={nodeId => { setSending(null); connect(sendFrom, nodeId) }}/></ViewportPortal>}
     {grid && root && maximized === null && <ViewportPortal><GridGutters root={root} gutters={gutters} onSizing={setSizing} onSave={saveRoot}/></ViewportPortal>}
     {grid && moving && <ViewportPortal><div className="grid-drag-cover nodrag nopan" aria-hidden="true" style={{ width, height }}>
       {moving.zone && <div className={`grid-drop-preview ${moving.zone.kind}`} style={{ left: moving.zone.preview.x, top: moving.zone.preview.y, width: moving.zone.preview.width, height: moving.zone.preview.height }}/>}
@@ -411,13 +431,16 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
           <button key={side} aria-label={`Nova célula ${where}`} title={`Nova célula vazia ${where}`} onClick={() => cellAction((gridNow, cell) => { const added = addEmpty(gridNow, { cell, side }); return { grid: added.grid, select: added.cell ?? cell } })}>{arrow}</button>)}</span>
         {active !== null && cells[active] && <button onClick={() => cellAction((gridNow, cell) => ({ grid: takeOut(gridNow, cell), select: cell }))}>Tirar da grade</button>}
         <button onClick={() => cellAction((gridNow, cell) => ({ grid: removeCell(gridNow, cell), select: null }))}>Remover célula</button>
+        {active !== null && cells[active] && (sendFrom === active
+          ? <><span className="grid-bar-hint" role="status">Escolha a célula de destino</span><button onClick={() => setSending(null)}>Cancelar</button></>
+          : all.some(cell => cell.nodeId !== null && cell.nodeId !== active) && <button title="Conectar este card a outra célula" onClick={() => setSending(active)}>Enviar para…</button>)}
         <div className="grid-bar-card" ref={setBar}/>
       </div>
     </Panel>}
     {slot && createPortal(<ViewSwitch grid={grid} onView={view} onPreset={preset} onEdge={edge => { if (!reconciled.grid) return; const added = addEmpty(reconciled.grid, { edge }); saveGrid(added.grid); setActive(null); selectEmpty(added.cell) }}
       outside={grid && out.length > 0 ? <OffGridMenu items={out.map(nodeId => ({ id: nodeId, title: String(layout.nodes.find(node => node.id === nodeId)?.data.title) }))} swaps={active !== null && !!cells[active]} onBring={bring} onPress={(event, nodeId) => startMove(event, { node: nodeId })}/> : null}/>, slot)}
     {tool && <DrawLayer tool={tool} onCancel={cancel} onDraw={area => { setTool(null); create(tool, area) }}/>}
-  </ReactFlow></ActivityContext.Provider></Maximize.Provider></OffGrid.Provider></GridBar.Provider></GridMode.Provider>
+  </ReactFlow></ActivityContext.Provider></Maximize.Provider></OffGrid.Provider></GridTags.Provider></GridBar.Provider></GridMode.Provider>
 }
 
 // The canvas's viewport is kept while the grid or a maximized card shows (at zoom 1, unmoved) and comes back with the
@@ -429,6 +452,35 @@ function GridViewport({ identity }: { identity: boolean }) {
     else if (saved.current) { void flow.setViewport(saved.current); saved.current = null }
   }, [identity])
   return null
+}
+// G5: the grid's links, over the cards at zoom 1 (screen coordinates), never taking the pointer. At rest a discreet
+// grey line with a dot at each end; lit and flowing (the canvas's language) while a request travels on it.
+function GridLinks({ links, width, height, sessionOf }: { links: GridLink[]; width: number; height: number; sessionOf(nodeId: string): string }) {
+  const { live } = useContext(ActivityContext)
+  if (!links.length) return null
+  return <svg className="grid-links" width={width} height={height} aria-hidden="true">{links.map(link => {
+    const busy = busyPair(live, sessionOf(link.source), sessionOf(link.target))
+    return <g key={link.id} className="grid-link" data-source={link.source} data-target={link.target}>
+      <path className={`react-flow__edge-path edge-line${busy ? ' on' : ''}`} d={link.path}/>
+      {link.ends.map((end, index) => <circle key={index} className={`edge-end${busy ? ' on' : ''}`} cx={end.x} cy={end.y} r={3.5}/>)}
+    </g>
+  })}</svg>
+}
+// G5: "Enviar para…": every other occupied cell is a target (a click connects), and a line follows the pointer from
+// the card's cell. Esc or Cancelar (in the bar) leaves.
+function GridSend({ from, targets, width, height, domNode, onPick }: { from: Rect; targets: (GridCellRect & { nodeId: string; title: string })[]; width: number; height: number; domNode: HTMLElement | null; onPick(nodeId: string): void }) {
+  const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null)
+  useEffect(() => {
+    const move = (event: PointerEvent) => { const box = domNode?.getBoundingClientRect(); if (box) setPointer({ x: event.clientX - box.left, y: event.clientY - box.top }) }
+    window.addEventListener('pointermove', move, true)
+    return () => window.removeEventListener('pointermove', move, true)
+  }, [domNode])
+  const start = { x: from.x + from.width / 2, y: from.y + from.height / 2 }
+  return <>
+    {pointer && <svg className="grid-links" width={width} height={height} aria-hidden="true"><path className="grid-send-line" d={`M${start.x} ${start.y}L${pointer.x} ${pointer.y}`}/></svg>}
+    {targets.map(target => <button key={target.id} className="grid-send-target nodrag nopan" style={{ left: target.x, top: target.y, width: target.width, height: target.height }}
+      aria-label={`Enviar para ${target.title}`} onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); onPick(target.nodeId) }}>{target.title}</button>)}
+  </>
 }
 // G2: a handle on each gap of the grid, over the pane at zoom 1 (screen coordinates, outside the nodes). A drag moves
 // only the two neighbours (resize, 8% floor): the tree is the canvas's local state while it lasts, saved on release,

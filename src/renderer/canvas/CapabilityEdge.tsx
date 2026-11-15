@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
 import { BaseEdge, getBezierPath, useInternalNode, type EdgeProps } from '@xyflow/react'
+import { facingCurve, type Rect } from '../../../packages/protocol'
 
 // A connection is the whole permission (5.34): two linked cards interact freely, both ways. The edge is a bare line
 // with no label; the card's Conexões menu removes it (a layout save is all that adds or removes one).
@@ -7,24 +8,12 @@ import { BaseEdge, getBezierPath, useInternalNode, type EdgeProps } from '@xyflo
 // invocation id translated to its card): the connection between them lights up (prototype §6). No new IPC.
 export type Activity = { live: ReadonlySet<string>; report(card: string, agent: string | null, pairs: readonly string[]): void }
 export const ActivityContext = createContext<Activity>({ live: new Set(), report() {} })
-type Box = { x: number; y: number; w: number; h: number }
-type Anchor = { x: number; y: number; horizontal: boolean; sign: number }
-// The prototype's anchor (§6): the middle of the side of a that faces b.
-function anchor(a: Box, b: Box): Anchor {
-  const dx = b.x + b.w / 2 - a.x - a.w / 2, dy = b.y + b.h / 2 - a.y - a.h / 2
-  if (Math.abs(dx) * a.h > Math.abs(dy) * a.w) return { x: dx > 0 ? a.x + a.w : a.x, y: a.y + a.h / 2, horizontal: true, sign: dx > 0 ? 1 : -1 }
-  return { x: a.x + a.w / 2, y: dy > 0 ? a.y + a.h : a.y, horizontal: false, sign: dy > 0 ? 1 : -1 }
-}
-// A Bézier between the facing sides, its handles 40% of the span (at least 40 px) out along each side's normal.
-export function facingPath(a: Box, b: Box) {
-  const p = anchor(a, b), q = anchor(b, a), k = Math.max(40, Math.hypot(p.x - q.x, p.y - q.y) * 0.4)
-  const out = (s: Anchor) => s.horizontal ? [s.x + s.sign * k, s.y] : [s.x, s.y + s.sign * k]
-  const [c1x, c1y] = out(p), [c2x, c2y] = out(q)
-  return { path: `M${p.x} ${p.y}C${c1x} ${c1y} ${c2x} ${c2y} ${q.x} ${q.y}`, p, q, labelX: (p.x + 3 * c1x + 3 * c2x + q.x) / 8, labelY: (p.y + 3 * c1y + 3 * c2y + q.y) / 8 }
-}
-function box(node: ReturnType<typeof useInternalNode>): Box | null {
+// The prototype's anchor and curve (§6) are packages/protocol/grid.ts's (facingCurve), shared with the grid's links.
+// Busy: a request is pending between the two cards, either way (session ids, as the Filas report them).
+export const busyPair = (live: ReadonlySet<string>, a: string, b: string) => live.has(`${a}>${b}`) || live.has(`${b}>${a}`)
+function box(node: ReturnType<typeof useInternalNode>): Rect | null {
   if (!node?.measured.width || !node.measured.height) return null
-  return { x: node.internals.positionAbsolute.x, y: node.internals.positionAbsolute.y, w: node.measured.width, h: node.measured.height }
+  return { x: node.internals.positionAbsolute.x, y: node.internals.positionAbsolute.y, width: node.measured.width, height: node.measured.height }
 }
 export function CapabilityEdge({ id, source, target, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition }: EdgeProps) {
   const { live } = useContext(ActivityContext)
@@ -32,9 +21,9 @@ export function CapabilityEdge({ id, source, target, sourceX, sourceY, targetX, 
   // Until both cards are measured, React Flow's own handle positions.
   const a = box(sourceNode), b = box(targetNode)
   const cardA = String(sourceNode?.data.sessionId ?? source), cardB = String(targetNode?.data.sessionId ?? target)
-  const busy = live.has(`${cardA}>${cardB}`) || live.has(`${cardB}>${cardA}`)
+  const busy = busyPair(live, cardA, cardB)
   const [fallback] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })
-  const facing = a && b ? facingPath(a, b) : null
+  const facing = a && b ? facingCurve(a, b) : null
   const path = facing?.path ?? fallback
   const ends = facing ? [facing.p, facing.q] : [{ x: sourceX, y: sourceY }, { x: targetX, y: targetY }]
   // At rest a discreet grey line; lit (accent, flowing dash, glow) while a request travels on it. A dot at each end,

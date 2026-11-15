@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { facingAnchor, facingCurve, gridLinks, linkTags } from './grid'
 import { LayoutSchema, type CanvasNode, type Layout } from './index'
 import { GRID_PRESETS, GridSchema, addEmpty, applyPreset, placeNew, removeCell, takeOut, dropOn, dropZone, equalize, sameGrid, settleGrid, splitAt, type GridPresetKey, dock, dockRoot, empty, layoutTree, leaves, migrate, normalize, placeFromOut, readingOrder, reconcile, remove, resize, swap, type Cell, type Grid, type Tree } from './grid'
 
@@ -310,5 +311,36 @@ describe('settleGrid: the renderer and a save that returns (P2)', () => {
     const layout = reconcile({ nodes: [node(1), node(3)], edges: [], grid: retried.grid }, cellIds())
     expect(layout.grid!.rev).toBe(9)
     expect(cardsOf(layout.grid!.root)).toEqual([id(1), id(3)])
+  })
+})
+
+describe('G5 links', () => {
+  const left = { x: 0, y: 0, width: 100, height: 100 }, right = { x: 200, y: 0, width: 100, height: 100 }, below = { x: 0, y: 300, width: 100, height: 100 }
+  it('anchors on the middle of the side facing the other cell', () => {
+    expect(facingAnchor(left, right)).toEqual({ x: 100, y: 50, horizontal: true, sign: 1 })
+    expect(facingAnchor(right, left)).toEqual({ x: 200, y: 50, horizontal: true, sign: -1 })
+    expect(facingAnchor(left, below)).toEqual({ x: 50, y: 100, horizontal: false, sign: 1 })
+    expect(facingAnchor(below, left)).toEqual({ x: 50, y: 300, horizontal: false, sign: -1 })
+  })
+  it('curves between the facing sides, handles out along the normals (at least 40 px)', () => {
+    const curve = facingCurve(left, right)
+    expect(curve.path).toBe('M100 50C140 50 160 50 200 50')
+    const far = facingCurve(left, { ...right, x: 600 })
+    expect(far.path).toBe('M100 50C300 50 400 50 600 50')
+    expect(facingCurve(left, below).path).toBe('M50 100C50 180 50 220 50 300')
+  })
+  it('draws only edges whose two cards hold a cell, and follows the cells given', () => {
+    const edges = [{ id: 'e1', source: 'a', target: 'b' }, { id: 'e2', source: 'a', target: 'out' }, { id: 'e3', source: 'a', target: 'a' }]
+    const links = gridLinks(edges, { a: left, b: right })
+    expect(links.map(link => link.id)).toEqual(['e1'])
+    expect(links[0].ends).toEqual([{ x: 100, y: 50 }, { x: 200, y: 50 }])
+    expect(gridLinks(edges, { a: left, b: below })[0].ends).toEqual([{ x: 50, y: 100 }, { x: 50, y: 300 }])
+  })
+  it('tags a header with at most two others, then +n, the title naming each', () => {
+    const title = (nodeId: string) => nodeId.toUpperCase()
+    const edges = [{ id: '1', source: 'a', target: 'b' }, { id: '2', source: 'c', target: 'a' }, { id: '3', source: 'a', target: 'b' }, { id: '4', source: 'a', target: 'd' }, { id: '5', source: 'e', target: 'a' }, { id: '6', source: 'b', target: 'c' }]
+    expect(linkTags(edges, 'a', title)).toEqual([{ text: '↔ B', title: 'Conectado a B' }, { text: '↔ C', title: 'Conectado a C' }, { text: '+2', title: 'Conectado também a D, E' }])
+    expect(linkTags(edges, 'd', title)).toEqual([{ text: '↔ A', title: 'Conectado a A' }])
+    expect(linkTags(edges, 'z', title)).toEqual([])
   })
 })

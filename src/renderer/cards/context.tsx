@@ -1,6 +1,6 @@
 import { createContext, useContext, type ReactNode } from 'react'
 import { Handle, Position, useConnection } from '@xyflow/react'
-import type { AutoResumeProgress } from '../../../packages/protocol'
+import type { AutoResumeProgress, LinkTag } from '../../../packages/protocol'
 import type { ComponentCardNodeSummary } from '../../../packages/protocol/components'
 import type { CardMenuItem } from '../card-title'
 import { ignoresDoubleClick } from '../canvas/maximize'
@@ -9,7 +9,7 @@ import { ignoresDoubleClick } from '../canvas/maximize'
 // autoResume: the card's item in the boot's auto-resume (§6.5), and its cancel; capture: this run may collect a
 // delivery fixture (dev only); visible: its workspace is the one on screen (A4: a hidden one is not polled); settled:
 // the layout saves sent so far have landed (main knows a card just drawn). grid: the workspace shows the grid (B1),
-// where the edges are not drawn. connections: the card's connections for its menu, in both views (edges carry no
+// where the edges are drawn by its own layer (G5). connections: the card's connections for its menu, in both views (edges carry no
 // label).
 // switchComponent (C1): a component card to its factory original or a copy of it (rejects with main's code).
 export type CardContext = { switchComponent?: (id: string, componentId: string) => Promise<void>; cardSummary?: (id: string) => ComponentCardNodeSummary | undefined; duplicate?: (id: string) => Promise<void>; capture?: boolean; visible?: boolean; settled?: () => Promise<void>; grid?: boolean; connections?: (id: string) => CardMenuItem[]; workspace: string; noteSaved: (id: string, text: string, revision: number) => void; rename: (id: string, title: string) => void; reopen: (id: string, resume: boolean) => Promise<void>; remove: (id: string) => Promise<void>; error: (message: string) => void; links: (id: string) => CardMenuItem[]; options: (id: string) => void; autoResume: (id: string) => AutoResumeProgress | undefined; cancelAutoResume: (id: string) => Promise<void> }
@@ -28,11 +28,17 @@ export const Maximize = createContext<{ maximized: string | null; toggle(id: str
 // A card's header: its double click (not on its controls) and its ⤢ button toggle this card. `nopan` keeps the native
 // dblclick from React Flow's double-click zoom (d3 listens below React's root, so stopPropagation alone is too late);
 // the header stays a drag handle (React Flow drags by noDragClassName only).
+// G5: in the grid (not maximized) a card's header names the cards it is connected to; null elsewhere.
+export const GridTags = createContext<((id: string) => LinkTag[]) | null>(null)
+function Tags({ id }: { id: string }) {
+  const tags = useContext(GridTags)?.(id) ?? []
+  return tags.length ? <span className="link-tags" aria-label="Conexões">{tags.map(tag => <small key={tag.text} className="link-tag" title={tag.title}>{tag.text}</small>)}</span> : null
+}
 export function CardHeader({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   const maximize = useContext(Maximize)
   if (!maximize) return <header>{children}</header>
   const on = maximize.maximized === id
-  return <header className="nopan" onDoubleClick={event => { if (ignoresDoubleClick(event.target)) return; event.stopPropagation(); maximize.toggle(id) }}>{children}
+  return <header className="nopan" onDoubleClick={event => { if (ignoresDoubleClick(event.target)) return; event.stopPropagation(); maximize.toggle(id) }}>{children}<Tags id={id}/>
     <button className="card-maximize nodrag" aria-pressed={on} aria-label={`${on ? 'Restaurar' : 'Maximizar'} ${title}`} title={on ? 'Restaurar (duplo clique no cabeçalho)' : 'Maximizar (duplo clique no cabeçalho)'} onClick={() => maximize.toggle(id)}>⤢</button></header>
 }
 export function Shield({ active }: { active: boolean }) { return active ? null : <div className="card-shield" aria-hidden="true"/> }

@@ -360,3 +360,39 @@ export function removeCell(grid: Grid, cellId: string, id: NewId = randomId): Gr
   if (root === grid.root) return grid
   return { ...grid, root, out: target.nodeId ? [...grid.out.filter(other => other !== target.nodeId), target.nodeId] : grid.out }
 }
+
+// G5: links in the grid are the same edges between cards (one connection is the whole permission, both ways); the grid
+// only shows them. The anchor is the middle of the side of a that faces b; the curve is a Bézier between the two
+// facing sides, its handles 40% of the span (at least 40 px) out along each side's normal. The canvas edge uses it too.
+export type Anchor = { x: number; y: number; horizontal: boolean; sign: number }
+export function facingAnchor(a: Rect, b: Rect): Anchor {
+  const dx = b.x + b.width / 2 - a.x - a.width / 2, dy = b.y + b.height / 2 - a.y - a.height / 2
+  if (Math.abs(dx) * a.height > Math.abs(dy) * a.width) return { x: dx > 0 ? a.x + a.width : a.x, y: a.y + a.height / 2, horizontal: true, sign: dx > 0 ? 1 : -1 }
+  return { x: a.x + a.width / 2, y: dy > 0 ? a.y + a.height : a.y, horizontal: false, sign: dy > 0 ? 1 : -1 }
+}
+export function facingCurve(a: Rect, b: Rect) {
+  const p = facingAnchor(a, b), q = facingAnchor(b, a), k = Math.max(40, Math.hypot(p.x - q.x, p.y - q.y) * 0.4)
+  const out = (s: Anchor) => s.horizontal ? [s.x + s.sign * k, s.y] : [s.x, s.y + s.sign * k]
+  const [c1x, c1y] = out(p), [c2x, c2y] = out(q)
+  return { path: `M${p.x} ${p.y}C${c1x} ${c1y} ${c2x} ${c2y} ${q.x} ${q.y}`, p, q, labelX: (p.x + 3 * c1x + 3 * c2x + q.x) / 8, labelY: (p.y + 3 * c1y + 3 * c2y + q.y) / 8 }
+}
+type Edge = { id: string; source: string; target: string }
+export type GridLink = { id: string; source: string; target: string; path: string; ends: [{ x: number; y: number }, { x: number; y: number }] }
+// One curve per edge whose two cards both hold a cell (a card off the grid draws none), from the cells in use.
+export function gridLinks(edges: readonly Edge[], cells: Readonly<Record<string, Rect>>): GridLink[] {
+  return edges.flatMap(edge => {
+    const a = cells[edge.source], b = cells[edge.target]
+    if (!a || !b || edge.source === edge.target) return []
+    const curve = facingCurve(a, b)
+    return [{ id: edge.id, source: edge.source, target: edge.target, path: curve.path, ends: [{ x: curve.p.x, y: curve.p.y }, { x: curve.q.x, y: curve.q.y }] }]
+  })
+}
+export type LinkTag = { text: string; title: string }
+// The tags on a card's header in the grid: "↔ other" per connected card (a connection works both ways), at most two,
+// then "+n" for the rest; the title names the other card in full.
+export function linkTags(edges: readonly Edge[], nodeId: string, title: (id: string) => string, max = 2): LinkTag[] {
+  const others = [...new Set(edges.flatMap(edge => edge.source === nodeId ? [edge.target] : edge.target === nodeId ? [edge.source] : []))].filter(other => other !== nodeId)
+  const tags = others.slice(0, max).map(other => ({ text: `↔ ${title(other)}`, title: `Conectado a ${title(other)}` }))
+  const rest = others.slice(max)
+  return rest.length ? [...tags, { text: `+${rest.length}`, title: `Conectado também a ${rest.map(title).join(', ')}` }] : tags
+}

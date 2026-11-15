@@ -700,6 +700,37 @@ try {
   if (!(await inB('Terminal').locator('.xterm-rows').innerText()).includes('GRID_42') || (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).exited) throw new Error('A grade perdeu o terminal de B')
   const gridded = await shown('.card.portal').evaluate(card => { const node = card.closest('.react-flow__node').getBoundingClientRect(), body = card.querySelector('.card-body').getBoundingClientRect(), view = card.querySelector('webview').getBoundingClientRect(); return { node: [node.width, node.height], inside: view.left >= body.left - 1 && view.top >= body.top - 1 && view.right <= body.right + 1 && view.bottom <= body.bottom + 1 } })
   if (!gridded.inside || gridded.node[0] < pane.width / 2 - 40) throw new Error('O Portal não ocupa sua vaga na grade: ' + JSON.stringify(gridded))
+  // G5: the grid draws the same edge in its own layer (Terminal ↔ Rascunho B) and tags both headers. Enviar para…
+  // (Esc leaves it) connects the Terminal to Extra B through the canvas's path, and main authorizes the pair as it does
+  // a canvas edge: the terminal reads Extra B only after. Conexões removes it again.
+  const idsB = Object.fromEntries((await layoutB()).nodes.map(node => [node.data.title, node.id]))
+  const pairB = (a, b) => [idsB[a], idsB[b]].sort().join('|')
+  const drawnB = () => shown('.grid-links .grid-link').evaluateAll(links => links.filter(link => link.querySelector('path')?.getAttribute('d')?.startsWith('M')).map(link => [link.dataset.source, link.dataset.target].sort().join('|')).sort())
+  await until('vínculo desenhado na grade', async () => JSON.stringify(await drawnB()) === JSON.stringify([pairB('Terminal', 'Rascunho B')]))
+    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await drawnB())}`) })
+  await until('etiquetas no cabeçalho', async () => (await inB('Terminal').locator('header .link-tag').allInnerTexts()).join() === '↔ Rascunho B' && (await inB('Rascunho B').locator('header .link-tag').allInnerTexts()).join() === '↔ Terminal')
+  const readsExtra = async marker => {
+    await page.evaluate(async ({ id, marker }) => { await window.stcore.input(id, `stcore note read 'Extra B' *> $null; '${marker}_' + ($LASTEXITCODE -eq 0)\r`) }, { id: projectB.session, marker })
+    let found
+    await until(`leitura de Extra B ${marker}`, async () => !!(found = (await inB('Terminal').locator('.xterm-rows').innerText()).match(new RegExp(`${marker}_(True|False)`))), 20000)
+    return found[1]
+  }
+  if (await readsExtra('XREAD0') !== 'False') throw new Error('O terminal de B lê Extra B sem conexão')
+  const sendTo = async () => { await activateB('Terminal'); await shown('.grid-bar').getByRole('button', { name: 'Enviar para…', exact: true }).click() }
+  await sendTo()
+  await until('Enviar para… marca as outras células', async () => await shown('.grid-send-target').count() === 3)
+  await page.keyboard.press('Escape')
+  await until('Esc sai do Enviar para…', async () => await shown('.grid-send-target').count() === 0)
+  await sendTo()
+  await page.getByRole('button', { name: 'Enviar para Extra B', exact: true }).click()
+  await until('Enviar para… cria a aresta', async () => JSON.stringify((await layoutB()).edges.map(edge => [edge.source, edge.target].sort().join('|')).sort()) === JSON.stringify([pairB('Terminal', 'Rascunho B'), pairB('Terminal', 'Extra B')].sort()))
+  await until('aresta nova desenhada', async () => (await drawnB()).length === 2)
+  if (await readsExtra('XREAD1') !== 'True') throw new Error('A aresta de Enviar para… não autoriza o par')
+  await activateB('Terminal')
+  await actionsB('Terminal').getByRole('button', { name: 'Conexões', exact: true }).click()
+  await page.getByRole('menuitem', { name: /^↔ Extra B/ }).click()
+  await page.getByRole('menuitem', { name: 'Remover conexão', exact: true }).click()
+  await until('aresta de Enviar para… removida', async () => (await layoutB()).edges.length === 1 && (await drawnB()).length === 1)
   // G2: dragging the column gap grows the left column and shrinks the right one; saved on release; the terminal
   // lives on and its PTY refits once, after the release. A double click on the gap makes the columns equal again.
   const widthsB = () => page.evaluate(() => [...document.querySelectorAll('.react-flow__node.in-grid')].filter(node => node.offsetParent).map(node => [node.getBoundingClientRect().left, node.getBoundingClientRect().width]))
