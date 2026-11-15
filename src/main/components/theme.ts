@@ -33,3 +33,13 @@ export class ComponentTheme {
   }
 }
 export const componentTheme = new ComponentTheme()
+
+// The app's scrollbar (renderer/style.css), served after the tokens in /__sdk/theme.css so a component that links the
+// theme scrolls like the rest of the app. Fixed text on the tokens above: nothing of a component's reaches it.
+export const COMPONENT_SCROLLBAR_CSS = [
+  '::-webkit-scrollbar{width:12px;height:12px}',
+  '::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}',
+  '::-webkit-scrollbar-button{display:none}',
+  '::-webkit-scrollbar-thumb{background-color:color-mix(in srgb,var(--stcore-accent) 55%,var(--stcore-bg));background-clip:content-box;border:4px solid transparent;border-radius:999px}',
+  '::-webkit-scrollbar-thumb:hover,::-webkit-scrollbar-thumb:active{background-color:var(--stcore-accent);border-width:3px}'
+].join('')

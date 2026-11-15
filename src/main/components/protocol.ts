@@ -1,6 +1,7 @@
 import path from 'node:path'
 import type { ComponentBridge } from './bridge'
 import { readContained, types } from './packages'
+import { COMPONENT_SCROLLBAR_CSS } from './theme'
 
 export const componentScheme = { scheme: 'stcore-component', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
 export const componentSdk = `
@@ -256,7 +257,7 @@ export function componentProtocol(bridge: ComponentBridge, theme: () => Record<s
       } else if (url.pathname === '/__sdk/theme.css') {
         const entries = Object.entries(theme())
         if (entries.some(([key, text]) => !/^--stcore-[a-z][a-z0-9-]*$/.test(key) || !/^[a-zA-Z0-9#.,% ()-]{1,128}$/.test(text) || /url|expression/i.test(text))) throw new Error('component_protocol_invalid')
-        data = Buffer.from(`:root{${entries.map(([key, text]) => `${key}:${text}`).join(';')}}`)
+        data = Buffer.from(`:root{${entries.map(([key, text]) => `${key}:${text}`).join(';')}}${COMPONENT_SCROLLBAR_CSS}`)
         mime = 'text/css; charset=utf-8'
       } else {
         // B1 (decision 7): a preview's draft, only past every check above and only for kind preview. A draft entry is

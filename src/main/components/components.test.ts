@@ -33,6 +33,8 @@ describe('component isolation', () => {
       expect(s.bridge.navigate(10, frame, s.reservation.src)).toBe(true)
       const css = async (instance: string) => (await s.handler(new Request(`stcore-component://${instance}/__sdk/theme.css`))).text()
       expect(await css(s.reservation.binding.instance)).toContain('--stcore-accent:#e6d94c')
+      // The app's scrollbar comes after the tokens, on them (it follows a theme change by itself).
+      expect(await css(s.reservation.binding.instance)).toMatch(/^:root\{[^}]*\}::-webkit-scrollbar\{width:12px;height:12px\}.*::-webkit-scrollbar-thumb\{background-color:color-mix\(in srgb,var\(--stcore-accent\) 55%,var\(--stcore-bg\)\)/)
       theme.set({ accent: '#ff3e9d', accent2: '#38e1ff', bg: '#0b0914', r: 9, scan: 0.06 })
       expect(await css(s.reservation.binding.instance)).toContain('--stcore-radius:9px')
       const fresh = s.bridge.reserve(randomUUID(), randomUUID(), s.pkg, 10)
