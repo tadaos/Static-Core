@@ -1,0 +1,63 @@
+/* Uso das IAs: the prototype's look (design/Uso das IAs · componente do Orquestra.html) on the host's theme tokens
+   (/__sdk/theme.css). No external fonts; the histories (sparkline, 7 days) come with U5. */
+:root {
+  --bg: var(--stcore-bg, #090c10);
+  --surface: var(--stcore-surface, #12161b);
+  --raised: color-mix(in srgb, var(--surface) 88%, #fff);
+  --line: var(--stcore-border, #2a2d20);
+  --line-strong: color-mix(in srgb, var(--accent) 55%, var(--bg));
+  --text: var(--stcore-fg, #dbdbdb);
+  --muted: var(--stcore-muted, #7a7a7a);
+  --accent: var(--stcore-accent, #e6d94c);
+  --accent2: var(--stcore-accent2, #4fd1c5);
+  --hot: var(--stcore-danger, #ff4d6d);
+  --r: var(--stcore-radius, 3px);
+  --mono: var(--stcore-mono, ui-monospace, Menlo, Consolas, monospace);
+}
+*, *::before, *::after { box-sizing: border-box }
+html, body { height: 100% }
+body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.5 var(--mono) }
+button { font: inherit; color: inherit }
+:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px }
+.mu { color: var(--muted) } .ok { color: var(--accent2); font-style: normal } .bad { color: var(--hot); font-style: normal }
+.card { container: card / inline-size; height: 100%; overflow: auto; background: var(--surface); display: flex; flex-direction: column }
+.hd { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 8px; border-bottom: 1px solid var(--line); background: var(--raised); position: sticky; top: 0; z-index: 1 }
+.hd .ic { color: var(--accent2); font-weight: 700 } .hd .t { font-weight: 500 }
+.hd .st { flex: 1; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.btn { height: 20px; padding: 0 8px; background: none; border: 1px solid var(--line); border-radius: var(--r); cursor: pointer }
+.btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent) }
+.btn:disabled { opacity: .5; cursor: default }
+.bd { padding: 12px; display: flex; flex-direction: column; gap: 12px; flex: 1 }
+.cmd { color: var(--muted) }
+.cur { display: inline-block; width: 7px; height: 13px; background: var(--accent); vertical-align: -2px; margin-left: 4px; animation: b 1.1s steps(2) infinite }
+@keyframes b { 50% { opacity: 0 } }
+@keyframes up { from { opacity: 0; transform: translateY(6px) } to { opacity: 1; transform: none } }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px }
+.chip { border: 1px solid var(--line-strong); border-radius: var(--r); padding: 0 8px; color: var(--accent2); animation: up .3s both }
+.chip i { font-style: normal; color: var(--muted) }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 10px }
+.ai { container: ai / inline-size; border: 1px solid var(--line); border-radius: var(--r); padding: 10px; display: flex; flex-direction: column; gap: 10px; animation: up .5s both; animation-delay: calc(var(--i, 0) * 120ms) }
+.ah { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+.ah .gl { color: var(--accent2); font-weight: 700 } .ah b { font-weight: 500 } .ah .v { color: var(--muted); font-size: 11px }
+.plan { margin-left: auto; border: 1px solid var(--line-strong); color: var(--accent); border-radius: var(--r); padding: 0 6px; font-size: 11px }
+.alert { color: var(--hot); font-size: 11px }
+.note { color: var(--muted); font-size: 11px }
+.note.warn { color: var(--accent) } .note.bad { color: var(--hot) }
+.rings { display: grid; grid-template-columns: repeat(auto-fit, minmax(78px, 1fr)); gap: 8px }
+.rw { display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center }
+.rg { position: relative; width: min(100%, 112px); aspect-ratio: 1; --c: var(--accent2) }
+.rg.mid { --c: var(--accent) } .rg.hi { --c: var(--hot) }
+.rg svg { width: 100%; height: 100%; transform: rotate(-90deg) }
+.rg circle { fill: none; stroke-width: 8 } .tk { stroke: var(--line) }
+.pg { stroke: var(--c); stroke-linecap: round; stroke-dasharray: 264; stroke-dashoffset: 264; transition: stroke-dashoffset 1.1s cubic-bezier(.2, .8, .2, 1), stroke .4s; filter: drop-shadow(0 0 4px color-mix(in srgb, var(--c) 60%, transparent)) }
+.rv { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center }
+.rv b { font-size: clamp(14px, 5cqi, 22px); font-weight: 700; color: var(--c) }
+.rv i { font-style: normal; color: var(--muted); font-size: 10px; max-width: 90%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.rw.ex .rv i { color: var(--accent) }
+.sb { color: var(--muted); font-size: 11px } .sb em { font-style: normal; color: var(--text) }
+.empty { padding: 14px; text-align: center; color: var(--muted); border: 1px dashed var(--line); border-radius: var(--r) }
+.ft { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 3px 10px; border-top: 1px solid var(--line); background: var(--raised); color: var(--muted); font-size: 11px }
+.ft .sp2 { flex: 1 } .tag { border: 1px solid var(--line-strong); color: var(--accent); border-radius: var(--r); padding: 0 5px }
+@container card (max-width: 520px) { .bd { padding: 8px } .hd .lbl { display: none } }
+@container ai (max-width: 230px) { .rv i { display: none } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important } }

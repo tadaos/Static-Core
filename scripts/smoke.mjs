@@ -98,7 +98,17 @@ const pathKey = Object.keys(env).find(name => /^path$/i.test(name)) ?? 'Path'
 env[pathKey] = `${fakeBin};${env[pathKey] ?? ''}`
 // Claude's own config of this run: the boot resumes a Claude conversation only if its transcript is on disk (D39).
 env.CLAUDE_CONFIG_DIR = resolve(directory, 'claude-config')
-const start = () => electron.launch({ args: ['.'], env: { ...env, STCORE_INSTANCE: `smoke-${Date.now()}`, STCORE_DATA_DIR: directory, STCORE_SHELL_ISOLATION: '1', STCORE_NO_AUTORUN: '1', SMOKE_AGENT_OUT: agentOut } })
+// Uso das IAs (U4): the app reads usage from this file (STCORE_USAGE_FAKE, unpackaged only), never a real CLI.
+const usageFake = resolve(directory, 'usage-fake.json')
+const usageState = session => ({ scannedAt: '2026-11-15T10:00:00.000Z', providers: [
+  { id: 'claude', name: 'Claude Code', state: 'ready', version: '2.1.322', plan: 'Max', limitsApply: true, sampledAt: new Date().toISOString(), windows: [
+    { id: 'five_hour', kind: 'session', usedPercent: session, resetsAt: new Date(Date.now() + 2 * 3600e3).toISOString(), durationSeconds: 18000 },
+    { id: 'seven_day', kind: 'weekly', usedPercent: 31, resetsAt: new Date(Date.now() + 4 * 86400e3).toISOString(), durationSeconds: 604800 },
+    { id: 'model:Fable', kind: 'extra', label: 'Fable', usedPercent: 12, resetsAt: null, durationSeconds: null }] },
+  { id: 'codex', name: 'Codex CLI', state: 'ready', version: '0.167.1', plan: 'Plus', limitsApply: true, sampledAt: new Date().toISOString(), windows: [
+    { id: 'primary', kind: 'session', usedPercent: 5, resetsAt: null, durationSeconds: 18000 }] }] })
+writeFileSync(usageFake, JSON.stringify(usageState(20)))
+const start = () => electron.launch({ args: ['.'], env: { ...env, STCORE_USAGE_FAKE: usageFake, STCORE_INSTANCE: `smoke-${Date.now()}`, STCORE_DATA_DIR: directory, STCORE_SHELL_ISOLATION: '1', STCORE_NO_AUTORUN: '1', SMOKE_AGENT_OUT: agentOut } })
 let application = await start()
 const errors = []
 try {
@@ -1522,6 +1532,30 @@ try {
   let clears = 0
   await until('relato limpo na volta ao prompt', async () => await labelC(`CCLEAR${++clears}`) === 'idle', 20000)
     .catch(async error => { throw new Error(`${error.message}: ${(await screenC()).slice(-900)}`) })
+  // Uso das IAs (U4): the factory card in C, granted in its dialog, shows the two fake providers; a change of the
+  // fake source arrives as a 'usage' event and the session ring moves (20% → 75%, the main color past 60).
+  for (let i = 0; i < 2; i++) await zoomOut.click()
+  const usageAt = await freeArea(380, 300)
+  await choose('Uso das IAs')
+  await draw(usageAt.x, usageAt.y, 380, 300)
+  const usageRenamed = page.getByRole('button', { name: 'Renomear Uso das IAs', exact: true })
+  const usageCard = shown('.card.component[data-phase=connected]').filter({ has: usageRenamed })
+  await usageCard.waitFor({ timeout: 20000 })
+  const usageAsks = usageCard.locator('.card-hint').filter({ hasText: 'pede acesso a' })
+  await usageAsks.filter({ hasText: 'Uso das IAs' }).waitFor()
+  await usageAsks.getByRole('button', { name: 'Revisar', exact: true }).click()
+  const usageDialog = page.getByRole('dialog', { name: 'Componente: Uso das IAs' })
+  await usageDialog.getByRole('group', { name: 'Uso das IAs', exact: true }).getByRole('button', { name: 'Permitir', exact: true }).click()
+  await usageDialog.getByRole('group', { name: 'Uso das IAs', exact: true }).getByRole('button', { name: 'Permitir', exact: true, pressed: true }).waitFor()
+  await usageDialog.getByRole('button', { name: 'Concluir', exact: true }).click()
+  await usageDialog.waitFor({ state: 'detached' })
+  const usageFrame = page.frameLocator(`.workspace-canvas:not([hidden]) iframe.component-view[data-component-instance="${await usageCard.locator('iframe.component-view').getAttribute('data-component-instance')}"]`)
+  await until('Uso das IAs mostra dois providers', async () => await usageFrame.locator('section.ai').count() === 2, 20000)
+  const sessionRing = usageFrame.locator('section.ai[data-provider=claude] .rg[role=img]').first()
+  if (await sessionRing.getAttribute('aria-label') !== 'sessão 20%' || !(await usageFrame.locator('section.ai[data-provider=claude] .rv i').allTextContents()).includes('Fable')) throw new Error('Anel da sessão do Claude inconsistente: ' + await sessionRing.getAttribute('aria-label'))
+  writeFileSync(usageFake, JSON.stringify(usageState(75)))
+  await until('anel muda com o evento usage', async () => await sessionRing.getAttribute('aria-label') === 'sessão 75%' && (await sessionRing.getAttribute('class')).includes('mid'), 20000)
+  for (let i = 0; i < 2; i++) await zoomIn.click()
   // Checked now (PSReadLine saves each line when it runs) and again once every shell of the app ended below (a profile
   // with SaveAtExit would write on exit).
   historyUntouched()

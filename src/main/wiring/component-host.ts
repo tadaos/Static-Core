@@ -1,4 +1,5 @@
-import { net, safeStorage, session } from 'electron'
+import { app, net, safeStorage, session } from 'electron'
+import { FakeUsage } from '../usage/fake'
 import { Readable } from 'node:stream'
 import type { ComponentBinding } from '../../../packages/protocol/components'
 import { ComponentAgents } from '../components/agents'
@@ -91,7 +92,10 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
   const usageDir = sharedUsageDir()
   const usageShared = new SharedUsage(usageDir)
   const usagePreferences = new UsagePreferences(usageDir, name => usageShared.lock(name))
-  const usage = new UsageService({ providers: USAGE_PROVIDERS, runner: runCli, shared: usageShared, isEnabled: id => usagePreferences.enabled(USAGE_PROVIDERS.find(def => def.id === id)!) })
+  // The smoke's fake source (STCORE_USAGE_FAKE, never in a packaged app): no CLI and no shared folder are touched.
+  const fakeUsage = !app.isPackaged && process.env.STCORE_USAGE_FAKE ? new FakeUsage(process.env.STCORE_USAGE_FAKE) : null
+  const usage: Pick<UsageService, 'snapshot' | 'refresh' | 'retain' | 'rescan' | 'onChange'> = fakeUsage
+    ?? new UsageService({ providers: USAGE_PROVIDERS, runner: runCli, shared: usageShared, isEnabled: id => usagePreferences.enabled(USAGE_PROVIDERS.find(def => def.id === id)!) })
   const api = new ComponentReadApi({
     workspace: workspaceId => { const saved = store.workspace(workspaceId); return { id: saved.id, name: saved.name, cwd: saved.cwd, closed: saved.closed } },
     decision: key => decisions.permits(key),
@@ -126,5 +130,5 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
   }
   const onExposedChanged = (listener: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) => { exposedListeners.add(listener); return () => { exposedListeners.delete(listener) } }
   const onListeningChanged = (listener: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) => { listeningListeners.add(listener); return () => { listeningListeners.delete(listener) } }
-  return { decisions, credentials, settings, secrets, router, http, usage, usagePreferences, onExposedChanged, onListeningChanged, close() { for (const each of unsubscribe) each(); router.close() } }
+  return { decisions, credentials, settings, secrets, router, http, usage, usagePreferences, onExposedChanged, onListeningChanged, close() { for (const each of unsubscribe) each(); router.close(); fakeUsage?.close() } }
 }

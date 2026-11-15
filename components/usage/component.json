@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "id": "usage",
+  "name": "Uso das IAs",
+  "icon": "component",
+  "defaultSize": { "width": 560, "height": 420 },
+  "requests": { "usage": true }
+}
