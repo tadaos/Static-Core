@@ -22,7 +22,11 @@ type Connection = {
   window: number
   seq: number
   abort: AbortController
+  // v1.5 (U3): on screen as the host's renderer says (never the iframe), and the usage service's retain it holds.
+  visible: boolean
+  usageRelease?: () => void
 }
+export type ComponentUsageInterest = { retain(): () => void }
 export class ComponentRouter {
   private connections = new Map<string, Connection>()
   // v1.2: what each connection published (staticcore.expose); its lifetime is exactly the connection's.
@@ -51,7 +55,7 @@ export class ComponentRouter {
   }
   attach(binding: ComponentBinding, manifest: ComponentManifest, send: (message: unknown) => void, alive: () => boolean, kind: ComponentInstanceKind = 'card') {
     this.detach(binding.instance)
-    const connection: Connection = { binding, manifest, kind, send, alive, inflight: new Map(), seen: new Map(), subscriptions: new Set(), timers: new Map(), count: 0, window: this.now(), seq: 0, abort: new AbortController() }
+    const connection: Connection = { binding, manifest, kind, send, alive, inflight: new Map(), seen: new Map(), subscriptions: new Set(), timers: new Map(), count: 0, window: this.now(), seq: 0, abort: new AbortController(), visible: false }
     this.connections.set(binding.instance, connection)
     this.exposed.open(binding, kind)
   }
@@ -59,6 +63,8 @@ export class ComponentRouter {
     const connection = this.connections.get(instance)
     if (!connection) return
     this.connections.delete(instance)
+    connection.usageRelease?.()
+    connection.usageRelease = undefined
     this.exposed.close(instance)
     this.messages.forget(instance)
     connection.abort.abort('component_document_changed')
@@ -202,6 +208,26 @@ export class ComponentRouter {
   settingsChanged(workspaceId: string, componentId: string) {
     this.notify(workspaceId, 'settings', componentId)
   }
+  // v1.5 (U3): the usage service reads only while some card holds a retain: a live card instance (never the studio's
+  // preview) whose manifest asks for usage, with the grant, on screen as the host's renderer reports it.
+  private usageInterest?: ComponentUsageInterest
+  useUsage(interest: ComponentUsageInterest) {
+    this.usageInterest = interest
+    for (const connection of this.connections.values()) this.interest(connection)
+  }
+  /** The host's renderer says whether this card instance is on screen (viewport, active workspace, window shown). */
+  cardVisible(instance: string, visible: boolean) {
+    const connection = this.connections.get(instance)
+    if (!connection || connection.kind !== 'card') return false
+    connection.visible = visible
+    this.interest(connection)
+    return true
+  }
+  private interest(connection: Connection) {
+    const want = !!this.usageInterest && connection.kind === 'card' && connection.visible && this.active(connection) && this.allowed(connection, 'usage')
+    if (want && !connection.usageRelease) connection.usageRelease = this.usageInterest!.retain()
+    else if (!want && connection.usageRelease) { connection.usageRelease(); connection.usageRelease = undefined }
+  }
   // v1.5: the usage service's state changed (one per app): every subscribed instance with the grant gets a snapshot.
   usageChanged() {
     for (const workspaceId of new Set([...this.connections.values()].map(value => value.binding.workspaceId))) this.notify(workspaceId, 'usage')
@@ -215,6 +241,7 @@ export class ComponentRouter {
       const binding = connection.binding
       if (binding.workspaceId !== key.workspaceId || binding.componentId !== key.componentId || binding.manifestHash !== key.manifestHash) continue
       this.cut(connection, key.capability)
+      this.interest(connection)
     }
     this.notify(key.workspaceId, 'agents')
     this.notify(key.workspaceId, 'workspace')
@@ -224,6 +251,7 @@ export class ComponentRouter {
     const connection = this.connections.get(instance)
     if (!connection) return
     this.cut(connection, capability)
+    this.interest(connection)
     this.notify(connection.binding.workspaceId, 'agents')
     this.notify(connection.binding.workspaceId, 'workspace')
   }

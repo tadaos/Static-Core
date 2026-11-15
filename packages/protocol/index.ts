@@ -121,6 +121,7 @@ export type ComponentCredentialInfo = { ref: string; label: string; origin: stri
 export type ComponentCredentialInput = { label: string; origin: string; kind: 'jira-cloud' | 'jira-dc'; email?: string; token: string }
 // The studio preview session's grants (§6.4 §12), for its live instance.
 export type StudioPreviewStatus = { instance: string; workspaceId: string; componentId: string; name: string; grants: ComponentGrant[] }
+export type UsageProviderSetting = { id: string; name: string; enabled: boolean }
 export type ComponentStatus = { proof: ComponentProof; name: string; grants: ComponentGrant[]; credentials: ComponentCredentialInfo[]; credential: string | null }
 export const CardAreaSchema = z.object({ x: z.number().finite(), y: z.number().finite(), width: z.number().finite().min(1).max(20000), height: z.number().finite().min(1).max(20000) })
 export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number } | { sessionId: string; reported: ProgramStatus | null }
@@ -214,6 +215,11 @@ export interface DesktopApi {
   // and the credential profile it uses, each against the dialog's frozen proof (component_document_changed once the
   // instance changed). Credentials: the user's saved profiles (the token is never returned).
   componentStatus(workspace: string, node: string, instance: string): Promise<ComponentStatus>
+  // Uso das IAs (U3): whether this card instance is on screen as the host sees it (false: not its current instance);
+  // the providers of the usage registry with the user's on/off preference, and setting one.
+  componentVisible(workspace: string, node: string, instance: string, visible: boolean): Promise<boolean>
+  usageProviders(): Promise<UsageProviderSetting[]>
+  usageProviderSet(id: string, enabled: boolean): Promise<UsageProviderSetting[]>
   componentAuthorize(workspace: string, node: string, proof: ComponentProof, capability: string, allowed: boolean): Promise<ComponentStatus>
   componentRevoke(workspace: string, node: string, proof: ComponentProof, capability: string): Promise<ComponentStatus>
   componentCredential(workspace: string, node: string, proof: ComponentProof, ref: string): Promise<ComponentStatus>

@@ -14,6 +14,7 @@ export const MAX_BACKOFF_MS = 30 * 60_000
 export const MAX_PARALLEL = 2
 const VERSION_TIMEOUT_MS = 10_000
 const LOCK_RETRY_MS = 60_000
+export const DETECT_MS = 5 * 60_000
 
 export interface UsageServiceOptions {
   providers: readonly UsageProviderDef[]
@@ -70,6 +71,42 @@ export class UsageService {
     return { providers: [...this.slots.values()].map(slot => ({ ...slot.view, windows: slot.view.windows.map(window => ({ ...window })) })), scannedAt: this.scannedAt }
   }
 
+  /**
+   * The state for a viewer that does not hold a retain (the studio's preview, a card not yet visible): detection
+   * (file lookups only) and the shared cache, never a CLI run.
+   */
+  snapshot(): UsageState {
+    // Detection again (file lookups only): a preference changed in another instance shows here too.
+    this.scan()
+    if (this.interested === 0) {
+      for (const slot of this.slots.values()) {
+        if (slot.inFlight) continue
+        const cached = this.options.shared.entry(slot.def.id)
+        if (!cached) continue
+        if (cached.reading && cached.sampledAt && (!slot.good || slot.good.sampledAt < cached.sampledAt)) slot.good = { reading: cached.reading, sampledAt: cached.sampledAt }
+        this.adopt(slot, cached)
+      }
+    }
+    return this.get()
+  }
+
+  /** The preference changed: detect again (a provider turned off leaves the list, one turned on joins it). */
+  rescan() {
+    this.scan()
+    if (this.interested > 0) for (const slot of this.slots.values()) if (Number.isFinite(slot.nextAt)) slot.nextAt = Math.min(slot.nextAt, this.now())
+    this.schedule()
+    this.emit()
+  }
+
+  private dropIfDisabled(slot: Slot) {
+    if (this.enabled(slot.def)) return false
+    if (this.slots.get(slot.def.id) === slot) this.slots.delete(slot.def.id)
+    this.emit()
+    return true
+  }
+
+  private enabled(def: UsageProviderDef) { return this.options.isEnabled ? this.options.isEnabled(def.id) : def.defaultEnabled !== false }
+
   onChange(listener: (state: UsageState) => void): () => void {
     this.listeners.add(listener)
     return () => { this.listeners.delete(listener) }
@@ -109,7 +146,7 @@ export class UsageService {
   private scan() {
     const seen = new Set<string>()
     for (const def of this.options.providers) {
-      if (!(this.options.isEnabled ? this.options.isEnabled(def.id) : def.defaultEnabled !== false)) continue
+      if (!this.enabled(def)) continue
       const exe = this.resolveDef(def)
       if (!exe) continue
       seen.add(def.id)
@@ -117,7 +154,8 @@ export class UsageService {
       if (slot) { slot.exe = exe; continue }
       this.slots.set(def.id, {
         def, exe, nextAt: this.now(), lastAttemptAt: -Infinity, failures: 0, inFlight: null,
-        view: { id: def.id, name: def.name, state: 'reading', limitsApply: true, windows: [], sampledAt: null },
+        // Detected, nothing read yet: no numbers until a reading or the shared cache gives them.
+        view: { id: def.id, name: def.name, state: 'unavailable', limitsApply: true, windows: [], sampledAt: null },
       })
     }
     for (const id of [...this.slots.keys()]) if (!seen.has(id) && !this.slots.get(id)!.inFlight) this.slots.delete(id)
@@ -133,11 +171,16 @@ export class UsageService {
     this.cancelTimer()
     if (this.interested === 0) return
     const due = [...this.slots.values()].filter(slot => !slot.inFlight && Number.isFinite(slot.nextAt)).map(slot => slot.nextAt)
-    if (!due.length) return
-    const delay = Math.min(Math.max(0, Math.min(...due) - this.now()), 2 ** 31 - 1)
+    // At least every DETECT_MS while someone is interested, so a provider turned on elsewhere is detected even when
+    // nothing here is due (all off, signed out or backing off).
+    const delay = Math.min(due.length ? Math.max(0, Math.min(...due) - this.now()) : DETECT_MS, DETECT_MS)
     this.timer = this.setTimer(() => {
       this.timer = null
       if (this.interested === 0) return
+      // Detection on every tick: a provider turned on or off in another instance joins or leaves here.
+      const before = [...this.slots.keys()].join()
+      this.scan()
+      if ([...this.slots.keys()].join() !== before) this.emit()
       const now = this.now()
       const ready = [...this.slots.values()].filter(slot => !slot.inFlight && slot.nextAt <= now)
       for (const slot of ready) void this.read(slot, false).then(() => this.schedule())
@@ -150,6 +193,8 @@ export class UsageService {
   private read(slot: Slot, manual: boolean): Promise<void> {
     if (slot.inFlight) return slot.inFlight
     if (!manual && this.interested === 0) return Promise.resolve()
+    // The preference is read again before any process (it may have changed here or in another instance).
+    if (this.dropIfDisabled(slot)) return Promise.resolve()
     if (this.fromCache(slot)) return Promise.resolve()
     if (this.now() - slot.lastAttemptAt < COOLDOWN_MS) { slot.nextAt = Math.max(slot.nextAt, slot.lastAttemptAt + COOLDOWN_MS); return Promise.resolve() }
     slot.inFlight = (async () => {
@@ -163,6 +208,8 @@ export class UsageService {
       } finally { release() }
     })().finally(() => {
       slot.inFlight = null
+      // Turned off while it was reading: it leaves the list now.
+      if (!this.enabled(slot.def) && this.slots.get(slot.def.id) === slot) this.slots.delete(slot.def.id)
       this.emit()
     })
     return slot.inFlight
@@ -182,17 +229,21 @@ export class UsageService {
   }
 
   private async run(slot: Slot, manual: boolean) {
+    const before = slot.view
+    slot.view = { ...slot.view, state: 'reading' }
+    this.emit()
     await this.acquire()
+    // Checked before each process (--version, then the usage reading): the last viewer gone (automatic readings only)
+    // or the provider turned off while it waited means no process; the finally drops a turned-off one from the list.
+    const stop = () => (!manual && this.interested === 0) || !this.enabled(slot.def)
     try {
-      // The last viewer may have gone while this reading waited for a free place: no process then.
-      if (!manual && this.interested === 0) { slot.lastAttemptAt = -Infinity; return }
-      slot.view = { ...slot.view, state: 'reading' }
-      this.emit()
+      if (stop()) { if (!manual && this.interested === 0) slot.lastAttemptAt = -Infinity; slot.view = before; return }
       const { runner } = this.options
       const version = await this.versions.get(slot.exe, async () => {
         const outcome = await runner({ exe: slot.exe.path, args: ['--version'], timeoutMs: VERSION_TIMEOUT_MS })
         return outcome.ok ? parseVersion(outcome.stdout ?? '') : undefined
       })
+      if (stop()) { if (!manual && this.interested === 0) slot.lastAttemptAt = -Infinity; slot.view = before; return }
       let result: ReadResult
       try { result = await slot.def.read({ exe: slot.exe, runner, stateDir: join(this.stateDir, slot.def.id) }) } catch { result = { ok: false, error: 'invalid_output' } }
       const at = new Date(this.now()).toISOString()

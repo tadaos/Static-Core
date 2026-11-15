@@ -13,6 +13,7 @@ import type { MenuEntry } from '../menus/ContextMenu'
 import { Modal } from '../menus/Modal'
 import { SWITCH_WARNING, switchOptions } from '../menus/component-switch'
 import { CardHeader, Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
+import { useOnScreen } from './on-screen'
 
 const clean = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 // What the card says for each closed code (§6.4 §5); anything else is shown as a generic failure, never raw text.
@@ -65,6 +66,14 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   // The switch being confirmed (decision 5): the target and whether it goes back to the original.
   const [switching, setSwitching] = useState<{ id: string; name: string; back: boolean; busy?: boolean; problem?: string } | null>(null)
   const instance = phase === 'connected' ? reservation?.instance : undefined
+  // U3: whether this card is on screen as the host sees it (never what the iframe says): its workspace shown and, in the
+  // grid, on it (useVisible), inside the canvas viewport (IntersectionObserver honours the canvas's clipping) and the
+  // window not hidden or minimized. Main lets a visible card with the usage grant hold the usage service's reading.
+  const onScreen = useOnScreen(frame, visible && !!instance)
+  useEffect(() => {
+    if (!instance) return
+    void api.componentVisible(workspaceId, id, instance, onScreen).catch(() => {})
+  }, [instance, onScreen])
   const readStatus = () => { if (instance) void api.componentStatus(workspaceId, id, instance).then(setStatus, () => setStatus(null)) }
   useEffect(() => { setStatus(null); readStatus() }, [instance])
   const undecided = status?.grants.filter(grant => grant.decision === 'undecided') ?? []

@@ -1,12 +1,26 @@
 import { describe, expect, it } from 'vitest'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { UsagePreferences } from './preferences'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { UsageProviderDef } from './providers/common'
 import type { RunSpec, Runner } from './run'
-import { COOLDOWN_MS, MAX_BACKOFF_MS, UsageService } from './service'
+import { COOLDOWN_MS, DETECT_MS, MAX_BACKOFF_MS, UsageService } from './service'
 import { SharedUsage } from './shared'
 import type { ReadResult } from './types'
+
+// The same lock semantics as the named pipes (one holder per name and folder, across objects), in memory, so the
+// fake clock can run hours without waiting for real pipe I/O. The pipes themselves are tested in shared.test.ts.
+const held = new Set<string>()
+class MemoryShared extends SharedUsage {
+  override lock(name: string) {
+    const address = this.lockAddress(name)
+    if (held.has(address)) return Promise.resolve(null)
+    held.add(address)
+    let done = false
+    return Promise.resolve(() => { if (!done) { done = true; held.delete(address) } })
+  }
+}
 
 const ok = (used: number): ReadResult => ({ ok: true, reading: { plan: 'Max', limitsApply: true, windows: [{ id: 'five_hour', kind: 'session', usedPercent: used, resetsAt: null, durationSeconds: 18000 }] } })
 
@@ -32,7 +46,7 @@ function harness(options: { results?: Record<string, ReadResult[]>; ids?: string
   const runner: Runner = async (spec: RunSpec) => { versionRuns.push(spec.exe); return { ok: true, stdout: 'x 1.2.3' } }
   const root = options.root ?? mkdtempSync(join(tmpdir(), 'stcore-usage-svc-'))
   const detected = new Set(options.detected ?? options.ids ?? ['claude'])
-  const shared = new SharedUsage(root)
+  const shared = new MemoryShared(root)
   const service = new UsageService({
     providers, runner, shared, now: () => clock.now, random: () => 0.5,
     resolve: def => detected.has(def.id) ? { path: `C:\\bin\\${def.id}.exe`, mtimeMs: 1 } : null,
@@ -40,7 +54,7 @@ function harness(options: { results?: Record<string, ReadResult[]>; ids?: string
     clearTimer: handle => { const index = timers.findIndex(t => t.id === handle); if (index >= 0) timers.splice(index, 1) },
   })
   // The locks are real named pipes: let their I/O callbacks run, not only microtasks.
-  const flush = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setTimeout(resolve, 3)) }
+  const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve() }
   const advance = async (ms: number) => {
     const target = clock.now + ms
     for (;;) {
@@ -53,6 +67,9 @@ function harness(options: { results?: Record<string, ReadResult[]>; ids?: string
       next.fn()
     }
     clock.now = target
+    await flush()
+    // A write that met the state lock busy retries after 20 ms of real time.
+    await new Promise(resolve => setTimeout(resolve, 50))
     await flush()
   }
   return { service, reads, versionRuns, clock, timers, advance, flush, root, gates, peak: () => peak, detected }
@@ -145,7 +162,7 @@ describe('UsageService', () => {
   it('a provider locked by another live instance is not read; it retries later', async () => {
     const clock = { now: Date.parse('2026-11-15T10:00:00Z') }
     const root = mkdtempSync(join(tmpdir(), 'stcore-usage-lock-'))
-    const other = await new SharedUsage(root).lock('claude')
+    const other = await new MemoryShared(root).lock('claude')
     expect(other).toBeTypeOf('function')
     const h = harness({ root, clock })
     h.service.retain()
@@ -212,6 +229,103 @@ describe('UsageService', () => {
     h.service.retain()
     await h.advance(0)
     expect(h.service.get().providers.map(p => p.id)).toEqual(['claude'])
+  })
+  it('U3 preview: snapshot without a retain detects and shows the shared cache, never runs a CLI', async () => {
+    const clock = { now: Date.parse('2026-11-15T10:00:00Z') }
+    const root = mkdtempSync(join(tmpdir(), 'stcore-usage-snap-'))
+    const empty = harness({ root, clock })
+    expect(empty.service.snapshot().providers).toMatchObject([{ id: 'claude', state: 'unavailable', windows: [] }])
+    const writer = harness({ root, clock, results: { claude: [ok(42)] } })
+    const release = writer.service.retain()
+    await writer.advance(0)
+    release()
+    clock.now += 2 * 60 * 60_000
+    expect(empty.service.snapshot().providers[0]).toMatchObject({ state: 'ready', windows: [{ usedPercent: 42 }], sampledAt: '2026-11-15T10:00:00.000Z' })
+    await empty.advance(60 * 60_000)
+    expect(empty.reads).toEqual([])
+    expect(empty.versionRuns).toEqual([])
+  })
+  it('U3 preference: rescan drops a provider turned off (also one reading) and detects one turned on', async () => {
+    const enabled = new Set(['claude', 'codex'])
+    const h = harness({ ids: ['claude', 'codex'] })
+    const options = (h.service as unknown as { options: ConstructorParameters<typeof UsageService>[0] }).options
+    const service = new UsageService({ ...options, isEnabled: id => enabled.has(id) })
+    service.retain()
+    await h.advance(0)
+    expect(service.get().providers.map(p => p.id)).toEqual(['claude', 'codex'])
+    enabled.delete('codex')
+    service.rescan()
+    await h.advance(0)
+    expect(service.get().providers.map(p => p.id)).toEqual(['claude'])
+    enabled.add('codex')
+    service.rescan()
+    expect(service.get().providers.map(p => p.id)).toEqual(['claude', 'codex'])
+  })
+  it('U3 preferences file: default from the reader, saved choice wins, unknown format ignored', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'stcore-usage-pref-'))
+    const shared = new MemoryShared(root)
+    const prefs = new UsagePreferences(root, name => shared.lock(name))
+    expect(prefs.enabled({ id: 'claude' })).toBe(true)
+    expect(prefs.enabled({ id: 'antigravity', defaultEnabled: false })).toBe(false)
+    await prefs.set('antigravity', true); await prefs.set('claude', false)
+    expect([prefs.enabled({ id: 'antigravity', defaultEnabled: false }), prefs.enabled({ id: 'claude' })]).toEqual([true, false])
+    expect(new UsagePreferences(root, name => shared.lock(name)).saved()).toEqual({ antigravity: true, claude: false })
+    writeFileSync(join(root, 'preferences.json'), JSON.stringify({ format: 2, enabled: { claude: false } }))
+    expect(prefs.enabled({ id: 'claude' })).toBe(true)
+  })
+  it('U3: two instances changing different providers at once lose neither choice', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'stcore-usage-pref2-'))
+    const stable = new MemoryShared(root), dev = new MemoryShared(root)
+    const a = new UsagePreferences(root, name => stable.lock(name)), b = new UsagePreferences(root, name => dev.lock(name))
+    await Promise.all([a.set('claude', false), b.set('codex', false), a.set('antigravity', true), b.set('extra', true)])
+    expect(a.saved()).toEqual({ claude: false, codex: false, antigravity: true, extra: true })
+  })
+  it('U3: a provider turned off while queued (here or in another instance) starts no process and leaves the list', async () => {
+    const enabled = new Set(['a', 'b', 'c'])
+    const h = harness({ ids: ['a', 'b', 'c'], hold: true })
+    const options = (h.service as unknown as { options: ConstructorParameters<typeof UsageService>[0] }).options
+    const service = new UsageService({ ...options, isEnabled: id => enabled.has(id) })
+    service.retain()
+    await h.advance(0)
+    expect(h.reads).toEqual(['a', 'b'])
+    enabled.delete('c')
+    while (h.gates.length) { h.gates.shift()!(); await h.flush() }
+    expect(h.reads).toEqual(['a', 'b'])
+    expect(service.get().providers.map(p => p.id)).toEqual(['a', 'b'])
+  })
+  it('U3: turned off, or the last viewer gone, while --version runs: the usage reading does not start', async () => {
+    for (const mode of ['disable', 'release'] as const) {
+      const enabled = new Set(['claude'])
+      const h = harness()
+      const options = (h.service as unknown as { options: ConstructorParameters<typeof UsageService>[0] }).options
+      let finish: (() => void) | undefined
+      const runner: Runner = spec => new Promise(resolve => { finish = () => resolve({ ok: true, stdout: '1.0.0' }); void spec })
+      const service = new UsageService({ ...options, runner, isEnabled: id => enabled.has(id) })
+      const release = service.retain()
+      await h.advance(0)
+      expect(finish).toBeTypeOf('function')
+      if (mode === 'disable') enabled.delete('claude'); else release()
+      finish!()
+      await h.advance(0)
+      expect(h.reads).toEqual([])
+      if (mode === 'disable') expect(service.get().providers).toEqual([])
+    }
+  })
+  it('U3: a provider turned on in another instance is detected at the next tick, even with nothing due', async () => {
+    const enabled = new Set<string>()
+    const h = harness({ ids: ['claude'] })
+    const options = (h.service as unknown as { options: ConstructorParameters<typeof UsageService>[0] }).options
+    const service = new UsageService({ ...options, isEnabled: id => enabled.has(id) })
+    service.retain()
+    await h.advance(0)
+    expect(service.get().providers).toEqual([])
+    enabled.add('claude')
+    await h.advance(DETECT_MS)
+    expect(service.get().providers.map(p => p.id)).toEqual(['claude'])
+    await h.advance(0)
+    expect(h.reads).toEqual(['claude'])
+    enabled.delete('claude')
+    expect(service.snapshot().providers).toEqual([])
   })
   it('a disabled provider is neither detected nor read', async () => {
     const h = harness({ ids: ['claude', 'codex'] })

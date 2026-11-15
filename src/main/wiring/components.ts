@@ -6,7 +6,8 @@ import { componentSwitchedData, ComponentCardSummaryTarget, ComponentCredentialR
 import { ComponentCardSummaries, ComponentMessageFeed, ExposedCardWatch, cardSummary, exposedKeys, exposedReaders, throttled } from '../components/exposed-view'
 import { componentSettingsHandlers } from '../components/settings'
 import { componentSecretsHandlers } from '../components/secrets'
-import type { ComponentStatus } from '../../../packages/protocol'
+import type { ComponentStatus, UsageProviderSetting } from '../../../packages/protocol'
+import { USAGE_PROVIDERS } from '../usage/registry'
 import { ComponentBridge, type ComponentInstance, type ComponentPort } from '../components/bridge'
 import { componentProtocol, componentScheme } from '../components/protocol'
 import { componentTheme } from '../components/theme'
@@ -215,7 +216,25 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     if (!value || value.binding.instance !== instance) throw new Error('component_document_changed')
     return status(value)
   })
-  handle('component:authorize', (workspace, nodeId, proof, capability, allowed) => decide(workspace, nodeId, proof, capability, z.boolean().parse(allowed)))
+  // U3: the card's renderer says whether this instance is on screen (canvas viewport, active workspace, window shown);
+  // only the card's current instance counts, and only it may hold the usage service's retain.
+  handle('component:visible', (workspace, nodeId, instance, visible) => {
+    const { value } = current(workspace, nodeId)
+    if (!value || value.binding.instance !== instance) return false
+    return host.router.cardVisible(value.binding.instance, z.boolean().parse(visible))
+  })
+  // U3: Configurações → Uso das IAs. Every provider of the registry with its preference; turning one off stops its
+  // detection and reading at once (rescan), turning one on detects it again.
+  const usageProviders = (): UsageProviderSetting[] => USAGE_PROVIDERS.map(def => ({ id: def.id, name: def.name, enabled: host.usagePreferences.enabled(def) }))
+  handle('usage:providers', () => usageProviders())
+  handle('usage:provider-set', async (providerId, enabled) => {
+    const def = USAGE_PROVIDERS.find(each => each.id === z.string().parse(providerId))
+    if (!def) throw new Error('usage_provider_unknown')
+    await host.usagePreferences.set(def.id, z.boolean().parse(enabled))
+    host.usage.rescan()
+    return usageProviders()
+  })
+  handle('component:authorize',(workspace, nodeId, proof, capability, allowed) => decide(workspace, nodeId, proof, capability, z.boolean().parse(allowed)))
   handle('component:revoke', (workspace, nodeId, proof, capability) => decide(workspace, nodeId, proof, capability, false))
   // The credential profile a component uses: chosen here by the user, never named by the component; only one whose
   // origin its manifest asks for. A new manifest inherits none.

@@ -1,12 +1,12 @@
-import { useRef, useState, type KeyboardEvent } from 'react'
-import type { Workspace } from '../../../packages/protocol'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import type { UsageProviderSetting, Workspace } from '../../../packages/protocol'
 import { api } from '../api'
 import { PRESETS, applyTheme, loadTheme } from '../theme'
 import { Modal } from './Modal'
 
 // Configurações (spec §10): Temas and Conexões. Templates stay out (an open decision, §13). Credenciais and the theme
 // editor open their own dialogs from here.
-const TABS = [['themes', 'Temas'], ['connections', 'Conexões']] as const
+const TABS = [['themes', 'Temas'], ['connections', 'Conexões'], ['usage', 'Uso das IAs']] as const
 type Tab = typeof TABS[number][0]
 export function Settings({ workspace, onClose, onThemeEditor, onCredentials, onConnectionsChanged }: { workspace?: Workspace; onClose(): void; onThemeEditor(): void; onCredentials(): void; onConnectionsChanged(workspaceId: string, layout: Workspace['layout']): void }) {
   const [tab, setTab] = useState<Tab>('themes')
@@ -36,8 +36,30 @@ export function Settings({ workspace, onClose, onThemeEditor, onCredentials, onC
       <h3 className="settings-title">Conexões</h3>
       <Connections workspace={workspace} onChanged={onConnectionsChanged}/>
     </div>}
+    {tab === 'usage' && <div role="tabpanel" id="settings-panel-usage" aria-labelledby="settings-tab-usage" className="settings-panel">
+      <h3 className="settings-title">Uso das IAs</h3>
+      <UsageProviders/>
+    </div>}
     <div className="modal-actions"><button type="submit">Fechar</button></div>
   </Modal>
+}
+
+// U3: which AI CLIs the Uso das IAs component reads (the usage registry, preference kept in main, shared by every
+// instance). Off: neither detected nor read.
+function UsageProviders() {
+  const [providers, setProviders] = useState<UsageProviderSetting[] | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => { void api.usageProviders().then(setProviders, () => setError('Não foi possível ler as preferências.')) }, [])
+  const toggle = (id: string, enabled: boolean) => {
+    setError('')
+    void api.usageProviderSet(id, enabled).then(setProviders, () => setError('A preferência não foi salva; nada mudou.'))
+  }
+  if (!providers) return error ? <p className="modal-error" role="alert">{error}</p> : <p>Carregando…</p>
+  return <>{error && <p className="modal-error" role="alert">{error}</p>}
+    <p>Quais CLIs de IA o componente Uso das IAs lê. Desligada, a CLI não é detectada nem consultada.</p>
+    <ul className="settings-connections">{providers.map(provider => <li key={provider.id}>
+      <label><input type="checkbox" checked={provider.enabled} onChange={event => toggle(provider.id, event.target.checked)}/> <b>{provider.name}</b></label>
+    </li>)}</ul></>
 }
 
 // The current workspace's connections (5.34: each one is the whole permission between its two cards) and Remover,

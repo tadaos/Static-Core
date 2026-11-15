@@ -12,6 +12,11 @@ import { ComponentRouter } from '../components/router'
 import { ComponentStorage } from '../components/storage'
 import { ComponentSettings } from '../components/settings'
 import { ComponentSecrets, cancelOnSecretChange } from '../components/secrets'
+import { UsagePreferences } from '../usage/preferences'
+import { USAGE_PROVIDERS } from '../usage/registry'
+import { runCli } from '../usage/run'
+import { UsageService } from '../usage/service'
+import { SharedUsage, sharedUsageDir } from '../usage/shared'
 import { watchAgents } from './component-events'
 import { decisionKey, sameInstance } from './component-grants'
 import type { Core } from './core'
@@ -81,11 +86,19 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
       .map(node => ({ sessionId: node.data.sessionId!, name: String(node.data.title), preset: typeof node.data.preset === 'string' ? node.data.preset : undefined }))
   })
   const settings = new ComponentSettings(store.db)
+  // Uso das IAs (U3): one service per app, its cache, locks and preferences shared by every instance on this account.
+  // It reads only while a visible, granted card holds a retain (router.cardVisible); the preview never does.
+  const usageDir = sharedUsageDir()
+  const usageShared = new SharedUsage(usageDir)
+  const usagePreferences = new UsagePreferences(usageDir, name => usageShared.lock(name))
+  const usage = new UsageService({ providers: USAGE_PROVIDERS, runner: runCli, shared: usageShared, isEnabled: id => usagePreferences.enabled(USAGE_PROVIDERS.find(def => def.id === id)!) })
   const api = new ComponentReadApi({
     workspace: workspaceId => { const saved = store.workspace(workspaceId); return { id: saved.id, name: saved.name, cwd: saved.cwd, closed: saved.closed } },
     decision: key => decisions.permits(key),
     agents, theme, http, settings, secrets, preview,
-    storage: new ComponentStorage(store.db)
+    storage: new ComponentStorage(store.db),
+    // snapshot: without a retain it is detection and the shared cache only (no CLI run); refresh is the button.
+    usage: { get: () => usage.snapshot(), refresh: () => usage.refresh() }
   })
   // v1.2 §13: who watches what an instance exposes (the open dialog, the studio); told without values.
   const exposedListeners = new Set<(binding: ComponentBinding, kind: ComponentInstanceKind) => void>()
@@ -93,7 +106,9 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
   const listeningListeners = new Set<(binding: ComponentBinding, kind: ComponentInstanceKind) => void>()
   const router = new ComponentRouter(api, Date.now, new ComponentExposed({ changed: (binding, kind) => { for (const listener of exposedListeners) listener(binding, kind) } }),
     (binding, kind) => { for (const listener of listeningListeners) listener(binding, kind) })
+  router.useUsage(usage)
   const unsubscribe = [
+    usage.onChange(() => router.usageChanged()),
     decisions.onChange(key => router.decisionChanged(key)),
     // §6.4 §10: revoking secret:<key>, or changing/removing the key, ends the calls in flight carrying it.
     ...cancelOnSecretChange(decisions, secrets, http),
@@ -111,5 +126,5 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
   }
   const onExposedChanged = (listener: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) => { exposedListeners.add(listener); return () => { exposedListeners.delete(listener) } }
   const onListeningChanged = (listener: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) => { listeningListeners.add(listener); return () => { listeningListeners.delete(listener) } }
-  return { decisions, credentials, settings, secrets, router, http, onExposedChanged, onListeningChanged, close() { for (const each of unsubscribe) each(); router.close() } }
+  return { decisions, credentials, settings, secrets, router, http, usage, usagePreferences, onExposedChanged, onListeningChanged, close() { for (const each of unsubscribe) each(); router.close() } }
 }

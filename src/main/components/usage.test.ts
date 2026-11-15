@@ -17,7 +17,7 @@ const state = (used: number): UsageState => ({
 })
 const manifest = (requests: Record<string, unknown>) => ComponentManifest.parse({ schemaVersion: 1, id: 'usage', name: 'Uso das IAs', icon: 'component', defaultSize: { width: 300, height: 200 }, requests })
 
-function setup(options: { usage?: ComponentUsageSource | null; requests?: Record<string, unknown> } = {}) {
+function setup(options: { usage?: ComponentUsageSource | null; requests?: Record<string, unknown>; kind?: 'card' | 'preview' } = {}) {
   let current = state(10)
   const refresh = vi.fn(async () => { current = state(20); return current })
   const source: ComponentUsageSource = { get: () => current, refresh }
@@ -32,7 +32,7 @@ function setup(options: { usage?: ComponentUsageSource | null; requests?: Record
   const router = new ComponentRouter(api)
   const binding: ComponentBinding = { workspaceId: randomUUID(), nodeId: randomUUID(), componentId: 'usage', manifestHash: 'a'.repeat(64), instance: randomUUID(), generation: 1 }
   const sent: { kind: string; event?: string; value?: unknown; result?: { ok: boolean; value?: unknown; code?: string } }[] = []
-  router.attach(binding, manifest(options.requests ?? { usage: true }), message => sent.push(message as typeof sent[number]), () => true)
+  router.attach(binding, manifest(options.requests ?? { usage: true }), message => sent.push(message as typeof sent[number]), () => true, options.kind ?? 'card')
   const call = async (method: string, params: Record<string, unknown> = {}) => {
     const requestId = randomUUID()
     await router.receive(binding.instance, { version: 1, kind: 'request', requestId, method, params })
@@ -40,7 +40,7 @@ function setup(options: { usage?: ComponentUsageSource | null; requests?: Record
   }
   const events = () => sent.filter(message => message.kind === 'event' && message.event === 'usage')
   const key = { componentId: 'usage', manifestHash: 'a'.repeat(64), workspaceId: binding.workspaceId, capability: 'usage' }
-  return { router, call, events, granted, refresh, key, set: (used: number) => { current = state(used) } }
+  return { router, call, events, granted, refresh, key, instance: binding.instance, set: (used: number) => { current = state(used) } }
 }
 
 describe('usage capability (v1.5, U2)', () => {
@@ -117,6 +117,44 @@ describe('usage capability (v1.5, U2)', () => {
     s.granted.delete('usage')
     await vi.advanceTimersByTimeAsync(200)
     expect(s.events().length).toBe(1)
+  })
+  it('U3: a card holds the usage retain only while visible (host-reported), granted, asking for usage and attached', () => {
+    const s = setup()
+    let held = 0, retains = 0
+    s.router.useUsage({ retain: () => { held++; retains++; let done = false; return () => { if (!done) { done = true; held-- } } } })
+    const instance = s.instance
+    expect(s.router.cardVisible(instance, true)).toBe(true)
+    expect(held).toBe(0)
+    s.granted.add('usage'); s.router.decisionChanged(s.key)
+    expect(held).toBe(1)
+    s.router.cardVisible(instance, true)
+    expect([held, retains]).toEqual([1, 1])
+    s.router.cardVisible(instance, false)
+    expect(held).toBe(0)
+    s.router.cardVisible(instance, true)
+    expect(held).toBe(1)
+    s.granted.delete('usage'); s.router.decisionChanged(s.key)
+    expect(held).toBe(0)
+    s.granted.add('usage'); s.router.decisionChanged(s.key)
+    expect(held).toBe(1)
+    s.router.detach(instance)
+    expect(held).toBe(0)
+    expect(s.router.cardVisible(instance, true)).toBe(false)
+    expect(held).toBe(0)
+  })
+  it('U3: a manifest without usage, or the studio preview, never holds a retain', () => {
+    let held = 0
+    const interest = { retain: () => { held++; return () => { held-- } } }
+    const undeclared = setup({ requests: {} })
+    undeclared.router.useUsage(interest)
+    undeclared.granted.add('usage')
+    undeclared.router.cardVisible(undeclared.instance, true)
+    const preview = setup({ kind: 'preview' })
+    preview.router.useUsage(interest)
+    preview.granted.add('usage')
+    expect(preview.router.cardVisible(preview.instance, true)).toBe(false)
+    preview.router.grantChanged(preview.instance, 'usage')
+    expect(held).toBe(0)
   })
   it('no service injected: denied even with the grant; a service value of another shape is never forwarded', async () => {
     const none = setup({ usage: null })
