@@ -197,11 +197,12 @@ addEventListener('message', e => {
     settings: Object.freeze({get: () => call('settings.get')}),
     theme: Object.freeze({get: () => call('theme.get')}),
     secrets: Object.freeze({status: () => call('secrets.status')}),
+    usage: Object.freeze({get: () => call('usage.get'), refresh: () => call('usage.refresh')}),
     escape: () => port.postMessage({version:1, kind:'host.escape'}),
     // v1.3 'message': the host's envelope {id, from:{agentId, name, provider}, at, payload}; payload is untrusted data.
     // The host delivers only while this connection has at least one listener (on at the first, off after the last).
     on: (event, listener) => {
-      if (!['theme','agents','workspace','settings','message'].includes(event) || typeof listener !== 'function') throw new Error('component_protocol_invalid');
+      if (!['theme','agents','workspace','settings','usage','message'].includes(event) || typeof listener !== 'function') throw new Error('component_protocol_invalid');
       const set = listeners.get(event) || new Set();
       const first = set.size === 0;
       set.add(listener);

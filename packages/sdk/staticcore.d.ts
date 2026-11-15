@@ -1,7 +1,19 @@
 // The component SDK's types (window.staticcore, contract v1.3). A module: nothing here is global, so the app's own code
 // never sees a window.staticcore. A component's code can use it as `/** @type {import('./staticcore').StaticCore} */`.
 
-export type ComponentEvent = 'theme' | 'agents' | 'workspace' | 'settings' | 'message'
+export type ComponentEvent = 'theme' | 'agents' | 'workspace' | 'settings' | 'usage' | 'message'
+
+// v1.5 (requests.usage): plan and usage of the user's AI CLIs. Counters and metadata only. usedPercent is 0–100
+// (may pass 100 when over the allowance); resetsAt and sampledAt are ISO strings; limitsApply false = API mode
+// (no plan limits). Only detected and enabled providers are listed.
+export interface ComponentUsageWindow { id: string, kind: 'session' | 'weekly' | 'extra', label?: string, usedPercent: number, resetsAt: string | null, durationSeconds: number | null }
+export interface ComponentUsageProvider {
+  id: string, name: string
+  state: 'ready' | 'stale' | 'unavailable' | 'not_signed_in' | 'error' | 'reading'
+  version?: string, plan?: string, limitsApply: boolean, windows: ComponentUsageWindow[], sampledAt: string | null
+  error?: 'timeout' | 'output_too_large' | 'invalid_output' | 'spawn_failed' | 'exit_failed' | 'not_signed_in'
+}
+export interface ComponentUsageState { providers: ComponentUsageProvider[], scannedAt: string | null }
 
 // v1.3: what staticcore.on('message') receives. Built by the host only; payload is the sender's data, never trusted:
 // validate it before use and render it as text. from.name and from.provider are labels; from.agentId is the identity
@@ -21,6 +33,7 @@ export interface ComponentEventValue {
   agents: unknown
   workspace: { id: string, name: string, cwd?: string }
   settings: Record<string, unknown>
+  usage: ComponentUsageState
   // unknown on purpose: narrow the payload yourself.
   message: ComponentMessage<unknown>
 }
@@ -37,6 +50,8 @@ export interface StaticCore {
   settings: { get(): Promise<Record<string, unknown>> }
   theme: { get(): Promise<Record<string, string>> }
   secrets: { status(): Promise<{ key: string, set: boolean, allowed: boolean }[]> }
+  // refresh respects the 60 s minimum between readings and resolves with the current state; the reading comes as 'usage'.
+  usage: { get(): Promise<ComponentUsageState>, refresh(): Promise<ComponentUsageState> }
   escape(): void
   // Returns the unsubscribe function. A listener's exception never propagates (for 'message' it goes to console.error).
   on<E extends ComponentEvent>(event: E, listener: (value: ComponentEventValue[E]) => void): () => void

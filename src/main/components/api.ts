@@ -1,4 +1,4 @@
-import type { ComponentBinding, ComponentManifest, ComponentRequest } from '../../../packages/protocol/components'
+import { ComponentUsageState, type ComponentBinding, type ComponentManifest, type ComponentRequest } from '../../../packages/protocol/components'
 import type { ComponentAgents } from './agents'
 import { ComponentGit } from './git'
 import type { ComponentStorage, ComponentStorageLike } from './storage'
@@ -6,7 +6,8 @@ import type { ComponentHttp } from './http'
 import type { ComponentSettings } from './settings'
 import type { ComponentSecrets } from './secrets'
 
-export type ComponentDecision = Pick<ComponentBinding, 'componentId' | 'manifestHash' | 'workspaceId'> & { capability: string }
+export type ComponentUsageSource = { get(): unknown, refresh(): Promise<unknown> }
+export type ComponentDecision =Pick<ComponentBinding, 'componentId' | 'manifestHash' | 'workspaceId'> & { capability: string }
 export type ComponentWorkspace = { id: string, name: string, cwd: string, closed?: boolean }
 export class ComponentReadApi {
   readonly git = new ComponentGit()
@@ -20,6 +21,8 @@ export class ComponentReadApi {
     http?: ComponentHttp
     settings?: ComponentSettings
     secrets?: Pick<ComponentSecrets, 'isSet'>
+    // v1.5 (Uso das IAs): the app's usage service (src/main/usage). Absent: usage.* is component_permission_denied.
+    usage?: ComponentUsageSource
     // §6.4 §12: a studio preview's binding is judged by its session (grants and storage in memory), never by the
     // persisted decisions or namespace, also once the session is gone (then nothing is allowed).
     preview?: {
@@ -94,13 +97,34 @@ export class ComponentReadApi {
       case 'jira.search':
         if (!this.deps.http) throw new Error('component_permission_denied')
         return this.deps.http.jira(binding, request.params, signal)
+      // The grant is the router's ('usage'). refresh asks the service for a reading (its cooldown applies) without
+      // waiting for it: a CLI may take longer than the router's 10 s, so the call returns the current state and the
+      // reading arrives as a 'usage' event.
+      case 'usage.get':
+        return this.usage()
+      case 'usage.refresh': {
+        const state = this.usage()
+        void this.deps.usage!.refresh().catch(() => {})
+        return state
+      }
       default:
         throw new Error('component_protocol_invalid')
     }
   }
-  async snapshot(binding: ComponentBinding, event: 'theme' | 'agents' | 'workspace' | 'settings', manifest?: ComponentManifest) {
+  // Only the schema's fields leave the main: a service value of another shape is a transport failure, never forwarded.
+  private usageState(value: unknown) {
+    const parsed = ComponentUsageState.safeParse(value)
+    if (!parsed.success) throw new Error('component_transport_failed')
+    return parsed.data
+  }
+  private usage() {
+    if (!this.deps.usage) throw new Error('component_permission_denied')
+    return this.usageState(this.deps.usage.get())
+  }
+  async snapshot(binding: ComponentBinding, event: 'theme' | 'agents' | 'workspace' | 'settings' | 'usage', manifest?: ComponentManifest) {
     this.workspace(binding)
     if (event === 'theme') return this.deps.theme()
+    if (event === 'usage') return this.usage()
     if (event === 'settings') return this.settings(binding, manifest)
     if (event === 'agents') return this.deps.agents.list(binding.workspaceId)
     return this.invoke(binding, { version: 1, kind: 'request', requestId: binding.instance, method: 'workspace.info', params: {} })

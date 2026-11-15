@@ -18,7 +18,9 @@ Do Fable, sobre os pareceres (o usuário pode reverter):
    Uma CLI nova é um arquivo de leitor e uma linha no registro. Formato declarativo externo como o do Maestri não
    entra agora.
 5. **Providers iniciais: `claude`, `codex`, `antigravity`** (`agy`, que tem fonte e ocupa o lugar do "Gemini" do
-   protótipo). Todos ligados por padrão; só aparece o que for detectado.
+   protótipo). Claude e Codex ligados por padrão; só aparece o que for detectado. **Antigravity desligado por
+   padrão desde a U1**: `agy -p /usage --output-format json` rodado à mão tratou `/usage` como prompt e chamou o
+   modelo (~9 mil tokens). Só liga depois de um aceite real que mostre a leitura sem chamada de modelo.
 6. **Nunca ler transcript, rollout ou arquivo de credencial.** Só a resposta da própria CLI.
 7. **Histórico é o observado pelo staticCore**, rotulado assim. Dia sem amostra fica vazio e tracejado, nunca zero.
    Sem custo em dinheiro: modo API mostra "API, sem limite de plano".

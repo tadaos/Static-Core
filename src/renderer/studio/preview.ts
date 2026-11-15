@@ -68,6 +68,8 @@ export const SDK_METHODS: readonly [string, string][] = [
   ['settings.get()', 'Os valores das configurações do manifesto neste projeto.'],
   ['theme.get()', 'Os tokens --stcore-* atuais.'],
   ['secrets.status()', 'Cada chave do manifesto: se está preenchida e se pode ser usada.'],
+  ['usage.get()', 'Plano e uso das CLIs de IA detectadas: janelas, percentual e reset (concessão usage).'],
+  ['usage.refresh()', 'Pede uma leitura nova (mínimo de 60 s entre leituras); devolve o estado atual e o resultado chega pelo evento usage.'],
   ['expose(key, value)', 'Publica um valor JSON (até 64 KiB) para os agentes ligados ao card; o último vence. Nada é persistido.'],
   ['unexpose(key)', 'Retira um valor exposto.'],
   ['expose.list()', 'As chaves expostas por esta instância: bytes, atualização e revisão (sem os valores).'],
@@ -78,7 +80,8 @@ export const SDK_EVENTS: Record<(typeof ComponentEventName.options)[number], str
   theme: 'O tema mudou (tokens novos).',
   agents: 'A lista ou o estado dos terminais mudou.',
   workspace: 'O projeto mudou (nome, pasta).',
-  settings: 'Os valores das configurações mudaram.'
+  settings: 'Os valores das configurações mudaram.',
+  usage: 'O plano ou o uso de alguma CLI de IA mudou (concessão usage).'
 }
 // v1.3: on('message') is only a subscription (no snapshot); it needs messages in the manifest.
 export const SDK_MESSAGE_EVENT = 'Uma mensagem de um agente ligado ao card ({id, from, at, payload}); payload é dado não confiável. Exige messages no manifesto.'

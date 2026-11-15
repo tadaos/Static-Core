@@ -20,7 +20,8 @@ const CAPABILITIES: Record<string, [string, string]> = {
   agents: ['Agentes', 'Ver os terminais deste projeto: nome, preset e se estão ocupados.'],
   context: ['Contexto dos agentes', 'Ver o estado de contexto de cada agente.'],
   git: ['Git', 'Ver a pasta do projeto e o histórico de commits.'],
-  storage: ['Armazenamento', 'Guardar dados deste componente neste projeto (até 1 MiB).']
+  storage: ['Armazenamento', 'Guardar dados deste componente neste projeto (até 1 MiB).'],
+  usage: ['Uso das IAs', 'Ver plano e uso das suas CLIs de IA: nome, versão, plano, percentual usado e horário de reset. Nunca contas, e-mails nem credenciais.']
 }
 // labels: the manifest's secret labels by key (secret:<key> shows as its label).
 export const capabilityLabel = (capability: string, labels: Record<string, string> = {}) => capability.startsWith('http:') ? `Rede: ${capability.slice(5)}`

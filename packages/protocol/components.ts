@@ -219,6 +219,8 @@ export const ComponentManifest = z.object({
     context: z.boolean().optional(),
     git: z.boolean().optional(),
     storage: z.boolean().optional(),
+    // v1.5 (Uso das IAs, U2): plan and usage of the user's AI CLIs (usage.get/refresh, on('usage')).
+    usage: z.boolean().optional(),
     http: z.array(ComponentOrigin).max(16).optional()
   }).strict(),
   settings: z.array(ComponentSetting).max(16).optional(),
@@ -285,7 +287,30 @@ export const ComponentContext = z.object({ state: z.literal('unknown') }).strict
 export const ComponentWorkspaceInfo = z.object({
   id: z.string().uuid(), name: z.string().max(128), cwd: z.string().optional()
 }).strict()
-export const ComponentEventName = z.enum(['theme', 'agents', 'workspace', 'settings'])
+export const ComponentEventName = z.enum(['theme', 'agents', 'workspace', 'settings', 'usage'])
+// v1.5 (Uso das IAs, U2): what usage.get/usage.refresh return and on('usage') receives. Only counters and metadata:
+// never a path, account, e-mail or raw CLI output (strict objects, the main parses before sending).
+export const ComponentUsageWindow = z.object({
+  id: z.string().min(1).max(128),
+  kind: z.enum(['session', 'weekly', 'extra']),
+  label: z.string().max(64).optional(),
+  usedPercent: z.number().finite().min(0).max(100000),
+  resetsAt: z.string().datetime().nullable(),
+  durationSeconds: z.number().int().positive().nullable()
+}).strict()
+export const ComponentUsageProvider = z.object({
+  id: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+  name: z.string().min(1).max(64),
+  state: z.enum(['ready', 'stale', 'unavailable', 'not_signed_in', 'error', 'reading']),
+  version: z.string().max(64).optional(),
+  plan: z.string().max(64).optional(),
+  limitsApply: z.boolean(),
+  windows: z.array(ComponentUsageWindow).max(16),
+  sampledAt: z.string().datetime().nullable(),
+  error: z.enum(['timeout', 'output_too_large', 'invalid_output', 'spawn_failed', 'exit_failed', 'not_signed_in']).optional()
+}).strict()
+export const ComponentUsageState = z.object({ providers: z.array(ComponentUsageProvider).max(16), scannedAt: z.string().datetime().nullable() }).strict()
+export type ComponentUsageState = z.infer<typeof ComponentUsageState>
 // v1.3: on/off also take 'message' (the connection's listening state); its events are the host's message envelopes.
 export const ComponentTopic = z.enum([...ComponentEventName.options, 'message'])
 export type ComponentTopic = z.infer<typeof ComponentTopic>
@@ -312,7 +337,7 @@ export type ComponentSecretsState = z.infer<typeof ComponentSecretsState>
 // What secrets.status() gives the component: declared keys, whether the user filled one, whether this hash may use it.
 export const ComponentSecretStatus = z.array(z.object({ key: ComponentSettingKey, set: z.boolean(), allowed: z.boolean() }).strict())
 export type ComponentSecretStatus = z.infer<typeof ComponentSecretStatus>
-export const ComponentReadCapability = z.enum(['agents', 'context', 'git', 'storage'])
+export const ComponentReadCapability = z.enum(['agents', 'context', 'git', 'storage', 'usage'])
 export type ComponentReadCapability = z.infer<typeof ComponentReadCapability>
 const empty = z.object({}).strict()
 const agentParams = z.object({ id: z.string().uuid() }).strict()
@@ -321,7 +346,7 @@ export const ComponentDecisionKey = z.object({
   componentId: ComponentId,
   manifestHash: z.string().regex(/^[a-f0-9]{64}$/),
   workspaceId: z.string().uuid(),
-  capability: z.string().max(2100).refine(value => ['agents', 'context', 'git', 'storage'].includes(value) || value.startsWith('http:') && ComponentOrigin.safeParse(value.slice(5)).success
+  capability: z.string().max(2100).refine(value => (ComponentReadCapability.options as readonly string[]).includes(value) || value.startsWith('http:') && ComponentOrigin.safeParse(value.slice(5)).success
     || value.startsWith('secret:') && ComponentSettingKey.safeParse(value.slice(7)).success)
 }).strict()
 export type ComponentDecisionKey = z.infer<typeof ComponentDecisionKey>
@@ -381,6 +406,8 @@ export const ComponentRequest = z.discriminatedUnion('method', [
   request.extend({ method: z.literal('agents.status'), params: agentParams }).strict(),
   request.extend({ method: z.literal('agents.context'), params: agentParams }).strict(),
   request.extend({ method: z.literal('git.log'), params: ComponentGitInput }).strict(),
+  request.extend({ method: z.literal('usage.get'), params: empty }).strict(),
+  request.extend({ method: z.literal('usage.refresh'), params: empty }).strict(),
   request.extend({ method: z.literal('storage.get'), params: z.object({ key: ComponentStorageKey }).strict() }).strict(),
   request.extend({ method: z.literal('storage.set'), params: z.object({ key: ComponentStorageKey, value: z.json() }).strict() }).strict(),
   request.extend({ method: z.literal('storage.remove'), params: z.object({ key: ComponentStorageKey }).strict() }).strict(),

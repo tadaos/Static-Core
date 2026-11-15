@@ -29,6 +29,7 @@ export function importReview(preview: StudioImportPreview): ImportReview {
     ...(asks.context ? ['Contexto dos agentes'] : []),
     ...(asks.git ? ['Git: pasta do projeto e histórico'] : []),
     ...(asks.storage ? ['Armazenamento (até 1 MiB por projeto)'] : []),
+    ...(asks.usage ? ['Uso das IAs: ver plano e uso das suas CLIs de IA'] : []),
     ...(asks.http ?? []).map(origin => `Rede: ${origin}`)
   ]
   return {

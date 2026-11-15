@@ -6,7 +6,7 @@ import { ComponentExposed } from './exposed'
 import { ComponentInbox } from './messages'
 
 // 'message' is only a subscription (the connection listens); it never has a snapshot to emit.
-type Topic = 'theme' | 'agents' | 'workspace' | 'settings'
+type Topic = 'theme' | 'agents' | 'workspace' | 'settings' | 'usage'
 type Subscription = Topic | 'message'
 type Connection = {
   binding: ComponentBinding
@@ -73,7 +73,9 @@ export class ComponentRouter {
     if (request.method.startsWith('agents.')) return 'agents'
     if (request.method === 'git.log') return 'git'
     if (request.method.startsWith('storage.')) return 'storage'
+    if (request.method.startsWith('usage.')) return 'usage'
     if (request.method === 'on' && request.params.event === 'agents') return 'agents'
+    if (request.method === 'on' && request.params.event === 'usage') return 'usage'
   }
   private allowed(connection: Connection, capability?: ComponentReadCapability) {
     if (!capability) return true
@@ -200,6 +202,10 @@ export class ComponentRouter {
   settingsChanged(workspaceId: string, componentId: string) {
     this.notify(workspaceId, 'settings', componentId)
   }
+  // v1.5: the usage service's state changed (one per app): every subscribed instance with the grant gets a snapshot.
+  usageChanged() {
+    for (const workspaceId of new Set([...this.connections.values()].map(value => value.binding.workspaceId))) this.notify(workspaceId, 'usage')
+  }
   themeChanged() {
     // One process-wide theme, including live instances in hidden workspaces.
     for (const workspaceId of new Set([...this.connections.values()].map(value => value.binding.workspaceId))) this.notify(workspaceId, 'theme')
@@ -230,7 +236,7 @@ export class ComponentRouter {
     }
   }
   private async emit(connection: Connection, topic: Topic) {
-    const capability = topic === 'agents' ? 'agents' : undefined
+    const capability = topic === 'agents' ? 'agents' : topic === 'usage' ? 'usage' : undefined
     try {
       if (!this.active(connection) || !connection.subscriptions.has(topic) || !this.allowed(connection, capability)) return
       let value = await this.api.snapshot(connection.binding, topic, connection.manifest)
