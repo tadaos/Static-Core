@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, MiniMap, ConnectionMode, NodeResizer, Panel, ViewportPortal, applyNodeChanges, useReactFlow, useStore, type NodeProps, type Viewport } from '@xyflow/react'
-import { GRID_PRESETS, applyPreset, equalize, layoutTree, placeFromOut, reconcile, resize, splitAt, type CanvasNode, type Gutter, type Tree, type GridPresetKey, type Layout, type LayoutView, type Preset, type Rect } from '../../../packages/protocol'
+import { GRID_PRESETS, applyPreset, dropOn, dropZone, equalize, type DropZone, type GridCellRect, layoutTree, placeFromOut, reconcile, resize, splitAt, type CanvasNode, type Gutter, type Tree, type GridPresetKey, type Layout, type LayoutView, type Preset, type Rect } from '../../../packages/protocol'
 import { Context, Maximize, OffGrid, Ports } from '../cards/context'
 import { maximizedRect } from './maximize'
 import { snapViewport, wholePosition } from './snap'
@@ -144,13 +144,68 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
   const [sizing, setSizing] = useState<Tree | null>(null)
   const root = grid ? sizing ?? reconciled.grid?.root : undefined
   // Each card's cell in whole pixels, 8 px apart and 4 px from the area's edge (as B1's quadrants), and the gaps.
-  const { cells, gutters } = useMemo(() => {
+  const { cells, gutters, all, inner } = useMemo(() => {
     const byNode: Record<string, Rect & { id: string }> = {}
-    if (!root) return { cells: byNode, gutters: [] as Gutter[] }
-    const shown = layoutTree(root, { x: area.x + 4, y: area.y + 4, width: Math.max(0, area.width - 8), height: Math.max(0, area.height - 8) }, 8)
+    const inner = { x: area.x + 4, y: area.y + 4, width: Math.max(0, area.width - 8), height: Math.max(0, area.height - 8) }
+    if (!root) return { cells: byNode, gutters: [] as Gutter[], all: [] as GridCellRect[], inner }
+    const shown = layoutTree(root, inner, 8)
     for (const cell of shown.cells) if (cell.nodeId) byNode[cell.nodeId] = cell
-    return { cells: byNode, gutters: shown.gutters }
+    return { cells: byNode, gutters: shown.gutters, all: shown.cells, inner }
   }, [root, area.x, area.y, area.width, area.height])
+  // G3: a header dragged (or a card of the list) onto a zone of the grid. Pointer events on the window; once it moves
+  // 6 px a cover over every card body (iframes and xterm keep their events otherwise) shows the zone's preview.
+  const [moving, setMoving] = useState<{ zone: DropZone | null } | null>(null)
+  const live = useRef({ all, inner, grid: reconciled.grid, onChange, layout: reconciled })
+  live.current = { all, inner, grid: reconciled.grid, onChange, layout: reconciled }
+  const press = useRef<{ source: { cell: string } | { node: string }; pointer: number; x: number; y: number; element: Element; active: boolean; cleanup(): void } | null>(null)
+  const startMove = (event: React.PointerEvent, source: { cell: string } | { node: string }) => {
+    if (event.button !== 0 || press.current || maximizedRef.current !== null) return
+    const at = { x: event.clientX, y: event.clientY }, pointer = event.pointerId, element = event.currentTarget
+    const zoneAt = (clientX: number, clientY: number) => {
+      const box = domNode?.getBoundingClientRect()
+      return box ? dropZone({ x: clientX - box.left, y: clientY - box.top }, live.current.all, live.current.inner) : null
+    }
+    const move = (next: PointerEvent) => {
+      const current = press.current
+      if (!current || next.pointerId !== pointer) return
+      if (!current.active) {
+        if (Math.hypot(next.clientX - at.x, next.clientY - at.y) < 6) return
+        current.active = true
+        try { element.setPointerCapture(pointer) } catch { /* the element may be gone */ }
+      }
+      setMoving({ zone: zoneAt(next.clientX, next.clientY) })
+    }
+    const finish = (next: PointerEvent | null) => {
+      const current = press.current
+      if (!current || (next && next.pointerId !== pointer)) return
+      current.cleanup()
+      if (!next || !current.active) return
+      const zone = zoneAt(next.clientX, next.clientY), { grid: shownGrid, layout: base, onChange: save } = live.current
+      // The click that follows a drag (a list item) must not also act.
+      window.addEventListener('click', swallow, { capture: true, once: true }); setTimeout(() => window.removeEventListener('click', swallow, true), 0)
+      if (!zone || !shownGrid) return
+      const next2 = dropOn(shownGrid, current.source, zone)
+      if (next2 !== shownGrid) save({ ...base, grid: next2 })
+    }
+    const swallow = (click: MouseEvent) => { click.stopPropagation(); click.preventDefault() }
+    const up = (next: PointerEvent) => finish(next), cancel = (next: PointerEvent) => { if (next.pointerId === pointer) finish(null) }
+    const escape = (key: KeyboardEvent) => { if (key.key === 'Escape' && press.current?.active) { key.preventDefault(); key.stopPropagation(); finish(null) } }
+    press.current = { source, pointer, x: at.x, y: at.y, element, active: false, cleanup: () => {
+      press.current = null; setMoving(null)
+      try { if (element.hasPointerCapture(pointer)) element.releasePointerCapture(pointer) } catch { /* gone */ }
+      window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', cancel, true); window.removeEventListener('keydown', escape, true)
+    } }
+    window.addEventListener('pointermove', move, true); window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', cancel, true); window.addEventListener('keydown', escape, true)
+  }
+  useEffect(() => () => press.current?.cleanup(), [])
+  // A header press in the grid (not on its buttons or fields) may start a move of that card's cell.
+  const headerPress = (event: React.PointerEvent) => {
+    if (!grid || maximized !== null) return
+    const target = event.target as HTMLElement, header = target.closest?.('.react-flow__node.in-grid header')
+    if (!header || target.closest('button, input, textarea, select, a, [contenteditable="true"], [role="menu"]')) return
+    const nodeId = header.closest('.react-flow__node')?.getAttribute('data-id'), cell = nodeId ? cells[nodeId] : undefined
+    if (cell) startMove(event, { cell: cell.id })
+  }
   const saveRoot = (next: Tree) => { if (reconciled.grid && next !== reconciled.grid.root) onChange({ ...reconciled, grid: { ...reconciled.grid, root: next } }) }
   // A card that leaves the grid (a smaller preset, a swap) stops being the active one, and its body knows it is off
   // screen (useVisible): a Portal is no longer announced visible, a terminal takes no keys.
@@ -243,7 +298,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     // A pan or zoom that ends between device pixels leaves every card's page resampled (blurred text): put the
     // translation on the pixel grid. Null when it already is, so the move this asks for does not ask for another.
     onMoveEnd={(_, viewport) => { if (fixed) return; const snapped = snapViewport(viewport, window.devicePixelRatio); if (snapped) void flow.setViewport(snapped) }}
-    multiSelectionKeyCode={null} selectionKeyCode={null} onPaneClick={() => setActive(null)}className={[grid && 'grid-mode', maximized !== null && 'maximizing'].filter(Boolean).join(' ') || undefined}
+    multiSelectionKeyCode={null} selectionKeyCode={null} onPaneClick={() => setActive(null)} onPointerDownCapture={headerPress} className={[grid && 'grid-mode', maximized !== null && 'maximizing'].filter(Boolean).join(' ') || undefined}
     // T7: a component file dropped on the canvas's empty area opens the import review. Only an OS file drag (the
     // connection drag is React Flow's pointer events, not HTML drag and drop) and never over a card, whose body
     // (a terminal, a note, a component's own page) keeps the drop to itself.
@@ -298,11 +353,14 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     {!fixed && <><Background gap={24} size={2} color="var(--sc-dot)"/><Zoom minimap={minimap} onMinimap={showMinimap}/>{minimap && <Minimap/>}</>}
     <Panel position="top-center" className="component-panel" inert={maximized !== null}><ComponentMenu tool={tool} disabled={false} choose={choose}/></Panel>
     {grid && root && maximized === null && <ViewportPortal><GridGutters root={root} gutters={gutters} onSizing={setSizing} onSave={saveRoot}/></ViewportPortal>}
+    {grid && moving && <ViewportPortal><div className="grid-drag-cover nodrag nopan" aria-hidden="true" style={{ width, height }}>
+      {moving.zone && <div className={`grid-drop-preview ${moving.zone.kind}`} style={{ left: moving.zone.preview.x, top: moving.zone.preview.y, width: moving.zone.preview.width, height: moving.zone.preview.height }}/>}
+    </div></ViewportPortal>}
     {slot && createPortal(<ViewSwitch grid={grid} onView={view} onPreset={preset}/>, slot)}
     {grid && out.length > 0 && <Panel position="top-right" className="off-grid-list" inert={maximized !== null}>
       <p id="off-grid-title">Fora da grade</p>
       <ul aria-labelledby="off-grid-title">{out.map(nodeId => { const title = String(layout.nodes.find(node => node.id === nodeId)?.data.title)
-        return <li key={nodeId}><button title={active && cells[active] ? 'Troca com o card ativo' : 'Vai para a primeira célula vazia, ou a última'} onClick={() => bring(nodeId)}>{title}</button></li> })}</ul>
+        return <li key={nodeId}><button onPointerDown={event => startMove(event, { node: nodeId })} title={active && cells[active] ? 'Troca com o card ativo' : 'Vai para a primeira célula vazia, ou a última'} onClick={() => bring(nodeId)}>{title}</button></li> })}</ul>
     </Panel>}
     {tool && <DrawLayer tool={tool} onCancel={cancel} onDraw={area => { setTool(null); create(tool, area) }}/>}
   </ReactFlow></ActivityContext.Provider></Maximize.Provider></OffGrid.Provider></GridMode.Provider>

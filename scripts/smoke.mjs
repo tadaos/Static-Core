@@ -717,6 +717,51 @@ try {
   if ((await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).exited || !(await inB('Terminal').locator('.xterm-rows').innerText()).includes('GRID_42')) throw new Error('Arrastar o vão perdeu o terminal de B')
   await colGap.dblclick()
   await until('duplo clique iguala as colunas', async () => { const root = (await layoutB()).grid.root; return root.kind === 'split' && Math.abs(root.weights[0] - 0.5) < 1e-6 })
+  // G3: dragging the terminal's header. The xterm element is marked: still there after each drop = not remounted (the
+  // PID is not exposed; the session and its screen are checked).
+  await inB('Terminal').locator('.xterm').evaluate(element => { element.dataset.smokeMark = 'g3' })
+  const idOf = async title => (await layoutB()).nodes.find(node => node.data.title === title).id
+  const cellOfNode = async nodeId => cellsOf((await layoutB()).grid.root).find(cell => cell.nodeId === nodeId)
+  const dragHeader = async (name, to) => {
+    const from = await inB(name).locator('header span.card-title').boundingBox()
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(from.x + from.width / 2 + 10, from.y + from.height / 2 + 10, { steps: 3 })
+    await page.mouse.move(to.x, to.y, { steps: 10 })
+    await shown('.grid-drop-preview').waitFor()
+    await page.mouse.up()
+  }
+  const terminalAlive = async what => {
+    if ((await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).exited || !(await inB('Terminal').locator('.xterm[data-smoke-mark="g3"]').count()) || !(await inB('Terminal').locator('.xterm-rows').innerText()).includes('GRID_42')) throw new Error(`${what} remontou ou perdeu o terminal de B`)
+    if ((await layoutB()).nodes.find(node => node.type === 'terminal').data.sessionId !== projectB.session) throw new Error(`${what} trocou a sessão do terminal de B`)
+  }
+  const terminalId = await idOf('Terminal'), portalId = (await layoutB()).nodes.find(node => node.type === 'portal').id
+  const portalCell = await cellOfNode(portalId), portalBox = await shown('.card.portal').boundingBox()
+  await dragHeader('Terminal', { x: portalBox.x + portalBox.width / 2, y: portalBox.y + portalBox.height / 2 })
+  await until('centro de outro card troca', async () => (await cellOfNode(terminalId))?.id === portalCell.id)
+  await terminalAlive('Trocar pelo cabeçalho')
+  const noteBox = await inB('Rascunho B').boundingBox()
+  await dragHeader('Terminal', { x: noteBox.x + noteBox.width * 0.92, y: noteBox.y + noteBox.height / 2 })
+  await until('borda direita de outro encaixa ao lado', async () => {
+    const [term, note] = [await inB('Terminal').boundingBox(), await inB('Rascunho B').boundingBox()]
+    return cellsOf((await layoutB()).grid.root).length === 4 && Math.abs(term.x - (note.x + note.width + 8)) <= 2 && Math.abs(term.y - note.y) <= 2
+  })
+  await terminalAlive('Encaixar pelo cabeçalho')
+  const gridPane = await shown('.react-flow__pane').boundingBox()
+  await dragHeader('Terminal', { x: gridPane.x + gridPane.width - 12, y: gridPane.y + gridPane.height / 2 + 40 })
+  await until('borda externa cria coluna', async () => { const root = (await layoutB()).grid.root; return root.kind === 'split' && root.axis === 'h' && root.children.at(-1).kind === 'cell' && root.children.at(-1).nodeId === terminalId })
+  await terminalAlive('Criar coluna pelo cabeçalho')
+  await modes.getByRole('button', { name: 'Grade 2×2', exact: true }).click()
+  await until('2×2 de novo', async () => cellsOf((await layoutB()).grid.root).length === 4)
+  // The drags changed the reading order, which presets keep: Extra B goes back to the last cell (bottom right) by a
+  // swap, so 1+2 below leaves exactly it off the grid and the Terminal in.
+  const lastCard = () => page.evaluate(() => [...document.querySelectorAll('.react-flow__node.in-grid')].filter(node => node.offsetParent).map(node => ({ id: node.getAttribute('data-id'), box: node.getBoundingClientRect() })).sort((a, b) => b.box.top - a.box.top || b.box.left - a.box.left)[0])
+  const extraId = await idOf('Extra B'), lastNow = await lastCard()
+  if (lastNow.id !== extraId) {
+    await dragHeader('Extra B', { x: lastNow.box.left + lastNow.box.width / 2, y: lastNow.box.top + lastNow.box.height / 2 })
+    await until('Extra B na última célula', async () => (await lastCard()).id === extraId)
+    await terminalAlive('Trocar o Extra B')
+  }
   await page.screenshot({ path: resolve(directory, 'grid.png') })
   await activateB('Terminal')
   await actionsB('Terminal').getByRole('button', { name: 'Conexões', exact: true }).click()

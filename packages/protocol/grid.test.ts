@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { LayoutSchema, type CanvasNode, type Layout } from './index'
-import { GRID_PRESETS, GridSchema, applyPreset, equalize, sameGrid, settleGrid, splitAt, type GridPresetKey, dock, dockRoot, empty, layoutTree, leaves, migrate, normalize, placeFromOut, readingOrder, reconcile, remove, resize, swap, type Cell, type Grid, type Tree } from './grid'
+import { GRID_PRESETS, GridSchema, applyPreset, dropOn, dropZone, equalize, sameGrid, settleGrid, splitAt, type GridPresetKey, dock, dockRoot, empty, layoutTree, leaves, migrate, normalize, placeFromOut, readingOrder, reconcile, remove, resize, swap, type Cell, type Grid, type Tree } from './grid'
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 // One counter for the whole file: cell ids never repeat between calls, as random ones would not.
@@ -80,6 +80,46 @@ describe('G2: equalize and the gap room', () => {
     expect(gutters.map(each => each.room)).toEqual([300, 300])
     const moved = resize(h(cell(1), cell(2), cell(3)), gutters[0].path, gutters[0].index, 30 / gutters[0].room) as Extract<Tree, { kind: 'split' }>
     expect(moved.weights.map(w => +w.toFixed(4))).toEqual([0.4333, 0.2333, 0.3333])
+  })
+})
+
+describe('G3: drop zones and drops', () => {
+  const area = { x: 0, y: 0, width: 1000, height: 600 }
+  const two = h(cell(1, 1), cell(2, 2))
+  const shown = layoutTree(two, area, 8).cells
+  it('decides the zone: outer band, centre swap, nearest side dock, outside null', () => {
+    expect(dropZone({ x: 10, y: 300 }, shown, area)).toEqual({ kind: 'root', side: 'l', preview: { x: 0, y: 0, width: 44, height: 600 } })
+    expect(dropZone({ x: 990, y: 300 }, shown, area)).toMatchObject({ kind: 'root', side: 'r', preview: { x: 956, width: 44 } })
+    expect(dropZone({ x: 500, y: 590 }, shown, area)).toMatchObject({ kind: 'root', side: 'b', preview: { y: 556, height: 44 } })
+    expect(dropZone({ x: 250, y: 300 }, shown, area)).toMatchObject({ kind: 'swap', target: id(101), preview: { x: 0, width: 496 } })
+    expect(dropZone({ x: 440, y: 300 }, shown, area)).toMatchObject({ kind: 'dock', target: id(101), side: 'r', preview: { x: 248, width: 248, height: 600 } })
+    expect(dropZone({ x: 750, y: 60 }, shown, area)).toMatchObject({ kind: 'dock', target: id(102), side: 't', preview: { y: 0, height: 300 } })
+    expect(dropZone({ x: 1200, y: 300 }, shown, area)).toBeNull()
+    expect(dropZone({ x: 500, y: 300 }, shown, area)).toBeNull()
+  })
+  it('a moved cell leaves no hole; a swap keeps the shape, also with an empty cell; on itself nothing changes', () => {
+    const grid: Grid = { version: 1, rev: 0, root: h(cell(1, 1), cell(2, 2), cell(3, null)), out: [] }
+    const docked = dropOn(grid, { cell: id(101) }, { kind: 'dock', target: id(102), side: 'b', preview: area })
+    expect(leaves(docked.root)).toHaveLength(3)
+    expect(docked.root).toMatchObject({ axis: 'h', children: [{ axis: 'v', children: [cell(2, 2), cell(1, 1)] }, cell(3, null)] })
+    const swapped = dropOn(grid, { cell: id(101) }, { kind: 'swap', target: id(103), preview: area })
+    expect(cardsOf(swapped.root)).toEqual([null, id(2), id(1)])
+    expect(dropOn(grid, { cell: id(101) }, { kind: 'swap', target: id(101), preview: area })).toBe(grid)
+    const column = dropOn(grid, { cell: id(102) }, { kind: 'root', side: 'r', preview: area })
+    expect(cardsOf(column.root)).toEqual([id(1), null, id(2)])
+  })
+  it('a card from out enters at the zone and leaves out; a swap sends the card there out', () => {
+    const grid: Grid = { version: 1, rev: 0, root: h(cell(1, 1), cell(2, 2)), out: [id(5)] }
+    const docked = dropOn(grid, { node: id(5) }, { kind: 'dock', target: id(101), side: 'l', preview: area }, cellIds())
+    expect(cardsOf(docked.root)).toEqual([id(5), id(1), id(2)])
+    expect(docked.out).toEqual([])
+    const swapped = dropOn(grid, { node: id(5) }, { kind: 'swap', target: id(102), preview: area })
+    expect(cardsOf(swapped.root)).toEqual([id(1), id(5)])
+    expect(swapped.out).toEqual([id(2)])
+  })
+  it('a drop the core refuses (100 cells) changes nothing', () => {
+    const full: Grid = { version: 1, rev: 0, root: { kind: 'split', axis: 'h', children: Array.from({ length: 100 }, (_, i) => ({ kind: 'cell', id: id(1000 + i), nodeId: null })), weights: Array(100).fill(0.01) }, out: [id(5)] }
+    expect(dropOn(full, { node: id(5) }, { kind: 'root', side: 'r', preview: area })).toBe(full)
   })
 })
 

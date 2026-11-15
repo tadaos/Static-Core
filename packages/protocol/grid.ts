@@ -282,3 +282,41 @@ export function placeFromOut(grid: Grid, nodeId: string, cellId: string | null):
   const root = mapCells(grid.root, cell => cell.id === target.id ? { ...cell, nodeId } : cell.nodeId === nodeId ? { ...cell, nodeId: null } : cell)
   return { version: 1, rev: grid.rev, root, out: [...grid.out.filter(other => other !== nodeId), ...(displaced && displaced !== nodeId ? [displaced] : [])] }
 }
+
+// G3: where a dragged header would land. A 22 px band on the grid's outer edge docks a full column/row on that side
+// (preview 44 px); inside a cell, its centre (30%–70% on both axes) swaps (preview: the cell), elsewhere it docks on the
+// nearest side (preview: that half). Outside the grid: null.
+export type DropZone = { kind: 'root'; side: Side; preview: Rect } | { kind: 'swap'; target: string; preview: Rect } | { kind: 'dock'; target: string; side: Side; preview: Rect }
+export const GRID_EDGE = 22
+export function dropZone(point: { x: number; y: number }, cells: GridCellRect[], area: Rect): DropZone | null {
+  const { x, y } = point, right = area.x + area.width, bottom = area.y + area.height
+  if (x < area.x || y < area.y || x > right || y > bottom) return null
+  const edge = x < area.x + GRID_EDGE ? 'l' : x > right - GRID_EDGE ? 'r' : y < area.y + GRID_EDGE ? 't' : y > bottom - GRID_EDGE ? 'b' : null
+  if (edge) return { kind: 'root', side: edge, preview: { x: edge === 'r' ? right - 2 * GRID_EDGE : area.x, y: edge === 'b' ? bottom - 2 * GRID_EDGE : area.y, width: edge === 'l' || edge === 'r' ? 2 * GRID_EDGE : area.width, height: edge === 't' || edge === 'b' ? 2 * GRID_EDGE : area.height } }
+  const cell = cells.find(each => x >= each.x && x <= each.x + each.width && y >= each.y && y <= each.y + each.height)
+  if (!cell) return null
+  const fx = (x - cell.x) / cell.width, fy = (y - cell.y) / cell.height
+  if (fx > 0.3 && fx < 0.7 && fy > 0.3 && fy < 0.7) return { kind: 'swap', target: cell.id, preview: { x: cell.x, y: cell.y, width: cell.width, height: cell.height } }
+  const near: [Side, number][] = [['l', fx], ['r', 1 - fx], ['t', fy], ['b', 1 - fy]]
+  const side = near.sort((a, b) => a[1] - b[1])[0][0], halfW = Math.round(cell.width / 2), halfH = Math.round(cell.height / 2)
+  return { kind: 'dock', target: cell.id, side, preview: { x: side === 'r' ? cell.x + cell.width - halfW : cell.x, y: side === 'b' ? cell.y + cell.height - halfH : cell.y, width: side === 'l' || side === 'r' ? halfW : cell.width, height: side === 't' || side === 'b' ? halfH : cell.height } }
+}
+const withinLimits = (tree: Tree) => leaves(tree).length <= GRID_MAX_CELLS && depth(tree) <= GRID_MAX_DEPTH && validTree(tree)
+// A drop: a cell of the grid (it moves; the cell it leaves goes, no hole) or a card from `out` (it enters the grid).
+// The same grid when nothing changes: dropped on itself, or a change the core refuses (limits, shares).
+export function dropOn(grid: Grid, source: { cell: string } | { node: string }, zone: DropZone, id: NewId = randomId): Grid {
+  const cells = leaves(grid.root)
+  if ('cell' in source) {
+    const moving = cells.find(cell => cell.id === source.cell)
+    if (!moving || ('target' in zone && zone.target === moving.id)) return grid
+    const root = zone.kind === 'swap' ? swap(grid.root, moving.id, zone.target) : zone.kind === 'dock' ? dock(grid.root, moving, zone.target, zone.side, id) : dockRoot(grid.root, moving, zone.side, id)
+    return root === grid.root || !withinLimits(root) ? grid : { ...grid, root }
+  }
+  const nodeId = source.node
+  if (cells.some(cell => cell.nodeId === nodeId)) return grid
+  if (zone.kind === 'swap') return cells.some(cell => cell.id === zone.target) ? placeFromOut(grid, nodeId, zone.target) : grid
+  const entering = emptyCell(id, nodeId)
+  const root = zone.kind === 'dock' ? dock(grid.root, entering, zone.target, zone.side, id) : dockRoot(grid.root, entering, zone.side, id)
+  if (root === grid.root || !withinLimits(root) || !leaves(root).some(cell => cell.nodeId === nodeId)) return grid
+  return { ...grid, root, out: grid.out.filter(other => other !== nodeId) }
+}
