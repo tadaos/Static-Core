@@ -1,7 +1,8 @@
 import { useContext, useState } from 'react'
 import { NodeToolbar, Position, useStoreApi } from '@xyflow/react'
 import { CardMenu, type CardMenuItem } from '../card-title'
-import { Context, Maximize, OffGrid } from '../cards/context'
+import { createPortal } from 'react-dom'
+import { Context, GridBar, Maximize, OffGrid } from '../cards/context'
 import { useContextMenu, type MenuEntry } from './ContextMenu'
 
 const useMaximizable = (id: string) => { const maximize = useContext(Maximize), off = useContext(OffGrid); return maximize && !off.has(id) ? maximize : null }
@@ -47,11 +48,11 @@ export function CardToolbar({ id, title, active, end, onRename, onOptions, dev =
   const [confirming, setConfirming] = useState(false)
   // Maximizar (plano-maximizar-card): null outside the canvas; in the grid only a card in a slot rises.
   const maximize = useMaximizable(id)
+  const bar = useContext(GridBar)
   const links = active ? context.links(id) : []
   // The edges carry no label (5.34): Conexões lists the card's connections, each with Remover conexão, in both views.
   const connections = active ? context.connections?.(id) ?? [] : null
-  return <NodeToolbar isVisible={active} position={Position.Top} align="start" offset={8}>
-    <div className="card-toolbar nodrag nokey" role="toolbar" aria-label={`Ações de ${title}`}
+  const toolbar = <div className="card-toolbar nodrag nokey" role="toolbar" aria-label={`Ações de ${title}`}
       onKeyDown={event => { if (event.key === 'Escape' && !(event.target as Element).closest('[role=menu]')) document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(id)}"]`)?.focus() }}>
       <CardMenu label="Conectar" name="Conectar" hint={context.grid ? 'Liga a outro card' : 'Liga a outro card (ou arraste de uma alça até ele)'} items={links.length ? links : [{ label: 'Nenhum outro card neste projeto', disabled: true }]}/>
       {connections && <CardMenu label="Conexões" name="Conexões" hint="As conexões deste card" items={connections.length ? connections : [{ label: 'Nenhuma conexão', disabled: true }]}/>}
@@ -65,5 +66,7 @@ export function CardToolbar({ id, title, active, end, onRename, onOptions, dev =
         ? <><button onClick={() => { setConfirming(false); end.run() }}>Confirmar remoção</button><button onClick={() => setConfirming(false)}>Manter</button></>
         : <button onClick={() => end.confirm ? setConfirming(true) : end.run()}>{end.label}</button>}
     </div>
-  </NodeToolbar>
+  // G4: in the grid the menu lives in the bottom bar (no band reserved above the cells).
+  if (bar) return active ? createPortal(toolbar, bar) : null
+  return <NodeToolbar isVisible={active} position={Position.Top} align="start" offset={8}>{toolbar}</NodeToolbar>
 }

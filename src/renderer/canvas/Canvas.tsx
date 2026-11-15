@@ -1,7 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
-import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, MiniMap, ConnectionMode, NodeResizer, Panel, ViewportPortal, applyNodeChanges, useReactFlow, useStore, type NodeProps, type Viewport } from '@xyflow/react'
-import { GRID_PRESETS, applyPreset, dropOn, dropZone, equalize, type DropZone, type GridCellRect, layoutTree, placeFromOut, reconcile, resize, splitAt, type CanvasNode, type Gutter, type Tree, type GridPresetKey, type Layout, type LayoutView, type Preset, type Rect } from '../../../packages/protocol'
-import { Context, Maximize, OffGrid, Ports } from '../cards/context'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
+import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, MiniMap, ConnectionMode, NodeResizer, Panel, ViewportPortal, applyNodeChanges, useReactFlow, useStore, useStoreApi, useUpdateNodeInternals, type NodeProps, type Viewport } from '@xyflow/react'
+import { GRID_PRESETS, addEmpty, placeNew, removeCell, takeOut, type Grid, type Side, applyPreset, dropOn, dropZone, equalize, type DropZone, type GridCellRect, layoutTree, placeFromOut, reconcile, resize, splitAt, type CanvasNode, type Gutter, type Tree, type GridPresetKey, type Layout, type LayoutView, type Preset, type Rect } from '../../../packages/protocol'
+import { Context, GridBar, Maximize, OffGrid, Ports } from '../cards/context'
 import { maximizedRect } from './maximize'
 import { snapViewport, wholePosition } from './snap'
 import { canvasCommands } from '../menus/CommandPalette'
@@ -41,9 +41,9 @@ const edgeTypes = { capability: CapabilityEdge }
 const ARIA = { 'controls.ariaLabel': 'Zoom', 'controls.zoomIn.ariaLabel': 'Aumentar zoom', 'controls.zoomOut.ariaLabel': 'Diminuir zoom', 'controls.fitView.ariaLabel': 'Ajustar ao conteúdo', 'minimap.ariaLabel': 'Minimapa' }
 // Esc where the keys belong to something else (a terminal, a field, a menu, a modal) is theirs, not the canvas's.
 const OWNS_ESCAPE = '.xterm, input, textarea, select, [role=menu], [role=dialog], .card-menu'
-// The grid's area (B1): below the component panel and the band where the active card of the first row shows its menu,
-// left of the off-grid list when there is one.
-const GRID_TOP = 100, OFF_WIDTH = 216, MINIMAP = 'stcore.minimap'
+// The grid's area (G4): below the component panel and above the bottom bar (the active card's menu lives in that bar,
+// the off-grid list in a menu of the selector), the full width.
+const GRID_TOP = 56, GRID_BOTTOM = 52, MINIMAP = 'stcore.minimap'
 
 // The infinite canvas of one workspace: its cards and their connections, mounted while the workspace is open (A4). A
 // card with a drawn area fills it ('sized'). A2a: the active card is React Flow's selection, one at a time and never
@@ -107,10 +107,23 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     const component = api.onComponentEscape(node => { setActive(current => current === node.nodeId ? null : current); setMaximized(current => current === node.nodeId ? null : current) })
     return () => { window.removeEventListener('keydown', leave); portal(); component() }
   }, [])
-  const choose = (kind: ToolKind | null) => { setMaximized(null); setActive(null); setTool(kind) }
+  // In the grid a kind from the component bar is made at once for the selected cell (decision 2: an empty one is
+  // filled, beside an occupied one a new cell; none: the first empty, else a new column), never drawn.
+  const choose = (kind: ToolKind | null) => {
+    if (grid && kind) { const cell = selectedCell; setMaximized(null); setTool(null); createIn(kind, cell); return }
+    setMaximized(null); setActive(null); setTool(kind)
+  }
   // The canvas's right-click menu (like the Maestri's): Adicionar puts the card at the clicked point in its default
   // size (a preset's Terminal is created at once, Novo terminal… opens its options), then the view's own toggles.
   const flow = useReactFlow()
+  // The saved layout carries no `measured` (the main drops it): a node handed to React Flow without it loses its
+  // handle bounds, and they are measured again only when the card's size changes. Until then its handles stay on
+  // screen but no connection starts from them. After every render, a shown node without them is measured again.
+  const store = useStoreApi(), updateInternals = useUpdateNodeInternals()
+  useEffect(() => {
+    const lost = [...store.getState().nodeLookup.values()].filter(node => !node.hidden && !node.internals.handleBounds).map(node => node.id)
+    if (lost.length) updateInternals(lost)
+  })
   const paneMenu = useContextMenu()
   const openPane = (event: React.MouseEvent | MouseEvent) => {
     setActive(null)
@@ -135,11 +148,23 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
   // The grid (plano-modo-grade G1): the layout's tree, reconciled with its cards (a new card takes the first empty cell
   // or a new column; only `out` stays off it). Saved when reconciling changes it (main reconciles again and agrees).
   const grid = layout.view?.mode === 'grid'
-  const reconciled = useMemo(() => grid ? reconcile(layout) : layout, [grid, layout])
+  // G4: a card created for a cell (its empty-cell shortcut, the component bar with a cell selected) goes to that cell:
+  // the first card that appears and was not there when it was asked (placeNew; reconcile's rule when it can't).
+  const intent = useRef<{ cell: string; known: Set<string> } | null>(null)
+  const reconciled = useMemo(() => {
+    if (!grid) return layout
+    const wanted = intent.current, shownGrid = layout.grid
+    if (wanted && shownGrid) {
+      const fresh = layout.nodes.find(node => !wanted.known.has(node.id))
+      if (fresh) { intent.current = null; const placed = placeNew(shownGrid, fresh.id, wanted.cell); if (placed) return reconcile({ ...layout, grid: placed }) }
+    }
+    return reconcile(layout)
+  }, [grid, layout])
   useEffect(() => { if (reconciled !== layout) onChange(reconciled) }, [reconciled, layout])
   const out = grid ? reconciled.grid?.out ?? [] : []
   const width = useStore(state => state.width), height = useStore(state => state.height)
-  const area = { x: 0, y: GRID_TOP, width: Math.max(0, width - (out.length ? OFF_WIDTH : 0)), height: Math.max(0, height - GRID_TOP) }
+  // G4: the grid takes the whole height below the component panel, less the bottom bar's.
+  const area = { x: 0, y: GRID_TOP, width: Math.max(0, width), height: Math.max(0, height - GRID_TOP - GRID_BOTTOM) }
   // G2: while a gap is dragged the tree lives here (the cards follow); it is saved on release, dropped on Esc.
   const [sizing, setSizing] = useState<Tree | null>(null)
   const root = grid ? sizing ?? reconciled.grid?.root : undefined
@@ -207,6 +232,26 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     if (cell) startMove(event, { cell: cell.id })
   }
   const saveRoot = (next: Tree) => { if (reconciled.grid && next !== reconciled.grid.root) onChange({ ...reconciled, grid: { ...reconciled.grid, root: next } }) }
+  const saveGrid = (next: Grid) => { if (reconciled.grid && next !== reconciled.grid) onChange({ ...reconciled, grid: next }) }
+  // G4: the selected cell: the active card's, or an empty one picked (never saved, like the active card).
+  const [emptySelected, selectEmpty] = useState<string | null>(null)
+  useEffect(() => { if (active !== null) selectEmpty(null) }, [active])
+  const selectedCell = !grid ? null : active !== null ? cells[active]?.id ?? null : emptySelected !== null && all.some(cell => cell.id === emptySelected && cell.nodeId === null) ? emptySelected : null
+  // A card made from the grid: on the canvas it goes right of the others (its grid place is the cell).
+  const canvasArea = (kind: ToolKind): Area => {
+    const right = layout.nodes.reduce((edge, node) => Math.max(edge, node.position.x + (node.width ?? 300)), 0)
+    return { x: Math.round(right + 40), y: 0, ...(DEFAULT_SIZE[kind.startsWith('component:') ? 'component' : kind] ?? DEFAULT_SIZE.component) }
+  }
+  const createIn = (kind: ToolKind, cell: string | null, preset?: Preset) => {
+    intent.current = cell ? { cell, known: new Set(layout.nodes.map(node => node.id)) } : null
+    create(kind, canvasArea(kind), preset)
+  }
+  const [bar, setBar] = useState<HTMLElement | null>(null)
+  const cellAction = (run: (gridNow: Grid, cell: string) => { grid: Grid; select: string | null }) => {
+    if (!reconciled.grid || selectedCell === null) return
+    const result = run(reconciled.grid, selectedCell)
+    saveGrid(result.grid); setActive(null); selectEmpty(result.select)
+  }
   // A card that leaves the grid (a smaller preset, a swap) stops being the active one, and its body knows it is off
   // screen (useVisible): a Portal is no longer announced visible, a terminal takes no keys.
   const offKey = grid ? layout.nodes.filter(node => !cells[node.id]).map(node => node.id).join() : ''
@@ -293,12 +338,12 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
   }
   // Grid or maximized: the view is fixed at zoom 1 and nothing moves, connects or zooms.
   const fixed = grid || maximized !== null
-  return <GridMode.Provider value={grid}><OffGrid.Provider value={off}><Maximize.Provider value={maximize}><ActivityContext.Provider value={activity}><ReactFlow ariaLabelConfig={ARIA} minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: fixed }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
+  return <GridMode.Provider value={grid}><GridBar.Provider value={grid && maximized === null ? bar : null}><OffGrid.Provider value={off}><Maximize.Provider value={maximize}><ActivityContext.Provider value={activity}><ReactFlow ariaLabelConfig={ARIA} minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: fixed }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
     panOnDrag={!tool && !fixed} zoomOnScroll={false} panOnScroll={!fixed} zoomOnPinch={!fixed} zoomOnDoubleClick={!fixed} nodesDraggable={!fixed} nodesConnectable={!fixed}
     // A pan or zoom that ends between device pixels leaves every card's page resampled (blurred text): put the
     // translation on the pixel grid. Null when it already is, so the move this asks for does not ask for another.
     onMoveEnd={(_, viewport) => { if (fixed) return; const snapped = snapViewport(viewport, window.devicePixelRatio); if (snapped) void flow.setViewport(snapped) }}
-    multiSelectionKeyCode={null} selectionKeyCode={null} onPaneClick={() => setActive(null)} onPointerDownCapture={headerPress} className={[grid && 'grid-mode', maximized !== null && 'maximizing'].filter(Boolean).join(' ') || undefined}
+    multiSelectionKeyCode={null} selectionKeyCode={null} onPaneClick={() => { setActive(null); selectEmpty(null) }} onPointerDownCapture={headerPress} className={[grid && 'grid-mode', maximized !== null && 'maximizing'].filter(Boolean).join(' ') || undefined}
     // T7: a component file dropped on the canvas's empty area opens the import review. Only an OS file drag (the
     // connection drag is React Flow's pointer events, not HTML drag and drop) and never over a card, whose body
     // (a terminal, a note, a component's own page) keeps the drop to itself.
@@ -356,14 +401,23 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     {grid && moving && <ViewportPortal><div className="grid-drag-cover nodrag nopan" aria-hidden="true" style={{ width, height }}>
       {moving.zone && <div className={`grid-drop-preview ${moving.zone.kind}`} style={{ left: moving.zone.preview.x, top: moving.zone.preview.y, width: moving.zone.preview.width, height: moving.zone.preview.height }}/>}
     </div></ViewportPortal>}
-    {slot && createPortal(<ViewSwitch grid={grid} onView={view} onPreset={preset}/>, slot)}
-    {grid && out.length > 0 && <Panel position="top-right" className="off-grid-list" inert={maximized !== null}>
-      <p id="off-grid-title">Fora da grade</p>
-      <ul aria-labelledby="off-grid-title">{out.map(nodeId => { const title = String(layout.nodes.find(node => node.id === nodeId)?.data.title)
-        return <li key={nodeId}><button onPointerDown={event => startMove(event, { node: nodeId })} title={active && cells[active] ? 'Troca com o card ativo' : 'Vai para a primeira célula vazia, ou a última'} onClick={() => bring(nodeId)}>{title}</button></li> })}</ul>
+    {grid && root && maximized === null && <ViewportPortal><GridEmpty cells={all} selected={selectedCell} onSelect={cell => { setActive(null); selectEmpty(cell) }} onCreate={(kind, cell, chosen) => { selectEmpty(cell); createIn(kind, cell, chosen) }}/></ViewportPortal>}
+    {/* G4: the bottom bar, for the selected cell: new empty cells around it, Tirar da grade, Remover célula, and the
+        active card's own menu (CardToolbar renders into it). */}
+    {grid && maximized === null && selectedCell !== null && <Panel position="bottom-center" className="grid-bar nodrag nopan">
+      <div role="toolbar" aria-label="Célula da grade">
+        <span className="grid-bar-name">{active !== null && cells[active] ? String(layout.nodes.find(node => node.id === active)?.data.title ?? 'Card') : 'célula vazia'}</span>
+        <span className="grid-bar-group" role="group" aria-label="Nova célula vazia">{([['l', '←', 'à esquerda'], ['t', '↑', 'acima'], ['b', '↓', 'abaixo'], ['r', '→', 'à direita']] as [Side, string, string][]).map(([side, arrow, where]) =>
+          <button key={side} aria-label={`Nova célula ${where}`} title={`Nova célula vazia ${where}`} onClick={() => cellAction((gridNow, cell) => { const added = addEmpty(gridNow, { cell, side }); return { grid: added.grid, select: added.cell ?? cell } })}>{arrow}</button>)}</span>
+        {active !== null && cells[active] && <button onClick={() => cellAction((gridNow, cell) => ({ grid: takeOut(gridNow, cell), select: cell }))}>Tirar da grade</button>}
+        <button onClick={() => cellAction((gridNow, cell) => ({ grid: removeCell(gridNow, cell), select: null }))}>Remover célula</button>
+        <div className="grid-bar-card" ref={setBar}/>
+      </div>
     </Panel>}
+    {slot && createPortal(<ViewSwitch grid={grid} onView={view} onPreset={preset} onEdge={edge => { if (!reconciled.grid) return; const added = addEmpty(reconciled.grid, { edge }); saveGrid(added.grid); setActive(null); selectEmpty(added.cell) }}
+      outside={grid && out.length > 0 ? <OffGridMenu items={out.map(nodeId => ({ id: nodeId, title: String(layout.nodes.find(node => node.id === nodeId)?.data.title) }))} swaps={active !== null && !!cells[active]} onBring={bring} onPress={(event, nodeId) => startMove(event, { node: nodeId })}/> : null}/>, slot)}
     {tool && <DrawLayer tool={tool} onCancel={cancel} onDraw={area => { setTool(null); create(tool, area) }}/>}
-  </ReactFlow></ActivityContext.Provider></Maximize.Provider></OffGrid.Provider></GridMode.Provider>
+  </ReactFlow></ActivityContext.Provider></Maximize.Provider></OffGrid.Provider></GridBar.Provider></GridMode.Provider>
 }
 
 // The canvas's viewport is kept while the grid or a maximized card shows (at zoom 1, unmoved) and comes back with the
@@ -431,11 +485,48 @@ function GridGutters({ root, gutters, onSizing, onSave }: { root: Tree; gutters:
   })}</>
 }
 // Canvas ↔ grade for this workspace (saved with its layout), and the layout presets (the old divisions).
-function ViewSwitch({ grid, onView, onPreset }: { grid: boolean; onView(view: LayoutView): void; onPreset(key: GridPresetKey): void }) {
+// G4: the presets in a Layout menu, + coluna / + linha (an empty cell at the outer edge), the off-grid count.
+function ViewSwitch({ grid, onView, onPreset, onEdge, outside }: { grid: boolean; onView(view: LayoutView): void; onPreset(key: GridPresetKey): void; onEdge(edge: Side): void; outside: ReactNode }) {
+  const [open, setOpen] = useState(false)
   return <div className="view-switch" role="group" aria-label="Modo de exibição">
     <button aria-pressed={!grid} onClick={() => { if (grid) onView({ mode: 'canvas' }) }}>Canvas</button>
     <button aria-pressed={grid} onClick={() => { if (!grid) onView({ mode: 'grid' }) }}>Grade</button>
-    {grid && <span role="group" aria-label="Layout da grade">{(Object.keys(GRID_PRESETS) as GridPresetKey[]).map(key =>
-      <button key={key} aria-label={`Grade ${GRID_PRESETS[key].label}`} title="Aplica este layout (os cards que não couberem saem da grade)" onClick={() => onPreset(key)}>{GRID_PRESETS[key].label}</button>)}</span>}
+    {grid && <span role="group" aria-label="Layout da grade">
+      <span className="card-menu" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false) }} onKeyDown={event => { if (event.key === 'Escape') setOpen(false) }}>
+        <button aria-haspopup="menu" aria-expanded={open} title="Aplica um layout (os cards que não couberem saem da grade)" onClick={() => setOpen(!open)}>Layout</button>
+        {open && <div role="menu" aria-label="Layouts da grade">{(Object.keys(GRID_PRESETS) as GridPresetKey[]).map(key =>
+          <button key={key} role="menuitem" aria-label={`Grade ${GRID_PRESETS[key].label}`} onClick={() => { setOpen(false); onPreset(key) }}>{GRID_PRESETS[key].label}</button>)}</div>}
+      </span>
+      <button title="Nova coluna vazia à direita" onClick={() => onEdge('r')}>+ coluna</button>
+      <button title="Nova linha vazia embaixo" onClick={() => onEdge('b')}>+ linha</button>
+      {outside}
+    </span>}
   </div>
+}
+// The cards taken off the grid, behind a count (no column taken from the grid): a click brings one in (into the active
+// card's cell, which goes out, else the first empty one, else the last), a drag drops it on a zone.
+function OffGridMenu({ items, swaps, onBring, onPress }: { items: { id: string; title: string }[]; swaps: boolean; onBring(nodeId: string): void; onPress(event: React.PointerEvent, nodeId: string): void }) {
+  const [open, setOpen] = useState(false)
+  return <span className="card-menu" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false) }} onKeyDown={event => { if (event.key === 'Escape') setOpen(false) }}>
+    <button aria-haspopup="menu" aria-expanded={open} aria-label={`Fora da grade (${items.length})`} onClick={() => setOpen(!open)}>Fora da grade · {items.length}</button>
+    {open && <div role="menu" className="off-grid-list" aria-label="Fora da grade">{items.map(item =>
+      <button key={item.id} role="menuitem" title={swaps ? 'Troca com o card ativo (ou arraste para uma zona da grade)' : 'Vai para a primeira célula vazia, ou a última (ou arraste para uma zona)'}
+        onPointerDown={event => onPress(event, item.id)} onClick={() => { setOpen(false); onBring(item.id) }}>{item.title}</button>)}</div>}
+  </span>
+}
+// G4: each empty cell, dashed, selectable, with the component bar's kinds (and the terminal presets): the card is made
+// in that cell.
+function GridEmpty({ cells, selected, onSelect, onCreate }: { cells: GridCellRect[]; selected: string | null; onSelect(cell: string): void; onCreate(kind: ToolKind, cell: string, preset?: Preset): void }) {
+  const [presets, setPresets] = useState<Preset[]>([])
+  const empty = cells.filter(cell => cell.nodeId === null)
+  useEffect(() => { if (empty.length) void api.presets().then(result => setPresets(result.presets), () => {}) }, [empty.length > 0])
+  return <>{empty.map(cell => <div key={cell.id} className={`grid-empty nodrag nopan${selected === cell.id ? ' selected' : ''}`} role="group" aria-label="Célula vazia"
+    style={{ left: cell.x, top: cell.y, width: cell.width, height: cell.height }} onClick={event => { event.stopPropagation(); onSelect(cell.id) }}>
+    <span className="grid-empty-label">célula vazia</span>
+    <span className="grid-empty-kinds">
+      {([['terminal', '>_ Terminal'], ['note', '≡ Nota'], ['portal', '◎ Portal']] as [ToolKind, string][]).map(([kind, label]) =>
+        <button key={kind} onClick={event => { event.stopPropagation(); onCreate(kind, cell.id) }}>{label}</button>)}
+      {presets.map(preset => <button key={preset.id} title={preset.startup || 'Só o PowerShell'} onClick={event => { event.stopPropagation(); onCreate('terminal', cell.id, preset) }}>{preset.label}</button>)}
+    </span>
+  </div>)}</>
 }

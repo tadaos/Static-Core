@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { LayoutSchema, type CanvasNode, type Layout } from './index'
-import { GRID_PRESETS, GridSchema, applyPreset, dropOn, dropZone, equalize, sameGrid, settleGrid, splitAt, type GridPresetKey, dock, dockRoot, empty, layoutTree, leaves, migrate, normalize, placeFromOut, readingOrder, reconcile, remove, resize, swap, type Cell, type Grid, type Tree } from './grid'
+import { GRID_PRESETS, GridSchema, addEmpty, applyPreset, placeNew, removeCell, takeOut, dropOn, dropZone, equalize, sameGrid, settleGrid, splitAt, type GridPresetKey, dock, dockRoot, empty, layoutTree, leaves, migrate, normalize, placeFromOut, readingOrder, reconcile, remove, resize, swap, type Cell, type Grid, type Tree } from './grid'
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 // One counter for the whole file: cell ids never repeat between calls, as random ones would not.
@@ -123,6 +123,44 @@ describe('G3: drop zones and drops', () => {
   })
 })
 
+describe('G4: cells and presets', () => {
+  const grid = (root: Tree, out: string[] = []): Grid => ({ version: 1, rev: 0, root, out })
+  it('every new preset lists its cells in reading order (2+1 keeps B1\'s slot order) and is a valid tree', () => {
+    for (const key of Object.keys(GRID_PRESETS) as GridPresetKey[]) {
+      const cells = Array.from({ length: GRID_PRESETS[key].cells }, (_, n) => cell(n))
+      const tree = normalize(GRID_PRESETS[key].build(cells))
+      if (key !== '2+1') expect(readingOrder(tree).map(each => each.id)).toEqual(cells.map(each => each.id))
+      expect(GridSchema.safeParse({ version: 1, root: tree, out: [] }).success).toBe(true)
+    }
+    expect(normalize(GRID_PRESETS['3col'].build([cell(0), cell(1), cell(2)]))).toMatchObject({ weights: [1 / 3.4, 1.4 / 3.4, 1 / 3.4] })
+  })
+  it('a new card fills the chosen empty cell, or a new cell right of an occupied one; a gone cell gives null', () => {
+    const start = grid(h(cell(1, 1), cell(2, null)), [id(5)])
+    expect(cardsOf(placeNew(start, id(5), id(102))!.root)).toEqual([id(1), id(5)])
+    expect(placeNew(start, id(5), id(102))!.out).toEqual([])
+    const beside = placeNew(start, id(6), id(101), cellIds())!
+    expect(cardsOf(beside.root)).toEqual([id(1), id(6), null])
+    expect(placeNew(start, id(6), id(999))).toBeNull()
+    // reconcile keeps it there afterwards.
+    expect(cardsOf(reconcile({ nodes: [node(1), node(6)], edges: [], grid: beside }).grid!.root)).toEqual([id(1), id(6), null])
+  })
+  it('adds an empty cell beside one or at the outer edge, takes a card out, removes a cell keeping its card', () => {
+    const start = grid(h(cell(1, 1), cell(2, 2)))
+    const below = addEmpty(start, { cell: id(101), side: 'b' }, cellIds())
+    expect(below.cell).not.toBeNull()
+    expect(below.grid.root).toMatchObject({ children: [{ axis: 'v', children: [cell(1, 1), { id: below.cell, nodeId: null }] }, cell(2, 2)] })
+    const row = addEmpty(start, { edge: 'b' }, cellIds())
+    expect(row.grid.root).toMatchObject({ axis: 'v', children: [{ axis: 'h' }, { kind: 'cell', id: row.cell }] })
+    const taken = takeOut(start, id(102))
+    expect(cardsOf(taken.root)).toEqual([id(1), null])
+    expect(taken.out).toEqual([id(2)])
+    const removed = removeCell(start, id(101))
+    expect(removed.root).toEqual(cell(2, 2))
+    expect(removed.out).toEqual([id(1)])
+    expect(removeCell(start, id(999))).toBe(start)
+  })
+})
+
 describe('layoutTree', () => {
   it('gives whole pixels, the gaps between cells, and matches the old quadrants', () => {
     const area = { x: 4, y: 104, width: 992, height: 692 }
@@ -181,13 +219,13 @@ describe('migrate, reconcile, presets', () => {
     expect(readingOrder(applyPreset(swapped, '3x3', cellIds()).root).map(each => each.nodeId).slice(0, 4)).toEqual([id(4), id(2), id(3), null])
   })
   // B1's SPLITS, as fractions of the area, in slot order; cellRect put each slot there, 4 px in from every side.
-  const third = 1 / 3, OLD: Record<GridPresetKey, [number, number, number, number][]> = {
+  const third = 1 / 3, OLD: Record<'2x2' | '3x3' | '1+2' | '2+1', [number, number, number, number][]> = {
     '2x2': [[0, 0, 0.5, 0.5], [0.5, 0, 0.5, 0.5], [0, 0.5, 0.5, 0.5], [0.5, 0.5, 0.5, 0.5]],
     '3x3': Array.from({ length: 9 }, (_, slot) => [(slot % 3) * third, Math.floor(slot / 3) * third, third, third] as [number, number, number, number]),
     '1+2': [[0, 0, 0.5, 1], [0.5, 0, 0.5, 0.5], [0.5, 0.5, 0.5, 0.5]],
     '2+1': [[0, 0, 0.5, 0.5], [0, 0.5, 0.5, 0.5], [0.5, 0, 0.5, 1]]
   }
-  it.each(Object.keys(OLD) as GridPresetKey[])('migrates %s with each slot in the rectangle SPLITS gave it', key => {
+  it.each(Object.keys(OLD) as (keyof typeof OLD)[])('migrates %s with each slot in the rectangle SPLITS gave it', key => {
     const cards = OLD[key].map((_, slot) => node(slot + 1, { slot }))
     const grid = migrate(legacy(key, ...cards), cellIds()), area = { x: 0, y: 100, width: 1201, height: 701 }
     const shown = layoutTree(grid.root, { x: area.x + 4, y: area.y + 4, width: area.width - 8, height: area.height - 8 }, 8).cells

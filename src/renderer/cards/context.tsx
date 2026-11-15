@@ -18,6 +18,8 @@ export const Context = createContext<CardContext>({ workspace: '', noteSaved() {
 // note, and the wheel over it moves the canvas.
 // The cards the grid keeps off it (B1): mounted but not on screen, so they are neither visible nor active.
 export const OffGrid = createContext<ReadonlySet<string>>(new Set())
+// G4: in the grid the active card's actions live in the bottom bar; this is where they go (null outside the grid).
+export const GridBar = createContext<HTMLElement | null>(null)
 // A card is on screen when its workspace is and, in the grid, it has a slot.
 export function useVisible(id: string) { return useContext(Context).visible !== false && !useContext(OffGrid).has(id) }
 // Maximizar (plano-maximizar-card): the canvas's maximized card and its toggle; null outside the canvas, where the

@@ -184,14 +184,22 @@ export const readingOrder = (tree: Tree): Cell[] => {
 }
 
 // The four divisions before the tree (B1), now presets; their cells in the old slot order.
-export type GridPresetKey = '2x2' | '3x3' | '1+2' | '2+1'
+// G4 adds the prototype's: three columns, a main one with a split side, the four agents with shell and usage, one cell.
+// Each preset lists its cells in reading order (applyPreset fills them in that order).
+export type GridPresetKey = '2x2' | '3x3' | '1+2' | '2+1' | '3col' | 'main' | 'agents' | 'single'
 export const GRID_PRESETS: Record<GridPresetKey, { label: string; cells: number; build(cells: Cell[]): Tree }> = {
   '2x2': { label: '2×2', cells: 4, build: c => ({ kind: 'split', axis: 'h', weights: [0.5, 0.5], children: [0, 1].map(col => ({ kind: 'split', axis: 'v', weights: [0.5, 0.5], children: [c[col], c[col + 2]] })) }) },
   '3x3': { label: '3×3', cells: 9, build: c => ({ kind: 'split', axis: 'h', weights: [1 / 3, 1 / 3, 1 / 3], children: [0, 1, 2].map(col => ({ kind: 'split', axis: 'v', weights: [1 / 3, 1 / 3, 1 / 3], children: [c[col], c[col + 3], c[col + 6]] })) }) },
   '1+2': { label: '1+2', cells: 3, build: c => ({ kind: 'split', axis: 'h', weights: [0.5, 0.5], children: [c[0], { kind: 'split', axis: 'v', weights: [0.5, 0.5], children: [c[1], c[2]] }] }) },
-  '2+1': { label: '2+1', cells: 3, build: c => ({ kind: 'split', axis: 'h', weights: [0.5, 0.5], children: [{ kind: 'split', axis: 'v', weights: [0.5, 0.5], children: [c[0], c[1]] }, c[2]] }) }
+  '2+1': { label: '2+1', cells: 3, build: c => ({ kind: 'split', axis: 'h', weights: [0.5, 0.5], children: [{ kind: 'split', axis: 'v', weights: [0.5, 0.5], children: [c[0], c[1]] }, c[2]] }) },
+  '3col': { label: '3 colunas', cells: 3, build: c => ({ kind: 'split', axis: 'h', weights: [1, 1.4, 1], children: [c[0], c[1], c[2]] }) },
+  'main': { label: 'Principal + lateral', cells: 3, build: c => ({ kind: 'split', axis: 'h', weights: [2, 1], children: [c[0], { kind: 'split', axis: 'v', weights: [1, 1], children: [c[1], c[2]] }] }) },
+  // Agents 1–4 in a 2×2 (c0, c1 above; c3, c4 below), the shell under them (c5), usage as a full column (c2).
+  'agents': { label: '4 agentes + shell + uso', cells: 6, build: c => ({ kind: 'split', axis: 'h', weights: [1, 0.4], children: [
+    { kind: 'split', axis: 'v', weights: [1, 0.5], children: [{ kind: 'split', axis: 'h', weights: [1, 1], children: [{ kind: 'split', axis: 'v', weights: [1, 1], children: [c[0], c[3]] }, { kind: 'split', axis: 'v', weights: [1, 1], children: [c[1], c[4]] }] }, c[5]] }, c[2]] }) },
+  'single': { label: 'Célula única', cells: 1, build: c => c[0] }
 }
-const presetTree = (key: GridPresetKey, nodeIds: (string | null)[], id: NewId) => GRID_PRESETS[key].build(Array.from({ length: GRID_PRESETS[key].cells }, (_, slot) => emptyCell(id, nodeIds[slot] ?? null)))
+const presetTree = (key: GridPresetKey, nodeIds: (string | null)[], id: NewId) => normalize(GRID_PRESETS[key].build(Array.from({ length: GRID_PRESETS[key].cells }, (_, slot) => emptyCell(id, nodeIds[slot] ?? null))), id)
 // A preset over the current grid: its cards in reading order fill the new cells; the ones left over go out.
 export function applyPreset(grid: Grid, key: GridPresetKey, id: NewId = randomId): Grid {
   const cards = readingOrder(grid.root).flatMap(cell => cell.nodeId ? [cell.nodeId] : []), count = GRID_PRESETS[key].cells
@@ -319,4 +327,36 @@ export function dropOn(grid: Grid, source: { cell: string } | { node: string }, 
   const root = zone.kind === 'dock' ? dock(grid.root, entering, zone.target, zone.side, id) : dockRoot(grid.root, entering, zone.side, id)
   if (root === grid.root || !withinLimits(root) || !leaves(root).some(cell => cell.nodeId === nodeId)) return grid
   return { ...grid, root, out: grid.out.filter(other => other !== nodeId) }
+}
+
+// G4. A card just created for a cell (decision 2): an empty cell takes it; next to an occupied one, a new cell at its
+// right holds it (never replacing a card). null when the cell is gone or the core refuses: reconcile's rule applies.
+export function placeNew(grid: Grid, nodeId: string, cellId: string, id: NewId = randomId): Grid | null {
+  const target = leaves(grid.root).find(cell => cell.id === cellId)
+  if (!target || leaves(grid.root).some(cell => cell.nodeId === nodeId)) return null
+  const out = grid.out.filter(other => other !== nodeId)
+  if (target.nodeId === null) return { ...grid, out, root: mapCells(grid.root, cell => cell.id === cellId ? { ...cell, nodeId } : cell) }
+  const root = dock(grid.root, emptyCell(id, nodeId), cellId, 'r', id)
+  return root !== grid.root && withinLimits(root) && leaves(root).some(cell => cell.nodeId === nodeId) ? { ...grid, out, root } : null
+}
+// A new empty cell on a side of `cellId`, or at the grid's outer edge (+ coluna / + linha): the grid and the new cell's
+// id; the same grid (and null) when the core refuses.
+export function addEmpty(grid: Grid, at: { cell: string; side: Side } | { edge: Side }, id: NewId = randomId): { grid: Grid; cell: string | null } {
+  const fresh = emptyCell(id)
+  const root = 'edge' in at ? dockRoot(grid.root, fresh, at.edge, id) : dock(grid.root, fresh, at.cell, at.side, id)
+  return root === grid.root || !withinLimits(root) || !leaves(root).some(cell => cell.id === fresh.id) ? { grid, cell: null } : { grid: { ...grid, root }, cell: fresh.id }
+}
+// Tirar da grade: the card goes to `out`, its cell stays, empty.
+export function takeOut(grid: Grid, cellId: string): Grid {
+  const target = leaves(grid.root).find(cell => cell.id === cellId)
+  if (!target?.nodeId) return grid
+  return { ...grid, root: empty(grid.root, cellId), out: [...grid.out.filter(other => other !== target.nodeId), target.nodeId] }
+}
+// Remover célula: the cell goes (its neighbours take the space); a card in it goes to `out`, never away.
+export function removeCell(grid: Grid, cellId: string, id: NewId = randomId): Grid {
+  const target = leaves(grid.root).find(cell => cell.id === cellId)
+  if (!target) return grid
+  const root = remove(grid.root, cellId, id)
+  if (root === grid.root) return grid
+  return { ...grid, root, out: target.nodeId ? [...grid.out.filter(other => other !== target.nodeId), target.nodeId] : grid.out }
 }
