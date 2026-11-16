@@ -7,6 +7,7 @@ import { freeName, ipcMessage, normalizeTitle, renamedData, type CardMenuItem } 
 import { connectCards, linkTargets, reopenCard, removeCard, switchCard, type Layouts } from './card-actions'
 import { cardsUsing } from './menus/component-switch'
 import { Context, type CardContext } from './cards/context'
+import { markFreshComponent } from './cards/component-fresh'
 import { Canvas } from './canvas/Canvas'
 import type { Area } from './canvas/DrawLayer'
 import { CardOptions, type OptionsTarget } from './menus/CardOptions'
@@ -208,6 +209,8 @@ function App() {
       if (!layout) return
       // A user copy keeps its factory id (C1): Voltar ao original still works if the copy is deleted.
       const node: CanvasNode = { id: crypto.randomUUID(), type: 'component', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title: freeName(layout, name), componentId, ...(listed?.origin ? { componentOrigin: listed.origin } : {}) } }
+      // T1: a new card with a required setting or secret without a value opens its dialog once (component-fresh).
+      markFreshComponent(node.id)
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
     }
     // Duplicar (§6): a new card of the same kind beside it. A Terminal is created by main from the same options (its

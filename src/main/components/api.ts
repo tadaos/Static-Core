@@ -1,4 +1,4 @@
-import { ComponentUsageState, type ComponentBinding, type ComponentManifest, type ComponentRequest } from '../../../packages/protocol/components'
+import { ComponentUsageState, componentSettingsStatus, type ComponentBinding, type ComponentManifest, type ComponentRequest } from '../../../packages/protocol/components'
 import type { ComponentAgents } from './agents'
 import { ComponentGit } from './git'
 import type { ComponentStorage, ComponentStorageLike } from './storage'
@@ -63,6 +63,9 @@ export class ComponentReadApi {
       // Basic, no grant (§6.4 §9): the user's own values for this component and the host's current theme tokens.
       case 'settings.get':
         return this.settings(binding, manifest)
+      // T1: each declared key, required or not, with a value or not; never the value.
+      case 'settings.status':
+        return componentSettingsStatus(manifest?.settings, this.settings(binding, manifest))
       case 'theme.get':
         return this.deps.theme()
       // Basic (§6.4 §10): which declared keys are filled and which this hash may use; never a value.
@@ -71,7 +74,8 @@ export class ComponentReadApi {
         return (manifest.secrets ?? []).map(secret => ({
           key: secret.key,
           set: this.deps.secrets?.isSet(binding.componentId, binding.workspaceId, secret.key) ?? false,
-          allowed: this.permits(binding, `secret:${secret.key}`)
+          allowed: this.permits(binding, `secret:${secret.key}`),
+          required: secret.required === true
         }))
       }
       case 'agents.list':

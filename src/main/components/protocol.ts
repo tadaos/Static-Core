@@ -195,7 +195,7 @@ addEventListener('message', e => {
     storage: Object.freeze({get: key => call('storage.get', {key}), set: (key, value) => call('storage.set', {key, value}), remove: key => call('storage.remove', {key})}),
     http: Object.freeze({request: options => call('http.request', options)}),
     jira: Object.freeze({search: options => call('jira.search', options)}),
-    settings: Object.freeze({get: () => call('settings.get')}),
+    settings: Object.freeze({get: () => call('settings.get'), status: () => call('settings.status')}),
     theme: Object.freeze({get: () => call('theme.get')}),
     secrets: Object.freeze({status: () => call('secrets.status')}),
     usage: Object.freeze({get: () => call('usage.get'), refresh: () => call('usage.refresh')}),

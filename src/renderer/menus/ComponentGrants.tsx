@@ -37,7 +37,7 @@ const valuesFailure = (error: unknown) => {
   if (code === 'component_manifest_invalid' || code === 'component_not_found') return 'O pacote do componente está ausente ou com o manifesto inválido; corrija-o no estúdio.'
   if (code === 'component_settings_quota') return 'As configurações passam de 4 KiB no total; encurte os textos.'
   if (code === 'component_settings_invalid') return 'Algum valor não serve para este manifesto (ele pode ter mudado); feche e abra de novo.'
-  if (code === 'component_secret_invalid') return 'A chave tem até 8 KiB, sem quebras de linha nem caracteres de controle.'
+  if (code === 'component_secret_invalid') return 'A chave tem até 8 KiB, sem quebras de linha nem caracteres de controle; numa chave em partes, preencha as obrigatórias, sem aspas nem barra invertida.'
   if (code === 'component_credential_unavailable') return 'O armazenamento seguro do sistema não está disponível; nada foi salvo.'
   return 'A operação falhou; nada mudou.'
 }
@@ -163,7 +163,8 @@ function SettingsTab({ workspaceId, componentId, submit }: { workspaceId: string
     <p className="modal-note">Valores deste componente neste projeto; o componente só os lê. Um campo igual ao padrão segue o padrão do manifesto.</p>
     {!state.settings.length && <p className="modal-note">Este componente não declara configurações.</p>}
     {state.settings.map(setting => {
-      const draft = drafts[setting.key], error = errors[setting.key], hint = `${setting.key} · ${settingDefaultLabel(setting)}`
+      const draft = drafts[setting.key], error = errors[setting.key]
+      const hint = `${setting.key} · ${settingDefaultLabel(setting)}${setting.required ? state.missing.includes(setting.key) ? ' · obrigatória, falta preencher' : ' · obrigatória' : ''}`
       return <div key={setting.key} className="component-setting" data-invalid={error ? true : undefined}>
         {setting.type === 'boolean'
           ? <label className="component-setting-check"><input type="checkbox" checked={draft === true} disabled={busy} onChange={event => change(setting.key, event.target.checked)}/>{setting.label}</label>
@@ -197,21 +198,33 @@ function SecretsTab({ workspaceId, componentId, onLabels }: { workspaceId: strin
   useEffect(() => { void api.componentSecretsState(workspaceId, componentId).then(load, error => setProblem(valuesFailure(error))) }, [workspaceId, componentId])
   const run = async (key: string, action: () => Promise<ComponentSecretsState>, message: string) => {
     setBusy(true); setProblem(''); setDone('')
-    try { load(await action()); setValues(({ [key]: _, ...rest }) => rest); setDone(message) } catch (error) { setProblem(valuesFailure(error)) } finally { setBusy(false) }
+    try { load(await action()); setValues(current => Object.fromEntries(Object.entries(current).filter(([each]) => each !== key && !each.startsWith(`${key}\n`)))); setDone(message) } catch (error) { setProblem(valuesFailure(error)) } finally { setBusy(false) }
   }
-  const define = (key: string, label: string) => { const value = values[key]; if (value) void run(key, () => api.componentSecretSet(workspaceId, componentId, key, value), `${label}: definida.`) }
+  // T1, a secret in parts: one write-only field per part (draft key "<secret>\n<field>"); the host joins and checks them.
+  const partsOf = (secret: ComponentSecretsState['secrets'][number]) => Object.fromEntries((secret.fields ?? []).map(field => [field.key, values[`${secret.key}\n${field.key}`] ?? '']))
+  const ready = (secret: ComponentSecretsState['secrets'][number]) => secret.fields ? secret.fields.every(field => !field.required || (values[`${secret.key}\n${field.key}`] ?? '').trim()) : Boolean(values[secret.key])
+  const define = (secret: ComponentSecretsState['secrets'][number]) => {
+    if (!ready(secret)) return
+    const value = secret.fields ? { parts: partsOf(secret) } : values[secret.key]
+    void run(secret.key, () => api.componentSecretSet(workspaceId, componentId, secret.key, value), `${secret.label}: definida.`)
+  }
+  const field = (secret: ComponentSecretsState['secrets'][number], draft: string, label: string, placeholder: string) =>
+    <input key={draft} type="password" autoComplete="new-password" spellCheck={false} aria-label={label} placeholder={placeholder}
+      value={values[draft] ?? ''} disabled={busy} onChange={event => setValues(current => ({ ...current, [draft]: event.target.value }))}
+      onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); define(secret) } }}/>
   if (!state) return problem ? <p className="modal-error" role="alert">{problem}</p> : <p className="modal-note">Lendo…</p>
   return <>
     <p className="modal-note component-secret-promise">{SECRET_PROMISE} A chave fica cifrada pelo sistema e não é mostrada de novo; para usá-la, o componente precisa também da permissão Chave em Permissões.</p>
     {!state.secrets.length && <p className="modal-note">Este componente não declara chaves.</p>}
     <ul className="component-grants" aria-label="Chaves do componente">
       {state.secrets.map(secret => <li key={secret.key} data-decision={secret.set ? 'allowed' : 'undecided'}>
-        <div><strong>{secret.label}</strong><small>{secret.key} · {secret.set ? 'definida' : 'não definida'}</small>
-          <input type="password" autoComplete="new-password" spellCheck={false} aria-label={`Valor de ${secret.label}`} placeholder={secret.set ? 'Nova chave (substitui a atual)' : 'Cole a chave'}
-            value={values[secret.key] ?? ''} disabled={busy} onChange={event => setValues(current => ({ ...current, [secret.key]: event.target.value }))}
-            onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); define(secret.key, secret.label) } }}/></div>
+        <div><strong>{secret.label}</strong><small>{secret.key} · {secret.set ? 'definida' : secret.required ? 'obrigatória, não definida' : 'não definida'}</small>
+          {secret.fields
+            ? secret.fields.map(part => <label key={part.key} className="component-secret-part">{part.label}{part.required ? '' : ' (opcional)'}
+              {field(secret, `${secret.key}\n${part.key}`, `${part.label} de ${secret.label}`, secret.set ? 'Novo valor (substitui o atual)' : 'Cole o valor')}</label>)
+            : field(secret, secret.key, `Valor de ${secret.label}`, secret.set ? 'Nova chave (substitui a atual)' : 'Cole a chave')}</div>
         <div className="component-grant-actions" role="group" aria-label={secret.label}>
-          <button type="button" disabled={busy || !values[secret.key]} onClick={() => define(secret.key, secret.label)}>Definir</button>
+          <button type="button" disabled={busy || !ready(secret)} onClick={() => define(secret)}>Definir</button>
           <button type="button" disabled={busy || !secret.set} onClick={() => void run(secret.key, () => api.componentSecretRemove(workspaceId, componentId, secret.key), `${secret.label}: removida.`)}>Remover</button>
         </div>
       </li>)}

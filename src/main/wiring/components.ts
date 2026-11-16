@@ -2,9 +2,9 @@ import { app, dialog, MessageChannelMain, protocol, webContents, type MessagePor
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
-import { componentSwitchedData, ComponentCardSummaryTarget, ComponentCredentialRef, ComponentCredentialUnselect, ComponentExposedTarget, ComponentHandshake, ComponentId, type ComponentBinding, type ComponentExposedView, type ComponentMessages, type ComponentMessagesStatus, type StudioPreviewExposed } from '../../../packages/protocol/components'
+import { componentSwitchedData, ComponentCardSummaryTarget, ComponentCredentialRef, ComponentCredentialUnselect, ComponentExposedTarget, ComponentHandshake, ComponentId, type ComponentBinding, type ComponentExposedView, type ComponentMessages, type ComponentMessagesStatus, type ComponentConfigChanged, type ComponentMissing, type StudioPreviewExposed } from '../../../packages/protocol/components'
 import { ComponentCardSummaries, ComponentMessageFeed, ExposedCardWatch, cardSummary, exposedKeys, exposedReaders, throttled } from '../components/exposed-view'
-import { componentSettingsHandlers } from '../components/settings'
+import { componentSettingsHandlers, componentTarget } from '../components/settings'
 import { componentSecretsHandlers } from '../components/secrets'
 import type { ComponentStatus, UsageProviderSetting } from '../../../packages/protocol'
 import { USAGE_PROVIDERS } from '../usage/registry'
@@ -253,6 +253,11 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     host.credentials.unselect(binding)
     return status(value!)
   })
+  // T1 (§6.4 §17): any card of this (workspace, component) reads component:missing again when its settings are saved or
+  // a secret is set or removed, from whichever card or the studio. Ids only, never a value.
+  const configChanged = (change: ComponentConfigChanged) => send('component:config-changed', change)
+  const stopSecretsWatch = host.secrets.onChange(change => configChanged({ workspaceId: change.workspaceId, componentId: change.componentId }))
+  window.once('closed', stopSecretsWatch)
   // Settings (§6.4 §9): by component and workspace, no proof (the user fills them even while the card fails). Only for an
   // installed or factory package whose manifest is valid now; values are checked against that manifest. Saving tells
   // the component's live instances in that workspace (event settings).
@@ -260,7 +265,7 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     settings: host.settings,
     workspace: workspaceId => store.workspace(workspaceId),
     load: async componentId => (await loadInstalledPackage(directory, componentId, factory)).manifest,
-    changed: (workspaceId, componentId) => host.router.settingsChanged(workspaceId, componentId),
+    changed: (workspaceId, componentId) => { host.router.settingsChanged(workspaceId, componentId); configChanged({ workspaceId, componentId }) },
     closed: () => closed
   })
   handle('component:settings-get', input => settingsIpc.get(input))
@@ -276,6 +281,17 @@ export function wireComponents(core: Core, launches: Launches, services: Service
   handle('component:secrets-state', input => secretsIpc.state(input))
   handle('component:secret-set', input => secretsIpc.set(input))
   handle('component:secret-remove', input => secretsIpc.remove(input))
+  // T1: what the card says while a required setting or secret of the installed manifest has no value (Falta
+  // configurar), and what opens the dialog when the card is created. Keys and labels only, never a value.
+  const missingTarget = componentTarget({ workspace: workspaceId => store.workspace(workspaceId), load: async componentId => (await loadInstalledPackage(directory, componentId, factory)).manifest, closed: () => closed }, 'component_settings_invalid')
+  handle('component:missing', async (input): Promise<ComponentMissing> => {
+    const { workspaceId, manifest } = await missingTarget(input)
+    const settings = new Set(host.settings.missing(manifest, workspaceId))
+    return {
+      settings: (manifest.settings ?? []).filter(setting => settings.has(setting.key)).map(setting => ({ key: setting.key, label: setting.label })),
+      secrets: host.secrets.missing(manifest, workspaceId).map(secret => ({ key: secret.key, label: secret.label }))
+    }
+  })
   // v1.2 §13 (plan decisions 8 and 9): what an instance exposes, shown to the user. The card's dialog asks for its node's
   // view (component:exposed-get) and, while it stays open, gets the new view at most twice a second
   // (component:exposed-changed) when its instance's exposed state changes or its workspace's layout is saved (Quem lê);

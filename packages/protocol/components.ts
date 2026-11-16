@@ -22,7 +22,9 @@ export const ComponentOrigin = z.string().max(2048).refine(value => {
 // v1.1 (compatible: schemaVersion stays 1, settings is optional): values the user fills per (component, workspace) in
 // the host, never by the component; the iframe only reads them (settings.get, on('settings')).
 export const ComponentSettingKey = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/)
-const settingBase = { key: ComponentSettingKey, label: z.string().min(1).max(80) }
+// T1 (Trello plan): required marks a key the component cannot work without; the host asks for it when the card is
+// created and the card says Falta configurar while it has no value (absent: false, so every older manifest is valid).
+const settingBase = { key: ComponentSettingKey, label: z.string().min(1).max(80), required: z.boolean().optional() }
 export const ComponentSettingText = z.string().max(1024).regex(/^[^\x00-\x08\x0b-\x1f\x7f]*$/)
 export const ComponentSetting = z.discriminatedUnion('type', [
   z.object({ ...settingBase, type: z.literal('text'), default: ComponentSettingText.optional() }).strict(),
@@ -46,6 +48,18 @@ export function componentSettingValid(setting: ComponentSetting, value: unknown)
     case 'select': return typeof value === 'string' && setting.options.includes(value)
   }
 }
+// T1: a setting has a value when it resolves to anything but null or a blank text; a required one without is missing.
+const settingSet = (value: ComponentSettingValue | null | undefined) => value !== null && value !== undefined && !(typeof value === 'string' && !value.trim())
+export function componentSettingsMissing(settings: ComponentSetting[] | undefined, resolved: Record<string, ComponentSettingValue | null>): string[] {
+  return (settings ?? []).filter(setting => setting.required && !settingSet(resolved[setting.key])).map(setting => setting.key)
+}
+// What settings.status() gives the component (T1): each declared key, whether it is required and whether it has a
+// value (saved or default); missing = required && !set. Never the value itself (settings.get has it).
+export const ComponentSettingStatus = z.array(z.object({ key: ComponentSettingKey, required: z.boolean(), set: z.boolean() }).strict())
+export type ComponentSettingStatus = z.infer<typeof ComponentSettingStatus>
+export function componentSettingsStatus(settings: ComponentSetting[] | undefined, resolved: Record<string, ComponentSettingValue | null>): ComponentSettingStatus {
+  return (settings ?? []).map(setting => ({ key: setting.key, required: setting.required === true, set: settingSet(resolved[setting.key]) }))
+}
 // What settings.get gives the component: every declared key, the saved value when it is still valid for this manifest,
 // else the default, else null. Saved values for keys the manifest no longer declares are not exposed.
 export function componentSettingsResolved(settings: ComponentSetting[] | undefined, saved: Record<string, unknown>): Record<string, ComponentSettingValue | null> {
@@ -60,20 +74,64 @@ export function componentSettingsResolved(settings: ComponentSetting[] | undefin
 // host never hands the value to the iframe: it only injects it as one header of http.request to the secret's origins,
 // with the http grant of that origin AND the per-key decision secret:<key>. The origin's server may reflect it back.
 export const ComponentSecretHeader = z.enum(['Authorization', 'X-API-Key'])
+// T1 (Trello plan): a secret in parts. fields are what the user types (e.g. API key and token); the host joins them by
+// format, where each field appears exactly once as {<field key>} and {value} does not appear, checks every part and
+// stores the joined text encrypted as one value. No part ever reaches the iframe, a log or a state.
+export const ComponentSecretFieldKey = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,31}$/).refine(value => value !== 'value')
+export const ComponentSecretField = z.object({
+  key: ComponentSecretFieldKey,
+  label: z.string().min(1).max(80),
+  // absent: true (a part may be left empty only when the manifest says required:false).
+  required: z.boolean().optional()
+}).strict()
+export type ComponentSecretField = z.infer<typeof ComponentSecretField>
+const placeholders = (format: string) => [...format.matchAll(/\{([a-zA-Z][a-zA-Z0-9_]*)\}/g)].map(match => match[1])
 export const ComponentSecret = z.object({
   key: ComponentSettingKey,
   label: z.string().min(1).max(80),
+  required: z.boolean().optional(),
   origins: z.array(ComponentOrigin).min(1).max(16),
+  fields: z.array(ComponentSecretField).min(1).max(8).optional(),
   inject: z.object({
     header: ComponentSecretHeader,
-    // {value} exactly once, no control characters (e.g. "Bearer {value}" or "{value}").
-    format: z.string().min(7).max(256).regex(/^[^\x00-\x1f\x7f]*$/).refine(value => value.split('{value}').length === 2)
+    // Without fields: {value} exactly once (e.g. "Bearer {value}" or "{value}"); with fields: each {<field>} once and
+    // no other placeholder. No control characters.
+    format: z.string().min(7).max(256).regex(/^[^\x00-\x1f\x7f]*$/)
   }).strict()
 }).strict().refine(value => new Set(value.origins).size === value.origins.length, { message: 'secret origins must be unique', path: ['origins'] })
+  .refine(value => {
+    if (!value.fields) return value.inject.format.split('{value}').length === 2
+    const keys = value.fields.map(field => field.key), found = placeholders(value.inject.format)
+    return new Set(keys).size === keys.length && found.length === keys.length && keys.every(key => found.filter(each => each === key).length === 1)
+  }, { message: 'format must hold {value} once, or each field once', path: ['inject', 'format'] })
 export type ComponentSecret = z.infer<typeof ComponentSecret>
 export const COMPONENT_SECRET_BYTES = 8192
 export const ComponentSecretValue = z.string().min(1).max(COMPONENT_SECRET_BYTES).regex(/^[^\x00-\x1f\x7f]+$/)
   .refine(value => new TextEncoder().encode(value).length <= COMPONENT_SECRET_BYTES)
+// One part as typed: no control characters, quotes or backslashes (a format may quote it).
+export const ComponentSecretPart = z.string().max(COMPONENT_SECRET_BYTES).regex(/^[^\x00-\x1f\x7f"\\]*$/)
+export const ComponentSecretParts = z.record(ComponentSecretFieldKey, ComponentSecretPart)
+// Host only: the text the parts make by the secret's format, or component_secret_invalid (not a secret in parts, an
+// unknown part, a required part left blank, a forbidden character, a result past 8 KiB). The error never quotes a part.
+export function componentSecretJoin(secret: ComponentSecret, parts: unknown): string {
+  const parsed = ComponentSecretParts.safeParse(parts)
+  if (!secret.fields || !parsed.success) throw new Error('component_secret_invalid')
+  const known = new Set(secret.fields.map(field => field.key))
+  if (Object.keys(parsed.data).some(key => !known.has(key))) throw new Error('component_secret_invalid')
+  const values = new Map<string, string>()
+  for (const field of secret.fields) {
+    const part = (Object.hasOwn(parsed.data, field.key) ? parsed.data[field.key] : '').trim()
+    if (!part && field.required !== false) throw new Error('component_secret_invalid')
+    values.set(field.key, part)
+  }
+  // One pass over the manifest's format: a part that holds "{other}" stays literal, never read as a placeholder.
+  const text = secret.inject.format.replace(/\{([a-zA-Z][a-zA-Z0-9_]*)\}/g, (whole, key: string) => values.get(key) ?? whole)
+  const joined = ComponentSecretValue.safeParse(text)
+  if (!joined.success) throw new Error('component_secret_invalid')
+  return joined.data
+}
+// What a stored value becomes in its header: a joined secret is already the header's text; a simple one fills {value}.
+export const componentSecretHeaderValue = (secret: ComponentSecret, value: string) => secret.fields ? value : secret.inject.format.replace('{value}', () => value)
 // v1.2 exposes (compatible: schemaVersion stays 1, exposes is optional): documentation of the keys the component may
 // publish with staticcore.expose; an undeclared key is still accepted (declared:false). The host's limits below.
 export const COMPONENT_EXPOSE_VALUE_BYTES = 65536
@@ -337,20 +395,37 @@ export const ComponentSettingsState = z.object({
   componentId: ComponentId,
   settings: z.array(ComponentSetting),
   // Saved values still valid for the installed manifest (filled keys only).
-  values: ComponentSettingValues
+  values: ComponentSettingValues,
+  // T1: required keys without a value (saved or default).
+  missing: z.array(ComponentSettingKey)
 }).strict()
 export type ComponentSettingsState = z.infer<typeof ComponentSettingsState>
 // The host's secrets IPC (main frame only), no proof, same target rule as settings. State never carries a value.
 export const ComponentSecretsTarget = ComponentSettingsTarget
-export const ComponentSecretSet = ComponentSecretsTarget.extend({ key: ComponentSettingKey, value: ComponentSecretValue }).strict()
+// value for a simple secret, parts for a secret in parts (T1); never both.
+export const ComponentSecretSet = z.union([
+  ComponentSecretsTarget.extend({ key: ComponentSettingKey, value: ComponentSecretValue }).strict(),
+  ComponentSecretsTarget.extend({ key: ComponentSettingKey, parts: ComponentSecretParts }).strict()
+])
+// T1, the host's view for the card: the required settings and secrets of the installed manifest still without a value.
+// T1: main tells the window a (workspace, component)'s settings or secrets changed; the card reads component:missing.
+export type ComponentConfigChanged = { workspaceId: string, componentId: string }
+export const componentConfigApplies = (change: ComponentConfigChanged, workspaceId: string, componentId: string | null) =>
+  change.workspaceId === workspaceId && change.componentId === componentId
+export type ComponentMissing = { settings: { key: string, label: string }[], secrets: { key: string, label: string }[] }
 export const ComponentSecretRemove = ComponentSecretsTarget.extend({ key: ComponentSettingKey }).strict()
 export const ComponentSecretsState = z.object({
   componentId: ComponentId,
-  secrets: z.array(z.object({ key: ComponentSettingKey, label: z.string(), set: z.boolean() }).strict())
+  secrets: z.array(z.object({
+    key: ComponentSettingKey, label: z.string(), set: z.boolean(), required: z.boolean(),
+    // A secret in parts: the fields the dialog asks for (labels only, never a part's value).
+    fields: z.array(z.object({ key: ComponentSecretFieldKey, label: z.string(), required: z.boolean() }).strict()).optional()
+  }).strict())
 }).strict()
 export type ComponentSecretsState = z.infer<typeof ComponentSecretsState>
 // What secrets.status() gives the component: declared keys, whether the user filled one, whether this hash may use it.
-export const ComponentSecretStatus = z.array(z.object({ key: ComponentSettingKey, set: z.boolean(), allowed: z.boolean() }).strict())
+// T1: required too; missing = required && !set.
+export const ComponentSecretStatus = z.array(z.object({ key: ComponentSettingKey, set: z.boolean(), allowed: z.boolean(), required: z.boolean() }).strict())
 export type ComponentSecretStatus = z.infer<typeof ComponentSecretStatus>
 export const ComponentReadCapability = z.enum(['agents', 'context', 'git', 'storage', 'usage'])
 export type ComponentReadCapability = z.infer<typeof ComponentReadCapability>
@@ -415,6 +490,7 @@ const request = z.object({ version: z.literal(1), kind: z.literal('request'), re
 export const ComponentRequest = z.discriminatedUnion('method', [
   request.extend({ method: z.literal('workspace.info'), params: empty }).strict(),
   request.extend({ method: z.literal('settings.get'), params: empty }).strict(),
+  request.extend({ method: z.literal('settings.status'), params: empty }).strict(),
   request.extend({ method: z.literal('theme.get'), params: empty }).strict(),
   request.extend({ method: z.literal('secrets.status'), params: empty }).strict(),
   request.extend({ method: z.literal('agents.list'), params: empty }).strict(),

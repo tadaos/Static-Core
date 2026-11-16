@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import {
-  COMPONENT_SETTINGS_BYTES, ComponentId, ComponentSettingValues, ComponentSettingsTarget, componentSettingValid, componentSettingsResolved,
+  COMPONENT_SETTINGS_BYTES, ComponentId, ComponentSettingValues, ComponentSettingsTarget, componentSettingValid, componentSettingsMissing, componentSettingsResolved,
   type ComponentManifest, type ComponentSettingsState, type ComponentSettingValues as Values
 } from '../../../packages/protocol/components'
 
@@ -39,7 +39,7 @@ export function componentSettingsHandlers(deps: ComponentTargetDeps & {
 }) {
   const target = componentTarget(deps, 'component_settings_invalid')
   const state = (manifest: ComponentManifest, workspaceId: string): ComponentSettingsState =>
-    ({ componentId: manifest.id, settings: manifest.settings ?? [], values: deps.settings.values(manifest, workspaceId) })
+    ({ componentId: manifest.id, settings: manifest.settings ?? [], values: deps.settings.values(manifest, workspaceId), missing: deps.settings.missing(manifest, workspaceId) })
   return {
     get: async (input: unknown) => {
       const { workspaceId, manifest } = await target(input)
@@ -87,6 +87,10 @@ export class ComponentSettings {
   resolved(manifest: ComponentManifest, workspaceId: string) {
     this.scope(manifest.id, workspaceId)
     return componentSettingsResolved(manifest.settings, this.saved(manifest.id, workspaceId))
+  }
+  // T1: the required keys of this manifest without a value (saved or default).
+  missing(manifest: ComponentManifest, workspaceId: string) {
+    return componentSettingsMissing(manifest.settings, this.resolved(manifest, workspaceId))
   }
   // Replaces the whole set: a key left out goes back to its default. Every key must be declared and its value valid for
   // its type; the stored JSON is at most 4 KiB. An empty set deletes the row.

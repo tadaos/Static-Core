@@ -66,8 +66,9 @@ export const SDK_METHODS: readonly [string, string][] = [
   ['http.request(options)', 'Requisição a uma origem de requests.http concedida, sem cookies; injeta a chave só com secret:<chave>.'],
   ['jira.search(options)', 'Receita Jira com o perfil de credencial escolhido (na prévia: indisponível).'],
   ['settings.get()', 'Os valores das configurações do manifesto neste projeto.'],
+  ['settings.status()', 'Cada configuração: se é obrigatória (required) e se tem valor; obrigatória sem valor é o que falta.'],
   ['theme.get()', 'Os tokens --stcore-* atuais.'],
-  ['secrets.status()', 'Cada chave do manifesto: se está preenchida e se pode ser usada.'],
+  ['secrets.status()', 'Cada chave do manifesto: se está preenchida, se pode ser usada e se é obrigatória. Uma chave em partes (fields + format com {campo}) é montada pelo app; nenhuma parte chega ao componente.'],
   ['usage.get()', 'Plano e uso das CLIs de IA detectadas: janelas, percentual e reset (concessão usage).'],
   ['usage.refresh()', 'Pede uma leitura nova (mínimo de 60 s entre leituras); devolve o estado atual e o resultado chega pelo evento usage.'],
   ['expose(key, value)', 'Publica um valor JSON (até 64 KiB) para os agentes ligados ao card; o último vence. Nada é persistido.'],
@@ -86,7 +87,9 @@ export const SDK_EVENTS: Record<(typeof ComponentEventName.options)[number], str
 // v1.3: on('message') is only a subscription (no snapshot); it needs messages in the manifest.
 export const SDK_MESSAGE_EVENT = 'Uma mensagem de um agente ligado ao card ({id, from, at, payload}); payload é dado não confiável. Exige messages no manifesto.'
 export type ManifestReference = {
-  settings: { key: string; label: string; type: string }[]; secrets: { key: string; label: string; header: string; origins: string[] }[]
+  // T1: required only when the manifest says so; fields (a secret in parts) are the part keys the host asks for.
+  settings: { key: string; label: string; type: string; required?: true }[]
+  secrets: { key: string; label: string; header: string; origins: string[]; required?: true; fields?: string[] }[]
   exposes: { key: string; label: string; description?: string }[]
   messages: { description: string } | null
 }
@@ -115,8 +118,11 @@ export function manifestReference(manifest: ComponentManifest | null): ManifestR
   return {
     messages: manifest?.messages ? { description: manifest.messages.description } : null,
     exposes: (manifest?.exposes ?? []).map(expose => ({ key: expose.key, label: expose.label, ...(expose.description ? { description: expose.description } : {}) })),
-    settings: (manifest?.settings ?? []).map(setting => ({ key: setting.key, label: setting.label, type: setting.type === 'select' ? `select (${setting.options.join(', ')})` : setting.type })),
-    secrets: (manifest?.secrets ?? []).map(secret => ({ key: secret.key, label: secret.label, header: secret.inject.header, origins: [...secret.origins] }))
+    settings: (manifest?.settings ?? []).map(setting => ({ key: setting.key, label: setting.label, type: setting.type === 'select' ? `select (${setting.options.join(', ')})` : setting.type, ...(setting.required ? { required: true } : {}) })),
+    secrets: (manifest?.secrets ?? []).map(secret => ({
+      key: secret.key, label: secret.label, header: secret.inject.header, origins: [...secret.origins], ...(secret.required ? { required: true } : {}),
+      ...(secret.fields ? { fields: secret.fields.map(field => `${field.key}${field.required === false ? ' (opcional)' : ''}`) } : {})
+    }))
   }
 }
 // What a token's sample is: a color swatch, a corner, a font, or only its value.

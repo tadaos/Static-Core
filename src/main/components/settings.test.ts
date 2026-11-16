@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { migrate } from '../database'
-import { ComponentBinding, ComponentManifest, ComponentRequest, componentSettingsResolved } from '../../../packages/protocol/components'
+import { ComponentBinding, ComponentManifest, ComponentRequest, componentSettingsMissing, componentSettingsResolved } from '../../../packages/protocol/components'
 import { ComponentSettings, componentSettingsHandlers } from './settings'
 import { ComponentAgents } from './agents'
 import { ComponentReadApi } from './api'
@@ -60,6 +60,15 @@ describe('component settings: manifest v1.1', () => {
   it('resolves saved, default and null, and hides values no longer valid', () => {
     expect(componentSettingsResolved(manifest.settings, { limit: 3, mode: 'z', extra: 1, title: 5 })).toEqual({ title: 'Olá', limit: 3, compact: false, mode: 'a' })
     expect(componentSettingsResolved(undefined, { a: 1 })).toEqual({})
+  })
+  it('T1: required is optional, and missing is a required key resolving to null or blank text', () => {
+    const settings = ComponentManifest.parse({ ...base, settings: [
+      { key: 'board', label: 'Quadro', type: 'text', required: true }, { key: 'mode', label: 'Modo', type: 'select', options: ['a'], required: true },
+      { key: 'on', label: 'Ligado', type: 'boolean', required: true, default: false }, { key: 'free', label: 'Livre', type: 'text' }] }).settings
+    expect(componentSettingsMissing(settings, componentSettingsResolved(settings, {}))).toEqual(['board', 'mode'])
+    expect(componentSettingsMissing(settings, componentSettingsResolved(settings, { board: '  ', mode: 'a' }))).toEqual(['board'])
+    expect(componentSettingsMissing(settings, componentSettingsResolved(settings, { board: 'x', mode: 'a' }))).toEqual([])
+    expect(ComponentManifest.safeParse({ ...base, settings: [{ key: 'a', label: 'x', type: 'text', required: 'yes' }] }).success).toBe(false)
   })
 })
 
@@ -133,7 +142,7 @@ describe('component settings: host IPC', () => {
   }
   it('gets and sets by component and workspace, notifies, and maps bad values to component_settings_invalid', async () => {
     const s = ipc()
-    expect(await s.handlers.get({ workspaceId: s.workspaceId, componentId: 'demo' })).toEqual({ componentId: 'demo', settings: manifest.settings, values: {} })
+    expect(await s.handlers.get({ workspaceId: s.workspaceId, componentId: 'demo' })).toEqual({ componentId: 'demo', settings: manifest.settings, values: {}, missing: [] })
     expect((await s.handlers.set({ workspaceId: s.workspaceId, componentId: 'demo', values: { limit: 4 } })).values).toEqual({ limit: 4 })
     expect(s.changed).toHaveBeenCalledWith(s.workspaceId, 'demo')
     for (const values of [{ limit: null }, { title: 'x'.repeat(1025) }, { title: Array.from({ length: 1234 }, () => ({})) }, 'x', null, [], { unknown: 1 }]) {

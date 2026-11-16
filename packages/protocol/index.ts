@@ -3,7 +3,7 @@ import type { AutoResumeCancelResult, AutoResumeDetailCode, AutoResumeProgress, 
 import type { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, DeliveryCaptureSaveResult } from './delivery-capture'
 import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } from './delivery'
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
-import type { ComponentBinding, ComponentCardSummary, ComponentSwitchResult,ComponentChanged, ComponentExposedView, ComponentHandshake, ComponentMessagesSeen, ComponentSecretsState, StudioPreviewExposed, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewDraftResult, StudioPreviewLogEvent } from './components'
+import type { ComponentBinding, ComponentCardSummary, ComponentSwitchResult,ComponentChanged, ComponentExposedView, ComponentHandshake, ComponentMessagesSeen, ComponentMissing, ComponentConfigChanged, ComponentSecretsState, StudioPreviewExposed, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewDraftResult, StudioPreviewLogEvent } from './components'
 import type { HookDiagnostics } from './hook-diagnostics'
 export * from './invocations'
 export * from './delivery'
@@ -211,6 +211,8 @@ export interface DesktopApi {
   // component_document_changed, component_not_found.
   componentSwitch(workspaceId: string, nodeId: string, componentId: string): Promise<ComponentSwitchResult>
   onComponentChanged(callback: (event: z.infer<typeof ComponentChanged>) => void): () => void
+  // T1: a (workspace, component)'s settings or secrets changed (any card or the studio); ids only.
+  onComponentConfigChanged(callback: (change: ComponentConfigChanged) => void): () => void
   onComponentEscape(callback: (node: { workspaceId: string; nodeId: string }) => void): () => void
   // An instance ended outside the card's own flow (the component navigated itself, a protocol error): Desconectado.
   onComponentRevoked(callback: (event: { node: { workspaceId: string; nodeId: string }; instance: string }) => void): () => void
@@ -237,7 +239,10 @@ export interface DesktopApi {
   // still needs the decision secret:<key> (componentAuthorize). Errors: component_manifest_invalid,
   // component_secret_invalid, component_credential_unavailable (no safeStorage).
   componentSecretsState(workspace: string, componentId: string): Promise<ComponentSecretsState>
-  componentSecretSet(workspace: string, componentId: string, key: string, value: string): Promise<ComponentSecretsState>
+  // T1: a secret in parts takes parts (the host joins them by the manifest's format); a simple one takes value.
+  componentSecretSet(workspace: string, componentId: string, key: string, value: string | { parts: Record<string, string> }): Promise<ComponentSecretsState>
+  // T1: the required settings and secrets of the installed manifest still without a value (keys and labels only).
+  componentMissing(workspace: string, componentId: string): Promise<ComponentMissing>
   componentSecretRemove(workspace: string, componentId: string, key: string): Promise<ComponentSecretsState>
   // v1.2 §13, Exposto (plan decision 8): the card's view (instance null: nothing live); asking also watches that node,
   // and while watched main sends its new view at most twice a second; unwatch when the dialog closes.

@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { migrate } from '../database'
-import { ComponentBinding, ComponentDecisionKey, ComponentHttpInput, ComponentManifest, ComponentRequest } from '../../../packages/protocol/components'
+import { ComponentBinding, ComponentDecisionKey, ComponentHttpInput, ComponentManifest, ComponentRequest, componentConfigApplies, componentSecretJoin } from '../../../packages/protocol/components'
 import { ComponentSecrets, cancelOnSecretChange, componentSecretsHandlers } from './secrets'
 import { ComponentDecisions } from './decisions'
 import { ComponentHttp } from './http'
@@ -87,7 +87,7 @@ describe('component secrets: manifest v1.1', () => {
 describe('component secrets: storage and host IPC', () => {
   it('encrypts, never lists a value, fails closed without safeStorage and cascades with the workspace', () => {
     const s = setup(['https://api.test'], [secret('token', ['https://api.test'])])
-    expect(s.store.state(s.manifest, s.binding.workspaceId)).toEqual({ componentId: 'demo', secrets: [{ key: 'token', label: 'token', set: false }] })
+    expect(s.store.state(s.manifest, s.binding.workspaceId)).toEqual({ componentId: 'demo', secrets: [{ key: 'token', label: 'token', set: false, required: false }] })
     s.store.set(s.manifest, s.binding.workspaceId, 'token', SECRET)
     const row = s.db.prepare('SELECT secret FROM component_secrets').get() as { secret: Uint8Array }
     expect(Buffer.from(row.secret).toString()).toBe(`encrypted:${SECRET}`)
@@ -108,8 +108,8 @@ describe('component secrets: storage and host IPC', () => {
     let open = true
     const ipc = componentSecretsHandlers({ secrets: s.store, workspace: () => ({ closed: !open }), load: async id => { if (id !== 'demo') throw new Error('nope'); return s.manifest } })
     const target = { workspaceId: s.binding.workspaceId, componentId: 'demo' }
-    expect(await ipc.set({ ...target, key: 'token', value: SECRET })).toEqual({ componentId: 'demo', secrets: [{ key: 'token', label: 'token', set: true }] })
-    expect(await ipc.state(target)).toEqual({ componentId: 'demo', secrets: [{ key: 'token', label: 'token', set: true }] })
+    expect(await ipc.set({ ...target, key: 'token', value: SECRET })).toEqual({ componentId: 'demo', secrets: [{ key: 'token', label: 'token', set: true, required: false }] })
+    expect(await ipc.state(target)).toEqual({ componentId: 'demo', secrets: [{ key: 'token', label: 'token', set: true, required: false }] })
     for (const bad of [{ ...target, key: 'token', value: `${SECRET}\u0000` }, { ...target, key: 'token', value: SECRET, extra: 1 }, { ...target, key: 'nope', value: SECRET }]) {
       const error = await ipc.set(bad).then(() => new Error('accepted'), value => value as Error)
       expect(error.message).toBe('component_secret_invalid')
@@ -119,7 +119,7 @@ describe('component secrets: storage and host IPC', () => {
     open = false
     await expect(ipc.set({ ...target, key: 'token', value: 'other' })).rejects.toThrow('component_not_found')
     open = true
-    expect(await ipc.remove({ ...target, key: 'token' })).toEqual({ componentId: 'demo', secrets: [{ key: 'token', label: 'token', set: false }] })
+    expect(await ipc.remove({ ...target, key: 'token' })).toEqual({ componentId: 'demo', secrets: [{ key: 'token', label: 'token', set: false, required: false }] })
   })
 })
 
@@ -237,9 +237,84 @@ describe('component secrets: bridge', () => {
     })
     const request = ComponentRequest.parse({ version: 1, kind: 'request', requestId: randomUUID(), method: 'secrets.status', params: {} })
     const value = await api.invoke(s.binding, request, undefined, s.manifest)
-    expect(value).toEqual([{ key: 'token', set: true, allowed: false }, { key: 'key', set: false, allowed: true }])
+    expect(value).toEqual([{ key: 'token', set: true, allowed: false, required: false }, { key: 'key', set: false, allowed: true, required: false }])
     expect(JSON.stringify(value)).not.toContain(SECRET)
     expect(ComponentRequest.safeParse({ ...request, params: { key: 'token' } }).success).toBe(false)
     expect(componentSdk).toContain("secrets: Object.freeze({status: () => call('secrets.status')})")
+  })
+})
+
+// T1 (Trello plan): required and a secret in parts.
+const KEY = 'k3y-abc', TOKEN = 'tok-xyz-987'
+const trello = (origins: string[]) => ({
+  key: 'trello', label: 'Trello', required: true, origins,
+  fields: [{ key: 'apiKey', label: 'API key' }, { key: 'token', label: 'Token' }, { key: 'note', label: 'Nota', required: false }],
+  inject: { header: 'Authorization' as const, format: 'OAuth oauth_consumer_key="{apiKey}", oauth_token="{token}"{note}' }
+})
+describe('component secrets: T1 required and parts', () => {
+  const parse = (value: unknown) => ComponentManifest.safeParse({ ...base, requests: { http: ['https://api.test'] }, secrets: [value] }).success
+  it('keeps old manifests valid and checks fields against the format', () => {
+    expect(parse(secret('token', ['https://api.test']))).toBe(true)
+    expect(parse({ ...secret('token', ['https://api.test']), required: true })).toBe(true)
+    expect(parse(trello(['https://api.test']))).toBe(true)
+    const t = trello(['https://api.test'])
+    expect(parse({ ...t, inject: { ...t.inject, format: 'OAuth {apiKey} {token}' } })).toBe(false)
+    expect(parse({ ...t, inject: { ...t.inject, format: 'OAuth {apiKey} {token} {note} {note}' } })).toBe(false)
+    expect(parse({ ...t, inject: { ...t.inject, format: 'OAuth {apiKey} {token} {note} {other}' } })).toBe(false)
+    expect(parse({ ...t, inject: { ...t.inject, format: '{value} {apiKey} {token} {note}' } })).toBe(false)
+    expect(parse({ ...t, fields: [...t.fields, { key: 'token', label: 'x' }] })).toBe(false)
+    expect(parse({ ...t, fields: [{ key: 'value', label: 'x' }], inject: { ...t.inject, format: 'Bearer {value}' } })).toBe(false)
+    expect(parse({ ...secret('token', ['https://api.test'], 'Authorization', 'Bearer token') })).toBe(false)
+  })
+  it('joins the parts in the host, stores one value, refuses bad parts without quoting them, and injects as is', async () => {
+    const origin = await serve(echo)
+    const s = setup([origin], [trello([origin]) as never, secret('simple', [origin], 'X-API-Key', '{value}')])
+    const target = { workspaceId: s.binding.workspaceId, componentId: 'demo' }
+    const ipc = componentSecretsHandlers({ secrets: s.store, workspace: () => ({}), load: async () => s.manifest })
+    expect((await ipc.state(target)).secrets[0]).toEqual({ key: 'trello', label: 'Trello', set: false, required: true, fields: [
+      { key: 'apiKey', label: 'API key', required: true }, { key: 'token', label: 'Token', required: true }, { key: 'note', label: 'Nota', required: false }] })
+    expect(s.store.missing(s.manifest, target.workspaceId).map(each => each.key)).toEqual(['trello'])
+    for (const parts of [{ apiKey: KEY }, { apiKey: KEY, token: '  ' }, { apiKey: KEY, token: `${TOKEN}"` }, { apiKey: KEY, token: `a\\b` }, { apiKey: KEY, token: TOKEN, extra: 'x' }, { apiKey: KEY, token: 'a\nb' }]) {
+      const failure = await ipc.set({ ...target, key: 'trello', parts }).catch(error => String(error))
+      expect(failure).toContain('component_secret_invalid')
+      expect(failure).not.toContain(KEY)
+    }
+    await expect(ipc.set({ ...target, key: 'trello', value: `OAuth ${KEY}` })).rejects.toThrow('component_secret_invalid')
+    await expect(ipc.set({ ...target, key: 'simple', parts: { a: 'b' } })).rejects.toThrow('component_secret_invalid')
+    await expect(ipc.set({ ...target, key: 'trello', value: 'x', parts: {} })).rejects.toThrow('component_secret_invalid')
+    const state = await ipc.set({ ...target, key: 'trello', parts: { apiKey: ` ${KEY} `, token: TOKEN } })
+    expect(JSON.stringify(state)).not.toContain(KEY)
+    expect(state.secrets[0].set).toBe(true)
+    expect(s.store.missing(s.manifest, target.workspaceId)).toEqual([])
+    expect(s.store.value('demo', target.workspaceId, 'trello')).toBe(`OAuth oauth_consumer_key="${KEY}", oauth_token="${TOKEN}"`)
+    s.allow(`http:${origin}`); s.allow('secret:trello')
+    expect(JSON.parse((await s.http.request(s.binding, ComponentHttpInput.parse({ url: `${origin}/x` }))).body).authorization).toBe(`OAuth oauth_consumer_key="${KEY}", oauth_token="${TOKEN}"`)
+  })
+  it('joins in one pass: a placeholder inside a part stays literal', () => {
+    const pair = { key: 'p', label: 'p', origins: ['https://api.test'], fields: [{ key: 'first', label: 'a' }, { key: 'second', label: 'b' }], inject: { header: 'Authorization' as const, format: 'Pair {first} / {second}' } }
+    const manifest = ComponentManifest.parse({ ...base, requests: { http: ['https://api.test'] }, secrets: [pair] })
+    expect(componentSecretJoin(manifest.secrets![0], { first: 'literal-{second}', second: 'token' })).toBe('Pair literal-{second} / token')
+    expect(componentSecretJoin(manifest.secrets![0], { first: '{first}', second: '$&' })).toBe('Pair {first} / $&')
+  })
+  it('tells listeners when a part secret is set or removed (the card reads what is missing again)', () => {
+    const s = setup(['https://api.test'], [trello(['https://api.test']) as never])
+    const seen: unknown[] = []
+    s.store.onChange(change => seen.push(change))
+    s.store.setParts(s.manifest, s.binding.workspaceId, 'trello', { apiKey: KEY, token: TOKEN })
+    s.store.remove('demo', s.binding.workspaceId, 'trello')
+    expect(seen).toEqual([{ componentId: 'demo', workspaceId: s.binding.workspaceId, key: 'trello' }, { componentId: 'demo', workspaceId: s.binding.workspaceId, key: 'trello' }])
+    expect(componentConfigApplies({ workspaceId: s.binding.workspaceId, componentId: 'demo' }, s.binding.workspaceId, 'demo')).toBe(true)
+    expect(componentConfigApplies({ workspaceId: s.binding.workspaceId, componentId: 'demo' }, s.binding.workspaceId, 'other')).toBe(false)
+    expect(componentConfigApplies({ workspaceId: randomUUID(), componentId: 'demo' }, s.binding.workspaceId, 'demo')).toBe(false)
+  })
+  it('secrets.status and settings.status say what is required and what is missing', async () => {
+    const s = setup(['https://api.test'], [trello(['https://api.test']) as never])
+    const manifest = ComponentManifest.parse({ ...s.manifest, settings: [
+      { key: 'board', label: 'Quadro', type: 'text', required: true }, { key: 'every', label: 'Intervalo', type: 'number', required: true, default: 60 }, { key: 'loose', label: 'Livre', type: 'text' }] })
+    const api = new ComponentReadApi({ workspace: id => ({ id, name: 'Test', cwd: '.' }), decision: () => false, agents: new ComponentAgents({ registry: { list: () => [] } as never, cards: () => [] }), theme: () => ({}), secrets: s.store })
+    const call = (method: string) => api.invoke(s.binding, ComponentRequest.parse({ version: 1, kind: 'request', requestId: randomUUID(), method, params: {} }), undefined, manifest)
+    expect(await call('secrets.status')).toEqual([{ key: 'trello', set: false, allowed: false, required: true }])
+    expect(await call('settings.status')).toEqual([{ key: 'board', required: true, set: false }, { key: 'every', required: true, set: true }, { key: 'loose', required: false, set: false }])
+    expect(componentSdk).toContain("status: () => call('settings.status')")
   })
 })

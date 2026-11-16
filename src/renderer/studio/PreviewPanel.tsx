@@ -359,10 +359,10 @@ function Reference({ componentId, manifestText, files, open }: { componentId: st
       : <p className="studio-reference-ok">Manifesto válido.</p>}
     {lint && <p className="studio-reference-warning" role="status"><strong>Aviso:</strong> {lint}</p>}
     <h4>Configurações (settings)</h4>
-    {declared.settings.length ? <dl>{declared.settings.map(setting => <div key={setting.key}><dt><code>{setting.key}</code></dt><dd>{setting.type} · {setting.label}</dd></div>)}</dl>
+    {declared.settings.length ? <dl>{declared.settings.map(setting => <div key={setting.key}><dt><code>{setting.key}</code></dt><dd>{setting.type} · {setting.label}{setting.required ? ' · obrigatória' : ''}</dd></div>)}</dl>
       : <p className="studio-muted">Nenhuma declarada.</p>}
     <h4>Chaves (secrets)</h4>
-    {declared.secrets.length ? <dl>{declared.secrets.map(secret => <div key={secret.key}><dt><code>{secret.key}</code></dt><dd>{secret.header} · {secret.label} · {secret.origins.join(', ')}</dd></div>)}</dl>
+    {declared.secrets.length ? <dl>{declared.secrets.map(secret => <div key={secret.key}><dt><code>{secret.key}</code></dt><dd>{secret.header} · {secret.label} · {secret.origins.join(', ')}{secret.required ? ' · obrigatória' : ''}{secret.fields ? ` · em partes: ${secret.fields.join(', ')}` : ''}</dd></div>)}</dl>
       : <p className="studio-muted">Nenhuma declarada.</p>}
     <h4>Exposes</h4>
     {declared.exposes.length ? <dl>{declared.exposes.map(expose => <div key={expose.key}><dt><code>{expose.key}</code></dt><dd>{expose.label}{expose.description ? ` · ${expose.description}` : ''}</dd></div>)}</dl>

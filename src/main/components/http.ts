@@ -1,6 +1,6 @@
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
-import { ComponentHttpInput, ComponentJiraInput, type ComponentBinding, type ComponentSecret } from '../../../packages/protocol/components'
+import { ComponentHttpInput, ComponentJiraInput, componentSecretHeaderValue, type ComponentBinding, type ComponentSecret } from '../../../packages/protocol/components'
 import type { ComponentCredentials } from './credentials'
 
 type HttpInput = ReturnType<typeof ComponentHttpInput.parse>
@@ -96,7 +96,7 @@ export class ComponentHttp {
         if (!this.deps.permits(binding, `secret:${secret.key}`)) continue
         const value = this.deps.secrets!.value(binding, secret.key)
         if (value === undefined) continue
-        headers[secret.inject.header.toLowerCase()] = secret.inject.format.replace('{value}', () => value)
+        headers[secret.inject.header.toLowerCase()] = componentSecretHeaderValue(secret, value)
         injected.push(secret)
       }
       if (injected.length) {

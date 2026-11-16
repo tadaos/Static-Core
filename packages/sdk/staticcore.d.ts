@@ -56,9 +56,11 @@ export interface StaticCore {
   storage: { get(key: string): Promise<unknown>, set(key: string, value: unknown): Promise<unknown>, remove(key: string): Promise<unknown> }
   http: { request(options: { url: string, method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', headers?: Record<string, string>, body?: string }): Promise<unknown> }
   jira: { search(options: Record<string, unknown>): Promise<unknown> }
-  settings: { get(): Promise<Record<string, unknown>> }
+  // status (T1): each declared key, whether the manifest marks it required and whether it has a value; required && !set
+  // is what is missing.
+  settings: { get(): Promise<Record<string, unknown>>, status(): Promise<{ key: string, required: boolean, set: boolean }[]> }
   theme: { get(): Promise<Record<string, string>> }
-  secrets: { status(): Promise<{ key: string, set: boolean, allowed: boolean }[]> }
+  secrets: { status(): Promise<{ key: string, set: boolean, allowed: boolean, required: boolean }[]> }
   // refresh respects the 60 s minimum between readings and resolves with the current state; the reading comes as 'usage'.
   usage: { get(): Promise<ComponentUsageState>, refresh(): Promise<ComponentUsageState> }
   escape(): void

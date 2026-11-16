@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import {
-  ComponentId, ComponentSecretRemove, ComponentSecretSet, ComponentSecretValue, ComponentSettingKey,
+  ComponentId, ComponentSecretRemove, ComponentSecretSet, ComponentSecretValue, ComponentSettingKey, componentSecretJoin,
   type ComponentManifest, type ComponentSecretsState
 } from '../../../packages/protocol/components'
 import type { ComponentSafeStorage } from './credentials'
@@ -34,7 +34,8 @@ export function componentSecretsHandlers(deps: ComponentTargetDeps & { secrets: 
       const parsed = ComponentSecretSet.safeParse(input)
       if (!parsed.success) throw new Error('component_secret_invalid')
       const { workspaceId, manifest } = await target({ workspaceId: parsed.data.workspaceId, componentId: parsed.data.componentId })
-      deps.secrets.set(manifest, workspaceId, parsed.data.key, parsed.data.value)
+      if ('parts' in parsed.data) deps.secrets.setParts(manifest, workspaceId, parsed.data.key, parsed.data.parts)
+      else deps.secrets.set(manifest, workspaceId, parsed.data.key, parsed.data.value)
       return deps.secrets.state(manifest, workspaceId)
     },
     remove: async (input: unknown) => {
@@ -74,12 +75,35 @@ export class ComponentSecrets {
   // The declared keys of this manifest and whether each is filled; never a value.
   state(manifest: ComponentManifest, workspaceId: string): ComponentSecretsState {
     this.scope(manifest.id, workspaceId)
-    return { componentId: manifest.id, secrets: (manifest.secrets ?? []).map(secret => ({ key: secret.key, label: secret.label, set: this.isSet(manifest.id, workspaceId, secret.key) })) }
+    return {
+      componentId: manifest.id,
+      secrets: (manifest.secrets ?? []).map(secret => ({
+        key: secret.key, label: secret.label, set: this.isSet(manifest.id, workspaceId, secret.key), required: secret.required === true,
+        ...(secret.fields ? { fields: secret.fields.map(field => ({ key: field.key, label: field.label, required: field.required !== false })) } : {})
+      }))
+    }
   }
-  // Only a key the installed manifest declares.
+  // T1: the required secrets of this manifest still without a value.
+  missing(manifest: ComponentManifest, workspaceId: string) {
+    this.scope(manifest.id, workspaceId)
+    return (manifest.secrets ?? []).filter(secret => secret.required && !this.isSet(manifest.id, workspaceId, secret.key))
+  }
+  // T1: a secret in parts. The host joins the parts by the manifest's format (componentSecretJoin checks each) and stores
+  // the joined text as one value; a simple secret refuses parts and a secret in parts refuses a raw value.
+  setParts(manifest: ComponentManifest, workspaceId: string, key: string, parts: unknown) {
+    this.scope(manifest.id, workspaceId, key)
+    const secret = (manifest.secrets ?? []).find(each => each.key === key)
+    if (!secret?.fields) throw new Error('component_secret_invalid')
+    this.store(manifest.id, workspaceId, key, componentSecretJoin(secret, parts))
+  }
+  // Only a key the installed manifest declares, and only a simple one.
   set(manifest: ComponentManifest, workspaceId: string, key: string, value: unknown) {
     this.scope(manifest.id, workspaceId, key)
-    if (!(manifest.secrets ?? []).some(secret => secret.key === key)) throw new Error('component_secret_invalid')
+    const secret = (manifest.secrets ?? []).find(each => each.key === key)
+    if (!secret || secret.fields) throw new Error('component_secret_invalid')
+    this.store(manifest.id, workspaceId, key, value)
+  }
+  private store(componentId: string, workspaceId: string, key: string, value: unknown) {
     const parsed = ComponentSecretValue.safeParse(value)
     if (!parsed.success) throw new Error('component_secret_invalid')
     let secret: Buffer
@@ -87,8 +111,8 @@ export class ComponentSecrets {
       this.available()
       secret = this.safeStorage.encryptString(parsed.data)
     } catch { throw new Error('component_credential_unavailable') }
-    this.db.prepare('INSERT INTO component_secrets VALUES(?,?,?,?) ON CONFLICT(component_id,workspace_id,key) DO UPDATE SET secret=excluded.secret').run(manifest.id, workspaceId, key, secret)
-    this.changed({ componentId: manifest.id, workspaceId, key })
+    this.db.prepare('INSERT INTO component_secrets VALUES(?,?,?,?) ON CONFLICT(component_id,workspace_id,key) DO UPDATE SET secret=excluded.secret').run(componentId, workspaceId, key, secret)
+    this.changed({ componentId, workspaceId, key })
   }
   // Also a key the manifest no longer declares (the user cleans up what was left); idempotent.
   remove(componentId: string, workspaceId: string, key: string) {

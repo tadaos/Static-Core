@@ -1,7 +1,8 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { NodeProps } from '@xyflow/react'
-import { ComponentHandshake, ComponentReady } from '../../../packages/protocol/components'
+import { ComponentHandshake, ComponentReady, componentConfigApplies, type ComponentMissing } from '../../../packages/protocol/components'
+import { missingSummary, takeFreshComponent } from './component-fresh'
 import type { ComponentStatus } from '../../../packages/protocol'
 import { api } from '../api'
 import { ComponentDialog, capabilityLabel, type ComponentDialogTab } from '../menus/ComponentGrants'
@@ -77,6 +78,25 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   const readStatus = () => { if (instance) void api.componentStatus(workspaceId, id, instance).then(setStatus, () => setStatus(null)) }
   useEffect(() => { setStatus(null); readStatus() }, [instance])
   const undecided = status?.grants.filter(grant => grant.decision === 'undecided') ?? []
+  // T1: the required settings and secrets still without a value (read again when the dialog closes). A card this window
+  // just created opens the dialog on the right tab by itself, once; any card says Falta configurar while it lasts.
+  const [missing, setMissing] = useState<ComponentMissing | null>(null)
+  const [missingRead, setMissingRead] = useState(0)
+  useEffect(() => {
+    if (!componentId) return
+    let alive = true
+    void api.componentMissing(workspaceId, componentId).then(next => {
+      if (!alive) return
+      setMissing(next)
+      const summary = missingSummary(next)
+      if (takeFreshComponent(id) && summary) setDialog(current => current ?? { tab: summary.tab, status: null })
+    }, () => { if (alive) setMissing(null) })
+    return () => { alive = false }
+  }, [workspaceId, componentId, missingRead, attempt])
+  // Saved elsewhere (another card of this component, the studio) or the manifest changed (required can appear): read again.
+  useEffect(() => api.onComponentConfigChanged(change => { if (componentConfigApplies(change, workspaceId, componentId)) setMissingRead(value => value + 1) }), [workspaceId, componentId])
+  useEffect(() => api.onComponentChanged(change => { if (change.node.workspaceId === workspaceId && change.node.nodeId === id) setMissingRead(value => value + 1) }), [workspaceId, id])
+  const lacking = missingSummary(missing)
   useEffect(() => {
     let alive = true
     setReservation(null); setPhase('reserving'); setProblem(null)
@@ -174,9 +194,10 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
       {status && status.grants.length > 0 && <button className="nodrag component-grants-open" onClick={() => openDialog('grants')}>Permissões</button>}</CardHeader>
     {problem && <p className="card-hint" role="status">{problem}<button className="nodrag" onClick={() => setAttempt(value => value + 1)}>Recarregar</button>
       {phase === 'error' && recordedOrigin && context.switchComponent && <button className="nodrag" title={`Volta a usar ${recordedOrigin}`} onClick={() => ask({ id: recordedOrigin, name: recordedOrigin }, true)}>Voltar ao original</button>}</p>}
+    {lacking && <p className="card-hint" role="status">{lacking.text}<button className="nodrag" onClick={() => openDialog(lacking.tab)}>Configurar</button></p>}
     {!problem && status && undecided.length > 0 && <p className="card-hint" role="status">Este componente pede acesso a: {undecided.map(grant => capabilityLabel(grant.capability)).join(', ')}.<button className="nodrag" onClick={() => openDialog('grants')}>Revisar</button></p>}
     {dialog && componentId && createPortal(<div className="nokey nodrag nowheel"><ComponentDialog workspaceId={workspaceId} componentId={componentId} name={dialog.status?.name ?? title} tab={dialog.tab}
-      card={dialog.status ? { nodeId: id, initial: dialog.status } : undefined} node={id} onClose={() => { setDialog(null); readStatus() }}/></div>, document.body)}
+      card={dialog.status ? { nodeId: id, initial: dialog.status } : undefined} node={id} onClose={() => { setDialog(null); readStatus(); setMissingRead(value => value + 1) }}/></div>, document.body)}
     {switching && createPortal(<div className="nokey nodrag nowheel"><Modal label={switching.back ? 'Voltar ao original' : 'Usar cópia'} onClose={() => setSwitching(null)} onSubmit={confirmSwitch}>
       <p>O card <strong>{title}</strong> passa a usar <strong>{switching.name}</strong> (<code>{switching.id}</code>). {SWITCH_WARNING}</p>
       {!switching.back && <p className="modal-note">O componente pede de novo o que ainda não foi concedido a ele.</p>}
