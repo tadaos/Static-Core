@@ -21,6 +21,7 @@ const CAPABILITIES: Record<string, [string, string]> = {
   context: ['Contexto dos agentes', 'Ver o estado de contexto de cada agente.'],
   git: ['Git', 'Ver a pasta do projeto e o histórico de commits.'],
   storage: ['Armazenamento', 'Guardar dados deste componente neste projeto (até 1 MiB).'],
+  dispatch: ['Entregar a agentes', 'Ver os terminais ligados a este card (nome e se estão ocupados) e propor um texto curto a um deles. Cada envio aparece numa faixa sobre o card e só é entregue se você aprovar.'],
   usage: ['Uso das IAs', 'Ver plano e uso das suas CLIs de IA: nome, versão, plano, percentual usado e horário de reset. Nunca contas, e-mails nem credenciais.']
 }
 // labels: the manifest's secret labels by key (secret:<key> shows as its label).

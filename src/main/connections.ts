@@ -24,7 +24,13 @@ export function edgeConnections(store: Store, registry: SessionRegistry) {
   function connected(origin: string, target: string): boolean {
     if (origin === target) return false
     const from = cardOf(origin)
-    if (!from) return false
+    // v2 V5 (§6.4 §23): a component's dispatch has its node as origin; the edge is the same in both directions.
+    // Only a component node is ever such an origin (never a note or a Portal).
+    if (!from) {
+      const to = cardOf(target)
+      const layout = to && layoutOf(to.workspaceId)
+      return !!layout && layout.nodes.some(node => node.id === origin && node.type === 'component') && connected(target, origin)
+    }
     const layout = layoutOf(from.workspaceId)
     if (!layout) return false
     const a = terminalNode(layout, from.cardId)

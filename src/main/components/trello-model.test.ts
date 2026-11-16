@@ -40,7 +40,7 @@ const raw = () => ({
 describe('trello component', () => {
   it('ships a valid manifest with the required secret in parts for api.trello.com', () => {
     const manifest = ComponentManifest.parse(JSON.parse(readFileSync(join(root, 'component.json'), 'utf8')))
-    expect(manifest.requests).toEqual({ http: ['https://api.trello.com'], storage: true, open: ['https://trello.com'] })
+    expect(manifest.requests).toEqual({ http: ['https://api.trello.com'], storage: true, open: ['https://trello.com'], dispatch: true })
     expect(manifest.messages?.description).toContain('"op":"detail"')
     expect(manifest.exposes!.map(expose => expose.key)).toEqual(['status', 'board', 'index', 'queue', 'changes', 'requests', 'actions'])
     const secret = manifest.secrets![0]
@@ -89,6 +89,27 @@ describe('trello component', () => {
     expect(model.actionsValue({ set: true, allowed: false })).toMatchObject({ available: false, reason: expect.stringContaining('Permissões') })
     expect(model.bytes(model.actionsValue(null))).toBeLessThanOrEqual(model.BUDGET.actions)
     expect(model.receiptText({ state: 'rejected', status: 404 })).toBe('erro 404 do Trello')
+    // v2 V5: the hand-off text: short id, sanitized and cut title, how to read; never the description.
+    const handoff = (M as unknown as { handoffText(card: unknown): string }).handoffText({ id: 'abcdef123456', name: 'Revisar‮ o\nplano ' + 'x'.repeat(100), desc: 'SEGREDO da descrição' })
+    expect(handoff).toMatch(/^Tarefa Trello 123456 Revisar o plano x+…: leia com stcore component read <card do Trello> --key task\.abcdef123456/)
+    expect(handoff).not.toMatch(/SEGREDO|‮|\n/)
+    expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(1024)
+    // Codex P2: no dispatch when the pin failed, the board changed, the task left or its detail is not exposed yet.
+    const ho = M as unknown as { handoffBlock(...args: unknown[]): string, handoffBadge(receipt: unknown, label: string): string }
+    const board = { cards: [{ id: 'c1' }] }
+    expect(ho.handoffBlock(null, 1, 1, board, 'c1', true)).toBe('')
+    expect(ho.handoffBlock('trello_pin_limit', 1, 1, board, 'c1', false)).toContain('Até 5 tarefas')
+    for (const failed of ['trello_failed', 'trello_stale']) expect(ho.handoffBlock(failed, 1, 1, board, 'c1', false)).toContain(failed)
+    expect(ho.handoffBlock(null, 1, 2, board, 'c1', true)).toContain('quadro mudou')
+    expect(ho.handoffBlock(null, 1, 1, board, 'c9', true)).toContain('quadro mudou')
+    expect(ho.handoffBlock(null, 1, 1, null, 'c1', true)).toContain('quadro mudou')
+    expect(ho.handoffBlock(null, 1, 1, board, 'c1', false)).toContain('ainda não foi exposto')
+    // Codex P2: uncertain is not "não enviada".
+    expect(ho.handoffBadge({ state: 'uncertain' }, 'Codex')).toBe('entrega incerta a Codex: confira no agente')
+    expect(ho.handoffBadge({ state: 'sending' }, 'Codex')).toBe('na fila de Codex')
+    expect(ho.handoffBadge({ state: 'confirmed' }, 'Codex')).toBe('enviada a Codex')
+    expect(ho.handoffBadge(undefined, 'Codex')).toContain('aguardando')
+    expect(ho.handoffBadge({ state: 'failed_unsent' }, 'Codex')).toContain('não enviada a Codex')
     expect(model.receiptText({ state: 'uncertain' })).toContain('incerto')
     expect(model.receiptText({ state: 'failed_unsent', code: 'component_credential_unavailable' })).toContain('sem token')
   })

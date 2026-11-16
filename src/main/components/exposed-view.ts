@@ -3,6 +3,7 @@ import {
   type ComponentExposedView, type ComponentMessageSeen, type ComponentMessageSender, type ComponentMessagesSeen
 } from '../../../packages/protocol/components'
 import type { Layout } from '../../../packages/protocol'
+import { createHash } from 'node:crypto'
 import type { ComponentInstanceKind } from './bridge'
 import type { ComponentExposedSnapshot } from './exposed'
 
@@ -39,6 +40,20 @@ export function exposedKeys(exposes: readonly ComponentExpose[], snapshot: Pick<
 export function exposedReaders(layout: Pick<Layout, 'nodes' | 'edges'>, nodeId: string) {
   const linked = new Set(layout.edges.flatMap(edge => edge.source === nodeId ? [edge.target] : edge.target === nodeId ? [edge.source] : []))
   return layout.nodes.filter(each => each.type === 'terminal' && linked.has(each.id)).map(each => ({ nodeId: each.id, title: typeof each.data.title === 'string' ? each.data.title : '' }))
+}
+// v2 V5 (§6.4 §23): the dispatch targets of a card instance: terminal cards linked to its node with a live agent
+// (status answers that card's agent or throws), each with an id opaque to the component (bound to the instance).
+export function dispatchTargets(layout: Pick<Layout, 'nodes' | 'edges'>, binding: Pick<ComponentBinding, 'instance' | 'nodeId'>, status: (sessionId: string) => { state: string, agent: { id: string } | null }) {
+  return exposedReaders(layout, binding.nodeId).flatMap(reader => {
+    const sessionId = layout.nodes.find(node => node.id === reader.nodeId)?.data.sessionId
+    if (typeof sessionId !== 'string') return []
+    let current: ReturnType<typeof status>
+    try { current = status(sessionId) } catch { return [] }
+    if (!current.agent) return []
+    const id = createHash('sha256').update(`${binding.instance}:${reader.nodeId}`).digest('hex').slice(0, 24)
+    const state: 'idle' | 'busy' | 'unknown' = current.state === 'idle' || current.state === 'busy' ? current.state : 'unknown'
+    return [{ id, nodeId: reader.nodeId, label: (reader.title || 'Terminal').slice(0, 80), agentId: current.agent.id, state }]
+  })
 }
 type Target = { workspaceId: string, nodeId: string }
 type Timers = Parameters<typeof throttled>[2]

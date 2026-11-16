@@ -32,6 +32,13 @@ it('a connection is the whole permission: edges of the saved layout, either dire
     // An invocation typed in a card is that card: it inherits the card's connections both ways.
     const invocation = registry.create(workspace.id, 'claude'); invocation.shellId = a.id
     expect(connected(invocation.id, b.id)).toBe(true); expect(connected(b.id, invocation.id)).toBe(true); expect(connected(invocation.id, NOTE)).toBe(true); expect(connected(invocation.id, a.id)).toBe(false)
+    // v2 V5: a component node may be the origin (its dispatch), over the same edge; a note or Portal never is.
+    const COMPONENT = randomUUID()
+    store.saveLayout(workspace.id, { ...layout, nodes: [...layout.nodes, { id: COMPONENT, type: 'component', schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title: 'Trello', componentId: 'trello' } }], edges: [...layout.edges, { id: 'cb', source: COMPONENT, target: B }] })
+    expect(connected(COMPONENT, b.id)).toBe(true); expect(connected(COMPONENT, a.id)).toBe(false); expect(connected(COMPONENT, COMPONENT)).toBe(false)
+    expect(connected(NOTE, a.id)).toBe(false); expect(connected(PORTAL, b.id)).toBe(false)
+    store.saveLayout(workspace.id, layout)
+    expect(connected(COMPONENT, b.id)).toBe(false)
     // The request layer and the note services read the same answer.
     expect(requests.connected(a.id, b.id)).toBe(true)
     const services = sessionServices(store, requests, () => [])

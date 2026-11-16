@@ -190,7 +190,11 @@ addEventListener('message', e => {
     expose,
     unexpose,
     workspace: Object.freeze({info: () => call('workspace.info')}),
-    agents: Object.freeze({list: () => call('agents.list'), status: id => call('agents.status', {id}), context: id => call('agents.context', {id})}),
+    // v2 V5: targets()/dispatch() are the dispatch grant (only the agents linked to this card; each send is approved in
+    // the host's band and answers a receipt; delivered, never "accepted").
+    agents: Object.freeze({list: () => call('agents.list'), status: id => call('agents.status', {id}), context: id => call('agents.context', {id}),
+      targets: () => call('dispatch.targets'),
+      dispatch: (target, text, requestId = (crypto.randomUUID ? crypto.randomUUID() : ([1e7]+-1e3+-4e3+-8e3+-1e11).replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)))) => call('dispatch.send', {requestId, target, text})}),
     git: Object.freeze({log: (opts = {}) => call('git.log', opts)}),
     storage: Object.freeze({get: key => call('storage.get', {key}), set: (key, value) => call('storage.set', {key, value}), remove: key => call('storage.remove', {key})}),
     http: Object.freeze({request: options => call('http.request', options)}),

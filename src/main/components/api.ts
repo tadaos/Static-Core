@@ -1,4 +1,4 @@
-import { ComponentUsageState, componentOpenUrl, componentSettingsStatus, type ComponentReaders, type ComponentBinding, type ComponentManifest, type ComponentRequest } from '../../../packages/protocol/components'
+import { ComponentUsageState, componentOpenUrl, componentSettingsStatus, type ComponentReaders, type ComponentDispatchTarget, type ComponentBinding, type ComponentManifest, type ComponentRequest } from '../../../packages/protocol/components'
 import type { ComponentAgents } from './agents'
 import { ComponentGit } from './git'
 import type { ComponentStorage, ComponentStorageLike } from './storage'
@@ -32,6 +32,11 @@ export class ComponentReadApi {
     actions?: Pick<ComponentActions, 'propose' | 'receipts'>
     // v2 V3: a storage.set/remove by this (component, workspace) changes what pending proposals were made against.
     storageChanged?: (binding: ComponentBinding) => void
+    // v2 V5 (§23): the linked agent cards (opaque ids) and a dispatch proposal for the band.
+    dispatch?: {
+      targets(binding: ComponentBinding): ComponentDispatchTarget[]
+      propose(binding: ComponentBinding, target: string, requestId: string, text: string): unknown
+    }
     now?: () => number
     // §6.4 §12: a studio preview's binding is judged by its session (grants and storage in memory), never by the
     // persisted decisions or namespace, also once the session is gone (then nothing is allowed).
@@ -94,6 +99,13 @@ export class ComponentReadApi {
       }
       case 'actions.receipts':
         return this.receipts(binding)
+      // v2 V5 (§23): the router already required requests.dispatch and the dispatch grant. A preview never dispatches.
+      case 'dispatch.targets':
+        if (this.deps.preview?.is(binding) || !this.deps.dispatch) throw new Error('component_permission_denied')
+        return this.deps.dispatch.targets(binding)
+      case 'dispatch.send':
+        if (this.deps.preview?.is(binding) || !this.deps.dispatch) throw new Error('component_permission_denied')
+        return this.deps.dispatch.propose(binding, request.params.target, request.params.requestId, request.params.text)
       // Basic (§6.4 §10): which declared keys are filled and which this hash may use; never a value.
       case 'secrets.status': {
         if (!manifest || manifest.id !== binding.componentId) throw new Error('component_protocol_invalid')

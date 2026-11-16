@@ -8,7 +8,7 @@ import { ComponentReadApi } from '../components/api'
 import type { ComponentInstance, ComponentInstanceKind } from '../components/bridge'
 import { ComponentExposed } from '../components/exposed'
 import { ComponentActions } from '../components/actions'
-import { exposedReaders } from '../components/exposed-view'
+import { dispatchTargets as dispatchTargetsOf, exposedReaders } from '../components/exposed-view'
 import { ComponentCredentials, componentCredentialHandlers } from '../components/credentials'
 import { ComponentDecisions } from '../components/decisions'
 import { ComponentHttp, type ComponentFetch } from '../components/http'
@@ -111,6 +111,9 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
     }
   })
   const stopSecretVersions = secrets.onChange(change => bump(change.componentId, change.workspaceId))
+  // v2 V5 (§6.4 §23): the dispatch targets of a card instance: the terminal cards linked to its node by an edge with a
+  // live agent now, each with an opaque id (per instance, never a session id), its label and idle/busy when known.
+  const dispatchTargets = (binding: ComponentBinding) => dispatchTargetsOf(store.workspace(binding.workspaceId).layout, binding, sessionId => agents.status(binding.workspaceId, sessionId))
   // Uso das IAs (U3): one service per app, its cache, locks and preferences shared by every instance on this account.
   // It reads only while a visible, granted card holds a retain (router.cardVisible); the preview never does.
   const usageDir = sharedUsageDir()
@@ -126,6 +129,14 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
     agents, theme, http, settings, secrets, preview,
     storage: new ComponentStorage(store.db),
     actions: { propose: (...args) => actions.propose(...args), receipts: (...args) => actions.receipts(...args) },
+    dispatch: {
+      targets: binding => dispatchTargets(binding).map(each => ({ id: each.id, label: each.label, state: each.state })),
+      propose: (binding, target, requestId, text) => {
+        const recipient = dispatchTargets(binding).find(each => each.id === target)
+        if (!recipient) throw new Error('component_not_connected')
+        return actions.proposeDispatch(binding, { nodeId: recipient.nodeId, label: recipient.label }, requestId, text)
+      }
+    },
     storageChanged: binding => bump(binding.componentId, binding.workspaceId),
     // v2 V1 (§20): only the count of terminal cards linked by an edge, from the saved layout.
     readers: (workspaceId, nodeId) => exposedReaders(store.workspace(workspaceId).layout, nodeId).length,
@@ -166,5 +177,5 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
   }
   const onExposedChanged = (listener: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) => { exposedListeners.add(listener); return () => { exposedListeners.delete(listener) } }
   const onListeningChanged = (listener: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) => { listeningListeners.add(listener); return () => { listeningListeners.delete(listener) } }
-  return { api, actions, bump, live, permits, decisions, credentials, settings, secrets, router, http, usage, usagePreferences, onExposedChanged, onListeningChanged, close() { for (const each of unsubscribe) each(); router.close(); fakeUsage?.close() } }
+  return { api, actions, bump, live, permits, dispatchTargets, decisions, credentials, settings, secrets, router, http, usage, usagePreferences, onExposedChanged, onListeningChanged, close() { for (const each of unsubscribe) each(); router.close(); fakeUsage?.close() } }
 }

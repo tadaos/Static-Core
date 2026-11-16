@@ -30,7 +30,9 @@ export function ActionBand({ proposal, component, onApprove, onDeny }: {
     data-action={proposal.action.key} onPointerDown={stop} onMouseDown={stop}
     onKeyDown={event => { event.stopPropagation(); if (event.key === 'Escape') { event.preventDefault(); run(onDeny) } }}>
     <p className="action-band-title"><strong>{who}</strong> pede: <strong>{proposal.action.label}</strong>{proposal.actor.kind === 'agent' ? <> em {component}</> : null}</p>
-    <p className="action-band-request"><code>{proposal.action.method} {proposal.action.origin}{proposal.action.path}</code></p>
+    {proposal.kind === 'dispatch'
+      ? <p className="action-band-request">Destino: o agente do card <strong>{proposal.recipient}</strong>, pelas mensagens do stcore.</p>
+      : <p className="action-band-request"><code>{proposal.action.method} {proposal.action.origin}{proposal.action.path}</code></p>}
     <dl className="action-band-params">
       {Object.entries(proposal.params).map(([key, value]) => {
         const spec = proposal.labels[key]

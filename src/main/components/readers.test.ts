@@ -53,6 +53,14 @@ describe('component readers (v2 V1)', () => {
     expect(await card.call('readers.get')).toEqual({ ok: true, value: { count: 0 } })
     s.router.close()
   })
+  it('v2 V5: dispatch.targets and dispatch.send are refused in a studio preview and without requests.dispatch', async () => {
+    const preview = new Set<string>(), s = setup(preview)
+    const card = s.connect()
+    preview.add(card.binding.instance)
+    expect(await card.call('dispatch.targets')).toMatchObject({ ok: false, code: 'component_permission_denied' })
+    expect(await card.call('dispatch.send', { requestId: randomUUID(), target: 'a'.repeat(24), text: 'oi' })).toMatchObject({ ok: false, code: 'component_permission_denied' })
+    s.router.close()
+  })
   it('on(readers) sends a snapshot, then one only when the count changes, for that workspace', async () => {
     vi.useFakeTimers()
     try {

@@ -20,7 +20,9 @@ const S = {
   inFlight: false, pending: false, again: false, visible: false, cooldownUntil: 0, note: '',
   // v2 V4: the write token's status (secrets.status), this card's receipts by requestId (on('actions')), which card each
   // of the user's own proposals is for, checklists read on demand and the comment drafts.
-  write: undefined, receipts: new Map(), mine: new Map(), checklists: new Map(), drafts: new Map()
+  write: undefined, receipts: new Map(), mine: new Map(), checklists: new Map(), drafts: new Map(),
+  // v2 V5: the "Entregar a…" menu (one card at a time) and, in memory, which task went to whom (gone when it closes).
+  targets: null, handoffs: new Map()
 }
 const WRITE_SECRET = 'trelloWrite'
 let timer = null
@@ -57,7 +59,7 @@ async function ready() {
 // The one place that drops the board: another board or account, the token refused (auth), the board gone (missing),
 // the secret or a permission lost. What agents read is cleared with it (new epoch).
 function lost(phase) {
-  S.phase = phase; S.board = null; S.sampledAt = 0; S.open.clear(); S.picker = null
+  S.phase = phase; S.board = null; S.sampledAt = 0; S.open.clear(); S.picker = null; S.handoffs.clear(); S.targets = null
   if (phase === 'auth' || phase === 'missing') S.stopped = true
   void A.reset(info())
   schedule(); render()
@@ -96,6 +98,8 @@ async function load(reason) {
       const board = M.parseBoard(answer.json)
       if (!board) return fail('error', 'O Trello respondeu algo que não é um quadro.', null)
       S.board = board; S.sampledAt = Date.now(); S.stale = ''; S.failures = 0; S.nextAt = 0; S.rate = false
+      // v2 V5: a task no longer open (closed, archived, gone) drops its "enviada a" badge.
+      for (const id of [...S.handoffs.keys()]) if (!board.cards.some(card => card.id === id)) S.handoffs.delete(id)
       S.phase = board.cards.length ? 'ok' : 'empty'
       // Sets what agents should read now; the reconciler publishes it on its own (the fetch does not wait for it).
       void A.sampled(board, epoch, info(), S.me || null)
@@ -328,7 +332,7 @@ function cardView(card, now) {
       actions.append(link)
       more.append(actions, where)
     } else more.append(actions)
-    more.append(writeView(card))
+    more.append(handoffView(card), writeView(card))
     item.append(more)
   }
   return item
@@ -377,6 +381,56 @@ async function loadChecklist(card) {
     items: (Array.isArray(list && list.checkItems) ? list.checkItems : []).slice(0, 50).filter(item => item && /^[a-zA-Z0-9]{1,64}$/.test(item.id)).map(item => ({ id: item.id, name: String(item.name || '').slice(0, 200), done: item.state === 'complete' }))
   }))
   S.checklists.set(card.id, { lists }); render()
+}
+// v2 V5: Entregar a… lists the agents linked to this card (the host's targets: label and idle/busy, opaque ids),
+// pins the task (its detail is exposed) and asks the host to send the fixed text; the host's band approves it.
+async function openTargets(card) {
+  S.targets = { cardId: card.id, list: null, problem: '' }; render()
+  try { S.targets.list = await window.staticcore.agents.targets() } catch (error) {
+    S.targets.problem = code(error) === 'component_permission_denied' ? 'Permita “Entregar a agentes” em Permissões.' : 'Não deu para listar os agentes (' + (code(error) || 'falhou') + ').'
+  }
+  if (S.targets && S.targets.list && !S.targets.list.length) S.targets.problem = 'Nenhum agente ligado a este card. Ligue um terminal com agente ao card no canvas.'
+  render()
+}
+async function handOff(card, target) {
+  S.targets = null
+  const epoch = A.epoch
+  const pinned = A.pins.has(card.id) ? null : await A.pin(card.id)
+  const blocked = M.handoffBlock(pinned, epoch, A.epoch, S.board, card.id, A.isExposed('task.' + card.id))
+  if (blocked) { S.note = 'Entregar a ' + target.label + ': ' + blocked; render(); return }
+  let receipt
+  try { receipt = await window.staticcore.agents.dispatch(target.id, M.handoffText(card)) } catch (error) {
+    S.note = 'Entregar a ' + target.label + ': ' + (code(error) || 'falhou'); render(); return
+  }
+  S.handoffs.set(card.id, { label: target.label, requestId: receipt.requestId })
+  S.receipts.set(receipt.requestId, receipt)
+  render()
+}
+function handoffView(card) {
+  const box = el('div', 'ho')
+  const sent = S.handoffs.get(card.id)
+  if (sent) {
+    const receipt = S.receipts.get(sent.requestId)
+    const text = M.handoffBadge(receipt, sent.label)
+    const badge = el('span', 'ho-badge' + (receipt && receipt.state === 'confirmed' ? ' on' : ''), text); badge.dataset.state = receipt ? receipt.state : 'pending'; badge.dataset.request = sent.requestId
+    box.append(badge)
+  }
+  const open = S.targets && S.targets.cardId === card.id
+  const button = el('button', 'btn', 'Entregar a…'); button.type = 'button'; button.setAttribute('aria-expanded', String(!!open))
+  button.addEventListener('click', () => { if (open) { S.targets = null; render() } else void openTargets(card) })
+  box.append(button)
+  if (open) {
+    const menu = el('div', 'ho-menu'); menu.setAttribute('role', 'menu'); menu.setAttribute('aria-label', 'Entregar a')
+    if (S.targets.problem) menu.append(el('p', 'mu', S.targets.problem))
+    else if (!S.targets.list) menu.append(el('p', 'mu', 'Lendo agentes ligados…'))
+    else for (const target of S.targets.list) {
+      const item = el('button', 'btn', target.label + (target.state === 'busy' ? ' (ocupado)' : target.state === 'idle' ? ' (ocioso)' : '')); item.type = 'button'; item.setAttribute('role', 'menuitem')
+      item.addEventListener('click', () => void handOff(card, target))
+      menu.append(item)
+    }
+    box.append(menu)
+  }
+  return box
 }
 function writeView(card) {
   const box = el('div', 'wr'); box.setAttribute('aria-label', 'Escrever no Trello')

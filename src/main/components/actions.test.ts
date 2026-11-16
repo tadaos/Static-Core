@@ -7,6 +7,7 @@ import { ComponentExposed } from './exposed'
 import { ComponentReads, type ComponentReadActor, type ComponentReadCard, type ComponentReadNode } from './agent-reads'
 import { ComponentActions, COMPONENT_ACTION_TTL, actionPath, canonicalParams } from './actions'
 import { ComponentHttp } from './http'
+import { dispatchTargets } from './exposed-view'
 
 // v2 V2 (§6.4 §21): declared actions, the write token's use and agents' proposals (recorded only, nothing sent).
 const origin = 'https://api.trello.com'
@@ -266,6 +267,58 @@ describe('component actions: approval and execution', () => {
       expect(result.state, change).toBe(change === 'deny' ? 'denied' : 'failed_unsent')
       expect(t.sent, change).toEqual([])
     }
+  })
+  it('v2 V5 dispatch: one delivery after approval, deduplicated by requestId; text without controls, at most 1 KiB', async () => {
+    const t = setup(), b = t.card(), requestId = randomUUID(), recipient = { nodeId: randomUUID(), label: 'Codex' }
+    const delivered: string[] = []
+    t.actions.configure({ dispatch: async (_binding, node, text, id) => { delivered.push(`${node}|${text}|${id}`); return 'delivered' } })
+    for (const bad of ['', '   ', 'a\nb', 'a\u001bb', 'a‮b', 'x'.repeat(1025)]) expect(() => t.actions.proposeDispatch(b, recipient, randomUUID(), bad), JSON.stringify(bad.slice(0, 8))).toThrow('component_action_invalid')
+    const receipt = t.actions.proposeDispatch(b, recipient, requestId, 'Tarefa Trello abc: leia')
+    const [shown] = t.pending()
+    expect(shown).toMatchObject({ kind: 'dispatch', recipient: 'Codex', actor: { kind: 'user' }, action: { label: 'Entregar a Codex' }, params: { text: 'Tarefa Trello abc: leia' } })
+    expect(t.actions.proposeDispatch(b, recipient, requestId, 'Tarefa Trello abc: leia')).toMatchObject({ id: receipt.id, duplicate: true })
+    expect(() => t.actions.proposeDispatch(b, recipient, requestId, 'outro texto')).toThrow('component_action_conflict')
+    // approve answers once enqueued (sending: na fila); the receipt turns confirmed (entregue) when the delivery is known.
+    expect(await t.actions.approve(t.workspace, receipt.id, receipt.digest)).toMatchObject({ state: 'sending' })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(t.actions.status(t.workspace, { kind: 'user', workspaceId: t.workspace }, b.nodeId, requestId)).toMatchObject({ state: 'confirmed', code: 'component_delivered' })
+    expect(delivered).toEqual([`${recipient.nodeId}|Tarefa Trello abc: leia|${requestId}`])
+    expect(t.sent).toEqual([])
+    expect(JSON.stringify(t.db.prepare('SELECT * FROM component_action_journal').all())).not.toContain('Tarefa Trello abc')
+  })
+  it('v2 V5 dispatch: an edge removed while waiting, a revoked grant or a gone instance delivers nothing', async () => {
+    for (const code of ['component_not_connected', 'component_permission_denied', 'component_document_changed']) {
+      const t = setup(), b = t.card()
+      let calls = 0
+      t.actions.configure({ dispatch: async () => { calls++; return 'delivered' } })
+      const receipt = t.actions.proposeDispatch(b, { nodeId: randomUUID(), label: 'Codex' }, randomUUID(), 'texto')
+      t.state.check = code
+      expect(await t.actions.approve(t.workspace, receipt.id, receipt.digest)).toMatchObject({ state: 'failed_unsent', code })
+      expect(calls).toBe(0)
+    }
+  })
+  it('v2 V5 dispatch: not written is failed_unsent; unknown or a timeout is uncertain', async () => {
+    for (const [outcome, state] of [['not_sent', 'failed_unsent'], ['uncertain', 'uncertain'], ['hang', 'uncertain']] as const) {
+      const t = setup(), b = t.card(), requestId = randomUUID()
+      Object.assign(t.deps, { dispatchWait: 20 })
+      t.actions.configure({ dispatch: (_b, _n, _t, _id, signal) => outcome === 'hang' ? new Promise(resolve => signal.addEventListener('abort', () => resolve('uncertain'))) : Promise.resolve(outcome) })
+      const receipt = t.actions.proposeDispatch(b, { nodeId: randomUUID(), label: 'Codex' }, requestId, 'texto')
+      expect((await t.actions.approve(t.workspace, receipt.id, receipt.digest)).state, outcome).toBe('sending')
+      await new Promise(resolve => setTimeout(resolve, 40))
+      expect(t.actions.status(t.workspace, { kind: 'user', workspaceId: t.workspace }, b.nodeId, requestId).state, outcome).toBe(state)
+    }
+  })
+  it('v2 V5 dispatchTargets: only terminal cards linked to the node with a live agent, opaque ids bound to the instance', () => {
+    const node = randomUUID(), linked = randomUUID(), shell = randomUUID(), loose = randomUUID()
+    const layout = { nodes: [{ id: node, type: 'component', data: {} }, { id: linked, type: 'terminal', data: { title: 'Codex', sessionId: 's1' } }, { id: shell, type: 'terminal', data: { title: 'Shell', sessionId: 's2' } }, { id: loose, type: 'terminal', data: { title: 'Solto', sessionId: 's3' } }],
+      edges: [{ source: node, target: linked }, { source: shell, target: node }] } as never
+    const status = (sessionId: string) => sessionId === 's1' ? { state: 'busy', agent: { id: 'agent-1' } } : { state: 'unknown', agent: null }
+    const a = dispatchTargets(layout, { instance: randomUUID(), nodeId: node }, status), again = dispatchTargets(layout, { instance: randomUUID(), nodeId: node }, status)
+    expect(a).toHaveLength(1)
+    expect(a[0]).toMatchObject({ nodeId: linked, label: 'Codex', agentId: 'agent-1', state: 'busy' })
+    expect(a[0].id).toMatch(/^[a-f0-9]{24}$/)
+    expect(a[0].id).not.toBe(again[0].id)
+    expect(a[0].id).not.toContain('s1')
   })
   it('limits pending proposals per card', () => {
     const t = setup(), b = t.card()

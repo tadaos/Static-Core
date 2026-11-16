@@ -248,6 +248,9 @@ export type ComponentActionProposal = {
   digest: string
   status: number | null
   code: string | null
+  // v2 V5 (§23): 'dispatch' sends params.text to the agent of the card named in recipient (no http, no secret).
+  kind: 'http' | 'dispatch'
+  recipient?: string
 }
 // The receipt (agent, CLI, the component's own): never the params.
 export type ComponentActResult = { id: string, requestId: string, action: string, state: ComponentActionState, digest: string, duplicate: boolean, status: number | null, code: string | null }
@@ -365,6 +368,8 @@ export const ComponentManifest = z.object({
     storage: z.boolean().optional(),
     // v1.5 (Uso das IAs, U2): plan and usage of the user's AI CLIs (usage.get/refresh, on('usage')).
     usage: z.boolean().optional(),
+    // v2 V5 (§6.4 §23): send a short text to an agent linked to this card by an edge, each one approved in the band.
+    dispatch: z.boolean().optional(),
     http: z.array(ComponentOrigin).max(16).optional(),
     // v1.6 (Trello T3/T4): https origins whose pages staticcore.open(url) may open in the system browser, each with its
     // own decision open:<origin>.
@@ -524,7 +529,10 @@ export type ComponentSecretsState = z.infer<typeof ComponentSecretsState>
 // T1: required too; missing = required && !set.
 export const ComponentSecretStatus = z.array(z.object({ key: ComponentSettingKey, set: z.boolean(), allowed: z.boolean(), required: z.boolean() }).strict())
 export type ComponentSecretStatus = z.infer<typeof ComponentSecretStatus>
-export const ComponentReadCapability = z.enum(['agents', 'context', 'git', 'storage', 'usage'])
+export const ComponentReadCapability = z.enum(['agents', 'context', 'git', 'storage', 'usage', 'dispatch'])
+// v2 V5 (§23): a target of dispatch: an agent card linked to this card. id is opaque (per instance), never a session.
+export const COMPONENT_DISPATCH_BYTES = 1024
+export type ComponentDispatchTarget = { id: string, label: string, state: 'idle' | 'busy' | 'unknown' }
 export type ComponentReadCapability = z.infer<typeof ComponentReadCapability>
 const empty = z.object({}).strict()
 const agentParams = z.object({ id: z.string().uuid() }).strict()
@@ -596,6 +604,9 @@ export const ComponentRequest = z.discriminatedUnion('method', [
   // receipts of this component's card (no params).
   request.extend({ method: z.literal('actions.propose'), params: z.object({ requestId: z.string().uuid(), key: z.string().max(64), params: ComponentActInput.shape.params }).strict() }).strict(),
   request.extend({ method: z.literal('actions.receipts'), params: empty }).strict(),
+  // v2 V5 (§23): staticcore.agents.targets() / agents.dispatch(target, text) under the dispatch grant.
+  request.extend({ method: z.literal('dispatch.targets'), params: empty }).strict(),
+  request.extend({ method: z.literal('dispatch.send'), params: z.object({ requestId: z.string().uuid(), target: z.string().regex(/^[a-f0-9]{24}$/), text: z.string().max(4096) }).strict() }).strict(),
   request.extend({ method: z.literal('secrets.status'), params: empty }).strict(),
   request.extend({ method: z.literal('open'), params: ComponentOpenInput }).strict(),
   request.extend({ method: z.literal('agents.list'), params: empty }).strict(),

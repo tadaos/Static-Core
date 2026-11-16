@@ -122,13 +122,31 @@ export function wireComponents(core: Core, launches: Launches, services: Service
   // v2 V3 (§6.4 §22): the check right before a send (and for the bands on each event): this very live card instance
   // (never a preview), the grants action:<key> and http:<origin>, and for an agent its live generation and edge.
   host.actions.configure({
-    check: ({ binding, action, actor }) => {
+    check: ({ binding, action, actor, kind, recipient }) => {
       const card = bridge.card(binding.instance)
       if (!card || !sameInstance(card.binding, binding)) return 'component_document_changed'
+      // v2 V5: a dispatch needs requests.dispatch with its grant, and the recipient still linked with a live agent.
+      if (kind === 'dispatch') {
+        if (card.pkg.manifest.requests.dispatch !== true || !host.permits(binding, 'dispatch')) return 'component_permission_denied'
+        return host.dispatchTargets(binding).some(each => each.nodeId === recipient) ? null : 'component_not_connected'
+      }
       if (!(card.pkg.manifest.actions ?? []).some(each => JSON.stringify(each) === JSON.stringify(action))) return 'component_document_changed'
       if (!host.permits(binding, `action:${action.key}`) || !host.permits(binding, `http:${action.origin}`)) return 'component_permission_denied'
       if (actor.kind === 'agent' && !reads.holds(actor, binding)) return 'component_not_connected'
       return null
+    },
+    // v2 V5: the approved text goes by the normal message path (origin: the component's node), then main waits until
+    // the delivery is known (polled every 250 ms until the approval's timeout).
+    dispatch: async (binding, recipient, text, requestId, signal) => {
+      const target = host.dispatchTargets(binding).find(each => each.nodeId === recipient)
+      if (!target) return 'not_sent'
+      const id = services.dispatcher.componentDispatch(binding.workspaceId, binding.nodeId, target.agentId, text, requestId)
+      while (!signal.aborted) {
+        const state = services.dispatcher.componentDispatchState(id)
+        if (state !== 'pending') return state
+        await new Promise(resolve => setTimeout(resolve, 250))
+      }
+      return 'uncertain'
     },
     // The renderer's bands and counter get the workspace's pending proposals (exact params: host only, never the
     // iframe); the component gets its own receipts (on('actions')).

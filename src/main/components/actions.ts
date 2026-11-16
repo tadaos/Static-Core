@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
-  ComponentActionId, componentActionPlaceholders, type ComponentAction, type ComponentActionProposal, type ComponentActionState, type ComponentActResult, type ComponentBinding
+  COMPONENT_DISPATCH_BYTES, ComponentActionId, componentActionPlaceholders, type ComponentAction, type ComponentActionProposal, type ComponentActionState, type ComponentActResult, type ComponentBinding
 } from '../../../packages/protocol/components'
 import type { ComponentFetch } from './http'
 
@@ -16,6 +16,8 @@ export const COMPONENT_ACTION_PENDING = 64
 // Pending per card (the band is FIFO, one at a time): a component cannot flood its card with bands.
 export const COMPONENT_ACTION_CARD_PENDING = 8
 export const COMPONENT_ACTION_TIMEOUT = 15000
+// v2 V5: how long a dispatch may wait in the agent's queue before its receipt says uncertain.
+export const COMPONENT_DISPATCH_WAIT = 10 * 60 * 1000
 // Journal retention: at most this many rows per workspace, none older than 7 days (final ones only are pruned).
 export const COMPONENT_ACTION_JOURNAL_ROWS = 500
 export const COMPONENT_ACTION_JOURNAL_AGE = 7 * 24 * 3600 * 1000
@@ -71,7 +73,8 @@ const FINAL: ReadonlySet<ComponentActionState> = new Set(['denied', 'expired', '
 type Row = { id: string, workspace_id: string, node_id: string, actor: string, request_id: string, digest: string, action_key: string, state: ComponentActionState, status: number | null, code: string | null, updated_at: number }
 // A pending proposal in memory: the only place its params live (the journal never has them), with the binding and the
 // context (credential, settings and storage versions) it was made against.
-type Entry = { proposal: ComponentActionProposal, binding: ComponentBinding, action: ComponentAction, actor: ComponentActionActor, context: string }
+type Entry = { proposal: ComponentActionProposal, binding: ComponentBinding, action: ComponentAction, actor: ComponentActionActor, context: string, kind: 'http' | 'dispatch', recipient?: string }
+export type ComponentDispatchOutcome = 'delivered' | 'not_sent' | 'uncertain'
 export type ComponentActionsDeps = {
   db: DatabaseSync
   now?: () => number
@@ -79,13 +82,17 @@ export type ComponentActionsDeps = {
   changed?: (workspaceId: string, nodeId: string) => void
   // Synchronous, right before the send: null when the proposal still holds (the live instance is this very binding,
   // the grants, and for an agent the live actor of this generation with its edge); else a closed code.
-  check?: (entry: { binding: ComponentBinding, action: ComponentAction, actor: ComponentActionActor }) => string | null
+  check?: (entry: { binding: ComponentBinding, action: ComponentAction, actor: ComponentActionActor, kind: 'http' | 'dispatch', recipient?: string }) => string | null
+  // v2 V5: the host's message delivery to the agent of the recipient node, deduplicated by requestId. Its synchronous
+  // part enqueues (after the journal's 'sending'); it resolves when the delivery is known.
+  dispatch?: (binding: ComponentBinding, recipient: string, text: string, requestId: string, signal: AbortSignal) => Promise<ComponentDispatchOutcome>
   // The versions of what the proposal depends on (the write credential, the settings and the storage of the
   // component in the workspace). Any change between proposal and send refuses it.
   context?: (binding: ComponentBinding, action: ComponentAction) => string
   // The write secret's header for this action's origin, or undefined when there is none (failed_unsent).
   secret?: (binding: ComponentBinding, action: ComponentAction) => { header: string, value: string } | undefined
   fetch?: ComponentFetch
+  dispatchWait?: number
   // http.request's destination policy (ComponentHttp.destination): rejects with a closed code. Absent: nothing is sent.
   destination?: (binding: ComponentBinding, url: string, signal: AbortSignal) => Promise<unknown>
   timeout?: number
@@ -102,7 +109,7 @@ export class ComponentActions {
     this.prune()
   }
   // The wiring adds what exists only later (the bridge's live instances, the agents' edges, the renderer's push).
-  configure(more: Pick<ComponentActionsDeps, 'check' | 'changed'>) { Object.assign(this.deps, more) }
+  configure(more: Pick<ComponentActionsDeps, 'check' | 'changed' | 'dispatch'>) { Object.assign(this.deps, more) }
   private now() { return (this.deps.now ?? Date.now)() }
   private prune() {
     const now = this.now()
@@ -131,12 +138,15 @@ export class ComponentActions {
   }
   // binding is the live card instance the caller already authorized (edge, actor, generation, grant).
   propose(actor: ComponentActionActor, binding: ComponentBinding, action: ComponentAction, requestId: string, input: Record<string, string | boolean>): ComponentActResult {
+    return this.record(actor, binding, action, requestId, input, 'http')
+  }
+  private record(actor: ComponentActionActor, binding: ComponentBinding, action: ComponentAction, requestId: string, input: Record<string, string | boolean>, kind: 'http' | 'dispatch', recipient?: { nodeId: string, label: string }): ComponentActResult {
     this.sweep()
     const params = canonicalParams(action, input)
     const path = actionPath(action, params)
     const target = { workspaceId: binding.workspaceId, nodeId: binding.nodeId, componentId: binding.componentId, manifestHash: binding.manifestHash, instance: binding.instance, generation: binding.generation }
     const described = { method: action.method, origin: action.origin, path, key: action.key }
-    const digest = sha({ workspaceId: target.workspaceId, nodeId: target.nodeId, componentId: target.componentId, manifestHash: target.manifestHash, action: described, params })
+    const digest = sha({ workspaceId: target.workspaceId, nodeId: target.nodeId, componentId: target.componentId, manifestHash: target.manifestHash, action: described, params, kind })
     const who = actorKey(actor, binding.nodeId)
     // Idempotency: (workspace, actor, requestId). The same digest is the same receipt in any state, also after the send
     // or a restart; another digest under the same requestId is refused.
@@ -155,14 +165,23 @@ export class ComponentActions {
       actor: Object.freeze(actor.kind === 'agent' ? { kind: 'agent' as const, agentId: actor.agentId, generation: actor.generation, name: actor.name } : { kind: 'user' as const }),
       target: Object.freeze(target), action: Object.freeze({ key: action.key, label: action.label, method: action.method, origin: action.origin, path }),
       params: Object.freeze(params), labels: Object.freeze(Object.fromEntries(Object.entries(action.params).map(([key, spec]) => [key, { label: spec.label, type: spec.type }]))),
-      digest, status: null, code: null
+      digest, status: null, code: null, kind, ...(recipient ? { recipient: recipient.label } : {})
     }
     this.deps.db.prepare('INSERT INTO component_action_journal(id,workspace_id,component_id,node_id,actor,request_id,digest,action_key,method,origin,path,state,status,code,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,?)')
       .run(proposal.id, target.workspaceId, target.componentId, target.nodeId, who, requestId, digest, action.key, action.method, action.origin, path, 'pending', now, now)
-    this.entries.set(proposal.id, { proposal, binding, action, actor, context })
+    this.entries.set(proposal.id, { proposal, binding, action, actor, context, kind, recipient: recipient?.nodeId })
     this.prune()
     this.deps.changed?.(target.workspaceId, target.nodeId)
     return this.receipt(this.row(target.workspaceId, who, requestId)!)
+  }
+  // v2 V5 (§23): a component's text for the agent of a linked card. The same band, journal, idempotency, single-use
+  // approval and checks; the executor is the host's message delivery (deps.dispatch), never http. The text is checked
+  // here: plain, no control or format character, at most COMPONENT_DISPATCH_BYTES.
+  proposeDispatch(binding: ComponentBinding, recipient: { nodeId: string, label: string }, requestId: string, text: string): ComponentActResult {
+    if (!text.trim() || Buffer.byteLength(text) > COMPONENT_DISPATCH_BYTES || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text)) throw new Error('component_action_invalid')
+    if (!/^[0-9a-f-]{36}$/.test(recipient.nodeId)) throw new Error('component_action_invalid')
+    const action: ComponentAction = { key: 'dispatch', label: `Entregar a ${recipient.label}`.slice(0, 80), method: 'POST', origin: 'https://dispatch.stcore', path: `/${recipient.nodeId}`, params: { text: { type: 'text', label: 'Texto', max: COMPONENT_DISPATCH_BYTES } } }
+    return this.record({ kind: 'user', workspaceId: binding.workspaceId }, binding, action, requestId, { text }, 'dispatch', recipient)
   }
   // The host's renderer: the pending proposals of a workspace, oldest first (each card shows its first: FIFO).
   pending(workspaceId: string): ComponentActionProposal[] {
@@ -202,7 +221,7 @@ export class ComponentActions {
     }
   }
   private invalid(entry: Entry) {
-    const code = this.deps.check?.({ binding: entry.binding, action: entry.action, actor: entry.actor }) ?? null
+    const code = this.deps.check?.({ binding: entry.binding, action: entry.action, actor: entry.actor, kind: entry.kind, recipient: entry.recipient }) ?? null
     if (code) return code
     if ((this.deps.context?.(entry.binding, entry.action) ?? '') !== entry.context) return 'component_action_stale'
     return null
@@ -225,6 +244,7 @@ export class ComponentActions {
     try {
       const first = this.invalid(entry)
       if (first) { this.set(entry, 'failed_unsent', null, first); return receipt() }
+      if (entry.kind === 'dispatch') return await this.deliver(entry, controller, receipt)
       const { action, params } = { action: entry.action, params: entry.proposal.params }
       const url = action.origin + entry.proposal.action.path
       // http.request's destination policy (granted origin, DNS: every address public, no .local). Refused: nothing sent.
@@ -251,6 +271,26 @@ export class ComponentActions {
       clearTimeout(timer)
       this.approving.delete(id)
     }
+  }
+  // v2 V5: the check above ran in this same synchronous stretch; 'sending' is journaled before the enqueue. delivered →
+  // confirmed (entregue, never "accepted"); not_sent → failed_unsent; unknown or timeout → uncertain.
+  // A queued message may wait for a busy agent: the receipt stays 'sending' (na fila) until the delivery is known or
+  // COMPONENT_DISPATCH_WAIT passes (then uncertain); approve answers right after the enqueue.
+  private deliver(entry: Entry, _controller: AbortController, receipt: () => ComponentActResult) {
+    if (!this.deps.dispatch || !entry.recipient) { this.set(entry, 'failed_unsent', null, 'component_permission_denied'); return receipt() }
+    this.set(entry, 'sending')
+    const own = new AbortController()
+    const timer = setTimeout(() => own.abort(), this.deps.dispatchWait ?? COMPONENT_DISPATCH_WAIT)
+    let started: Promise<ComponentDispatchOutcome>
+    try { started = this.deps.dispatch(entry.binding, entry.recipient, String(entry.proposal.params.text), entry.proposal.requestId, own.signal) } catch { started = Promise.resolve('not_sent') }
+    const finish = (outcome: ComponentDispatchOutcome) => {
+      clearTimeout(timer)
+      if (outcome === 'delivered') this.set(entry, 'confirmed', null, 'component_delivered')
+      else if (outcome === 'not_sent') this.set(entry, 'failed_unsent', null, 'component_not_delivered')
+      else this.set(entry, 'uncertain', null, own.signal.aborted ? 'component_timeout' : 'component_action_uncertain')
+    }
+    void started.then(finish, () => finish(own.signal.aborted ? 'uncertain' : 'not_sent'))
+    return receipt()
   }
   // 2xx confirmed. 408, 429, 3xx (never followed), 5xx and no answer are uncertain. Any other 4xx is rejected: the
   // service answered that error; the host promises nothing about its effect.

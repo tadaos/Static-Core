@@ -210,6 +210,26 @@ export class Dispatcher {
     const parsed = DeliveryBinding.safeParse({ workspaceId: agent.workspaceId, nodeId: node.nodeId, cardId, agentId: agent.id, generation: agent.generation })
     return parsed.success ? parsed.data : undefined
   }
+  // v2 V5 (§6.4 §23): an approved component dispatch, by the normal message path: origin is the component's node (the
+  // edge to the target card is checked by Requests.send and again at every delivery step), the requestId dedupes
+  // (the same id and body return the same request). Only an active agent of that workspace is a target.
+  componentDispatch(workspaceId: string, originNode: string, targetAgent: string, body: string, requestId: string) {
+    const target = this.registry.list(workspaceId).find(s => s.id === targetAgent)
+    if (!target || !target.active || target.workspaceId !== workspaceId || (target.provider === 'pwsh' && !target.rawPreset)) throw new Error('component_not_connected')
+    if (!this.requests.connected(originNode, targetAgent)) throw new Error('component_not_connected')
+    const binding = this.binding(targetAgent)
+    const row = binding ? this.requests.delivery.send(originNode, binding, body, requestId) : this.requests.send(originNode, targetAgent, body, requestId)
+    void this.pump(targetAgent)
+    return row.id
+  }
+  // Where that delivery is: confirmed (pasted and submitted), failed (never written) or still on its way / unknown.
+  componentDispatchState(requestId: string): 'delivered' | 'not_sent' | 'pending' | 'uncertain' {
+    const row = this.requests.get(requestId)
+    if (row.delivery_phase === 'confirmed') return 'delivered'
+    if (row.delivery_phase === 'failed' || row.outcome === 'failed') return 'not_sent'
+    if (row.delivery_phase === 'unknown' || row.outcome === 'unknown') return 'uncertain'
+    return 'pending'
+  }
   queueState(input:unknown) {
     const {workspaceId,nodeId}=QueueStateInput.parse(input)
     const node=this.names?.(workspaceId).find(n=>n.nodeId===nodeId && n.type==='terminal')
