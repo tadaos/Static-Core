@@ -21,6 +21,7 @@
     const desired = new Map(), host = new Map(), waiters = new Map() // key → [{version, resolve}]
     const tasks = new Map() // id → { used }
     const pins = new Set(), pages = new Set(), pendingDetail = new Map()
+    let previous = null, member = null
     let epoch = 0, version = 0, board = null, indexPages = null, revision = 0, requests = [], statusInfo = null
     let running = null, idleWaiters = []
 
@@ -32,15 +33,20 @@
       if (keep.length) waiters.set(key, keep); else waiters.delete(key)
     }
     // The next operation: a key to remove (desired absent, host present or unknown) first, then one to publish.
+    // A key whose last call failed waits behind every other pending operation (no key starves the others).
+    const cooling = new Set()
     function next() {
-      for (const [key, seen] of host) if (!desired.has(key) && seen !== undefined) return { key, op: 'unexpose' }
-      for (const [key, want] of desired) if (host.get(key) !== want.version) return { key, op: 'expose', want }
-      return null
+      const pending = []
+      for (const [key] of host) if (!desired.has(key)) pending.push({ key, op: 'unexpose' })
+      for (const [key, want] of desired) if (host.get(key) !== want.version) pending.push({ key, op: 'expose', want })
+      return pending.find(step => !cooling.has(step.key) && step.op === 'unexpose') || pending.find(step => !cooling.has(step.key)) || pending[0] || null
     }
     async function loop() {
       let failures = 0
       for (let step = next(); step; step = next()) {
         const { key, op, want } = step
+        // Only cooling keys are left: wait before trying again (keeps under the host's 20/s).
+        if (cooling.has(key)) { await sleep(Math.min(4000, PAUSE * Math.pow(2, failures++))); cooling.clear(); continue }
         let result, error = null
         try { result = op === 'expose' ? await deps.expose(key, want.value) : await deps.unexpose(key) } catch (failure) { error = failure }
         const applied = !error && !(result && result.dropped)
@@ -52,8 +58,7 @@
           const final = code(error) === 'component_limit_exceeded' || ++want.attempts >= ATTEMPTS
           if (final && desired.get(key) === want) { desired.delete(key); settle(key, code(error) === 'component_limit_exceeded' ? 'trello_limit' : 'trello_expose_failed', want.version) }
         }
-        if (applied) failures = 0
-        else await sleep(Math.min(4000, PAUSE * Math.pow(2, failures++)))
+        if (applied) { failures = 0; cooling.delete(key) } else cooling.add(key)
         deps.changed()
       }
       running = null
@@ -157,8 +162,16 @@
       },
       status(info) { statusInfo = info; return publishStatus() },
       // A board or account change: new epoch; everything but status and requests leaves `desired` (the loop removes it).
+      // The user's member id became known (after the first sample): queue follows without a new board GET.
+      setMe(me) {
+        member = me
+        if (board) return want('queue', M.queueValue(board, member, revision), epoch, M.BUDGET.queue)
+        return Promise.resolve('trello_unavailable')
+      },
+      queueOf: () => (board ? M.myQueue(board, member) : []),
       reset(info) {
         epoch++
+        previous = null
         board = null; indexPages = null; tasks.clear(); pins.clear(); pages.clear(); pendingDetail.clear()
         for (const key of [...desired.keys()]) if (key !== 'status' && key !== 'requests') unwant(key)
         if (info) statusInfo = info
@@ -166,11 +179,17 @@
       },
       // A good sample of epoch `at`: board, index and asked pages; tasks whose card left the board go away. All of it is
       // set synchronously after the epoch check, so nothing of an older epoch is ever written.
-      async sampled(next, at, info) {
+      // me: the user's member id ('' or null while unknown), for queue. changes compares with the previous sample of
+      // this epoch (none after a reset: the first sample says nothing changed).
+      async sampled(next, at, info, me) {
         if (at !== epoch) return 'trello_stale'
         board = next; statusInfo = info; revision++
+        if (me !== undefined) member = me
         indexPages = M.indexPages(next, revision)
-        const outcomes = [['board', want('board', M.boardValue(next), at, M.BUDGET.board)], ['index', want('index', indexPages[0], at, M.BUDGET.index)]]
+        const sampledAt = new Date(deps.now()).toISOString()
+        const outcomes = [['board', want('board', M.boardValue(next), at, M.BUDGET.board)], ['index', want('index', indexPages[0], at, M.BUDGET.index)],
+          ['queue', want('queue', M.queueValue(next, member, revision), at, M.BUDGET.queue)], ['changes', want('changes', M.changesValue(previous, next, revision), at, M.BUDGET.changes)]]
+        previous = M.snapshot(next, sampledAt)
         for (const n of [...pages]) { if (indexPages[n]) void want('index.' + n, indexPages[n], at, M.BUDGET.index); else { pages.delete(n); unwant('index.' + n) } }
         const open = new Set(next.cards.map(card => card.id))
         for (const id of [...tasks.keys()]) if (!open.has(id)) dropTask(id)

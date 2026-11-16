@@ -15,7 +15,7 @@ const PERIOD = 60000, COOLDOWN = 10000, SECRET = 'trello', BOARD_KEY = 'board'
 const S = {
   phase: 'bridge', // bridge | nosecret | denied | noboard | loading | ok | empty | auth | missing | rate | error
   boardId: null, board: null, sampledAt: 0, stale: '', nextAt: 0, failures: 0, stopped: false, rate: false,
-  me: null, filters: { list: '', label: '', mine: false, overdue: false, text: '' }, open: new Set(),
+  me: null, filters: { list: '', label: '', mine: false, overdue: false, text: '', queue: false }, open: new Set(),
   picker: null, // null | { boards: null | [{id, name}], problem: '' }
   inFlight: false, pending: false, again: false, visible: false, cooldownUntil: 0, note: ''
 }
@@ -68,7 +68,14 @@ async function load(reason) {
     if (!S.boardId) { S.phase = 'noboard'; return }
     if (!S.board) S.phase = 'loading'
     render()
-    if (S.me === null) void get(M.ME_PATH).then(result => { const answer = M.classify(result); S.me = answer.kind === 'ok' && answer.json && typeof answer.json.id === 'string' ? answer.json.id : '' }, () => { S.me = '' })
+    if (S.me === null) {
+      S.me = ''
+      void get(M.ME_PATH).then(result => {
+        const answer = M.classify(result)
+        S.me = answer.kind === 'ok' && answer.json && typeof answer.json.id === 'string' && /^[a-zA-Z0-9]{1,64}$/.test(answer.json.id) ? answer.json.id : ''
+        if (S.me && epoch === A.epoch) { void A.setMe(S.me); render() }
+      }, () => { S.me = null })
+    }
     let result
     try { result = await get(M.boardPath(S.boardId)) } catch (error) {
       if (epoch !== A.epoch) return
@@ -84,7 +91,7 @@ async function load(reason) {
       S.board = board; S.sampledAt = Date.now(); S.stale = ''; S.failures = 0; S.nextAt = 0; S.rate = false
       S.phase = board.cards.length ? 'ok' : 'empty'
       // Sets what agents should read now; the reconciler publishes it on its own (the fetch does not wait for it).
-      void A.sampled(board, epoch, info())
+      void A.sampled(board, epoch, info(), S.me || null)
     } else if (answer.kind === 'auth') lost('auth')
     else if (answer.kind === 'missing') lost('missing')
     else if (answer.kind === 'truncated') fail('error', 'A resposta do Trello passou do limite (1 MiB) e veio cortada.', null)
@@ -115,9 +122,15 @@ function schedule() {
   timer = setTimeout(() => void load('timer'), wait)
 }
 const cooling = () => S.inFlight || Date.now() < S.cooldownUntil
+const refreshDisabled = () => cooling() || ['bridge', 'nosecret'].includes(S.phase)
+// Starts the cooldown and enables Atualizar again when it ends (nothing else would redraw the button then).
+function cool() {
+  S.cooldownUntil = Date.now() + COOLDOWN
+  setTimeout(() => { $('refresh').disabled = refreshDisabled() }, COOLDOWN + 50)
+}
 async function refresh() {
   if (cooling()) return false
-  S.cooldownUntil = Date.now() + COOLDOWN; S.stopped = false; S.nextAt = 0; S.failures = 0
+  cool(); S.stopped = false; S.nextAt = 0; S.failures = 0
   await load('user')
   return !!S.board && !S.stale
 }
@@ -141,7 +154,8 @@ async function openPicker() {
 }
 async function pick(board) {
   S.boardId = board.id; S.stopped = false; S.failures = 0; S.nextAt = 0; S.stale = ''
-  S.filters = { list: '', label: '', mine: false, overdue: false, text: '' }
+  // Another board: its lists and labels differ (cleared); the view (Minha fila) and the text stay as the user left them.
+  S.filters = { ...S.filters, list: '', label: '' }
   lost('loading')
   try { await window.staticcore.storage.set(BOARD_KEY, { id: board.id }); S.note = '' } catch { S.note = 'Sem a permissão de armazenamento, o quadro escolhido não fica salvo.' }
   // A fetch still in flight belongs to the old epoch: it is dropped and this choice loads when it ends.
@@ -168,7 +182,7 @@ function render() {
   $('title').textContent = board ? board.name : 'Trello'
   $('status').textContent = statusText(now)
   $('pick').hidden = ['bridge', 'nosecret', 'denied'].includes(S.phase)
-  $('refresh').disabled = S.inFlight || now < S.cooldownUntil || ['bridge', 'nosecret'].includes(S.phase)
+  $('refresh').disabled = refreshDisabled()
   renderFilters()
   const body = $('body')
   body.replaceChildren()
@@ -231,8 +245,25 @@ function renderFilters() {
   fill($('f-label'), board.labels.filter(label => label.name || label.color !== 'none'), 'Todas as etiquetas')
   $('f-list').value = S.filters.list; $('f-label').value = S.filters.label
   $('f-mine').disabled = !S.me
+  $('f-queue').disabled = !S.me
+  for (const id of ['f-list', 'f-label', 'f-mine', 'f-overdue']) $(id).disabled = id === 'f-mine' ? !S.me || S.filters.queue : S.filters.queue
+}
+// T5 Minha fila: one column with the user's open tasks by due date (the same order agents read in queue).
+function queueView(board, now) {
+  const text = S.filters.text.trim().toLowerCase()
+  const cards = A.queueOf().filter(card => !text || card.name.toLowerCase().includes(text) || card.desc.toLowerCase().includes(text))
+  if (!S.me) return message('Lendo quem é você no Trello…')
+  const wrap = el('div', 'cols queue'), col = el('section', 'col wide'); col.setAttribute('aria-label', 'Minha fila')
+  const head = el('h2', 'col-h'); head.append(el('span', 'col-n', 'Minha fila'), el('span', 'mu', String(cards.length)))
+  col.append(head)
+  const lists = new Map(board.lists.map(list => [list.id, list.name]))
+  for (const card of cards) { const view = cardView(card, now); view.prepend(el('div', 'from mu', lists.get(card.listId) || '')); col.append(view) }
+  if (!cards.length) col.append(el('p', 'mu', 'Nenhuma tarefa sua aberta neste quadro.'))
+  wrap.append(col)
+  return wrap
 }
 function columns(board, now) {
+  if (S.filters.queue) return queueView(board, now)
   const shown = M.filterCards(board.cards, S.filters, S.me, now)
   const wrap = el('div', 'cols')
   for (const list of board.lists) {
@@ -299,6 +330,7 @@ function bind() {
   $('f-label').addEventListener('change', event => { S.filters.label = event.target.value; render() })
   $('f-mine').addEventListener('change', event => { S.filters.mine = event.target.checked; render() })
   $('f-overdue').addEventListener('change', event => { S.filters.overdue = event.target.checked; render() })
+  $('f-queue').addEventListener('change', event => { S.filters.queue = event.target.checked; render() })
   $('f-text').addEventListener('input', event => { S.filters.text = event.target.value; render(); $('f-text').focus() })
   // Visible = on screen inside the host (the observer sees the canvas clipping) and the window not hidden.
   let intersecting = true

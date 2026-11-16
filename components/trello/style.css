@@ -51,6 +51,8 @@ button, select, input { font: inherit; color: inherit }
 .tc-x { padding: 0 6px 6px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start }
 .desc { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; max-height: 240px; overflow: auto; width: 100% }
 .url { user-select: all; overflow-wrap: anywhere }
+.col.wide { flex: 1 1 auto; max-width: 560px }
+.from { font-size: 10px; padding: 4px 6px 0 }
 .acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center }
 .btn.on { border-color: var(--accent2); color: var(--accent2) }
 .msg { padding: 16px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; max-width: 460px }

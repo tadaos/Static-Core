@@ -42,7 +42,7 @@ describe('trello component', () => {
     const manifest = ComponentManifest.parse(JSON.parse(readFileSync(join(root, 'component.json'), 'utf8')))
     expect(manifest.requests).toEqual({ http: ['https://api.trello.com'], storage: true, open: ['https://trello.com'] })
     expect(manifest.messages?.description).toContain('"op":"detail"')
-    expect(manifest.exposes!.map(expose => expose.key)).toEqual(['status', 'board', 'index', 'requests'])
+    expect(manifest.exposes!.map(expose => expose.key)).toEqual(['status', 'board', 'index', 'queue', 'changes', 'requests'])
     const secret = manifest.secrets![0]
     expect(secret).toMatchObject({ key: 'trello', required: true, origins: ['https://api.trello.com'], inject: { header: 'Authorization' } })
     expect(secret.fields!.map(field => field.key)).toEqual(['apiKey', 'token'])
@@ -118,9 +118,9 @@ describe('trello component: what agents read (T3/T4)', () => {
   })
   it('budgets add up inside the host limits (256 KiB per instance, 64 KiB per value, 32 keys)', () => {
     const b = X().BUDGET
-    expect(b.status + b.board + b.index * (1 + b.pages) + b.tasks + b.requests).toBeLessThanOrEqual(262144)
+    expect(b.status + b.board + b.index * (1 + b.pages) + b.tasks + b.requests + b.queue + b.changes).toBeLessThanOrEqual(250 * 1024)
     expect(Math.max(b.status, b.board, b.index, b.task, b.requests)).toBeLessThanOrEqual(65536)
-    expect(4 + b.pages + b.taskCount).toBeLessThanOrEqual(32)
+    expect(6 + b.pages + b.taskCount).toBeLessThanOrEqual(30)
     expect(b.task * b.pins).toBeLessThanOrEqual(b.tasks)
   })
   it('task detail: description, checklists and 5 comments, shrunk to its budget; board value counts lists', () => {
@@ -134,6 +134,32 @@ describe('trello component: what agents read (T3/T4)', () => {
     expect(X().bytes(value)).toBeLessThanOrEqual(X().BUDGET.task)
     expect(X().taskValue(card, board, { checklists: detail.checklists }, 'now').checklists[0].items).toEqual([{ name: 'a', done: true }, { name: 'b', done: false }])
     expect(X().boardValue(board)).toMatchObject({ source: 'trello', lists: [{ id: 'l1', tasks: 2 }, { id: 'l2', tasks: 1 }] })
+  })
+  it('T5 queue: my open tasks by due date (none last); changes since the previous sample, bounded', () => {
+    const Q = M as unknown as { myQueue(board: unknown, me: string | null): { id: string }[], queueValue(board: unknown, me: string | null, revision: number): { known: boolean, total: number, truncated: boolean, tasks: { id: string }[] },
+      changesValue(previous: unknown, next: unknown, revision: number): { since: string | null, total: number, truncated: boolean, changes: { kind: string, id: string, from?: string, to?: string, how?: string }[] }, snapshot(board: unknown, at: string): unknown }
+    const json = raw()
+    json.cards.push({ id: 'c5', name: 'Sem prazo meu', idList: 'l2', idMembers: ['me'], badges: {}, pos: 9 } as never, { id: 'c6', name: 'Cedo', idList: 'l2', idMembers: ['me'], due: '2026-11-01T00:00:00Z', badges: {}, pos: 8 } as never)
+    const board = M.parseBoard(json)!
+    expect(Q.myQueue(board, 'me').map(card => card.id)).toEqual(['c6', 'c1', 'c5'])
+    expect(Q.myQueue(board, null)).toEqual([])
+    expect(Q.queueValue(board, null, 1)).toMatchObject({ known: false, total: 0 })
+    expect(Q.queueValue(board, 'me', 1)).toMatchObject({ known: true, total: 3, truncated: false })
+    const first = Q.changesValue(null, board, 1)
+    expect(first).toMatchObject({ since: null, total: 0, changes: [] })
+    const later = raw()
+    later.cards = later.cards.filter(card => card.id !== 'c2')
+    later.cards[0] = { ...later.cards[0], idList: 'l2' }
+    later.cards.push({ id: 'c9', name: 'Nova', idList: 'l1', badges: {}, pos: 1 } as never)
+    const after = M.parseBoard(later)!
+    const delta = Q.changesValue(Q.snapshot(M.parseBoard(raw()), '2026-11-15T11:59:00.000Z'), after, 2)
+    expect(delta.since).toBe('2026-11-15T11:59:00.000Z')
+    expect(delta.changes.map(change => change.kind + ':' + change.id).sort()).toEqual(['completed:c2', 'created:c9', 'moved:c1'])
+    expect(delta.changes.find(change => change.kind === 'moved')).toMatchObject({ from: 'A fazer', to: 'Feito' })
+    const many = M.parseBoard({ ...raw(), cards: Array.from({ length: 400 }, (_, at) => ({ id: 'n' + at, name: 'x'.repeat(120), idList: 'l1', badges: {}, pos: at })) })!
+    const bounded = Q.changesValue(Q.snapshot(M.parseBoard({ ...raw(), cards: [] }), 'then'), many, 3)
+    expect(bounded).toMatchObject({ total: 400, truncated: true })
+    expect(X().bytes(bounded)).toBeLessThanOrEqual(X().BUDGET.changes)
   })
   it('requests are strict JSON shapes; LRU keeps pins', () => {
     const P = X().parseRequest

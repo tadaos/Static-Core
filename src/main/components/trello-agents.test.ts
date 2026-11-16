@@ -7,7 +7,7 @@ import { join } from 'node:path'
 const root = join(__dirname, '..', '..', '..', 'components', 'trello')
 type Agents = {
   epoch: number, board: unknown, pins: Set<string>, tasks: Map<string, unknown>, isExposed(key: string): boolean, exposedCount(): { listed: number, detailed: number } | null
-  idle(): Promise<void>, status(info: unknown): Promise<string>, reset(info?: unknown): Promise<string>, sampled(board: unknown, epoch: number, info: unknown): Promise<string | null>
+  idle(): Promise<void>, status(info: unknown): Promise<string>, reset(info?: unknown): Promise<string>, sampled(board: unknown, epoch: number, info: unknown, me?: string | null): Promise<string | null>
   pin(id: string): Promise<string | null>, message(envelope: unknown, ctx: unknown): Promise<unknown>
 }
 let create: (deps: unknown) => Agents
@@ -60,7 +60,7 @@ describe('trello agents: one serial reconciler', () => {
     const b = bridge(call => (call.op === 'unexpose' && call.key === 'board' && drops-- > 0 ? 'dropped' : 'ok'))
     await b.agents.sampled(M.parseBoard(boardJson()), b.agents.epoch, { state: 'ok' })
     await b.agents.idle()
-    expect([...b.host.keys()].sort()).toEqual(['board', 'index', 'status'])
+    expect([...b.host.keys()].sort()).toEqual(['board', 'changes', 'index', 'queue', 'status'])
     void b.agents.reset({ state: 'loading' })
     await b.agents.idle()
     expect(b.calls.filter(call => call.op === 'unexpose' && call.key === 'board')).toHaveLength(3)
@@ -121,6 +121,28 @@ describe('trello agents: one serial reconciler', () => {
     await b.agents.idle()
     expect((b.host.get('board') as { id: string }).id).toBe('b2')
   })
+  it('T5: queue follows the user once known; changes compare with the previous sample of the same epoch only', async () => {
+    const b = bridge()
+    const json = boardJson('b1', ['c1', 'c2'])
+    json.members = [{ id: 'me', fullName: 'Eu', username: 'eu' }] as never
+    json.cards[1] = { ...json.cards[1], idMembers: ['me'] } as never
+    await b.agents.sampled(M.parseBoard(json), b.agents.epoch, { state: 'ok' }, null)
+    await b.agents.idle()
+    expect(b.host.get('queue')).toMatchObject({ known: false })
+    expect(b.host.get('changes')).toMatchObject({ since: null, changes: [] })
+    await (b.agents as unknown as { setMe(me: string): Promise<string> }).setMe('me')
+    expect((b.host.get('queue') as { tasks: { id: string }[] }).tasks.map(task => task.id)).toEqual(['c2'])
+    const next = boardJson('b1', ['c2', 'c3'])
+    await b.agents.sampled(M.parseBoard(next), b.agents.epoch, { state: 'ok' })
+    await b.agents.idle()
+    expect((b.host.get('changes') as { changes: { kind: string, id: string }[] }).changes.map(change => change.kind + ':' + change.id).sort()).toEqual(['completed:c1', 'created:c3'])
+    void b.agents.reset({ state: 'loading' })
+    await b.agents.idle()
+    expect(b.host.has('queue')).toBe(false); expect(b.host.has('changes')).toBe(false)
+    await b.agents.sampled(M.parseBoard(next), b.agents.epoch, { state: 'ok' })
+    await b.agents.idle()
+    expect(b.host.get('changes')).toMatchObject({ since: null, changes: [] })
+  })
   it('401/404 or a lost permission on a detail tells the card (lost) and answers a closed code', async () => {
     for (const [answer, kind] of [[{ status: 401, headers: {}, body: '' }, 'auth'], [{ status: 404, headers: {}, body: '' }, 'missing']] as const) {
       const b = bridge()
@@ -147,9 +169,15 @@ describe('trello agents: the bridge decides what counts', () => {
     expect(requestsOf(dropped)[0]).toMatchObject({ state: 'error', code: 'trello_expose_failed' })
     expect(dropped.agents.isExposed('task.c1')).toBe(false)
     expect(dropped.agents.exposedCount()).toEqual({ listed: 2, detailed: 0 })
-    const refused = bridge(call => (call.key === 'index' ? 'limit' : 'ok'))
+    const refused = bridge(call => (call.key === 'index' && call.op === 'expose' ? 'limit' : 'ok'))
     expect(await refused.agents.sampled(M.parseBoard(boardJson()), refused.agents.epoch, { state: 'ok' })).toBe('index:trello_limit')
     expect(refused.agents.exposedCount()).toBeNull()
+  })
+  it('a key whose calls keep failing never starves the others', async () => {
+    const b = bridge(call => (call.key === 'board' ? 'dropped' : 'ok'))
+    void b.agents.sampled(M.parseBoard(boardJson()), b.agents.epoch, { state: 'ok' })
+    for (let i = 0; i < 20 && !(b.host.has('index') && b.host.has('queue') && b.host.has('changes') && b.host.has('status')); i++) await tick()
+    expect([...b.host.keys()].sort()).toEqual(['changes', 'index', 'queue', 'status'])
   })
   it('keeps the budget: unpinned tasks go oldest first, pinned stay, removals before additions', async () => {
     let clock = 0

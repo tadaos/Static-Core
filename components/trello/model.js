@@ -105,8 +105,8 @@
 
   // T3/T4: what agents connected to the card read (staticcore.expose). Every value carries source:'trello' (the host
   // already marks it untrusted). Byte budgets per key, inside the host's 256 KiB per instance and 64 KiB per value:
-  // status 2 + board 16 + index 48 + 2 more index pages 96 + tasks 80 + requests 8 = 250 KiB.
-  const BUDGET = Object.freeze({ status: 2048, board: 16384, index: 49152, pages: 2, tasks: 81920, task: 12288, taskCount: 16, pins: 6, requests: 8192 })
+  // status 2 + board 16 + index 48 + 2 more index pages 96 + tasks 64 + requests 8 + queue 8 + changes 8 = 250 KiB.
+  const BUDGET = Object.freeze({ status: 2048, board: 16384, index: 49152, pages: 2, tasks: 65536, task: 12288, taskCount: 16, pins: 5, requests: 8192, queue: 8192, changes: 8192 })
   const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length
   const cut = (text, max) => (text.length > max ? text.slice(0, max - 1) + '…' : text)
   function boardValue(board) {
@@ -195,6 +195,51 @@
     }
     return drop
   }
+  // T5 Minha fila: the user's open, not completed tasks, by due date (none last, then by list order). Also the UI's view.
+  function myQueue(board, me) {
+    if (!board || !me) return []
+    const order = new Map(board.lists.map((list, at) => [list.id, at]))
+    return board.cards.filter(card => !card.dueComplete && card.members.some(member => member.id === me)).sort((a, b) => {
+      const da = a.due ? Date.parse(a.due) : Infinity, db = b.due ? Date.parse(b.due) : Infinity
+      return da !== db ? da - db : (order.get(a.listId) - order.get(b.listId)) || a.pos - b.pos
+    })
+  }
+  // Fits a list of entries into `budget` with its envelope: the tail goes first; total says how many there were.
+  function fit(envelope, entries, budget, field = 'tasks') {
+    const value = { ...envelope, total: entries.length, truncated: false, [field]: entries }
+    if (bytes(value) <= budget) return value
+    let low = 0, high = entries.length
+    while (low < high) { const mid = Math.ceil((low + high) / 2); if (bytes({ ...value, truncated: true, [field]: entries.slice(0, mid) }) <= budget) low = mid; else high = mid - 1 }
+    return { ...value, truncated: true, [field]: entries.slice(0, low) }
+  }
+  function queueValue(board, me, revision) {
+    const lists = new Map(board.lists.map(list => [list.id, list.name]))
+    if (!me) return { source: 'trello', revision, board: board.id, known: false, total: 0, truncated: false, tasks: [] }
+    return fit({ source: 'trello', revision, board: board.id, known: true }, myQueue(board, me).map(card => ({ ...indexEntry(card, lists), state: dueState(card, Date.now()) || null })), BUDGET.queue)
+  }
+  // T5 changes: what changed between the previous good sample of the same board and this one: created (new open card),
+  // moved (another list), completed (due marked complete, or the card left the open cards: archived, deleted or moved
+  // to another board, which the API does not tell apart) and renamed. null previous: the first sample (nothing to say).
+  function changesValue(previous, next, revision) {
+    const envelope = { source: 'trello', revision, board: next.id, since: previous ? previous.sampledAt : null }
+    if (!previous || previous.id !== next.id) return { ...envelope, total: 0, truncated: false, changes: [] }
+    const lists = new Map(next.lists.map(list => [list.id, list.name]))
+    const before = new Map(previous.cards.map(card => [card.id, card])), changes = []
+    for (const card of next.cards) {
+      const old = before.get(card.id)
+      if (!old) changes.push({ kind: 'created', id: card.id, title: cut(card.name, 120), list: cut(lists.get(card.listId) || '', 120) })
+      else {
+        if (old.listId !== card.listId) changes.push({ kind: 'moved', id: card.id, title: cut(card.name, 120), from: cut(previous.listNames.get(old.listId) || '', 120), to: cut(lists.get(card.listId) || '', 120) })
+        if (!old.dueComplete && card.dueComplete) changes.push({ kind: 'completed', id: card.id, title: cut(card.name, 120), how: 'due' })
+        if (old.name !== card.name) changes.push({ kind: 'renamed', id: card.id, title: cut(card.name, 120) })
+      }
+    }
+    const open = new Set(next.cards.map(card => card.id))
+    for (const card of previous.cards) if (!open.has(card.id)) changes.push({ kind: 'completed', id: card.id, title: cut(card.name, 120), how: 'closed' })
+    return fit(envelope, changes, BUDGET.changes, 'changes')
+  }
+  // What changesValue needs of a sample to compare later (the board itself is replaced).
+  const snapshot = (board, sampledAt) => ({ id: board.id, sampledAt, listNames: new Map(board.lists.map(list => [list.id, list.name])), cards: board.cards.map(card => ({ id: card.id, name: card.name, listId: card.listId, dueComplete: card.dueComplete })) })
   globalThis.TrelloModel = Object.freeze({ parseBoard, parseBoards, initials, dueState, dueLabel, filterCards, classify, backoff, jitter, ago, clock, boardPath, cardPath, BOARDS_PATH, ME_PATH,
-    BUDGET, bytes, boardValue, indexPages, taskValue, parseRequest, evict })
+    BUDGET, bytes, boardValue, indexPages, taskValue, parseRequest, evict, myQueue, queueValue, changesValue, snapshot })
 })()
