@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>Trello</title>
+  <link rel="stylesheet" href="/__sdk/theme.css">
+  <link rel="stylesheet" href="style.css">
+  <script src="/__sdk/v1.js"></script>
+  <script src="model.js"></script>
+  <script src="trello.js"></script>
+</head>
+<body>
+  <main class="card" id="card" aria-label="Trello">
+    <div class="hd">
+      <span class="ic" aria-hidden="true">▤</span><span class="t" id="title">Trello</span>
+      <span class="st" id="status" role="status">Aguardando a ponte…</span>
+      <button class="btn" id="pick" type="button" hidden>Quadro ▾</button>
+      <button class="btn" id="refresh" type="button" title="Atualizar agora" disabled>↻<span class="lbl"> atualizar</span></button>
+    </div>
+    <div class="fl" id="filters" role="search" aria-label="Filtros" hidden>
+      <select id="f-list" aria-label="Lista"></select>
+      <select id="f-label" aria-label="Etiqueta"></select>
+      <label><input type="checkbox" id="f-mine"> meus</label>
+      <label><input type="checkbox" id="f-overdue"> vencidos</label>
+      <input type="search" id="f-text" placeholder="Buscar" aria-label="Buscar texto" maxlength="200">
+    </div>
+    <div class="bd" id="body"></div>
+    <div class="ft"><span id="foot-left"></span><span class="stale" id="stale" hidden></span><span class="sp2"></span><span class="mu" id="note"></span><span class="tag">somente leitura</span></div>
+  </main>
+</body>
+</html>

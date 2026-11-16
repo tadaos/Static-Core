@@ -1,0 +1,93 @@
+import { beforeAll, describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { ComponentManifest } from '../../../packages/protocol/components'
+
+// The Trello factory component's pure rules (components/trello/model.js, a classic script setting globalThis.TrelloModel).
+type Card = { id: string, name: string, desc: string, listId: string, labels: { id: string }[], members: { id: string }[], due: string | null, dueComplete: boolean, url: string | null, check: { done: number, total: number }, comments: number, attachments: number }
+type Model = {
+  parseBoard(json: unknown): null | { id: string, name: string, url: string | null, lists: { id: string, name: string }[], labels: { id: string, color: string }[], members: { id: string, initials: string }[], cards: Card[] }
+  parseBoards(json: unknown): null | { id: string, name: string }[]
+  initials(name: string): string
+  dueState(card: Partial<Card>, now: number): string
+  filterCards(cards: Card[], filters: Record<string, unknown>, me: string | null, now: number): Card[]
+  classify(result: unknown): { kind: string, json?: unknown }
+  backoff(attempt: number, retryAfter: string | undefined, now: number): number
+  jitter(base: number, random: number): number
+  ago(at: number, now: number): string
+  boardPath(id: string): string
+}
+const root = join(__dirname, '..', '..', '..', 'components', 'trello')
+let M: Model
+beforeAll(() => {
+  new Function(readFileSync(join(root, 'model.js'), 'utf8'))()
+  M = (globalThis as unknown as { TrelloModel: Model }).TrelloModel
+})
+const NOW = Date.parse('2026-11-15T12:00:00Z')
+const raw = () => ({
+  id: 'b1', name: 'Quadro', url: 'https://trello.com/b/abc',
+  lists: [{ id: 'l2', name: 'Feito', pos: 2 }, { id: 'l1', name: 'A fazer', pos: 1 }],
+  labels: [{ id: 'g', name: 'bug', color: 'red_dark' }, { id: 'x', name: '', color: '<script>' }],
+  members: [{ id: 'me', fullName: 'Ana Souza', initials: 'AS', username: 'ana' }, { id: 'm2', fullName: 'Bruno', username: 'b' }],
+  cards: [
+    { id: 'c1', name: 'Corrigir login', desc: 'texto <b>puro</b>', idList: 'l1', idLabels: ['g', 'nope'], idMembers: ['me'], due: '2026-11-15T10:00:00Z', dueComplete: false, shortUrl: 'https://trello.com/c/1', badges: { checkItems: 4, checkItemsChecked: 1, comments: 2, attachments: 1 }, pos: 2 },
+    { id: 'c2', name: 'Revisar', desc: '', idList: 'l1', idLabels: [], idMembers: ['m2'], due: '2026-11-15T20:00:00Z', dueComplete: false, shortUrl: 'javascript:alert(1)', badges: {}, pos: 1 },
+    { id: 'c3', name: 'Órfão', idList: 'gone', badges: {} },
+    { id: 'c4', name: 'Pronto', idList: 'l2', due: '2026-11-01T10:00:00Z', dueComplete: true, badges: {}, pos: 3 }
+  ]
+})
+
+describe('trello component', () => {
+  it('ships a valid manifest with the required secret in parts for api.trello.com', () => {
+    const manifest = ComponentManifest.parse(JSON.parse(readFileSync(join(root, 'component.json'), 'utf8')))
+    expect(manifest.requests).toEqual({ http: ['https://api.trello.com'], storage: true })
+    const secret = manifest.secrets![0]
+    expect(secret).toMatchObject({ key: 'trello', required: true, origins: ['https://api.trello.com'], inject: { header: 'Authorization' } })
+    expect(secret.fields!.map(field => field.key)).toEqual(['apiKey', 'token'])
+    const script = readFileSync(join(root, 'trello.js'), 'utf8')
+    expect(script).toContain("const API = 'https://api.trello.com'")
+    expect(script).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML/)
+    expect(script).not.toMatch(/[?&](key|token)=/)
+  })
+  it('parses a board: lists by pos, known labels and members only, orphan cards out, safe urls only', () => {
+    const board = M.parseBoard(raw())!
+    expect(board.lists.map(list => list.id)).toEqual(['l1', 'l2'])
+    expect(board.cards.map(card => card.id)).toEqual(['c2', 'c1', 'c4'])
+    const c1 = board.cards.find(card => card.id === 'c1')!
+    expect(c1.labels.map(label => label.id)).toEqual(['g'])
+    expect(board.labels.map(label => label.color)).toEqual(['red', 'none'])
+    expect(c1).toMatchObject({ desc: 'texto <b>puro</b>', check: { done: 1, total: 4 }, comments: 2, attachments: 1, url: 'https://trello.com/c/1' })
+    expect(board.cards.find(card => card.id === 'c2')!.url).toBeNull()
+    expect(board.members.map(member => member.initials)).toEqual(['AS', 'BR'])
+    expect(M.parseBoard({ id: 'b1', lists: [] })).toBeNull()
+    expect(M.parseBoard(null)).toBeNull()
+    expect(M.parseBoard({ ...raw(), id: '../x' })).toBeNull()
+    expect(M.parseBoards([{ id: 'b1', name: 'A' }, { id: 'bad id' }])).toEqual([{ id: 'b1', name: 'A' }])
+    expect(M.parseBoards({})).toBeNull()
+  })
+  it('due states and filters', () => {
+    const board = M.parseBoard(raw())!
+    expect(board.cards.map(card => M.dueState(card, NOW))).toEqual(['soon', 'over', ''])
+    expect(M.filterCards(board.cards, { mine: true }, 'me', NOW).map(card => card.id)).toEqual(['c1'])
+    expect(M.filterCards(board.cards, { mine: true }, null, NOW)).toEqual([])
+    expect(M.filterCards(board.cards, { overdue: true }, null, NOW).map(card => card.id)).toEqual(['c1'])
+    expect(M.filterCards(board.cards, { label: 'g' }, null, NOW).map(card => card.id)).toEqual(['c1'])
+    expect(M.filterCards(board.cards, { list: 'l2' }, null, NOW).map(card => card.id)).toEqual(['c4'])
+    expect(M.filterCards(board.cards, { text: 'PURO' }, null, NOW).map(card => card.id)).toEqual(['c1'])
+  })
+  it('classifies answers: truncated is never a board, auth stops, rate and 5xx back off', () => {
+    expect(M.classify({ status: 200, body: '{"id":"b1"}', truncated: true }).kind).toBe('truncated')
+    expect(M.classify({ status: 200, body: '{"id":"b1"}' })).toEqual({ kind: 'ok', json: { id: 'b1' } })
+    expect(M.classify({ status: 200, body: '{nope' }).kind).toBe('other')
+    expect(['401', '403', '404', '429', '503', '302'].map(status => M.classify({ status: Number(status), body: '' }).kind)).toEqual(['auth', 'auth', 'missing', 'rate', 'server', 'other'])
+    expect(M.backoff(1, '120', NOW)).toBe(120000)
+    expect(M.backoff(1, new Date(NOW + 90000).toUTCString(), NOW)).toBe(90000)
+    expect(M.backoff(1, undefined, NOW)).toBe(30000)
+    expect(M.backoff(3, undefined, NOW)).toBe(120000)
+    expect(M.backoff(20, undefined, NOW)).toBe(900000)
+    expect(M.backoff(1, '0', NOW)).toBe(5000)
+    expect([M.jitter(60000, 0), M.jitter(60000, 0.999)]).toEqual([54000, 65988])
+    expect(M.ago(NOW - 42000, NOW)).toBe('há 42s')
+    expect(M.boardPath('b1')).toMatch(/^\/1\/boards\/b1\?fields=name,url&lists=open/)
+  })
+})

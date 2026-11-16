@@ -12,11 +12,31 @@ const FORM = '<!doctype html><title>Fixture Form</title><p id="msg">Aguardando</
 // B2 part 2: what a component's http.request reaches (the smoke's own origin, never the real network): a JSON answer,
 // a redirect to it (main follows it, authorizing the hop) and one that never answers (cut by a revocation).
 const componentHits = { slow: 0, data: 0 }
+const TRELLO_AUTH = 'OAuth oauth_consumer_key="smoke-key", oauth_token="smoke-token"'
+const trello = { mode: 'ok', calls: [], badAuth: 0 }
 const fixture = createServer((request, response) => {
   const path = new URL(request.url ?? '/', 'http://localhost').pathname
   if (path === '/component-data') { componentHits.data++; response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"smoke":"ok"}'); return }
   if (path === '/component-redirect') { response.writeHead(307, { location: '/component-data' }); response.end(); return }
   if (path === '/component-slow') { componentHits.slow++; return }
+  // Trello T2: a fake api.trello.com. It answers only with the header the host joined from the two parts; trello.mode
+  // switches the board answer (ok, truncated-size, 401).
+  if (path.startsWith('/1/')) {
+    trello.calls.push(path)
+    const json = body => { response.writeHead(200, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)) }
+    if (request.headers.authorization !== TRELLO_AUTH) { trello.badAuth++; response.writeHead(401); response.end('invalid token'); return }
+    if (path === '/1/members/me') return json({ id: 'me1', username: 'smoke', fullName: 'Smoke User' })
+    if (path === '/1/members/me/boards') return json([{ id: 'board1', name: 'Quadro Smoke' }, { id: 'board2', name: 'Outro' }])
+    if (path === '/1/boards/board1') {
+      if (trello.mode === '401') { response.writeHead(401); response.end(); return }
+      if (trello.mode === 'huge') { response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"id":"board1","lists":[],"cards":[],"pad":"' + 'x'.repeat(1100000) + '"}'); return }
+      return json({ id: 'board1', name: 'Quadro Smoke', url: 'https://trello.com/b/smoke', lists: [{ id: 'l1', name: 'A fazer', pos: 1 }, { id: 'l2', name: 'Feito', pos: 2 }],
+        labels: [{ id: 'g1', name: 'bug', color: 'red' }], members: [{ id: 'me1', fullName: 'Smoke User', initials: 'SU', username: 'smoke' }],
+        cards: [{ id: 'c1', name: 'Cartão <b>um</b>', desc: 'Descrição <img src=x onerror=alert(1)>', idList: 'l1', idLabels: ['g1'], idMembers: ['me1'], due: '2020-01-01T00:00:00.000Z', dueComplete: false, shortUrl: 'https://trello.com/c/c1', badges: { checkItems: 3, checkItemsChecked: 1, comments: 2, attachments: 0 }, pos: 1 },
+          { id: 'c2', name: 'Cartão dois', desc: '', idList: 'l2', idLabels: [], idMembers: [], due: null, dueComplete: false, shortUrl: 'https://trello.com/c/c2', badges: {}, pos: 1 }] })
+    }
+    response.writeHead(404); response.end(); return
+  }
   if (path in hits) hits[path]++
   response.writeHead(path in hits ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' })
   response.end(path === '/' ? '<!doctype html><title>Fixture A</title><a href="/b">Página B</a>' : path === '/b' ? '<!doctype html><title>Fixture B</title><p>Página B</p>' : path === '/form' ? FORM : '')
@@ -38,6 +58,17 @@ const userComponent = (id, name, requests) => {
 }
 userComponent('smoke', 'Smoke', { storage: true, http: [fixtureOrigin] })
 userComponent('hello', 'Falso', {})
+// Trello T2: the factory Trello pointed at this smoke's origin (manifest and the script's API constant), never the network.
+{
+  const target = resolve(directory, 'components', 'trello-smoke')
+  cpSync(resolve('components', 'trello'), target, { recursive: true })
+  const manifest = JSON.parse(readFileSync(resolve(target, 'component.json'), 'utf8'))
+  manifest.id = 'trello-smoke'; manifest.name = 'Trello Smoke'; manifest.requests.http = [fixtureOrigin]; manifest.secrets[0].origins = [fixtureOrigin]
+  writeFileSync(resolve(target, 'component.json'), JSON.stringify(manifest))
+  const script = readFileSync(resolve(target, 'trello.js'), 'utf8')
+  if (!script.includes("const API = 'https://api.trello.com'")) throw new Error('trello.js sem a constante API')
+  writeFileSync(resolve(target, 'trello.js'), script.replace("const API = 'https://api.trello.com'", `const API = '${fixtureOrigin}'`))
+}
 const project = resolve(directory, 'projeto com espaço'); mkdirSync(project)
 const db = new DatabaseSync(resolve(directory, 'workspace.sqlite'))
 db.exec('CREATE TABLE workspaces(id TEXT PRIMARY KEY,name TEXT NOT NULL,cwd TEXT NOT NULL,layout TEXT NOT NULL)')
@@ -1748,11 +1779,68 @@ try {
   if (await claudeSection.getAttribute('data-kept') !== '1' || await sessionRing.getAttribute('data-kept') !== '1') throw new Error('Uso das IAs reconstruiu a seção numa atualização')
   await until('o número do anel conta até o valor', async () => await sessionRing.locator('.rv b').textContent() === '75%', 5000)
   for (let i = 0; i < 2; i++) await zoomIn.click()
+  // Trello T2 (§6.4 §17): creating the card opens its dialog on Chaves (required secret in parts missing); the two parts
+  // are joined by the host into the header the fake API checks; after the grants the board renders from one GET, the
+  // description stays plain text, a 401 stops with its state, a truncated answer keeps the last board marked stale.
+  for (let i = 0; i < 4; i++) await zoomOut.click()
+  const trelloAt = await freeArea(300, 200)
+  await choose('Trello Smoke')
+  await draw(trelloAt.x, trelloAt.y, 300, 200)
+  const trelloDialog = page.getByRole('dialog', { name: 'Componente: Trello Smoke' })
+  await trelloDialog.waitFor({ timeout: 20000 })
+  if (await trelloDialog.getByRole('tab', { name: 'Chaves', exact: true }).getAttribute('aria-selected') !== 'true') throw new Error('O diálogo do Trello não abriu na aba Chaves')
+  const trelloRenamed = page.getByRole('button', { name: 'Renomear Trello Smoke', exact: true })
+  const trelloCard = shown('.card.component').filter({ has: trelloRenamed })
+  await trelloDialog.locator('input[aria-label="API key de Trello"]').fill('smoke-key')
+  await trelloDialog.locator('input[aria-label="Token (somente leitura) de Trello"]').fill('smoke-token')
+  await trelloDialog.getByRole('group', { name: 'Trello', exact: true }).getByRole('button', { name: 'Definir', exact: true }).click()
+  await trelloDialog.getByText('Trello: definida.').waitFor()
+  await trelloDialog.getByRole('button', { name: 'Concluir', exact: true }).click()
+  await trelloDialog.waitFor({ state: 'detached' })
+  await until('Falta configurar some depois da chave', async () => await trelloCard.locator('.card-hint', { hasText: 'Falta configurar' }).count() === 0, 10000)
+  await trelloCard.locator('.card-hint', { hasText: 'pede acesso a' }).getByRole('button', { name: 'Revisar', exact: true }).click()
+  const trelloGrants = page.getByRole('dialog', { name: 'Componente: Trello Smoke' })
+  for (const capability of [`Rede: ${fixtureOrigin}`, 'Chave: Trello', 'Armazenamento']) {
+    await trelloGrants.getByRole('group', { name: capability, exact: true }).getByRole('button', { name: 'Permitir', exact: true }).click()
+    await trelloGrants.getByRole('group', { name: capability, exact: true }).getByRole('button', { name: 'Permitir', exact: true, pressed: true }).waitFor()
+  }
+  await trelloGrants.getByRole('button', { name: 'Concluir', exact: true }).click()
+  await trelloGrants.waitFor({ state: 'detached' })
+  const trelloFrame = page.frameLocator(`.workspace-canvas:not([hidden]) iframe.component-view[data-component-instance="${await trelloCard.locator('iframe.component-view').getAttribute('data-component-instance')}"]`)
+  await trelloFrame.locator('#body[data-phase=noboard]').waitFor({ timeout: 20000 })
+  await trelloFrame.getByRole('button', { name: 'Escolher quadro', exact: true }).evaluate(node => node.click())
+  await trelloFrame.getByRole('button', { name: 'Quadro Smoke', exact: true }).evaluate(node => node.click())
+  await trelloFrame.locator('#body[data-phase=ok] .col').first().waitFor({ timeout: 20000 })
+  const columnsText = await trelloFrame.locator('.col-n').allTextContents()
+  if (columnsText.join('|') !== 'A fazer|Feito') throw new Error('Colunas do Trello: ' + columnsText.join('|'))
+  const firstCard = trelloFrame.locator('.tc[data-card=c1]')
+  if (await firstCard.locator('.tc-t').textContent() !== 'Cartão <b>um</b>' || await firstCard.locator('b').count()) throw new Error('Título do cartão não ficou em texto puro')
+  if (!(await firstCard.locator('.due').getAttribute('class')).includes('over') || await firstCard.locator('.ck').textContent() !== '☑ 1/3' || await firstCard.locator('.av').textContent() !== 'SU') throw new Error('Cartão do Trello sem prazo vencido, checklist ou membro')
+  await firstCard.locator('.tc-h').evaluate(node => node.click())
+  if (await firstCard.locator('.desc').textContent() !== 'Descrição <img src=x onerror=alert(1)>' || await firstCard.locator('img').count()) throw new Error('Descrição não ficou em texto puro')
+  await firstCard.getByRole('button', { name: 'Abrir no Trello', exact: true }).waitFor()
+  await trelloFrame.locator('#f-mine').evaluate(node => node.click())
+  if (await trelloFrame.locator('.tc').count() !== 1) throw new Error('Filtro meus não deixou só o cartão do usuário')
+  await trelloFrame.locator('#f-mine').evaluate(node => node.click())
+  if (trello.badAuth || !trello.calls.includes('/1/boards/board1') || trello.calls.some(path => /[?&](key|token)=/.test(path))) throw new Error('Chamadas ao Trello falso: ' + JSON.stringify(trello))
+  // Truncated (> 1 MiB): the board stays, marked desatualizado, never empty.
+  trello.mode = 'huge'
+  await page.waitForTimeout(10500)
+  await trelloFrame.locator('#refresh').evaluate(node => node.click())
+  await trelloFrame.locator('#stale', { hasText: 'desatualizado' }).waitFor({ timeout: 20000 })
+  if (await trelloFrame.locator('.tc').count() !== 2) throw new Error('Resposta truncada apagou o quadro')
+  // 401: stops, says so; the cooldown (10 s) passes first.
+  trello.mode = '401'
+  await page.waitForTimeout(10500)
+  await trelloFrame.locator('#refresh').evaluate(node => node.click())
+  await trelloFrame.locator('#body[data-phase=auth]').waitFor({ timeout: 20000 })
+  trello.mode = 'ok'
+  for (let i = 0; i < 4; i++) await zoomIn.click()
   // Checked now (PSReadLine saves each line when it runs) and again once every shell of the app ended below (a profile
   // with SaveAtExit would write on exit).
   historyUntouched()
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close(); fixture.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, granted on connecting with no dialog, band, Interromper revokes, new agent in the same card inherits (B3.3b, 5.30b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight, credential manager from the menu creates, lists and deletes a profile without showing the token, credential chosen and unselected (Nenhuma) for jira (B2 part 2)', 'studio: Novo componente from the Olá template, preview connected with settings and theme.get, console relay, CodeMirror typing + Ctrl+S reloads the preview, preview CSP blocks an outside fetch and its self-navigation is refused (same instance, revoked), export by IPC, import under another id through the review screen, closing ends the preview (T8)', 'component exposes (E4): Olá exposes contador and saudacao, the agent connected by an edge reads them with stcore component list/read (text, --json envelope untrusted:true, --key, stcore list section), component_not_connected revealing nothing without the edge and after removing it, Recarregar clears and the old binding fails (component_document_changed), the studio preview is never listed', 'component messages (Mensagens M4, §14): the connected agent sends text by name (shown by Olá) and --data {contador:7} by binding (read back by component read), a parallel burst gets component_limit_exceeded without the payload, the old binding after Recarregar is component_document_changed, the studio preview takes Enviar mensagem de teste (from Teste) and never a CLI send, no edge is component_not_connected, a manifest without messages is component_not_accepting and declared without on(message) is component_not_listening', 'card indicators (Acabamentos A1, §15): none without an edge, expose and messages buttons (counts only) with it, opening the dialog on Agentes, gone when the edge is removed', 'switch card to the copy (C1): Editar duplicates Tarefas with origin, the studio notice, Usar cópia… and Voltar ao original in the card menu open new instances, the grant is not copied and the original keeps its own, an imported package drops origin (shown in the review) and is not offered as a copy', 'draft in the preview (B1/B2): Ctrl+Shift+Enter shows the unsaved file in the preview with the disk untouched, Ctrl+S clears the band, an invalid draft manifest blocks the preview and Ver última prévia válida resumes', 'unique card names (N3): two Shell presets are Terminal and Terminal #2, renaming to another card\'s name in other case is refused in the card and by card:rename, Duplicar Terminal #2 gives Terminal #3, two new notes are Nota and Nota #2, the numbered name in quotes reaches the right connected note (stcore note read / list) and the right Shell (stcore ask "Terminal #2" runs the line there and replies)', 'real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, granted on connecting with no dialog, band, Interromper revokes, new agent in the same card inherits (B3.3b, 5.30b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight, credential manager from the menu creates, lists and deletes a profile without showing the token, credential chosen and unselected (Nenhuma) for jira (B2 part 2)', 'studio: Novo componente from the Olá template, preview connected with settings and theme.get, console relay, CodeMirror typing + Ctrl+S reloads the preview, preview CSP blocks an outside fetch and its self-navigation is refused (same instance, revoked), export by IPC, import under another id through the review screen, closing ends the preview (T8)', 'component exposes (E4): Olá exposes contador and saudacao, the agent connected by an edge reads them with stcore component list/read (text, --json envelope untrusted:true, --key, stcore list section), component_not_connected revealing nothing without the edge and after removing it, Recarregar clears and the old binding fails (component_document_changed), the studio preview is never listed', 'component messages (Mensagens M4, §14): the connected agent sends text by name (shown by Olá) and --data {contador:7} by binding (read back by component read), a parallel burst gets component_limit_exceeded without the payload, the old binding after Recarregar is component_document_changed, the studio preview takes Enviar mensagem de teste (from Teste) and never a CLI send, no edge is component_not_connected, a manifest without messages is component_not_accepting and declared without on(message) is component_not_listening', 'card indicators (Acabamentos A1, §15): none without an edge, expose and messages buttons (counts only) with it, opening the dialog on Agentes, gone when the edge is removed', 'switch card to the copy (C1): Editar duplicates Tarefas with origin, the studio notice, Usar cópia… and Voltar ao original in the card menu open new instances, the grant is not copied and the original keeps its own, an imported package drops origin (shown in the review) and is not offered as a copy', 'draft in the preview (B1/B2): Ctrl+Shift+Enter shows the unsaved file in the preview with the disk untouched, Ctrl+S clears the band, an invalid draft manifest blocks the preview and Ver última prévia válida resumes', 'unique card names (N3): two Shell presets are Terminal and Terminal #2, renaming to another card\'s name in other case is refused in the card and by card:rename, Duplicar Terminal #2 gives Terminal #3, two new notes are Nota and Nota #2, the numbered name in quotes reaches the right connected note (stcore note read / list) and the right Shell (stcore ask "Terminal #2" runs the line there and replies)', 'Trello (T2): creating the card opens Chaves for the required secret in parts, the host joins key and token into the header the fake API checks, board picked from the list, columns, plain-text title and description, overdue/checklist/member, meus filter, truncated answer keeps the board marked desatualizado, 401 stops with its state', 'real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)

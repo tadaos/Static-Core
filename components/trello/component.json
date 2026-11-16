@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "trello",
+  "name": "Trello",
+  "icon": "component",
+  "defaultSize": { "width": 720, "height": 440 },
+  "requests": { "http": ["https://api.trello.com"], "storage": true },
+  "secrets": [
+    {
+      "key": "trello",
+      "label": "Trello",
+      "required": true,
+      "origins": ["https://api.trello.com"],
+      "fields": [
+        { "key": "apiKey", "label": "API key" },
+        { "key": "token", "label": "Token (somente leitura)" }
+      ],
+      "inject": { "header": "Authorization", "format": "OAuth oauth_consumer_key=\"{apiKey}\", oauth_token=\"{token}\"" }
+    }
+  ]
+}

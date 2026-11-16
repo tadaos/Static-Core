@@ -1,0 +1,68 @@
+/* Trello: columns per list on the host's theme tokens (/__sdk/theme.css). No external fonts or images. */
+:root {
+  --bg: var(--stcore-bg, #090c10);
+  --surface: var(--stcore-surface, #12161b);
+  --raised: color-mix(in srgb, var(--surface) 88%, #fff);
+  --line: var(--stcore-border, #2a2d20);
+  --text: var(--stcore-fg, #dbdbdb);
+  --muted: var(--stcore-muted, #7a7a7a);
+  --accent: var(--stcore-accent, #e6d94c);
+  --accent2: var(--stcore-accent2, #4fd1c5);
+  --hot: var(--stcore-danger, #ff4d6d);
+  --warn: #e0a03a;
+  --r: var(--stcore-radius, 3px);
+  --mono: var(--stcore-mono, ui-monospace, Menlo, Consolas, monospace);
+}
+*, *::before, *::after { box-sizing: border-box }
+[hidden] { display: none !important }
+html, body { height: 100% }
+body { margin: 0; background: var(--bg); color: var(--text); font: 12px/1.45 var(--mono) }
+button, select, input { font: inherit; color: inherit }
+:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px }
+.mu { color: var(--muted) } .bad { color: var(--hot) }
+.card { height: 100%; background: var(--surface); display: flex; flex-direction: column; min-height: 0 }
+.hd { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 8px; border-bottom: 1px solid var(--line); background: var(--raised) }
+.hd .ic { color: var(--accent2); font-weight: 700 } .hd .t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40% }
+.hd .st { flex: 1; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.btn { height: 20px; padding: 0 8px; background: none; border: 1px solid var(--line); border-radius: var(--r); cursor: pointer }
+.btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent) }
+.btn:disabled { opacity: .5; cursor: default }
+.fl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 4px 8px; border-bottom: 1px solid var(--line) }
+.fl select, .fl input[type=search] { background: var(--bg); border: 1px solid var(--line); border-radius: var(--r); padding: 1px 4px; max-width: 160px }
+.fl input[type=search] { flex: 1; min-width: 90px }
+.bd { flex: 1; min-height: 0; overflow: auto; padding: 8px }
+.cols { display: flex; gap: 8px; align-items: flex-start; min-height: 100% }
+.col { flex: 0 0 220px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r); padding: 6px; display: flex; flex-direction: column; gap: 6px; max-height: 100% ; overflow: auto }
+.col-h { margin: 0; font-size: 12px; display: flex; justify-content: space-between; gap: 6px }
+.col-n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.tc { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r) }
+.tc.open { border-color: var(--accent2) }
+.tc-h { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 6px; text-align: left; background: none; border: 0; cursor: pointer }
+.tc-t { overflow-wrap: anywhere }
+.lbs { display: flex; flex-wrap: wrap; gap: 3px }
+.lb { min-width: 24px; height: 14px; padding: 0 5px; border-radius: 7px; font-size: 10px; line-height: 14px; color: #111; background: #888; overflow: hidden; max-width: 100%; white-space: nowrap; text-overflow: ellipsis }
+.c-green { background: #4bce97 } .c-yellow { background: #f5cd47 } .c-orange { background: #fea362 } .c-red { background: #f87168 }
+.c-purple { background: #9f8fef } .c-blue { background: #579dff } .c-sky { background: #6cc3e0 } .c-lime { background: #94c748 }
+.c-pink { background: #e774bb } .c-black { background: #8590a2 } .c-none { background: var(--line); color: var(--text) }
+.meta { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; color: var(--muted) }
+.due.over { color: var(--hot) } .due.soon { color: var(--warn) } .due.done, .ck.done { color: var(--accent2) }
+.who { margin-left: auto; display: flex; gap: 2px }
+.av { width: 18px; height: 18px; border-radius: 50%; background: var(--raised); border: 1px solid var(--line); font-size: 9px; display: inline-flex; align-items: center; justify-content: center; color: var(--text) }
+.tc-x { padding: 0 6px 6px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start }
+.desc { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; max-height: 240px; overflow: auto; width: 100% }
+.url { user-select: all; overflow-wrap: anywhere }
+.msg { padding: 16px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; max-width: 460px }
+.msg p { margin: 0 } .msg.bad p { color: var(--hot) }
+.picker { display: flex; flex-direction: column; gap: 8px; align-items: flex-start }
+.picker h2 { margin: 0; font-size: 12px }
+.boards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; width: 100%; max-width: 360px }
+.board { width: 100%; text-align: left; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r); padding: 4px 8px; cursor: pointer }
+.board:hover, .board.on { border-color: var(--accent) }
+.ft { display: flex; gap: 8px; align-items: center; padding: 0 8px; min-height: 22px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px }
+.ft .sp2 { flex: 1 } .ft .tag { border: 1px solid var(--line); border-radius: var(--r); padding: 0 5px }
+.stale { color: var(--warn) }
+/* Skeleton (wireframe) while the first sample loads. */
+.sk { background: var(--line); border-radius: var(--r); animation: pulse 1.2s ease-in-out infinite }
+.sk-h { height: 12px; width: 60% } .sk-card { height: 44px }
+@keyframes pulse { 50% { opacity: .45 } }
+@media (prefers-reduced-motion: reduce) { .sk { animation: none } }
