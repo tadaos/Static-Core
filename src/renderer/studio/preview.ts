@@ -73,6 +73,8 @@ export const SDK_METHODS: readonly [string, string][] = [
   ['secrets.status()', 'Cada chave do manifesto: se está preenchida, se pode ser usada e se é obrigatória. Uma chave em partes (fields + format com {campo}) é montada pelo app; nenhuma parte chega ao componente.'],
   ['usage.get()', 'Plano e uso das CLIs de IA detectadas: janelas, percentual e reset (concessão usage).'],
   ['usage.refresh()', 'Pede uma leitura nova (mínimo de 60 s entre leituras); devolve o estado atual e o resultado chega pelo evento usage.'],
+  ['agents.targets() / agents.dispatch(id, texto)', 'Os agentes ligados ao card ({id opaco, rótulo, estado}) e um texto curto (até 1 KiB) para um deles; a faixa do app aprova cada envio (concessão dispatch). Na prévia é recusado.'],
+  ['notes.targets() / notes.append(id, texto)', 'As notas ligadas ao card ({id opaco, rótulo}) e um texto (até 8 KiB) anexado ao fim de uma; a faixa do app mostra a prévia e aprova cada anexo (concessão notes). Na prévia é recusado.'],
   ['actions.propose(key, params, requestId?)', 'Propõe uma ação declarada em actions a partir do card (o SDK pede um clique ou tecla, mas o app não tem como provar: a faixa diz que é o componente pedindo; concessão action:<key>). O app mostra a faixa sobre o card e só envia se você aprovar. Na prévia é recusado.'],
   ['actions.receipts()', 'Os recibos deste card: estado, status e código (sem parâmetros).'],
   ['readers.get()', 'Quantos terminais estão ligados ao card por aresta ({count}), sem concessão; nunca quem. Na prévia é 0.'],

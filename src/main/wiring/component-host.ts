@@ -8,7 +8,7 @@ import { ComponentReadApi } from '../components/api'
 import type { ComponentInstance, ComponentInstanceKind } from '../components/bridge'
 import { ComponentExposed } from '../components/exposed'
 import { ComponentActions } from '../components/actions'
-import { dispatchTargets as dispatchTargetsOf, exposedReaders } from '../components/exposed-view'
+import { dispatchTargets as dispatchTargetsOf, exposedReaders, linkedNotes } from '../components/exposed-view'
 import { ComponentCredentials, componentCredentialHandlers } from '../components/credentials'
 import { ComponentDecisions } from '../components/decisions'
 import { ComponentHttp, type ComponentFetch } from '../components/http'
@@ -113,6 +113,8 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
   const stopSecretVersions = secrets.onChange(change => bump(change.componentId, change.workspaceId))
   // v2 V5 (§6.4 §23): the dispatch targets of a card instance: the terminal cards linked to its node by an edge with a
   // live agent now, each with an opaque id (per instance, never a session id), its label and idle/busy when known.
+  // v2 V6 (§6.4 §24): the notes linked to the instance's node (opaque ids, labels), nothing else of the workspace.
+  const noteTargets = (binding: ComponentBinding) => linkedNotes(store.workspace(binding.workspaceId).layout, binding)
   const dispatchTargets = (binding: ComponentBinding) => dispatchTargetsOf(store.workspace(binding.workspaceId).layout, binding, sessionId => agents.status(binding.workspaceId, sessionId))
   // Uso das IAs (U3): one service per app, its cache, locks and preferences shared by every instance on this account.
   // It reads only while a visible, granted card holds a retain (router.cardVisible); the preview never does.
@@ -135,6 +137,14 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
         const recipient = dispatchTargets(binding).find(each => each.id === target)
         if (!recipient) throw new Error('component_not_connected')
         return actions.proposeDispatch(binding, { nodeId: recipient.nodeId, label: recipient.label }, requestId, text)
+      }
+    },
+    notes: {
+      targets: binding => noteTargets(binding).map(each => ({ id: each.id, label: each.label })),
+      propose: (binding, target, requestId, text) => {
+        const recipient = noteTargets(binding).find(each => each.id === target)
+        if (!recipient) throw new Error('component_not_connected')
+        return actions.proposeNote(binding, { nodeId: recipient.nodeId, label: recipient.label }, requestId, text)
       }
     },
     storageChanged: binding => bump(binding.componentId, binding.workspaceId),
@@ -177,5 +187,5 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
   }
   const onExposedChanged = (listener: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) => { exposedListeners.add(listener); return () => { exposedListeners.delete(listener) } }
   const onListeningChanged = (listener: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) => { listeningListeners.add(listener); return () => { listeningListeners.delete(listener) } }
-  return { api, actions, bump, live, permits, dispatchTargets, decisions, credentials, settings, secrets, router, http, usage, usagePreferences, onExposedChanged, onListeningChanged, close() { for (const each of unsubscribe) each(); router.close(); fakeUsage?.close() } }
+  return { api, actions, bump, live, permits, dispatchTargets, noteTargets, decisions, credentials, settings, secrets, router, http, usage, usagePreferences, onExposedChanged, onListeningChanged, close() { for (const each of unsubscribe) each(); router.close(); fakeUsage?.close() } }
 }

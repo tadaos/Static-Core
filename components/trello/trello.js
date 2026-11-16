@@ -22,7 +22,9 @@ const S = {
   // of the user's own proposals is for, checklists read on demand and the comment drafts.
   write: undefined, receipts: new Map(), mine: new Map(), checklists: new Map(), drafts: new Map(),
   // v2 V5: the "Entregar a…" menu (one card at a time) and, in memory, which task went to whom (gone when it closes).
-  targets: null, handoffs: new Map()
+  targets: null, handoffs: new Map(),
+  // v2 V6: the "Copiar para nota…" menu and which task was copied to which note (in memory).
+  noteTargets: null, copies: new Map()
 }
 const WRITE_SECRET = 'trelloWrite'
 let timer = null
@@ -59,7 +61,7 @@ async function ready() {
 // The one place that drops the board: another board or account, the token refused (auth), the board gone (missing),
 // the secret or a permission lost. What agents read is cleared with it (new epoch).
 function lost(phase) {
-  S.phase = phase; S.board = null; S.sampledAt = 0; S.open.clear(); S.picker = null; S.handoffs.clear(); S.targets = null
+  S.phase = phase; S.board = null; S.sampledAt = 0; S.open.clear(); S.picker = null; S.handoffs.clear(); S.targets = null; S.copies.clear(); S.noteTargets = null
   if (phase === 'auth' || phase === 'missing') S.stopped = true
   void A.reset(info())
   schedule(); render()
@@ -332,7 +334,7 @@ function cardView(card, now) {
       actions.append(link)
       more.append(actions, where)
     } else more.append(actions)
-    more.append(handoffView(card), writeView(card))
+    more.append(handoffView(card), copyView(card), writeView(card))
     item.append(more)
   }
   return item
@@ -426,6 +428,53 @@ function handoffView(card) {
     else for (const target of S.targets.list) {
       const item = el('button', 'btn', target.label + (target.state === 'busy' ? ' (ocupado)' : target.state === 'idle' ? ' (ocioso)' : '')); item.type = 'button'; item.setAttribute('role', 'menuitem')
       item.addEventListener('click', () => void handOff(card, target))
+      menu.append(item)
+    }
+    box.append(menu)
+  }
+  return box
+}
+// v2 V6: Copiar para nota… lists the notes linked to this card and proposes appending the task as Markdown text to
+// the end of one; the host's band shows the note and the exact text, and appends only on approval.
+async function openNotes(card) {
+  S.noteTargets = { cardId: card.id, list: null, problem: '' }; render()
+  try { S.noteTargets.list = await window.staticcore.notes.targets() } catch (error) {
+    S.noteTargets.problem = code(error) === 'component_permission_denied' ? 'Permita “Anexar a notas” em Permissões.' : 'Não deu para listar as notas (' + (code(error) || 'falhou') + ').'
+  }
+  if (S.noteTargets && S.noteTargets.list && !S.noteTargets.list.length) S.noteTargets.problem = 'Nenhuma nota ligada a este card. Ligue uma nota ao card no canvas.'
+  render()
+}
+async function copyTo(card, target) {
+  S.noteTargets = null
+  let receipt
+  try { receipt = await window.staticcore.notes.append(target.id, M.noteMarkdown(card, S.board)) } catch (error) {
+    S.note = 'Copiar para ' + target.label + ': ' + (code(error) || 'falhou'); render(); return
+  }
+  S.copies.set(card.id, { label: target.label, requestId: receipt.requestId })
+  S.receipts.set(receipt.requestId, receipt)
+  render()
+}
+function copyView(card) {
+  const box = el('div', 'ho')
+  const copied = S.copies.get(card.id)
+  if (copied) {
+    const receipt = S.receipts.get(copied.requestId)
+    const text = !receipt || receipt.state === 'pending' ? 'aguardando sua aprovação para copiar para ' + copied.label
+      : receipt.state === 'confirmed' ? 'copiada para ' + copied.label : 'não copiada para ' + copied.label + ' (' + M.receiptText(receipt) + ')'
+    const badge = el('span', 'ho-badge cp-badge' + (receipt && receipt.state === 'confirmed' ? ' on' : ''), text); badge.dataset.state = receipt ? receipt.state : 'pending'
+    box.append(badge)
+  }
+  const open = S.noteTargets && S.noteTargets.cardId === card.id
+  const button = el('button', 'btn', 'Copiar para nota…'); button.type = 'button'; button.setAttribute('aria-expanded', String(!!open))
+  button.addEventListener('click', () => { if (open) { S.noteTargets = null; render() } else void openNotes(card) })
+  box.append(button)
+  if (open) {
+    const menu = el('div', 'ho-menu'); menu.setAttribute('role', 'menu'); menu.setAttribute('aria-label', 'Copiar para nota')
+    if (S.noteTargets.problem) menu.append(el('p', 'mu', S.noteTargets.problem))
+    else if (!S.noteTargets.list) menu.append(el('p', 'mu', 'Lendo notas ligadas…'))
+    else for (const target of S.noteTargets.list) {
+      const item = el('button', 'btn', target.label); item.type = 'button'; item.setAttribute('role', 'menuitem')
+      item.addEventListener('click', () => void copyTo(card, target))
       menu.append(item)
     }
     box.append(menu)

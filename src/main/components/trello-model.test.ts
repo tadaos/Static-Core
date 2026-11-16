@@ -40,7 +40,7 @@ const raw = () => ({
 describe('trello component', () => {
   it('ships a valid manifest with the required secret in parts for api.trello.com', () => {
     const manifest = ComponentManifest.parse(JSON.parse(readFileSync(join(root, 'component.json'), 'utf8')))
-    expect(manifest.requests).toEqual({ http: ['https://api.trello.com'], storage: true, open: ['https://trello.com'], dispatch: true })
+    expect(manifest.requests).toEqual({ http: ['https://api.trello.com'], storage: true, open: ['https://trello.com'], dispatch: true, notes: true })
     expect(manifest.messages?.description).toContain('"op":"detail"')
     expect(manifest.exposes!.map(expose => expose.key)).toEqual(['status', 'board', 'index', 'queue', 'changes', 'requests', 'actions'])
     const secret = manifest.secrets![0]
@@ -104,6 +104,20 @@ describe('trello component', () => {
     expect(ho.handoffBlock(null, 1, 1, board, 'c9', true)).toContain('quadro mudou')
     expect(ho.handoffBlock(null, 1, 1, null, 'c1', true)).toContain('quadro mudou')
     expect(ho.handoffBlock(null, 1, 1, board, 'c1', false)).toContain('ainda não foi exposto')
+    // v2 V6: the note text: header (external content), title, list, due, labels, cut description, link; only LF.
+    const md = (M as unknown as { noteMarkdown(card: unknown, board: unknown): string }).noteMarkdown(
+      { id: 'c1', name: 'Revisar‮ plano', listId: 'l1', due: '2026-12-01T12:00:00.000Z', dueComplete: false, labels: [{ name: 'Urgente', color: 'red' }], url: 'https://trello.com/c/c1', desc: 'linha\r\nduas\tcom tab\u001b[2J ' + 'd'.repeat(5000) },
+      { lists: [{ id: 'l1', name: 'A fazer' }] })
+    expect(md.startsWith('> Copiado do Trello em ')).toBe(true)
+    expect(md).toContain('conteúdo externo')
+    expect(md).toContain('## Revisar plano')
+    expect(md).toContain('- Lista: A fazer')
+    expect(md).toContain('- Prazo: ')
+    expect(md).toContain('- Etiquetas: Urgente')
+    expect(md).toContain('- Link: https://trello.com/c/c1')
+    expect(md).toContain('linha\nduas com tab[2J')
+    expect(md).not.toMatch(/[\x00-\x09\x0b-\x1f‮]/)
+    expect(Buffer.byteLength(md)).toBeLessThanOrEqual(8192)
     // Codex P2: uncertain is not "não enviada".
     expect(ho.handoffBadge({ state: 'uncertain' }, 'Codex')).toBe('entrega incerta a Codex: confira no agente')
     expect(ho.handoffBadge({ state: 'sending' }, 'Codex')).toBe('na fila de Codex')

@@ -4,7 +4,7 @@
   "name": "Trello",
   "icon": "component",
   "defaultSize": { "width": 720, "height": 440 },
-  "requests": { "http": ["https://api.trello.com"], "storage": true, "open": ["https://trello.com"], "dispatch": true },
+  "requests": { "http": ["https://api.trello.com"], "storage": true, "open": ["https://trello.com"], "dispatch": true, "notes": true },
   "secrets": [
     {
       "key": "trello",

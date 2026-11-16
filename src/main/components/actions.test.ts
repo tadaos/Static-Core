@@ -7,7 +7,7 @@ import { ComponentExposed } from './exposed'
 import { ComponentReads, type ComponentReadActor, type ComponentReadCard, type ComponentReadNode } from './agent-reads'
 import { ComponentActions, COMPONENT_ACTION_TTL, actionPath, canonicalParams } from './actions'
 import { ComponentHttp } from './http'
-import { dispatchTargets } from './exposed-view'
+import { appendToNote, appendedNote, dispatchTargets, linkedNotes } from './exposed-view'
 
 // v2 V2 (§6.4 §21): declared actions, the write token's use and agents' proposals (recorded only, nothing sent).
 const origin = 'https://api.trello.com'
@@ -319,6 +319,51 @@ describe('component actions: approval and execution', () => {
     expect(a[0].id).toMatch(/^[a-f0-9]{24}$/)
     expect(a[0].id).not.toBe(again[0].id)
     expect(a[0].id).not.toContain('s1')
+  })
+  it('v2 V6 notes: append after approval, single use, text limits; a removed edge or revoked grant appends nothing', async () => {
+    const t = setup(), b = t.card(), requestId = randomUUID(), recipient = { nodeId: randomUUID(), label: 'Notas' }
+    const appended: string[] = []
+    t.actions.configure({ appendNote: (_binding, node, text) => { appended.push(`${node}|${text}`); return 'appended' } })
+    for (const bad of ['', '  ', 'a\tb', 'a\u001bb', 'a‮b', 'x'.repeat(8193)]) expect(() => t.actions.proposeNote(b, recipient, randomUUID(), bad)).toThrow('component_action_invalid')
+    const receipt = t.actions.proposeNote(b, recipient, requestId, '## Tarefa\nlinha 2')
+    expect(t.pending()[0]).toMatchObject({ kind: 'note', recipient: 'Notas', action: { label: 'Anexar à nota Notas' }, params: { text: '## Tarefa\nlinha 2' } })
+    expect(t.actions.proposeNote(b, recipient, requestId, '## Tarefa\nlinha 2')).toMatchObject({ id: receipt.id, duplicate: true })
+    expect(await t.actions.approve(t.workspace, receipt.id, receipt.digest)).toMatchObject({ state: 'confirmed', code: 'component_appended' })
+    await expect(t.actions.approve(t.workspace, receipt.id, receipt.digest)).rejects.toThrow('component_action_unknown')
+    expect(appended).toEqual([`${recipient.nodeId}|## Tarefa\nlinha 2`])
+    expect(JSON.stringify(t.db.prepare('SELECT * FROM component_action_journal').all())).not.toContain('linha 2')
+    for (const code of ['component_not_connected', 'component_permission_denied', 'component_document_changed']) {
+      const other = t.actions.proposeNote(b, recipient, randomUUID(), 'texto ' + code)
+      t.state.check = code
+      expect(await t.actions.approve(t.workspace, other.id, other.digest)).toMatchObject({ state: 'failed_unsent', code })
+      t.state.check = null
+    }
+    expect(appended).toHaveLength(1)
+  })
+  it('v2 V6 appendToNote: never replaces; a note changed meanwhile keeps its new content; full and gone are refused', () => {
+    const note = { content: 'antes', revision: 3, saves: 0 }
+    const store = { read: () => ({ content: note.content, revision: note.revision }), save: (content: string, revision: number) => {
+      note.saves++
+      // The user's editor saves between the read and this save (first try only): the CAS fails.
+      if (note.saves === 1) { note.content = 'antes, editado pelo usuário'; note.revision++ }
+      if (revision !== note.revision) throw new Error('Conflito de revisão: releia a nota antes de salvar')
+      note.content = content; note.revision++
+    } }
+    expect(appendToNote(store, 'novo bloco')).toBe('appended')
+    expect(note.content).toBe('antes, editado pelo usuário\n\nnovo bloco')
+    expect(appendedNote('', 'x')).toBe('x')
+    expect(appendedNote('a\n', 'x')).toBe('a\n\nx')
+    expect(appendToNote({ read: () => ({ content: 'y'.repeat(65530), revision: 0 }), save: () => { throw new Error('no') } }, 'texto longo')).toBe('full')
+    expect(appendToNote({ read: () => undefined, save: () => { throw new Error('no') } }, 't')).toBe('gone')
+  })
+  it('v2 V6 linkedNotes: only notes linked to the node, opaque ids per instance', () => {
+    const node = randomUUID(), linked = randomUUID(), loose = randomUUID(), terminal = randomUUID()
+    const layout = { nodes: [{ id: node, type: 'component', data: {} }, { id: linked, type: 'note', data: { title: 'Notas' } }, { id: loose, type: 'note', data: { title: 'Solta' } }, { id: terminal, type: 'terminal', data: { title: 'T' } }],
+      edges: [{ source: linked, target: node }, { source: node, target: terminal }] } as never
+    const a = linkedNotes(layout, { instance: randomUUID(), nodeId: node })
+    expect(a.map(each => [each.nodeId, each.label])).toEqual([[linked, 'Notas']])
+    expect(a[0].id).toMatch(/^[a-f0-9]{24}$/)
+    expect(a[0].id).not.toBe(linkedNotes(layout, { instance: randomUUID(), nodeId: node })[0].id)
   })
   it('limits pending proposals per card', () => {
     const t = setup(), b = t.card()

@@ -55,6 +55,33 @@ export function dispatchTargets(layout: Pick<Layout, 'nodes' | 'edges'>, binding
     return [{ id, nodeId: reader.nodeId, label: (reader.title || 'Terminal').slice(0, 80), agentId: current.agent.id, state }]
   })
 }
+// v2 V6 (§6.4 §24): the notes linked to a card instance's node by an edge, with an opaque id bound to the instance.
+export function linkedNotes(layout: Pick<Layout, 'nodes' | 'edges'>, binding: Pick<ComponentBinding, 'instance' | 'nodeId'>) {
+  const linked = new Set(layout.edges.flatMap(edge => edge.source === binding.nodeId ? [edge.target] : edge.target === binding.nodeId ? [edge.source] : []))
+  return layout.nodes.filter(node => node.type === 'note' && linked.has(node.id)).map(node => ({
+    id: createHash('sha256').update(`note:${binding.instance}:${node.id}`).digest('hex').slice(0, 24),
+    nodeId: node.id, label: (typeof node.data.title === 'string' && node.data.title ? node.data.title : 'Nota').slice(0, 80)
+  }))
+}
+// The note's text with the appended block at its end (a blank line before it when the note has text); never a
+// replacement. undefined when the result would pass the note limit.
+export const NOTE_LIMIT = 65536
+export function appendedNote(content: string, text: string) {
+  const joined = !content ? text : content + (content.endsWith('\n') ? '\n' : '\n\n') + text
+  return joined.length > NOTE_LIMIT ? undefined : joined
+}
+// Appends under the note's revision CAS: read, join, save at that revision; a save that lost the race (the user's
+// editor saved meanwhile) re-reads and joins again, up to 3 times. The existing content is always kept.
+export function appendToNote(note: { read(): { content: string, revision: number } | undefined, save(content: string, revision: number): void }, text: string): 'appended' | 'full' | 'gone' {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const current = note.read()
+    if (!current) return 'gone'
+    const joined = appendedNote(current.content, text)
+    if (joined === undefined) return 'full'
+    try { note.save(joined, current.revision); return 'appended' } catch (error) { if (!/Conflito de revisão/.test(String((error as Error)?.message))) throw error }
+  }
+  throw new Error('component_note_busy')
+}
 type Target = { workspaceId: string, nodeId: string }
 type Timers = Parameters<typeof throttled>[2]
 // The card dialog's Exposto (decision 8): one watched node at a time (the open dialog's), set by get and cleared by

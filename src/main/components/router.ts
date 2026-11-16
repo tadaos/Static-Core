@@ -83,6 +83,7 @@ export class ComponentRouter {
     if (request.method.startsWith('storage.')) return 'storage'
     if (request.method.startsWith('usage.')) return 'usage'
     if (request.method.startsWith('dispatch.')) return 'dispatch'
+    if (request.method.startsWith('notes.')) return 'notes'
     if (request.method === 'on' && request.params.event === 'agents') return 'agents'
     if (request.method === 'on' && request.params.event === 'usage') return 'usage'
   }

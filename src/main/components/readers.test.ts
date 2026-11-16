@@ -59,6 +59,9 @@ describe('component readers (v2 V1)', () => {
     preview.add(card.binding.instance)
     expect(await card.call('dispatch.targets')).toMatchObject({ ok: false, code: 'component_permission_denied' })
     expect(await card.call('dispatch.send', { requestId: randomUUID(), target: 'a'.repeat(24), text: 'oi' })).toMatchObject({ ok: false, code: 'component_permission_denied' })
+    // v2 V6: the same for notes.*
+    expect(await card.call('notes.targets')).toMatchObject({ ok: false, code: 'component_permission_denied' })
+    expect(await card.call('notes.append', { requestId: randomUUID(), target: 'a'.repeat(24), text: 'oi' })).toMatchObject({ ok: false, code: 'component_permission_denied' })
     s.router.close()
   })
   it('on(readers) sends a snapshot, then one only when the count changes, for that workspace', async () => {

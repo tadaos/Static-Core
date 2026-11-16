@@ -249,7 +249,7 @@ export type ComponentActionProposal = {
   status: number | null
   code: string | null
   // v2 V5 (§23): 'dispatch' sends params.text to the agent of the card named in recipient (no http, no secret).
-  kind: 'http' | 'dispatch'
+  kind: 'http' | 'dispatch' | 'note'
   recipient?: string
 }
 // The receipt (agent, CLI, the component's own): never the params.
@@ -370,6 +370,8 @@ export const ComponentManifest = z.object({
     usage: z.boolean().optional(),
     // v2 V5 (§6.4 §23): send a short text to an agent linked to this card by an edge, each one approved in the band.
     dispatch: z.boolean().optional(),
+    // v2 V6 (§6.4 §24): append a text to the end of a note linked to this card, each append approved in the band.
+    notes: z.boolean().optional(),
     http: z.array(ComponentOrigin).max(16).optional(),
     // v1.6 (Trello T3/T4): https origins whose pages staticcore.open(url) may open in the system browser, each with its
     // own decision open:<origin>.
@@ -529,7 +531,10 @@ export type ComponentSecretsState = z.infer<typeof ComponentSecretsState>
 // T1: required too; missing = required && !set.
 export const ComponentSecretStatus = z.array(z.object({ key: ComponentSettingKey, set: z.boolean(), allowed: z.boolean(), required: z.boolean() }).strict())
 export type ComponentSecretStatus = z.infer<typeof ComponentSecretStatus>
-export const ComponentReadCapability = z.enum(['agents', 'context', 'git', 'storage', 'usage', 'dispatch'])
+export const ComponentReadCapability = z.enum(['agents', 'context', 'git', 'storage', 'usage', 'dispatch', 'notes'])
+// v2 V6 (§24): a note linked to this card (opaque id per instance, its card label); an append is at most this.
+export const COMPONENT_NOTE_APPEND_BYTES = 8192
+export type ComponentNoteTarget = { id: string, label: string }
 // v2 V5 (§23): a target of dispatch: an agent card linked to this card. id is opaque (per instance), never a session.
 export const COMPONENT_DISPATCH_BYTES = 1024
 export type ComponentDispatchTarget = { id: string, label: string, state: 'idle' | 'busy' | 'unknown' }
@@ -606,6 +611,9 @@ export const ComponentRequest = z.discriminatedUnion('method', [
   request.extend({ method: z.literal('actions.receipts'), params: empty }).strict(),
   // v2 V5 (§23): staticcore.agents.targets() / agents.dispatch(target, text) under the dispatch grant.
   request.extend({ method: z.literal('dispatch.targets'), params: empty }).strict(),
+  // v2 V6 (§24): staticcore.notes.targets() / notes.append(target, text) under the notes grant.
+  request.extend({ method: z.literal('notes.targets'), params: empty }).strict(),
+  request.extend({ method: z.literal('notes.append'), params: z.object({ requestId: z.string().uuid(), target: z.string().regex(/^[a-f0-9]{24}$/), text: z.string().max(32768) }).strict() }).strict(),
   request.extend({ method: z.literal('dispatch.send'), params: z.object({ requestId: z.string().uuid(), target: z.string().regex(/^[a-f0-9]{24}$/), text: z.string().max(4096) }).strict() }).strict(),
   request.extend({ method: z.literal('secrets.status'), params: empty }).strict(),
   request.extend({ method: z.literal('open'), params: ComponentOpenInput }).strict(),

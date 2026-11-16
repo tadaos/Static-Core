@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
-  COMPONENT_DISPATCH_BYTES, ComponentActionId, componentActionPlaceholders, type ComponentAction, type ComponentActionProposal, type ComponentActionState, type ComponentActResult, type ComponentBinding
+  COMPONENT_DISPATCH_BYTES, COMPONENT_NOTE_APPEND_BYTES, ComponentActionId, componentActionPlaceholders, type ComponentAction, type ComponentActionProposal, type ComponentActionState, type ComponentActResult, type ComponentBinding
 } from '../../../packages/protocol/components'
 import type { ComponentFetch } from './http'
 
@@ -73,7 +73,8 @@ const FINAL: ReadonlySet<ComponentActionState> = new Set(['denied', 'expired', '
 type Row = { id: string, workspace_id: string, node_id: string, actor: string, request_id: string, digest: string, action_key: string, state: ComponentActionState, status: number | null, code: string | null, updated_at: number }
 // A pending proposal in memory: the only place its params live (the journal never has them), with the binding and the
 // context (credential, settings and storage versions) it was made against.
-type Entry = { proposal: ComponentActionProposal, binding: ComponentBinding, action: ComponentAction, actor: ComponentActionActor, context: string, kind: 'http' | 'dispatch', recipient?: string }
+type Kind = 'http' | 'dispatch' | 'note'
+type Entry = { proposal: ComponentActionProposal, binding: ComponentBinding, action: ComponentAction, actor: ComponentActionActor, context: string, kind: Kind, recipient?: string }
 export type ComponentDispatchOutcome = 'delivered' | 'not_sent' | 'uncertain'
 export type ComponentActionsDeps = {
   db: DatabaseSync
@@ -82,7 +83,10 @@ export type ComponentActionsDeps = {
   changed?: (workspaceId: string, nodeId: string) => void
   // Synchronous, right before the send: null when the proposal still holds (the live instance is this very binding,
   // the grants, and for an agent the live actor of this generation with its edge); else a closed code.
-  check?: (entry: { binding: ComponentBinding, action: ComponentAction, actor: ComponentActionActor, kind: 'http' | 'dispatch', recipient?: string }) => string | null
+  check?: (entry: { binding: ComponentBinding, action: ComponentAction, actor: ComponentActionActor, kind: Kind, recipient?: string }) => string | null
+  // v2 V6: appends text to the end of the recipient note, synchronously (read, then the note's revision CAS; a
+  // conflict re-reads and appends to the newest content: never replaces). 'full' when it would pass the note limit.
+  appendNote?: (binding: ComponentBinding, recipient: string, text: string) => 'appended' | 'full' | 'gone'
   // v2 V5: the host's message delivery to the agent of the recipient node, deduplicated by requestId. Its synchronous
   // part enqueues (after the journal's 'sending'); it resolves when the delivery is known.
   dispatch?: (binding: ComponentBinding, recipient: string, text: string, requestId: string, signal: AbortSignal) => Promise<ComponentDispatchOutcome>
@@ -109,7 +113,7 @@ export class ComponentActions {
     this.prune()
   }
   // The wiring adds what exists only later (the bridge's live instances, the agents' edges, the renderer's push).
-  configure(more: Pick<ComponentActionsDeps, 'check' | 'changed' | 'dispatch'>) { Object.assign(this.deps, more) }
+  configure(more: Pick<ComponentActionsDeps, 'check' | 'changed' | 'dispatch' | 'appendNote'>) { Object.assign(this.deps, more) }
   private now() { return (this.deps.now ?? Date.now)() }
   private prune() {
     const now = this.now()
@@ -140,7 +144,7 @@ export class ComponentActions {
   propose(actor: ComponentActionActor, binding: ComponentBinding, action: ComponentAction, requestId: string, input: Record<string, string | boolean>): ComponentActResult {
     return this.record(actor, binding, action, requestId, input, 'http')
   }
-  private record(actor: ComponentActionActor, binding: ComponentBinding, action: ComponentAction, requestId: string, input: Record<string, string | boolean>, kind: 'http' | 'dispatch', recipient?: { nodeId: string, label: string }): ComponentActResult {
+  private record(actor: ComponentActionActor, binding: ComponentBinding, action: ComponentAction, requestId: string, input: Record<string, string | boolean>, kind: Kind, recipient?: { nodeId: string, label: string }): ComponentActResult {
     this.sweep()
     const params = canonicalParams(action, input)
     const path = actionPath(action, params)
@@ -182,6 +186,14 @@ export class ComponentActions {
     if (!/^[0-9a-f-]{36}$/.test(recipient.nodeId)) throw new Error('component_action_invalid')
     const action: ComponentAction = { key: 'dispatch', label: `Entregar a ${recipient.label}`.slice(0, 80), method: 'POST', origin: 'https://dispatch.stcore', path: `/${recipient.nodeId}`, params: { text: { type: 'text', label: 'Texto', max: COMPONENT_DISPATCH_BYTES } } }
     return this.record({ kind: 'user', workspaceId: binding.workspaceId }, binding, action, requestId, { text }, 'dispatch', recipient)
+  }
+  // v2 V6 (§24): a component's text to append to the end of a linked note: at most COMPONENT_NOTE_APPEND_BYTES, no
+  // control (besides LF) nor format character. Same band, journal (never the text), idempotency and single use.
+  proposeNote(binding: ComponentBinding, recipient: { nodeId: string, label: string }, requestId: string, text: string): ComponentActResult {
+    if (!text.trim() || Buffer.byteLength(text) > COMPONENT_NOTE_APPEND_BYTES || /[\x00-\x09\x0b-\x1f\x7f-\x9f\p{Cf}\p{Zl}\p{Zp}]/u.test(text)) throw new Error('component_action_invalid')
+    if (!/^[0-9a-f-]{36}$/.test(recipient.nodeId)) throw new Error('component_action_invalid')
+    const action: ComponentAction = { key: 'note', label: `Anexar à nota ${recipient.label}`.slice(0, 80), method: 'POST', origin: 'https://notes.stcore', path: `/${recipient.nodeId}`, params: { text: { type: 'text', label: 'Texto anexado', max: COMPONENT_NOTE_APPEND_BYTES } } }
+    return this.record({ kind: 'user', workspaceId: binding.workspaceId }, binding, action, requestId, { text }, 'note', recipient)
   }
   // The host's renderer: the pending proposals of a workspace, oldest first (each card shows its first: FIFO).
   pending(workspaceId: string): ComponentActionProposal[] {
@@ -245,6 +257,7 @@ export class ComponentActions {
       const first = this.invalid(entry)
       if (first) { this.set(entry, 'failed_unsent', null, first); return receipt() }
       if (entry.kind === 'dispatch') return await this.deliver(entry, controller, receipt)
+      if (entry.kind === 'note') return this.append(entry, receipt)
       const { action, params } = { action: entry.action, params: entry.proposal.params }
       const url = action.origin + entry.proposal.action.path
       // http.request's destination policy (granted origin, DNS: every address public, no .local). Refused: nothing sent.
@@ -274,6 +287,17 @@ export class ComponentActions {
   }
   // v2 V5: the check above ran in this same synchronous stretch; 'sending' is journaled before the enqueue. delivered →
   // confirmed (entregue, never "accepted"); not_sent → failed_unsent; unknown or timeout → uncertain.
+  // v2 V6: no await between the check above and the append: 'sending' is journaled, the note is read and written under
+  // its revision CAS in the same synchronous stretch (a racing editor save makes the store re-read; see appendNote).
+  private append(entry: Entry, receipt: () => ComponentActResult) {
+    if (!this.deps.appendNote || !entry.recipient) { this.set(entry, 'failed_unsent', null, 'component_permission_denied'); return receipt() }
+    this.set(entry, 'sending')
+    let outcome: 'appended' | 'full' | 'gone'
+    try { outcome = this.deps.appendNote(entry.binding, entry.recipient, String(entry.proposal.params.text)) } catch { outcome = 'gone' }
+    if (outcome === 'appended') this.set(entry, 'confirmed', null, 'component_appended')
+    else this.set(entry, 'failed_unsent', null, outcome === 'full' ? 'component_note_full' : 'component_not_connected')
+    return receipt()
+  }
   // A queued message may wait for a busy agent: the receipt stays 'sending' (na fila) until the delivery is known or
   // COMPONENT_DISPATCH_WAIT passes (then uncertain); approve answers right after the enqueue.
   private deliver(entry: Entry, _controller: AbortController, receipt: () => ComponentActResult) {

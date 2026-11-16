@@ -196,6 +196,9 @@ addEventListener('message', e => {
       targets: () => call('dispatch.targets'),
       dispatch: (target, text, requestId = (crypto.randomUUID ? crypto.randomUUID() : ([1e7]+-1e3+-4e3+-8e3+-1e11).replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)))) => call('dispatch.send', {requestId, target, text})}),
     git: Object.freeze({log: (opts = {}) => call('git.log', opts)}),
+    // v2 V6: the notes linked to this card ({id, label}) and an append to the end of one (approved in the host's band).
+    notes: Object.freeze({targets: () => call('notes.targets'),
+      append: (target, text, requestId = (crypto.randomUUID ? crypto.randomUUID() : ([1e7]+-1e3+-4e3+-8e3+-1e11).replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)))) => call('notes.append', {requestId, target, text})}),
     storage: Object.freeze({get: key => call('storage.get', {key}), set: (key, value) => call('storage.set', {key, value}), remove: key => call('storage.remove', {key})}),
     http: Object.freeze({request: options => call('http.request', options)}),
     jira: Object.freeze({search: options => call('jira.search', options)}),

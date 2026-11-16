@@ -3,7 +3,7 @@ import { readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import { componentSwitchedData, ComponentCardSummaryTarget, ComponentCredentialRef, ComponentCredentialUnselect, ComponentExposedTarget, ComponentHandshake, ComponentId, type ComponentBinding, type ComponentExposedView, type ComponentMessages, type ComponentMessagesStatus, type ComponentConfigChanged, type ComponentMissing, type StudioPreviewExposed, ComponentActionDecision, type ComponentActionsView } from '../../../packages/protocol/components'
-import { ComponentCardSummaries, ComponentMessageFeed, ExposedCardWatch, cardSummary, exposedKeys, exposedReaders, throttled } from '../components/exposed-view'
+import { ComponentCardSummaries, ComponentMessageFeed, ExposedCardWatch, appendToNote, cardSummary, exposedKeys, exposedReaders, throttled } from '../components/exposed-view'
 import { componentSettingsHandlers, componentTarget } from '../components/settings'
 import { componentSecretsHandlers } from '../components/secrets'
 import type { ComponentStatus, UsageProviderSetting } from '../../../packages/protocol'
@@ -130,6 +130,11 @@ export function wireComponents(core: Core, launches: Launches, services: Service
         if (card.pkg.manifest.requests.dispatch !== true || !host.permits(binding, 'dispatch')) return 'component_permission_denied'
         return host.dispatchTargets(binding).some(each => each.nodeId === recipient) ? null : 'component_not_connected'
       }
+      // v2 V6: an append needs requests.notes with its grant, and the note still linked to the card.
+      if (kind === 'note') {
+        if (card.pkg.manifest.requests.notes !== true || !host.permits(binding, 'notes')) return 'component_permission_denied'
+        return host.noteTargets(binding).some(each => each.nodeId === recipient) ? null : 'component_not_connected'
+      }
       if (!(card.pkg.manifest.actions ?? []).some(each => JSON.stringify(each) === JSON.stringify(action))) return 'component_document_changed'
       if (!host.permits(binding, `action:${action.key}`) || !host.permits(binding, `http:${action.origin}`)) return 'component_permission_denied'
       if (actor.kind === 'agent' && !reads.holds(actor, binding)) return 'component_not_connected'
@@ -148,6 +153,15 @@ export function wireComponents(core: Core, launches: Launches, services: Service
       }
       return 'uncertain'
     },
+    // v2 V6: at the end of the note, under its revision CAS (store.saveNote); the note's editor learns by note:changed.
+    appendNote: (binding, recipient, text) => appendToNote({
+      read: () => {
+        if (!host.noteTargets(binding).some(each => each.nodeId === recipient)) return undefined
+        const saved = store.db.prepare('SELECT content,revision FROM notes WHERE workspace_id=? AND id=?').get(binding.workspaceId, recipient) as { content: string, revision: number } | undefined
+        return saved ?? { content: '', revision: 0 }
+      },
+      save: (content, revision) => { store.saveNote(binding.workspaceId, recipient, content, revision) }
+    }, text),
     // The renderer's bands and counter get the workspace's pending proposals (exact params: host only, never the
     // iframe); the component gets its own receipts (on('actions')).
     changed: workspaceId => {

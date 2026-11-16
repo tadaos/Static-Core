@@ -37,6 +37,11 @@ export class ComponentReadApi {
       targets(binding: ComponentBinding): ComponentDispatchTarget[]
       propose(binding: ComponentBinding, target: string, requestId: string, text: string): unknown
     }
+    // v2 V6 (§24): the linked notes (opaque ids) and an append proposal for the band.
+    notes?: {
+      targets(binding: ComponentBinding): { id: string, label: string }[]
+      propose(binding: ComponentBinding, target: string, requestId: string, text: string): unknown
+    }
     now?: () => number
     // §6.4 §12: a studio preview's binding is judged by its session (grants and storage in memory), never by the
     // persisted decisions or namespace, also once the session is gone (then nothing is allowed).
@@ -106,6 +111,13 @@ export class ComponentReadApi {
       case 'dispatch.send':
         if (this.deps.preview?.is(binding) || !this.deps.dispatch) throw new Error('component_permission_denied')
         return this.deps.dispatch.propose(binding, request.params.target, request.params.requestId, request.params.text)
+      // v2 V6 (§24): the router already required requests.notes and the notes grant. A preview never appends.
+      case 'notes.targets':
+        if (this.deps.preview?.is(binding) || !this.deps.notes) throw new Error('component_permission_denied')
+        return this.deps.notes.targets(binding)
+      case 'notes.append':
+        if (this.deps.preview?.is(binding) || !this.deps.notes) throw new Error('component_permission_denied')
+        return this.deps.notes.propose(binding, request.params.target, request.params.requestId, request.params.text)
       // Basic (§6.4 §10): which declared keys are filled and which this hash may use; never a value.
       case 'secrets.status': {
         if (!manifest || manifest.id !== binding.componentId) throw new Error('component_protocol_invalid')
