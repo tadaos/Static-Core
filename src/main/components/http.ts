@@ -89,7 +89,8 @@ export class ComponentHttp {
       // Secrets (§6.4 §10), generic http only: those declared for the first origin. If any applies, the iframe may not
       // send the headers a secret uses (no silent mix); each one is injected only with the origin's http grant (checked
       // by authorize), the per-key decision secret:<key> of this hash and a filled value.
-      const applicable = authorization ? [] : (this.deps.secrets?.declared(binding) ?? []).filter(secret => secret.origins.includes(initialOrigin))
+      // v2 V2 (§21): a write token (use 'actions') is never a candidate here, whatever the grants.
+      const applicable = authorization ? [] : (this.deps.secrets?.declared(binding) ?? []).filter(secret => secret.use !== 'actions' && secret.origins.includes(initialOrigin))
       if (applicable.length && Object.keys(input.headers).some(key => ['authorization', 'x-api-key'].includes(key.toLowerCase()))) throw new Error('component_http_denied')
       const injected: ComponentSecret[] = []
       for (const secret of applicable) {

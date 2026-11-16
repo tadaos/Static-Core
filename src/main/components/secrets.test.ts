@@ -124,6 +124,22 @@ describe('component secrets: storage and host IPC', () => {
 })
 
 describe('component secrets: http injection', () => {
+  it('v2 V2: a write token (use actions) never reaches http.request, even granted, filled and alone on its origin', async () => {
+    const origin = await serve(echo)
+    const write = { ...secret('write', [origin]), use: 'actions' } as unknown as ReturnType<typeof secret>
+    const s = setup([origin], [secret('read', [origin], 'Authorization', 'Read {value}'), write])
+    s.allow(`http:${origin}`); s.allow('secret:read'); s.allow('secret:write')
+    s.store.set(s.manifest, s.binding.workspaceId, 'write', SECRET)
+    const call = async (input = {}) => JSON.parse((await s.http.request(s.binding, ComponentHttpInput.parse({ url: `${origin}/x`, ...input }))).body)
+    expect(await call()).toEqual({ authorization: null, apiKey: null })
+    expect(await call({ method: 'POST', body: '{}' })).toEqual({ authorization: null, apiKey: null })
+    s.store.set(s.manifest, s.binding.workspaceId, 'read', 'r1')
+    expect(await call()).toEqual({ authorization: 'Read r1', apiKey: null })
+    const only = setup([origin], [write])
+    only.allow(`http:${origin}`); only.allow('secret:write')
+    only.store.set(only.manifest, only.binding.workspaceId, 'write', SECRET)
+    expect(JSON.parse((await only.http.request(only.binding, ComponentHttpInput.parse({ url: `${origin}/x` }))).body)).toEqual({ authorization: null, apiKey: null })
+  })
   it('injects only with the origin grant, the per-key decision and a value; the origin may reflect it', async () => {
     const origin = await serve(echo)
     const s = setup([origin], [secret('token', [origin])])

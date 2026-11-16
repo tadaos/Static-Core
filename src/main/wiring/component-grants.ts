@@ -16,7 +16,9 @@ export const proofOf = (binding: ComponentBinding) => ({ componentId: binding.co
 export function asked(manifest: ComponentManifest) {
   return [...(['agents', 'context', 'git', 'storage', 'usage'] as const).filter(capability => manifest.requests[capability] === true), ...(manifest.requests.http ?? []).map(origin => `http:${origin}`),
     ...(manifest.requests.open ?? []).map(origin => `open:${origin}`),
-    ...(manifest.secrets ?? []).map(secret => `secret:${secret.key}`)]
+    ...(manifest.secrets ?? []).map(secret => `secret:${secret.key}`),
+    // v2 V2 (§21): one decision per declared action (lets agents propose it; each use still needs approval in V3).
+    ...(manifest.actions ?? []).map(action => `action:${action.key}`)]
 }
 export function grants(manifest: ComponentManifest, saved: { capability: string; allowed: boolean }[]): ComponentGrant[] {
   const decided = new Map(saved.map(each => [each.capability, each.allowed]))

@@ -46,6 +46,7 @@ export type RequestItem = { capability: string; label: string; secret: boolean; 
 export function requestLabel(capability: string) {
   if (capability.startsWith('http:')) return `http: ${capability.slice(5)}`
   if (capability.startsWith('open:')) return `open: ${capability.slice(5)}`
+  if (capability.startsWith('action:')) return `action: ${capability.slice(7)}`
   return capability
 }
 export function requestItems(grants: readonly ComponentGrant[]): RequestItem[] {

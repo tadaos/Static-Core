@@ -103,6 +103,9 @@ export const ComponentSecret = z.object({
   required: z.boolean().optional(),
   origins: z.array(ComponentOrigin).min(1).max(16),
   fields: z.array(ComponentSecretField).min(1).max(8).optional(),
+  // v2 V2 (§6.4 §21): 'actions' is a write token the host uses only for an approved declared action (V3), never in
+  // http.request; absent or 'http': the v1 behaviour (injected into http.request to its origins).
+  use: z.enum(['http', 'actions']).optional(),
   inject: z.object({
     header: ComponentSecretHeader,
     // Without fields: {value} exactly once (e.g. "Bearer {value}" or "{value}"); with fields: each {<field>} once and
@@ -209,6 +212,32 @@ export const ComponentSendInput = z.object({
   data: z.string()
 }).strict()
 export type ComponentSendInput = z.infer<typeof ComponentSendInput>
+// v2 V2 (§6.4 §21): an agent's proposal of a declared action (stcore component act). Values are typed by the host
+// against the live manifest's declaration; the CLI passes strings (bool as true/false).
+export const ComponentActInput = z.object({
+  nodeId: z.string().uuid(),
+  instance: z.string().uuid(),
+  generation: z.number().int().positive(),
+  action: z.string().max(64),
+  params: z.record(z.string().max(32), z.union([z.string().max(16384), z.boolean()])).refine(value => Object.keys(value).length <= 8)
+}).strict()
+export type ComponentActInput = z.infer<typeof ComponentActInput>
+export type ComponentActionState = 'pending' | 'denied' | 'expired'
+// Immutable once recorded except state. params are canonical (declared order, typed); path is the one the host built.
+export type ComponentActionProposal = {
+  id: string
+  state: ComponentActionState
+  createdAt: number
+  expiresAt: number
+  actor: { agentId: string, generation: number, name: string }
+  target: { workspaceId: string, nodeId: string, componentId: string, manifestHash: string, instance: string, generation: number }
+  action: { key: string, label: string, method: 'POST' | 'PUT', origin: string, path: string }
+  params: Record<string, string | boolean>
+  digest: string
+  idempotencyKey: string
+}
+// What the agent gets: the receipt (a repeated identical proposal returns the same one, duplicate:true).
+export type ComponentActResult = { id: string, state: ComponentActionState, digest: string, duplicate: boolean, sent: false }
 // delivered: the host posted the envelope to the instance's live connection, not that the component processed it.
 export type ComponentSendResult = { delivered: true, id: string }
 export type ComponentReadValue = { value: unknown, updatedAt: number, declared: boolean, label?: string }
@@ -277,6 +306,36 @@ export function componentSafeText(text: string) {
   // A character outside the BMP (a tag character is Cf) is written as its two UTF-16 escapes.
   return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => Array.from({ length: char.length }, (_, index) => `\\u${char.charCodeAt(index).toString(16).padStart(4, '0')}`).join(''))
 }
+// v2 V2 (§6.4 §21): declared write actions. The host builds the request from the declaration (method, origin, path
+// template) and typed params; the component never names a url. Path params are id-typed only (one whole segment each),
+// the other params go in the JSON body. Nothing is sent in V2: a proposal is only recorded.
+export const COMPONENT_ACTIONS = 16
+export const COMPONENT_ACTION_TEXT_BYTES = 4096
+export const ComponentActionId = z.string().regex(/^[A-Za-z0-9]{1,64}$/)
+export const ComponentActionParam = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('id'), label: z.string().min(1).max(80) }).strict(),
+  z.object({ type: z.literal('text'), label: z.string().min(1).max(80), max: z.number().int().min(1).max(COMPONENT_ACTION_TEXT_BYTES) }).strict(),
+  z.object({ type: z.literal('bool'), label: z.string().min(1).max(80) }).strict(),
+  z.object({ type: z.literal('enum'), label: z.string().min(1).max(80), options: z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/)).min(1).max(16) }).strict()
+    .refine(value => new Set(value.options).size === value.options.length, { message: 'enum options must be unique' })
+])
+export type ComponentActionParam = z.infer<typeof ComponentActionParam>
+// "/" then segments of unreserved characters or one whole "{param}"; no dot segments, query, fragment or escapes.
+const ACTION_SEGMENT = /^(?:[A-Za-z0-9_~-][A-Za-z0-9._~-]*|\{[a-zA-Z][a-zA-Z0-9_]{0,31}\})$/
+export const componentActionPlaceholders = (path: string) => [...path.matchAll(/\{([a-zA-Z][a-zA-Z0-9_]{0,31})\}/g)].map(match => match[1])
+export const ComponentActionPath = z.string().min(2).max(256).refine(path => path.startsWith('/') && path.slice(1).split('/').every(segment => ACTION_SEGMENT.test(segment) && segment !== '.' && segment !== '..'), { message: 'path must be /segments with whole {param} segments' })
+export const ComponentAction = z.object({
+  key: ComponentSettingKey,
+  label: z.string().min(1).max(80),
+  method: z.enum(['POST', 'PUT']),
+  origin: ComponentOrigin,
+  path: ComponentActionPath,
+  params: z.record(ComponentSecretFieldKey, ComponentActionParam).refine(value => Object.keys(value).length <= 8, { message: 'at most 8 params' })
+}).strict().refine(value => {
+  const found = componentActionPlaceholders(value.path)
+  return new Set(found).size === found.length && found.every(key => Object.hasOwn(value.params, key) && value.params[key].type === 'id')
+}, { message: 'each {param} once, declared and of type id', path: ['path'] })
+export type ComponentAction = z.infer<typeof ComponentAction>
 export const ComponentManifest = z.object({
   schemaVersion: z.literal(1),
   id: ComponentId,
@@ -299,6 +358,7 @@ export const ComponentManifest = z.object({
   secrets: z.array(ComponentSecret).max(8).optional(),
   exposes: z.array(ComponentExpose).max(COMPONENT_EXPOSE_KEYS).optional(),
   messages: ComponentMessages.optional(),
+  actions: z.array(ComponentAction).max(COMPONENT_ACTIONS).optional(),
   // v1.4 (acabamentos, decision 3; compatible: schemaVersion stays 1, optional): the factory component this package is
   // a copy of, written by studio:duplicate. The host lets a card switch only between a factory component and a user
   // package whose origin is that id (both ways); a -copy suffix alone proves nothing. In an exported package it is
@@ -310,10 +370,13 @@ export const ComponentManifest = z.object({
   .refine(value => !value.secrets || new Set(value.secrets.map(secret => secret.key)).size === value.secrets.length, { message: 'secrets keys must be unique', path: ['secrets'] })
   // Origins ⊆ requests.http; and one secret per (origin, header), so an injection is never ambiguous.
   .refine(value => (value.secrets ?? []).every(secret => secret.origins.every(origin => (value.requests.http ?? []).includes(origin))), { message: 'secret origins must be in requests.http', path: ['secrets'] })
+  // Per use: a read token and a write token may share (origin, header), each class is never ambiguous on its own.
   .refine(value => {
-    const pairs = (value.secrets ?? []).flatMap(secret => secret.origins.map(origin => `${origin} ${secret.inject.header}`))
+    const pairs = (value.secrets ?? []).flatMap(secret => secret.origins.map(origin => `${secret.use ?? 'http'} ${origin} ${secret.inject.header}`))
     return new Set(pairs).size === pairs.length
   }, { message: 'one secret per origin and header', path: ['secrets'] })
+  .refine(value => !value.actions || new Set(value.actions.map(action => action.key)).size === value.actions.length, { message: 'actions keys must be unique', path: ['actions'] })
+  .refine(value => (value.actions ?? []).every(action => (value.requests.http ?? []).includes(action.origin)), { message: 'action origin must be in requests.http', path: ['actions'] })
 export type ComponentManifest = z.infer<typeof ComponentManifest>
 export const ComponentBinding = z.object({
   workspaceId: z.string().uuid(),
@@ -456,7 +519,8 @@ export const ComponentDecisionKey = z.object({
   workspaceId: z.string().uuid(),
   capability: z.string().max(2100).refine(value => (ComponentReadCapability.options as readonly string[]).includes(value) || value.startsWith('http:') && ComponentOrigin.safeParse(value.slice(5)).success
     || value.startsWith('open:') && ComponentOpenOrigin.safeParse(value.slice(5)).success
-    || value.startsWith('secret:') && ComponentSettingKey.safeParse(value.slice(7)).success)
+    || value.startsWith('secret:') && ComponentSettingKey.safeParse(value.slice(7)).success
+    || value.startsWith('action:') && ComponentSettingKey.safeParse(value.slice(7)).success)
 }).strict()
 export type ComponentDecisionKey = z.infer<typeof ComponentDecisionKey>
 export const ComponentHttpInput = z.object({

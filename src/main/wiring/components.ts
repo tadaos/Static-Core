@@ -93,7 +93,10 @@ export function wireComponents(core: Core, launches: Launches, services: Service
         })
       } catch { return [] }
     },
-    cards: () => bridge.cards().map(value => ({ binding: value.binding, exposes: value.pkg.manifest.exposes ?? [], messages: value.pkg.manifest.messages })),
+    cards: () => bridge.cards().map(value => ({ binding: value.binding, exposes: value.pkg.manifest.exposes ?? [], messages: value.pkg.manifest.messages, actions: value.pkg.manifest.actions ?? [] })),
+    // v2 V2: proposals only (nothing is sent); the decision is the persisted one of the live binding's tuple.
+    actions: host.actions,
+    permits: (binding, capability) => host.api.permits(binding, capability),
     exposed: host.router.exposed,
     live: liveAgent(core, launches),
     connected: (agentId, nodeId) => core.requests.connected(agentId, nodeId),
@@ -340,6 +343,10 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     },
     send: summary => send('components:card-summary', summary)
   })
+  // v2 V2 (§21): the user's view of a workspace's action proposals and Negar (the band and queue UI are V3).
+  const ActionsTarget = z.object({ workspaceId: z.string().uuid() }).strict()
+  handle('component:actions-list', input => host.actions.list(ActionsTarget.parse(input).workspaceId))
+  handle('component:action-deny', input => { const parsed = ActionsTarget.extend({ id: z.string().uuid() }).strict().parse(input); return host.actions.deny(parsed.workspaceId, parsed.id) })
   handle('components:card-summary-watch', input => summaries.activate(ComponentCardSummaryTarget.parse(input).workspaceId))
   const stopExposed = host.onExposedChanged((binding, kind) => {
     if (kind === 'preview') previewPush.trigger()

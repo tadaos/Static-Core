@@ -18,6 +18,19 @@ function rpc(rows: ComponentListed[], read: Partial<ComponentReadResult> = {}) {
   })
 }
 const run = (argv: string[], call: ReturnType<typeof rpc>) => runCommand(argv, credentials, call as unknown as RpcCall, io)
+describe('stcore component act (v2 V2)', () => {
+  it('sends the resolved binding, the action and string params; repeated or malformed --param is usage', async () => {
+    const one = row('Trello')
+    const call = rpc([one])
+    await run(['component', 'act', 'Trello', 'move', '--param', 'id=c1', '--param', 'text=a=b'], call)
+    expect(call.mock.calls.at(-1)!.slice(1)).toEqual(['component.act', { nodeId: one.nodeId, instance: one.instance, generation: 1, action: 'move', params: { id: 'c1', text: 'a=b' } }])
+    await expect(run(['component', 'act', 'Trello', 'move', '--param', 'id=1', '--param', 'id=2'], call)).rejects.toThrow(/Usage/)
+    await expect(run(['component', 'act', 'Trello', 'move', '--param', '=x'], call)).rejects.toThrow(/Usage/)
+    await expect(run(['component', 'act', 'Trello'], call)).rejects.toThrow(/Usage/)
+    await run(['component', 'actions'], call)
+    expect(call.mock.calls.at(-1)![1]).toBe('component.actions')
+  })
+})
 describe('stcore component', () => {
   it('reads by canonical binding or by a name resolved through list, never choosing among several', async () => {
     const one = row('Contador'), twin = row('Contador'), other = row('Outro')

@@ -7,6 +7,7 @@ import { ComponentAgents } from '../components/agents'
 import { ComponentReadApi } from '../components/api'
 import type { ComponentInstance, ComponentInstanceKind } from '../components/bridge'
 import { ComponentExposed } from '../components/exposed'
+import { ComponentActions } from '../components/actions'
 import { exposedReaders } from '../components/exposed-view'
 import { ComponentCredentials, componentCredentialHandlers } from '../components/credentials'
 import { ComponentDecisions } from '../components/decisions'
@@ -120,9 +121,16 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
   const router = new ComponentRouter(api, Date.now, new ComponentExposed({ changed: (binding, kind) => { for (const listener of exposedListeners) listener(binding, kind) } }),
     (binding, kind) => { for (const listener of listeningListeners) listener(binding, kind) })
   router.useUsage(usage)
+  // v2 V2 (§6.4 §21): agents' proposals of declared actions; recorded only, nothing is sent until V3.
+  const actions = new ComponentActions()
   const unsubscribe = [
     usage.onChange(() => router.usageChanged()),
     decisions.onChange(key => router.decisionChanged(key)),
+    // v2 V2: a decision action:<key> no longer allowed ends that tuple's pending proposals.
+    decisions.onChange(key => {
+      if (!key.capability.startsWith('action:') || decisions.permits(key)) return
+      actions.invalidate(each => each.target.workspaceId === key.workspaceId && each.target.componentId === key.componentId && each.target.manifestHash === key.manifestHash && each.action.key === key.capability.slice(7))
+    }),
     // §6.4 §10: revoking secret:<key>, or changing/removing the key, ends the calls in flight carrying it.
     ...cancelOnSecretChange(decisions, secrets, http),
     // An agent or a shell revoked (it ended, the shell may stay open) or a card's association changed (§6.4 §8).
@@ -139,5 +147,5 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
   }
   const onExposedChanged = (listener: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) => { exposedListeners.add(listener); return () => { exposedListeners.delete(listener) } }
   const onListeningChanged = (listener: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) => { listeningListeners.add(listener); return () => { listeningListeners.delete(listener) } }
-  return { decisions, credentials, settings, secrets, router, http, usage, usagePreferences, onExposedChanged, onListeningChanged, close() { for (const each of unsubscribe) each(); router.close(); fakeUsage?.close() } }
+  return { api, actions, decisions, credentials, settings, secrets, router, http, usage, usagePreferences, onExposedChanged, onListeningChanged, close() { for (const each of unsubscribe) each(); router.close(); fakeUsage?.close() } }
 }

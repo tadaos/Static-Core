@@ -1,9 +1,10 @@
 import {
-  COMPONENT_READ_RESPONSE_BYTES, ComponentReadInput, componentSafeText, ComponentSendInput, type ComponentBinding, type ComponentExpose, type ComponentListed,
+  COMPONENT_READ_RESPONSE_BYTES, ComponentActInput, ComponentReadInput, type ComponentAction, type ComponentActResult, type ComponentActionProposal, componentSafeText, ComponentSendInput, type ComponentBinding, type ComponentExpose, type ComponentListed,
   type ComponentMessages, type ComponentMessagesStatus, type ComponentReadResult, type ComponentSendResult
 } from '../../../packages/protocol/components'
 import type { ComponentExposed } from './exposed'
 import type { ComponentInbox } from './messages'
+import type { ComponentActions } from './actions'
 
 // v1.2 §13 (plan decision 5): what an agent reads of the components its card is connected to. Only live card instances
 // (never a preview: it has no node) whose node is in the current layout of the agent's own, open workspace; the actor
@@ -14,7 +15,7 @@ export type ComponentReadActor = { workspaceId: string, agentId: string, generat
 // A component node of the workspace's current layout (its card title is the name agents see).
 export type ComponentReadNode = { nodeId: string, title: string, componentId: string }
 // A live card instance of the bridge, with what its manifest documents.
-export type ComponentReadCard = { binding: ComponentBinding, exposes: readonly ComponentExpose[], messages?: ComponentMessages }
+export type ComponentReadCard = { binding: ComponentBinding, exposes: readonly ComponentExpose[], messages?: ComponentMessages, actions?: readonly ComponentAction[] }
 export type ComponentReadsDeps = {
   // The component nodes of an open workspace's current layout; none for a closed or unknown workspace.
   nodes(workspaceId: string): ComponentReadNode[]
@@ -25,6 +26,9 @@ export type ComponentReadsDeps = {
   connected(agentId: string, nodeId: string): boolean
   // v1.3: the router's inbox (its live connections, listening state and limits).
   messages: Pick<ComponentInbox, 'send' | 'status'>
+  // v2 V2: the proposals and the live decision action:<key> of this binding's (component, hash, workspace).
+  actions?: Pick<ComponentActions, 'propose' | 'list'>
+  permits?: (binding: ComponentBinding, capability: string) => boolean
 }
 // v1.3: the labels of the sender's own card (never from the arguments); identity is the actor's agentId.
 export type ComponentSendLabel = { name: string, provider: string }
@@ -93,6 +97,24 @@ export class ComponentReads {
     const parsed = ComponentSendInput.parse(input)
     const { card } = this.exact(actor, parsed)
     return this.deps.messages.send(card.binding, 'card', { agentId: actor.agentId, name: label.name, provider: label.provider }, { kind: parsed.kind, data: parsed.data })
+  }
+  // v2 V2 (§6.4 §21): stcore component act. The read's authorization first (live actor and generation, edge, node,
+  // exact instance and generation, kind card: a studio preview is never a target), then the live manifest's
+  // declaration, the user's decision action:<key> for this hash, and the typed params. Records a pending proposal;
+  // nothing is sent.
+  act(actor: ComponentReadActor, name: string, input: unknown): ComponentActResult {
+    const parsed = ComponentActInput.parse(input)
+    const { card } = this.exact(actor, parsed)
+    if (!this.deps.actions || !this.deps.permits) throw new Error('component_permission_denied')
+    const action = (card.actions ?? []).find(each => each.key === parsed.action)
+    if (!action) throw new Error('component_action_unknown')
+    if (!this.deps.permits(card.binding, `action:${action.key}`)) throw new Error('component_permission_denied')
+    return this.deps.actions.propose({ ...actor, name }, card.binding, action, parsed.params)
+  }
+  // The actor's own proposals in its workspace (never another agent's).
+  actions(actor: ComponentReadActor): ComponentActionProposal[] {
+    if (!this.deps.live(actor) || !this.deps.actions) return []
+    return this.deps.actions.list(actor.workspaceId, actor.agentId)
   }
   read(actor: ComponentReadActor, input: unknown): ComponentReadResult {
     const parsed = ComponentReadInput.parse(input)
