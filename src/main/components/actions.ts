@@ -1,17 +1,28 @@
 import { createHash, randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
 import {
-  ComponentActionId, componentActionPlaceholders, type ComponentAction, type ComponentActionProposal, type ComponentActResult, type ComponentBinding
+  ComponentActionId, componentActionPlaceholders, type ComponentAction, type ComponentActionProposal, type ComponentActionState, type ComponentActResult, type ComponentBinding
 } from '../../../packages/protocol/components'
+import type { ComponentFetch } from './http'
 
-// v2 V2 (§6.4 §21, Trello v2 plan, decision 1): an agent's proposal of a declared action, recorded and nothing more.
-// The host types the params against the live manifest, builds the path from the template and keeps an immutable
-// proposal (canonical params, digest, idempotency key) as pending for 5 minutes. No request ever leaves here: approval
-// and execution are V3. Memory only (the on-disk journal is V3, with execution); a restart drops the pending ones.
+// v2 V2/V3 (§6.4 §21 §22, Trello v2 plan, decision 1): proposals of declared actions, the user's single-use approval
+// and the execution. The host types the params against the live manifest, builds the path from the template and keeps
+// an immutable proposal (canonical params, digest) pending for 5 minutes. A journal row (no token, no text param) is
+// written at the proposal and moved to sending, in the same synchronous stretch as the last revalidation and the
+// consumption of the approval, before the first await (the network). At boot sending becomes uncertain and pending
+// expired. No automatic retry ever.
 export const COMPONENT_ACTION_TTL = 5 * 60 * 1000
 export const COMPONENT_ACTION_PENDING = 64
-export type ComponentActionActor = { workspaceId: string, agentId: string, generation: number, name: string }
+// Pending per card (the band is FIFO, one at a time): a component cannot flood its card with bands.
+export const COMPONENT_ACTION_CARD_PENDING = 8
+export const COMPONENT_ACTION_TIMEOUT = 15000
+// Journal retention: at most this many rows per workspace, none older than 7 days (final ones only are pruned).
+export const COMPONENT_ACTION_JOURNAL_ROWS = 500
+export const COMPONENT_ACTION_JOURNAL_AGE = 7 * 24 * 3600 * 1000
+export type ComponentActionActor = { kind: 'agent', workspaceId: string, agentId: string, generation: number, name: string } | { kind: 'user', workspaceId: string }
 const INVALID = 'component_action_invalid'
-const textOk = (value: string, max: number) => !/[\x00-\x09\x0b-\x1f\x7f-\x9f]/.test(value) && Buffer.byteLength(value) <= max
+// No C0/C1 control (besides \n) and no format character (bidi overrides, zero width): the band shows the exact text.
+const textOk = (value: string, max: number) => !/[\x00-\x09\x0b-\x1f\x7f-\x9f\p{Cf}\p{Zl}\p{Zp}]/u.test(value) && Buffer.byteLength(value) <= max
 // The declared params in declaration order, each typed; an unknown, missing or ill-typed one is component_action_invalid.
 export function canonicalParams(action: ComponentAction, input: Record<string, string | boolean>) {
   const declared = Object.keys(action.params)
@@ -49,67 +60,215 @@ export function actionPath(action: ComponentAction, params: Record<string, strin
   if (url.origin !== action.origin || url.pathname !== path || url.search || url.hash || url.username || url.password) throw new Error(INVALID)
   return path
 }
+// The JSON body: every param that is not in the path.
+export function actionBody(action: ComponentAction, params: Record<string, string | boolean>) {
+  const inPath = new Set(componentActionPlaceholders(action.path))
+  return Object.fromEntries(Object.entries(params).filter(([key]) => !inPath.has(key)))
+}
 const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const actorKey = (actor: ComponentActionActor, nodeId: string) => actor.kind === 'agent' ? `agent:${actor.agentId}` : `user:${nodeId}`
+const FINAL: ReadonlySet<ComponentActionState> = new Set(['denied', 'expired', 'confirmed', 'rejected', 'failed_unsent', 'uncertain'])
+type Row = { id: string, workspace_id: string, node_id: string, actor: string, request_id: string, digest: string, action_key: string, state: ComponentActionState, status: number | null, code: string | null, updated_at: number }
+// A pending proposal in memory: the only place its params live (the journal never has them), with the binding and the
+// context (credential, settings and storage versions) it was made against.
+type Entry = { proposal: ComponentActionProposal, binding: ComponentBinding, action: ComponentAction, actor: ComponentActionActor, context: string }
+export type ComponentActionsDeps = {
+  db: DatabaseSync
+  now?: () => number
+  // A pending one appeared or ended, or a receipt changed (the renderer's bands, the component's on('actions')).
+  changed?: (workspaceId: string, nodeId: string) => void
+  // Synchronous, right before the send: null when the proposal still holds (the live instance is this very binding,
+  // the grants, and for an agent the live actor of this generation with its edge); else a closed code.
+  check?: (entry: { binding: ComponentBinding, action: ComponentAction, actor: ComponentActionActor }) => string | null
+  // The versions of what the proposal depends on (the write credential, the settings and the storage of the
+  // component in the workspace). Any change between proposal and send refuses it.
+  context?: (binding: ComponentBinding, action: ComponentAction) => string
+  // The write secret's header for this action's origin, or undefined when there is none (failed_unsent).
+  secret?: (binding: ComponentBinding, action: ComponentAction) => { header: string, value: string } | undefined
+  fetch?: ComponentFetch
+  // http.request's destination policy (ComponentHttp.destination): rejects with a closed code. Absent: nothing is sent.
+  destination?: (binding: ComponentBinding, url: string, signal: AbortSignal) => Promise<unknown>
+  timeout?: number
+}
 export class ComponentActions {
-  private proposals = new Map<string, ComponentActionProposal>()
-  private byKey = new Map<string, string>()
-  constructor(private deps: { now?: () => number, changed?: (workspaceId: string) => void } = {}) {}
+  private entries = new Map<string, Entry>()
+  // Approvals in progress (between Aprovar and the send: the destination check awaits DNS).
+  private approving = new Set<string>()
+  constructor(private deps: ComponentActionsDeps) {
+    const now = this.now()
+    // Boot: a send that never got its answer recorded is uncertain; an unapproved proposal is gone with its params.
+    deps.db.prepare("UPDATE component_action_journal SET state='uncertain',code='component_action_interrupted',updated_at=? WHERE state='sending'").run(now)
+    deps.db.prepare("UPDATE component_action_journal SET state='expired',updated_at=? WHERE state='pending'").run(now)
+    this.prune()
+  }
+  // The wiring adds what exists only later (the bridge's live instances, the agents' edges, the renderer's push).
+  configure(more: Pick<ComponentActionsDeps, 'check' | 'changed'>) { Object.assign(this.deps, more) }
   private now() { return (this.deps.now ?? Date.now)() }
+  private prune() {
+    const now = this.now()
+    const final = [...FINAL].map(state => `'${state}'`).join(',')
+    this.deps.db.prepare(`DELETE FROM component_action_journal WHERE state IN (${final}) AND updated_at < ?`).run(now - COMPONENT_ACTION_JOURNAL_AGE)
+    this.deps.db.prepare(`DELETE FROM component_action_journal WHERE state IN (${final}) AND id IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY workspace_id ORDER BY updated_at DESC) AS n FROM component_action_journal) WHERE n > ?)`).run(COMPONENT_ACTION_JOURNAL_ROWS)
+  }
+  private row(workspaceId: string, actor: string, requestId: string) {
+    return this.deps.db.prepare('SELECT * FROM component_action_journal WHERE workspace_id=? AND actor=? AND request_id=?').get(workspaceId, actor, requestId) as Row | undefined
+  }
+  private receipt(row: Row, duplicate = false): ComponentActResult {
+    return { id: row.id, requestId: row.request_id, action: row.action_key, state: row.state, digest: row.digest, duplicate, status: row.status, code: row.code }
+  }
+  private set(entry: Entry, state: ComponentActionState, status: number | null = null, code: string | null = null) {
+    const proposal = entry.proposal
+    proposal.state = state
+    proposal.status = status
+    proposal.code = code
+    this.deps.db.prepare('UPDATE component_action_journal SET state=?,status=?,code=?,updated_at=? WHERE id=?').run(state, status, code, this.now(), proposal.id)
+    if (FINAL.has(state)) this.entries.delete(proposal.id)
+    this.deps.changed?.(proposal.target.workspaceId, proposal.target.nodeId)
+  }
   private sweep() {
     const now = this.now()
-    for (const proposal of this.proposals.values()) if (proposal.state === 'pending' && proposal.expiresAt <= now) this.end(proposal, 'expired')
-    // Ended ones are kept for listing until there are too many (oldest first).
-    for (const [id, proposal] of this.proposals) {
-      if (this.proposals.size <= COMPONENT_ACTION_PENDING * 4) break
-      if (proposal.state !== 'pending') this.proposals.delete(id)
-    }
-  }
-  private end(proposal: ComponentActionProposal, state: 'denied' | 'expired') {
-    proposal.state = state
-    if (this.byKey.get(proposal.idempotencyKey) === proposal.id) this.byKey.delete(proposal.idempotencyKey)
-    this.deps.changed?.(proposal.target.workspaceId)
+    for (const entry of [...this.entries.values()]) if (entry.proposal.state === 'pending' && entry.proposal.expiresAt <= now) this.set(entry, 'expired')
   }
   // binding is the live card instance the caller already authorized (edge, actor, generation, grant).
-  propose(actor: ComponentActionActor, binding: ComponentBinding, action: ComponentAction, input: Record<string, string | boolean>): ComponentActResult {
+  propose(actor: ComponentActionActor, binding: ComponentBinding, action: ComponentAction, requestId: string, input: Record<string, string | boolean>): ComponentActResult {
     this.sweep()
     const params = canonicalParams(action, input)
     const path = actionPath(action, params)
     const target = { workspaceId: binding.workspaceId, nodeId: binding.nodeId, componentId: binding.componentId, manifestHash: binding.manifestHash, instance: binding.instance, generation: binding.generation }
-    const described = { action: { key: action.key, label: action.label, method: action.method, origin: action.origin, path }, params }
-    const digest = sha({ target: { ...target, instance: undefined, generation: undefined }, ...described })
-    const idempotencyKey = sha({ digest, agentId: actor.agentId, generation: actor.generation, instance: binding.instance, instanceGeneration: binding.generation })
-    const known = this.byKey.get(idempotencyKey)
-    const existing = known ? this.proposals.get(known) : undefined
-    if (existing?.state === 'pending') return { id: existing.id, state: existing.state, digest, duplicate: true, sent: false }
-    if ([...this.proposals.values()].filter(each => each.state === 'pending' && each.target.workspaceId === binding.workspaceId).length >= COMPONENT_ACTION_PENDING) throw new Error('component_limit_exceeded')
+    const described = { method: action.method, origin: action.origin, path, key: action.key }
+    const digest = sha({ workspaceId: target.workspaceId, nodeId: target.nodeId, componentId: target.componentId, manifestHash: target.manifestHash, action: described, params })
+    const who = actorKey(actor, binding.nodeId)
+    // Idempotency: (workspace, actor, requestId). The same digest is the same receipt in any state, also after the send
+    // or a restart; another digest under the same requestId is refused.
+    const known = this.row(binding.workspaceId, who, requestId)
+    if (known) {
+      if (known.digest !== digest) throw new Error('component_action_conflict')
+      this.sweep()
+      return this.receipt(this.row(binding.workspaceId, who, requestId)!, true)
+    }
+    const pending = [...this.entries.values()].filter(each => each.proposal.state === 'pending' && each.proposal.target.workspaceId === binding.workspaceId)
+    if (pending.length >= COMPONENT_ACTION_PENDING || pending.filter(each => each.proposal.target.nodeId === binding.nodeId).length >= COMPONENT_ACTION_CARD_PENDING) throw new Error('component_limit_exceeded')
+    const context = this.deps.context?.(binding, action) ?? ''
     const now = this.now()
-    const proposal: ComponentActionProposal = Object.freeze({
-      id: randomUUID(), createdAt: now, expiresAt: now + COMPONENT_ACTION_TTL,
-      actor: Object.freeze({ agentId: actor.agentId, generation: actor.generation, name: actor.name }), target: Object.freeze(target),
-      action: Object.freeze(described.action), params: Object.freeze(params), digest, idempotencyKey
-    }) as ComponentActionProposal
-    // Only state changes: a shallow copy with a writable state over the frozen parts.
-    const stored = { ...proposal, state: 'pending' as const } as ComponentActionProposal
-    this.proposals.set(stored.id, stored)
-    this.byKey.set(idempotencyKey, stored.id)
-    this.deps.changed?.(binding.workspaceId)
-    return { id: stored.id, state: stored.state, digest, duplicate: false, sent: false }
+    const proposal: ComponentActionProposal = {
+      id: randomUUID(), requestId, state: 'pending', createdAt: now, expiresAt: now + COMPONENT_ACTION_TTL,
+      actor: Object.freeze(actor.kind === 'agent' ? { kind: 'agent' as const, agentId: actor.agentId, generation: actor.generation, name: actor.name } : { kind: 'user' as const }),
+      target: Object.freeze(target), action: Object.freeze({ key: action.key, label: action.label, method: action.method, origin: action.origin, path }),
+      params: Object.freeze(params), labels: Object.freeze(Object.fromEntries(Object.entries(action.params).map(([key, spec]) => [key, { label: spec.label, type: spec.type }]))),
+      digest, status: null, code: null
+    }
+    this.deps.db.prepare('INSERT INTO component_action_journal(id,workspace_id,component_id,node_id,actor,request_id,digest,action_key,method,origin,path,state,status,code,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,?)')
+      .run(proposal.id, target.workspaceId, target.componentId, target.nodeId, who, requestId, digest, action.key, action.method, action.origin, path, 'pending', now, now)
+    this.entries.set(proposal.id, { proposal, binding, action, actor, context })
+    this.prune()
+    this.deps.changed?.(target.workspaceId, target.nodeId)
+    return this.receipt(this.row(target.workspaceId, who, requestId)!)
   }
-  // The user's view (host IPC) of one workspace; an agent sees only its own (by agentId).
-  list(workspaceId: string, agentId?: string): ComponentActionProposal[] {
+  // The host's renderer: the pending proposals of a workspace, oldest first (each card shows its first: FIFO).
+  pending(workspaceId: string): ComponentActionProposal[] {
     this.sweep()
-    return [...this.proposals.values()].filter(each => each.target.workspaceId === workspaceId && (agentId === undefined || each.actor.agentId === agentId)).map(each => ({ ...each }))
+    return [...this.entries.values()].filter(each => each.proposal.state === 'pending' && each.proposal.target.workspaceId === workspaceId)
+      .sort((a, b) => a.proposal.createdAt - b.proposal.createdAt).map(each => ({ ...each.proposal }))
   }
-  // The user's Negar (host IPC). Only a pending one of that workspace; anything else is component_action_unknown.
-  deny(workspaceId: string, id: string) {
+  // Receipts by actor (an agent's own, stcore component act --status / actions) or by card (the component's own).
+  status(workspaceId: string, actor: ComponentActionActor, nodeId: string, requestId: string) {
     this.sweep()
-    const proposal = this.proposals.get(id)
-    if (!proposal || proposal.target.workspaceId !== workspaceId || proposal.state !== 'pending') throw new Error('component_action_unknown')
-    this.end(proposal, 'denied')
-    return { id, state: proposal.state }
+    const row = this.row(workspaceId, actorKey(actor, nodeId), requestId)
+    if (!row) throw new Error('component_action_unknown')
+    return this.receipt(row)
   }
-  // A grant revoked, a package changed or an instance gone: the matching pending proposals end as denied.
-  invalidate(match: (proposal: ComponentActionProposal) => boolean) {
-    for (const proposal of this.proposals.values()) if (proposal.state === 'pending' && match(proposal)) this.end(proposal, 'denied')
+  receipts(workspaceId: string, filter: { agentId?: string, nodeId?: string }, limit = 50): ComponentActResult[] {
+    this.sweep()
+    const rows = (filter.agentId !== undefined
+      ? this.deps.db.prepare('SELECT * FROM component_action_journal WHERE workspace_id=? AND actor=? ORDER BY created_at DESC LIMIT ?').all(workspaceId, `agent:${filter.agentId}`, limit)
+      : this.deps.db.prepare('SELECT * FROM component_action_journal WHERE workspace_id=? AND node_id=? ORDER BY created_at DESC LIMIT ?').all(workspaceId, filter.nodeId ?? '', limit)) as Row[]
+    return rows.map(row => this.receipt(row))
+  }
+  // The user's Negar (host IPC, Esc in the band). Only a pending one of that workspace with that digest.
+  deny(workspaceId: string, id: string, digest?: string) {
+    this.sweep()
+    const entry = this.entries.get(id)
+    if (!entry || entry.proposal.target.workspaceId !== workspaceId || entry.proposal.state !== 'pending' || digest !== undefined && entry.proposal.digest !== digest) throw new Error('component_action_unknown')
+    this.set(entry, 'denied', null, 'component_action_denied')
+    return { id, state: entry.proposal.state }
+  }
+  // The pending proposals that no longer hold (an event: grant, secret, settings, storage, layout, instance) end denied
+  // with the reason. The same check runs again, synchronously, right before any send: this is for the bands only.
+  recheck(workspaceId?: string) {
+    for (const entry of [...this.entries.values()]) {
+      if (entry.proposal.state !== 'pending' || workspaceId !== undefined && entry.proposal.target.workspaceId !== workspaceId) continue
+      const code = this.invalid(entry)
+      if (code) this.set(entry, 'denied', null, code)
+    }
+  }
+  private invalid(entry: Entry) {
+    const code = this.deps.check?.({ binding: entry.binding, action: entry.action, actor: entry.actor }) ?? null
+    if (code) return code
+    if ((this.deps.context?.(entry.binding, entry.action) ?? '') !== entry.context) return 'component_action_stale'
+    return null
+  }
+  // The user's Aprovar uma vez: single use, bound to the digest the band showed. Everything up to the journal's
+  // 'sending' is synchronous (expiry, digest, revalidation, the context versions, the write secret); only then the
+  // network. 2xx confirmed, 4xx rejected, anything else after the handoff (3xx not followed, 5xx, error, timeout)
+  // uncertain. Never retried.
+  async approve(workspaceId: string, id: string, digest: string): Promise<ComponentActResult> {
+    this.sweep()
+    const entry = this.entries.get(id)
+    if (!entry || entry.proposal.target.workspaceId !== workspaceId || entry.proposal.state !== 'pending' || entry.proposal.digest !== digest || this.approving.has(id)) throw new Error('component_action_unknown')
+    const who = actorKey(entry.actor, entry.binding.nodeId), requestId = entry.proposal.requestId
+    const receipt = () => this.receipt(this.row(workspaceId, who, requestId)!)
+    // The approval is taken now (a second Aprovar is refused) but not yet consumed: Negar still works while the
+    // destination is checked, and the final check below sees it.
+    this.approving.add(id)
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), this.deps.timeout ?? COMPONENT_ACTION_TIMEOUT)
+    try {
+      const first = this.invalid(entry)
+      if (first) { this.set(entry, 'failed_unsent', null, first); return receipt() }
+      const { action, params } = { action: entry.action, params: entry.proposal.params }
+      const url = action.origin + entry.proposal.action.path
+      // http.request's destination policy (granted origin, DNS: every address public, no .local). Refused: nothing sent.
+      try {
+        if (!this.deps.destination) throw new Error('component_http_denied')
+        await this.deps.destination(entry.binding, url, controller.signal)
+      } catch (error) {
+        if (entry.proposal.state === 'pending') this.set(entry, 'failed_unsent', null, String((error as Error)?.message).match(/\bcomponent_[a-z_]+/)?.[0] ?? 'component_http_denied')
+        return receipt()
+      }
+      // The final check, synchronous from here to the journal's 'sending': still pending (not denied or expired while the
+      // DNS ran), actor, binding, grants, context and the write credential.
+      this.sweep()
+      if (entry.proposal.state !== 'pending') return receipt()
+      const code = this.invalid(entry)
+      if (code) { this.set(entry, 'failed_unsent', null, code); return receipt() }
+      let secret: { header: string, value: string } | undefined
+      try { secret = this.deps.secret?.(entry.binding, entry.action) } catch { secret = undefined }
+      if (!secret || !this.deps.fetch) { this.set(entry, 'failed_unsent', null, 'component_credential_unavailable'); return receipt() }
+      // Consumed: from here on this proposal can never be approved again, and a restart reads it as uncertain.
+      this.set(entry, 'sending')
+      return await this.send(entry, url, action, params, secret, controller, receipt)
+    } finally {
+      clearTimeout(timer)
+      this.approving.delete(id)
+    }
+  }
+  // 2xx confirmed. 408, 429, 3xx (never followed), 5xx and no answer are uncertain. Any other 4xx is rejected: the
+  // service answered that error; the host promises nothing about its effect.
+  private async send(entry: Entry, url: string, action: ComponentAction, params: Record<string, string | boolean>, secret: { header: string, value: string }, controller: AbortController, receipt: () => ComponentActResult) {
+    try {
+      const response = await this.deps.fetch!(url, {
+        method: action.method, credentials: 'omit', redirect: 'manual', signal: controller.signal,
+        headers: { [secret.header]: secret.value, 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(actionBody(action, params))
+      })
+      try { await response.body?.cancel() } catch { /* the body is never read */ }
+      const status = response.status
+      if (status >= 200 && status < 300) this.set(entry, 'confirmed', status)
+      else if (status >= 400 && status < 500 && status !== 408 && status !== 429) this.set(entry, 'rejected', status, 'component_action_rejected')
+      else this.set(entry, 'uncertain', status, 'component_action_uncertain')
+    } catch {
+      this.set(entry, 'uncertain', null, controller.signal.aborted ? 'component_timeout' : 'component_action_uncertain')
+    }
+    return receipt()
   }
 }

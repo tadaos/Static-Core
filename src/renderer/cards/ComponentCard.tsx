@@ -15,6 +15,7 @@ import { Modal } from '../menus/Modal'
 import { SWITCH_WARNING, switchOptions } from '../menus/component-switch'
 import { CardHeader, Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
 import { useOnScreen } from './on-screen'
+import { ActionBand } from './ActionBand'
 
 const clean = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 // What the card says for each closed code (§6.4 §5); anything else is shown as a generic failure, never raw text.
@@ -151,6 +152,8 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   // A1 (acabamentos, decision 2): what main's summary says about this card (counts only), as real buttons that never
   // start a drag and open the dialog on Agentes.
   const indicators = cardIndicators(context.cardSummary?.(id))
+  // v2 V3: the oldest pending action proposal of this card (main's data), shown as the host's band over the page.
+  const pendingAction = context.actionFor?.(id)
   const stop = (event: { stopPropagation(): void }) => event.stopPropagation()
   const indicatorEvents = { onPointerDown: stop, onMouseDown: stop, onClick: (event: { stopPropagation(): void }) => { event.stopPropagation(); openDialog('agents') } }
   // Exportar (T7): main writes the share file where the user chose (never settings, secrets or grants).
@@ -206,7 +209,9 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
     </Modal></div>, document.body)}
     {ports}<div className="card-body nodrag nowheel">
       {reservation && <iframe key={reservation.instance} ref={frame} className="component-view" title={title} sandbox="allow-scripts" allow="" referrerPolicy="no-referrer" src={reservation.src} data-component-instance={reservation.instance}/>}
-      <Shield active={active && visible}/></div>
+      <Shield active={active && visible}/>
+      {pendingAction && context.decideAction && <ActionBand key={pendingAction.id} proposal={pendingAction} component={title}
+        onApprove={() => context.decideAction!(pendingAction, true)} onDeny={() => context.decideAction!(pendingAction, false)}/>}</div>
     {typeof data.componentId === 'string' && <footer className="card-foot"><span>{data.componentId}</span></footer>}
   </article>
 }

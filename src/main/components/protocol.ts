@@ -199,6 +199,12 @@ addEventListener('message', e => {
     theme: Object.freeze({get: () => call('theme.get')}),
     // v2 V1: {count} of terminal cards linked to this card (no grant; never who); on('readers') when it changes.
     readers: Object.freeze({get: () => call('readers.get')}),
+    // v2 V3: propose a declared action as the user (only inside a click or key in this page); the host shows its band
+    // and the user approves there. Resolves with the receipt (pending first); on('actions') brings this card's receipts.
+    actions: Object.freeze({
+      propose: (key, params = {}, requestId = (crypto.randomUUID ? crypto.randomUUID() : ([1e7]+-1e3+-4e3+-8e3+-1e11).replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)))) => navigator.userActivation && !navigator.userActivation.isActive ? Promise.reject(new Error('component_permission_denied')) : call('actions.propose', {requestId, key, params}),
+      receipts: () => call('actions.receipts')
+    }),
     secrets: Object.freeze({status: () => call('secrets.status')}),
     usage: Object.freeze({get: () => call('usage.get'), refresh: () => call('usage.refresh')}),
     // v1.6: only inside a user gesture (a click or key in this page); the host checks origin, grant and rate.
@@ -207,7 +213,7 @@ addEventListener('message', e => {
     // v1.3 'message': the host's envelope {id, from:{agentId, name, provider}, at, payload}; payload is untrusted data.
     // The host delivers only while this connection has at least one listener (on at the first, off after the last).
     on: (event, listener) => {
-      if (!['theme','agents','workspace','settings','usage','readers','message'].includes(event) || typeof listener !== 'function') throw new Error('component_protocol_invalid');
+      if (!['theme','agents','workspace','settings','usage','readers','actions','message'].includes(event) || typeof listener !== 'function') throw new Error('component_protocol_invalid');
       const set = listeners.get(event) || new Set();
       const first = set.size === 0;
       set.add(listener);

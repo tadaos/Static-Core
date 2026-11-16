@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import {
-  COMPONENT_MESSAGE_RAW_BYTES, ComponentActInput, ComponentReadInput, type ComponentActResult, type ComponentActionProposal, componentSafeText, ComponentSendInput, type ComponentListed, type ComponentReadResult, type ComponentSendResult
+  COMPONENT_MESSAGE_RAW_BYTES, ComponentActInput, ComponentReadInput, type ComponentActResult, componentSafeText, ComponentSendInput, type ComponentListed, type ComponentReadResult, type ComponentSendResult
 } from '../../packages/protocol/components'
 
 // v1.2 §13 (plan decisions 6 and 7): stcore component list|read. A read names its target exactly: the canonical binding
@@ -12,7 +13,7 @@ type Invoke = <T>(method: string, params: unknown) => Promise<T>
 const READ_FLAGS = new Set(['--node', '--instance', '--generation', '--key'])
 const SEND_FLAGS = new Set(['--node', '--instance', '--generation', '--data'])
 const safe = componentSafeText
-export const componentUsage = 'Usage: stcore component list [--json] | stcore component read (<name> | --node <id> --instance <uuid> --generation <n>) [--key <key>] [--json] | stcore component send (<name> | --node <id> --instance <uuid> --generation <n>) (<text|-> | --data <json|->) [--json] | stcore component act (<name> | --node <id> --instance <uuid> --generation <n>) <action> [--param key=value ...] [--json] | stcore component actions [--json]'
+export const componentUsage = 'Usage: stcore component list [--json] | stcore component read (<name> | --node <id> --instance <uuid> --generation <n>) [--key <key>] [--json] | stcore component send (<name> | --node <id> --instance <uuid> --generation <n>) (<text|-> | --data <json|->) [--json] | stcore component act (<name> | --node <id> --instance <uuid> --generation <n>) <action> [--param key=value ...] [--request-id <uuid>] [--json] | stcore component act --status <requestId> [--json] | stcore component actions [--json]'
 function candidates(rows: ComponentListed[]) {
   return rows.map(row => `  - ${safe(row.name)} (${safe(row.componentId)}) --node ${row.nodeId}${row.instance ? ` --instance ${row.instance} --generation ${row.generation}` : ' (disconnected)'}`).join('\n')
 }
@@ -102,13 +103,30 @@ async function act(args: string[], invoke: Invoke) {
       params[key] = option.slice(at + 1)
       continue
     }
-    if (!['--node', '--instance', '--generation'].includes(value) || options.has(value) || option.startsWith('--')) throw new Error(componentUsage)
+    if (!['--node', '--instance', '--generation', '--request-id', '--status'].includes(value) || options.has(value) || option.startsWith('--')) throw new Error(componentUsage)
     options.set(value, option)
   }
+  // v2 V3: --status <requestId> alone reads the receipt of one of your requests, in any state.
+  const status = options.get('--status')
+  if (status !== undefined) {
+    if (options.size !== 1 || positional.length || Object.keys(params).length) throw new Error(componentUsage)
+    return invoke<ComponentActResult>('component.act-status', { requestId: status })
+  }
+  // The idempotency id: yours to repeat (the same request returns the same receipt), else a new one.
+  const requestId = options.get('--request-id') ?? randomUUID()
+  options.delete('--request-id')
   const canonical = options.size > 0
   if (positional.length !== (canonical ? 1 : 2)) throw new Error(componentUsage)
   const target = await resolve(canonical ? undefined : positional[0], options, invoke, false)
-  return invoke<ComponentActResult>('component.act', ComponentActInput.parse({ ...target, action: positional.at(-1), params }))
+  return invoke<ComponentActResult>('component.act', ComponentActInput.parse({ ...target, action: positional.at(-1), requestId, params }))
+}
+const ACT_STATES: Record<string, string> = {
+  pending: "waiting for the user's approval; nothing was sent", denied: 'denied; nothing was sent', expired: 'expired without approval; nothing was sent',
+  sending: 'sending now', confirmed: 'done (the service confirmed)', rejected: 'the service answered an error (see the http status); its effect is not known to the app',
+  failed_unsent: 'failed before sending; nothing was sent', uncertain: 'sent without a definite answer: check the service before asking again'
+}
+function actLine(receipt: ComponentActResult) {
+  return `${safe(receipt.action)} --request-id ${receipt.requestId} — ${receipt.state}${receipt.duplicate ? ' (same request as before)' : ''}${receipt.status !== null ? ` (http ${receipt.status})` : ''}${receipt.code ? ` ${safe(receipt.code)}` : ''} — ${ACT_STATES[receipt.state] ?? ''}`
 }
 // The escaped JSON of a value, cut to the text budget without leaving half an escape behind.
 function shown(key: string, value: unknown) {
@@ -141,14 +159,14 @@ export function componentOutput(args: readonly string[], result: unknown): strin
   if (args[0] === 'act') {
     const receipt = result as ComponentActResult
     if (json) return JSON.stringify(receipt) + '\n'
-    return `proposed: ${receipt.id} — ${receipt.state}${receipt.duplicate ? ' (same proposal as before)' : ''} — waiting for the user's approval; nothing was sent\n`
+    return actLine(receipt) + '\n'
   }
   if (args[0] === 'actions') {
-    const rows = result as ComponentActionProposal[]
+    const rows = result as ComponentActResult[]
     if (json) return safe(JSON.stringify(rows)) + '\n'
-    const lines = ['Your action proposals:']
+    const lines = ['Your action requests:']
     if (!rows.length) lines.push('  (none)')
-    for (const row of rows) lines.push(`  - ${row.id} — ${row.state} — ${safe(row.action.key)} ${row.action.method} ${safe(row.action.origin + row.action.path)}`)
+    for (const row of rows) lines.push(`  - ${actLine(row)}`)
     return lines.join('\n') + '\n'
   }
   if (args[0] === 'send') {

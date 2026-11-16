@@ -33,7 +33,7 @@ export const SECRET_PROMISE = 'O app não entrega a chave ao componente; o servi
 const describe = (capability: string) => capability.startsWith('http:') ? `Fazer requisições a ${capability.slice(5)}, sem os seus logins nem cookies; as respostas chegam ao componente.`
   : capability.startsWith('open:') ? `Abrir páginas de ${capability.slice(5)} no seu navegador quando você clicar num link do componente.`
   : capability.startsWith('secret:') ? `Enviar esta chave, definida em Chaves, nas requisições às origens dela. ${SECRET_PROMISE}`
-  : capability.startsWith('action:') ? 'Deixar os agentes ligados proporem esta escrita declarada no manifesto. Cada uso ainda pede a sua aprovação; nada é enviado sem ela.' : CAPABILITIES[capability]?.[1] ?? ''
+  : capability.startsWith('action:') ? 'Deixar os agentes ligados, e o próprio componente quando você clica nele, proporem esta escrita declarada no manifesto. Cada uso aparece numa faixa sobre o card e só é enviado se você aprovar.' : CAPABILITIES[capability]?.[1] ?? ''
 const KINDS = { 'jira-cloud': 'Jira Cloud', 'jira-dc': 'Jira Data Center' } as const
 // What the Configurações and Chaves tabs say for each closed code (§6.4 §9 §10).
 const valuesFailure = (error: unknown) => {

@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
-import { ComponentBinding, ComponentManifest, type ComponentAction } from '../../../packages/protocol/components'
+import { migrate } from '../database'
+import { ComponentAction, ComponentBinding, ComponentManifest } from '../../../packages/protocol/components'
 import { ComponentExposed } from './exposed'
 import { ComponentReads, type ComponentReadActor, type ComponentReadCard, type ComponentReadNode } from './agent-reads'
 import { ComponentActions, COMPONENT_ACTION_TTL, actionPath, canonicalParams } from './actions'
+import { ComponentHttp } from './http'
 
 // v2 V2 (§6.4 §21): declared actions, the write token's use and agents' proposals (recorded only, nothing sent).
 const origin = 'https://api.trello.com'
@@ -68,13 +71,35 @@ describe('component actions: params and path', () => {
   })
 })
 
-function setup() {
+// v2 V3 (§22): a journal on a migrated database, a fake service and the host's checks as switches.
+export function setup() {
   const workspace = randomUUID(), agent = randomUUID()
   const actor: ComponentReadActor = { workspaceId: workspace, agentId: agent, generation: 1 }
   const nodes: ComponentReadNode[] = [], cards: ComponentReadCard[] = [], edges = new Set<string>(), granted = new Set<string>()
-  const state = { live: true }, clock = { now: 1_000_000 }
+  const state = { live: true, check: null as string | null, version: 0, secret: true as boolean, status: 200, fail: false, hang: false }, clock = { now: 1_000_000 }
   const exposed = new ComponentExposed()
-  const actions = new ComponentActions({ now: () => clock.now })
+  const db = new DatabaseSync(':memory:')
+  migrate(db)
+  db.prepare('INSERT INTO workspaces(id,name,cwd,layout) VALUES(?,?,?,?)').run(workspace, 'Test', '.', '{}')
+  const sent: { url: string, init: RequestInit }[] = []
+  const fetch = async (url: string, init: RequestInit) => {
+    sent.push({ url, init })
+    if (state.fail) throw new Error('network')
+    if (state.hang) await new Promise((_resolve, reject) => init.signal!.addEventListener('abort', () => reject(new Error('aborted'))))
+    return new Response('{"secret":"body never read"}', { status: state.status })
+  }
+  // The real destination policy of http.request, its DNS answered here (dns: name → addresses; a promise to hold it).
+  const dns: { answer: (name: string) => Promise<string[]> } = { answer: async () => ['93.184.216.34'] }
+  const http = new ComponentHttp({ fetch: async () => { throw new Error('http.request is not used') }, origins: () => [...httpOrigins], permits: () => true, resolve: name => dns.answer(name) })
+  const httpOrigins = new Set<string>([origin])
+  const deps = {
+    db, now: () => clock.now, fetch, timeout: 50,
+    destination: (binding: ComponentBinding, url: string, signal: AbortSignal) => http.destination(binding, url, signal),
+    check: () => state.check,
+    context: () => String(state.version),
+    secret: () => state.secret ? { header: 'Authorization', value: 'OAuth write-token' } : undefined
+  }
+  const actions = new ComponentActions(deps)
   const reads = new ComponentReads({
     nodes: id => id === workspace ? nodes : [], cards: () => cards, exposed,
     live: value => state.live && value.agentId === actor.agentId && value.generation === actor.generation && value.workspaceId === actor.workspaceId,
@@ -90,38 +115,163 @@ function setup() {
     edges.add(nodeId)
     return binding
   }
-  const act = (binding: ComponentBinding, action: string, params: Record<string, string>, who = actor) =>
-    reads.act(who, 'Codex', { nodeId: binding.nodeId, instance: binding.instance, generation: binding.generation, action, params })
-  return { workspace, actor, edges, granted, state, clock, actions, reads, card, act, cards, exposed }
+  const act = (binding: ComponentBinding, action: string, params: Record<string, string>, who = actor, requestId: string = randomUUID()) =>
+    reads.act(who, 'Codex', { nodeId: binding.nodeId, instance: binding.instance, generation: binding.generation, action, requestId, params })
+  const pending = () => actions.pending(workspace)
+  return { workspace, actor, edges, granted, state, clock, actions, reads, card, act, cards, exposed, db, sent, deps, pending, dns, httpOrigins }
 }
 const moveParams = { id: 'c1', idList: 'l2' }
 
-describe('component actions: proposals (nothing is sent)', () => {
-  it('records an immutable pending proposal with canonical params, digest and idempotency', () => {
-    const t = setup(), b = t.card()
+const journal = (t: ReturnType<typeof setup>) => t.db.prepare('SELECT * FROM component_action_journal').all() as Record<string, unknown>[]
+describe('component actions: proposals, idempotency and the journal', () => {
+  it('records an immutable pending proposal; the same requestId and digest is the same receipt, another digest is refused', () => {
+    const t = setup(), b = t.card(), requestId = randomUUID()
     t.granted.add('action:move')
-    const first = t.act(b, 'move', { idList: 'l2', id: 'c1' })
-    expect(first).toMatchObject({ state: 'pending', duplicate: false, sent: false })
-    expect(t.act(b, 'move', moveParams)).toEqual({ ...first, duplicate: true })
-    const [row] = t.actions.list(t.workspace)
-    expect(row).toMatchObject({ id: first.id, actor: { agentId: t.actor.agentId, generation: 1, name: 'Codex' }, action: { method: 'PUT', origin, path: '/1/cards/c1' }, params: moveParams, digest: first.digest })
+    const first = t.act(b, 'move', { idList: 'l2', id: 'c1' }, t.actor, requestId)
+    expect(first).toMatchObject({ requestId, action: 'move', state: 'pending', duplicate: false, status: null })
+    expect(t.act(b, 'move', moveParams, t.actor, requestId)).toEqual({ ...first, duplicate: true })
+    expect(() => t.act(b, 'move', { id: 'c1', idList: 'l3' }, t.actor, requestId)).toThrow('component_action_conflict')
+    const [row] = t.pending()
+    expect(row).toMatchObject({ id: first.id, actor: { kind: 'agent', agentId: t.actor.agentId, generation: 1, name: 'Codex' }, action: { method: 'PUT', origin, path: '/1/cards/c1' }, params: moveParams, digest: first.digest })
     expect(Object.isFrozen(row.params) && Object.isFrozen(row.action) && Object.isFrozen(row.target)).toBe(true)
     expect(t.act(b, 'move', { id: 'c1', idList: 'l3' }).digest).not.toBe(first.digest)
     expect(t.reads.actions(t.actor)).toHaveLength(2)
     expect(t.reads.actions({ ...t.actor, agentId: randomUUID() })).toEqual([])
+    expect(t.reads.actStatus(t.actor, { requestId })).toMatchObject({ id: first.id, state: 'pending' })
+    expect(() => t.reads.actStatus({ ...t.actor, agentId: randomUUID() }, { requestId })).toThrow()
   })
-  it('lists and denies; a denied or expired one is not pending and a new identical proposal is a new one', () => {
+  it('the journal holds no token and no text param, only ids, digest, path, state and status', async () => {
+    const t = setup(), b = t.card()
+    t.granted.add('action:comment')
+    const receipt = t.act(b, 'comment', { id: 'c1', text: 'texto secreto do comentário' })
+    await t.actions.approve(t.workspace, receipt.id, receipt.digest)
+    const text = JSON.stringify(journal(t))
+    expect(text).not.toMatch(/texto secreto|write-token|OAuth|body never read/)
+    expect(journal(t)[0]).toMatchObject({ state: 'confirmed', status: 200, path: '/1/cards/c1/actions/comments', action_key: 'comment' })
+  })
+  it('denies and expires; neither sends; a new requestId is a new proposal', () => {
     const t = setup(), b = t.card()
     t.granted.add('action:move')
     const first = t.act(b, 'move', moveParams)
-    expect(t.actions.deny(t.workspace, first.id)).toEqual({ id: first.id, state: 'denied' })
+    expect(() => t.actions.deny(t.workspace, first.id, 'f'.repeat(64))).toThrow('component_action_unknown')
+    expect(t.actions.deny(t.workspace, first.id, first.digest)).toEqual({ id: first.id, state: 'denied' })
     expect(() => t.actions.deny(t.workspace, first.id)).toThrow('component_action_unknown')
     expect(() => t.actions.deny(randomUUID(), first.id)).toThrow('component_action_unknown')
     const second = t.act(b, 'move', moveParams)
     expect(second.id).not.toBe(first.id)
     t.clock.now += COMPONENT_ACTION_TTL
-    expect(t.actions.list(t.workspace).find(each => each.id === second.id)?.state).toBe('expired')
-    expect(() => t.actions.deny(t.workspace, second.id)).toThrow('component_action_unknown')
+    expect(t.pending()).toEqual([])
+    expect(t.reads.actions(t.actor).map(each => each.state).sort()).toEqual(['denied', 'expired'])
+    return expect(t.actions.approve(t.workspace, second.id, second.digest)).rejects.toThrow('component_action_unknown').then(() => expect(t.sent).toEqual([]))
+  })
+})
+
+describe('component actions: approval and execution', () => {
+  it('approve sends exactly one request built by the host, with the write token, and is single use', async () => {
+    const t = setup(), b = t.card(), requestId = randomUUID()
+    t.granted.add('action:check')
+    const receipt = t.act(b, 'check', { id: 'c1', item: 'i1', state: 'complete', notify: 'true' }, t.actor, requestId)
+    await expect(t.actions.approve(t.workspace, receipt.id, 'a'.repeat(64))).rejects.toThrow('component_action_unknown')
+    const done = await t.actions.approve(t.workspace, receipt.id, receipt.digest)
+    expect(done).toMatchObject({ state: 'confirmed', status: 200, requestId })
+    expect(t.sent).toHaveLength(1)
+    expect(t.sent[0].url).toBe(`${origin}/1/cards/c1/checkItem/i1`)
+    expect(t.sent[0].init).toMatchObject({ method: 'PUT', redirect: 'manual', credentials: 'omit', body: '{"state":"complete","notify":true}' })
+    expect((t.sent[0].init.headers as Record<string, string>).Authorization).toBe('OAuth write-token')
+    await expect(t.actions.approve(t.workspace, receipt.id, receipt.digest)).rejects.toThrow('component_action_unknown')
+    // The same request again: the same receipt, confirmed, and no second request.
+    expect(t.act(b, 'check', { id: 'c1', item: 'i1', state: 'complete', notify: 'true' }, t.actor, requestId)).toMatchObject({ id: receipt.id, state: 'confirmed', duplicate: true })
+    expect(t.sent).toHaveLength(1)
+  })
+  it('two approvals at once: only one send (consumed before the first await)', async () => {
+    const t = setup(), b = t.card()
+    t.granted.add('action:move')
+    const receipt = t.act(b, 'move', moveParams)
+    const results = await Promise.allSettled([t.actions.approve(t.workspace, receipt.id, receipt.digest), t.actions.approve(t.workspace, receipt.id, receipt.digest)])
+    expect(results.map(each => each.status).sort()).toEqual(['fulfilled', 'rejected'])
+    expect(t.sent).toHaveLength(1)
+  })
+  it('fails before sending without the write secret, on a failed check or a changed context (credential, settings, storage)', async () => {
+    for (const change of ['secret', 'check', 'version'] as const) {
+      const t = setup(), b = t.card()
+      t.granted.add('action:move')
+      const receipt = t.act(b, 'move', moveParams)
+      if (change === 'secret') t.state.secret = false
+      if (change === 'check') t.state.check = 'component_not_connected'
+      if (change === 'version') t.state.version++
+      const result = await t.actions.approve(t.workspace, receipt.id, receipt.digest)
+      expect(result.state, change).toBe('failed_unsent')
+      expect(result.code).toBe({ secret: 'component_credential_unavailable', check: 'component_not_connected', version: 'component_action_stale' }[change])
+      expect(t.sent).toEqual([])
+    }
+  })
+  it('4xx is rejected; 5xx, a network error, a redirect and a timeout are uncertain; nothing is retried', async () => {
+    for (const [setupCase, state, code] of [['403', 'rejected', 'component_action_rejected'], ['408', 'uncertain', 'component_action_uncertain'], ['429', 'uncertain', 'component_action_uncertain'], ['503', 'uncertain', 'component_action_uncertain'], ['302', 'uncertain', 'component_action_uncertain'], ['fail', 'uncertain', 'component_action_uncertain'], ['hang', 'uncertain', 'component_timeout']] as const) {
+      const t = setup(), b = t.card()
+      t.granted.add('action:move')
+      if (setupCase === 'fail') t.state.fail = true
+      else if (setupCase === 'hang') t.state.hang = true
+      else t.state.status = Number(setupCase)
+      const receipt = t.act(b, 'move', moveParams)
+      const result = await t.actions.approve(t.workspace, receipt.id, receipt.digest)
+      expect(result, setupCase).toMatchObject({ state, code })
+      expect(t.sent).toHaveLength(1)
+    }
+  })
+  it('recheck ends pending ones that no longer hold; boot turns sending into uncertain and pending into expired', async () => {
+    const t = setup(), b = t.card()
+    t.granted.add('action:move'); t.granted.add('action:comment')
+    const moved = t.act(b, 'move', moveParams)
+    t.state.check = 'component_permission_denied'
+    t.actions.recheck(t.workspace)
+    expect(t.reads.actStatus(t.actor, { requestId: moved.requestId })).toMatchObject({ state: 'denied', code: 'component_permission_denied' })
+    t.state.check = null
+    const said = t.act(b, 'comment', { id: 'c1', text: 'ok' })
+    const waiting = t.act(b, 'move', { id: 'c2', idList: 'l1' })
+    t.db.prepare("UPDATE component_action_journal SET state='sending' WHERE id=?").run(said.id)
+    const again = new ComponentActions({ ...t.deps })
+    const states = Object.fromEntries((t.db.prepare('SELECT id,state FROM component_action_journal').all() as { id: string, state: string }[]).map(row => [row.id, row.state]))
+    expect(states).toEqual({ [moved.id]: 'denied', [said.id]: 'uncertain', [waiting.id]: 'expired' })
+    expect(again.pending(t.workspace)).toEqual([])
+    // After a restart the same requestId still answers its receipt (no second proposal, no send).
+    expect(t.act(b, 'comment', { id: 'c1', text: 'ok' }, t.actor, said.requestId)).toMatchObject({ id: said.id, state: 'uncertain', duplicate: true })
+  })
+  it("uses http.request's destination policy: private IPv4/IPv6, .local and a name resolving to a private address never reach fetch", async () => {
+    const cases: [string, string[]][] = [['https://10.0.0.1', []], ['https://[fd00::1]', []], ['https://[fe80::1]', []], ['https://board.local', []], ['https://intra.test', ['127.0.0.2']], ['https://meta.test', ['169.254.169.254']], ['https://mixed.test', ['93.184.216.34', '192.168.0.9']]]
+    for (const [where, addresses] of cases) {
+      const t = setup(), b = t.card()
+      t.httpOrigins.add(where)
+      t.dns.answer = async () => addresses
+      const action = ComponentAction.parse({ ...move, origin: where })
+      const receipt = t.actions.propose({ kind: 'user', workspaceId: t.workspace }, b, action, randomUUID(), moveParams)
+      const result = await t.actions.approve(t.workspace, receipt.id, receipt.digest)
+      expect(result, where).toMatchObject({ state: 'failed_unsent', code: 'component_http_denied' })
+      expect(t.sent, where).toEqual([])
+    }
+  })
+  it('a denial or a revoked grant while the DNS is pending sends nothing; a second Aprovar meanwhile is refused', async () => {
+    for (const change of ['deny', 'revoke'] as const) {
+      const t = setup(), b = t.card()
+      t.granted.add('action:move')
+      let release!: () => void
+      t.dns.answer = () => new Promise(resolve => { release = () => resolve(['93.184.216.34']) })
+      const receipt = t.act(b, 'move', moveParams)
+      const approving = t.actions.approve(t.workspace, receipt.id, receipt.digest)
+      await Promise.resolve()
+      await expect(t.actions.approve(t.workspace, receipt.id, receipt.digest)).rejects.toThrow('component_action_unknown')
+      if (change === 'deny') t.actions.deny(t.workspace, receipt.id, receipt.digest)
+      else t.state.check = 'component_permission_denied'
+      release()
+      const result = await approving
+      expect(result.state, change).toBe(change === 'deny' ? 'denied' : 'failed_unsent')
+      expect(t.sent, change).toEqual([])
+    }
+  })
+  it('limits pending proposals per card', () => {
+    const t = setup(), b = t.card()
+    t.granted.add('action:move')
+    for (let i = 0; i < 8; i++) t.act(b, 'move', { id: `c${i}`, idList: 'l1' })
+    expect(() => t.act(b, 'move', { id: 'c9', idList: 'l1' })).toThrow('component_limit_exceeded')
   })
   it('refuses an undeclared action, a missing grant, a bad param, a removed edge, an old actor or generation, a preview', () => {
     const t = setup(), b = t.card()
@@ -139,14 +289,20 @@ describe('component actions: proposals (nothing is sent)', () => {
     expect(() => t.act(b, 'move', moveParams)).toThrow('component_not_connected')
     const preview = t.card('preview')
     expect(() => t.act(preview, 'move', moveParams)).toThrow('component_document_changed')
-    expect(t.actions.list(t.workspace)).toEqual([])
+    expect(t.pending()).toEqual([])
+    expect(t.reads.holds(t.actor, b)).toBe(false)
   })
-  it('invalidate ends the matching pending proposals (a revoked grant)', () => {
+  it('holds: the live actor of this generation with its edge to this very instance', () => {
     const t = setup(), b = t.card()
-    t.granted.add('action:move'); t.granted.add('action:comment')
-    const moved = t.act(b, 'move', moveParams), said = t.act(b, 'comment', { id: 'c1', text: 'ok' })
-    t.actions.invalidate(each => each.action.key === 'move')
-    const states = Object.fromEntries(t.actions.list(t.workspace).map(each => [each.id, each.state]))
-    expect(states).toEqual({ [moved.id]: 'denied', [said.id]: 'pending' })
+    expect(t.reads.holds(t.actor, b)).toBe(true)
+    expect(t.reads.holds({ ...t.actor, generation: 2 }, b)).toBe(false)
+    expect(t.reads.holds(t.actor, { ...b, manifestHash: 'b'.repeat(64) })).toBe(false)
+    t.edges.delete(b.nodeId)
+    expect(t.reads.holds(t.actor, b)).toBe(false)
+  })
+  it('refuses a text with a bidi override or zero-width character', () => {
+    const t = setup(), b = t.card()
+    t.granted.add('action:comment')
+    for (const char of ['‮', '​', ' ']) expect(() => t.act(b, 'comment', { id: 'c1', text: `a${char}b` })).toThrow('component_action_invalid')
   })
 })

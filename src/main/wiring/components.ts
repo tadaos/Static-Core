@@ -2,7 +2,7 @@ import { app, dialog, MessageChannelMain, protocol, webContents, type MessagePor
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
-import { componentSwitchedData, ComponentCardSummaryTarget, ComponentCredentialRef, ComponentCredentialUnselect, ComponentExposedTarget, ComponentHandshake, ComponentId, type ComponentBinding, type ComponentExposedView, type ComponentMessages, type ComponentMessagesStatus, type ComponentConfigChanged, type ComponentMissing, type StudioPreviewExposed } from '../../../packages/protocol/components'
+import { componentSwitchedData, ComponentCardSummaryTarget, ComponentCredentialRef, ComponentCredentialUnselect, ComponentExposedTarget, ComponentHandshake, ComponentId, type ComponentBinding, type ComponentExposedView, type ComponentMessages, type ComponentMessagesStatus, type ComponentConfigChanged, type ComponentMissing, type StudioPreviewExposed, ComponentActionDecision, type ComponentActionsView } from '../../../packages/protocol/components'
 import { ComponentCardSummaries, ComponentMessageFeed, ExposedCardWatch, cardSummary, exposedKeys, exposedReaders, throttled } from '../components/exposed-view'
 import { componentSettingsHandlers, componentTarget } from '../components/settings'
 import { componentSecretsHandlers } from '../components/secrets'
@@ -16,7 +16,7 @@ import { watchComponent } from '../components/watch'
 import { ComponentPreviews, previewHandlers } from '../components/preview'
 import { ComponentReservationGate, ComponentStudio, forgetComponentGrants, packageFiles, studioDialogHandlers, studioHandlers } from '../components/studio'
 import { switchComponent } from '../components/switch'
-import { asked, decisionKey, grants, proofOf, proven } from './component-grants'
+import { asked, decisionKey, grants, proofOf, proven, sameInstance } from './component-grants'
 import { createComponentHost } from './component-host'
 import { cardProjections } from './component-events'
 import type { Core } from './core'
@@ -53,7 +53,7 @@ export function wireComponents(core: Core, launches: Launches, services: Service
   // learns from component:changed). Any other end (the component navigating itself, a protocol error) is told to the
   // card: it shows Desconectado.
   const expected = new Set<string>()
-  const end = (instance: string) => { expected.add(instance); bridge.destroy(instance); expected.delete(instance) }
+  const end = (instance: string) => { expected.add(instance); bridge.destroy(instance); expected.delete(instance); host.actions.recheck() }
   // The studio preview's sessions (§6.4 §12), created below the bridge; the host judges a preview binding by them.
   const host = createComponentHost(core, instance => bridge.get(instance), theme, {
     is: binding => previews.is(binding),
@@ -81,7 +81,7 @@ export function wireComponents(core: Core, launches: Launches, services: Service
   bridge.bindWindow(window.webContents)
   // v1.2 §13: the agents connected to a component card read what it exposes (stcore component list|read). Only the
   // component nodes of an open workspace's current layout, only the bridge's card instances, the Portal's live rule.
-  services.dispatcher.useComponents(new ComponentReads({
+  const reads = new ComponentReads({
     nodes: workspaceId => {
       try {
         const saved = store.workspace(workspaceId)
@@ -117,7 +117,31 @@ export function wireComponents(core: Core, launches: Launches, services: Service
         return result
       }
     }
-  }))
+  })
+  services.dispatcher.useComponents(reads)
+  // v2 V3 (§6.4 §22): the check right before a send (and for the bands on each event): this very live card instance
+  // (never a preview), the grants action:<key> and http:<origin>, and for an agent its live generation and edge.
+  host.actions.configure({
+    check: ({ binding, action, actor }) => {
+      const card = bridge.card(binding.instance)
+      if (!card || !sameInstance(card.binding, binding)) return 'component_document_changed'
+      if (!(card.pkg.manifest.actions ?? []).some(each => JSON.stringify(each) === JSON.stringify(action))) return 'component_document_changed'
+      if (!host.permits(binding, `action:${action.key}`) || !host.permits(binding, `http:${action.origin}`)) return 'component_permission_denied'
+      if (actor.kind === 'agent' && !reads.holds(actor, binding)) return 'component_not_connected'
+      return null
+    },
+    // The renderer's bands and counter get the workspace's pending proposals (exact params: host only, never the
+    // iframe); the component gets its own receipts (on('actions')).
+    changed: workspaceId => {
+      host.router.actionsChanged(workspaceId)
+      const view: ComponentActionsView = { workspaceId, pending: host.actions.pending(workspaceId) }
+      send('component:actions', view)
+    }
+  })
+  const ActionsTarget = z.object({ workspaceId: z.string().uuid() }).strict()
+  handle('component:actions-list', input => ({ workspaceId: ActionsTarget.parse(input).workspaceId, pending: host.actions.pending(ActionsTarget.parse(input).workspaceId) }))
+  handle('component:action-deny', input => { const parsed = ComponentActionDecision.parse(input); return host.actions.deny(parsed.workspaceId, parsed.id, parsed.digest) })
+  handle('component:action-approve', input => { const parsed = ComponentActionDecision.parse(input); return host.actions.approve(parsed.workspaceId, parsed.id, parsed.digest) })
   const messageFeed = new ComponentMessageFeed({ send: seen => send('component:messages-seen', seen) })
   protocol.handle(componentScheme.scheme, componentProtocol(bridge, theme))
   const stopTheme = componentTheme.onChange(() => host.router.themeChanged())
@@ -268,7 +292,7 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     settings: host.settings,
     workspace: workspaceId => store.workspace(workspaceId),
     load: async componentId => (await loadInstalledPackage(directory, componentId, factory)).manifest,
-    changed: (workspaceId, componentId) => { host.router.settingsChanged(workspaceId, componentId); configChanged({ workspaceId, componentId }) },
+    changed: (workspaceId, componentId) => { host.router.settingsChanged(workspaceId, componentId); configChanged({ workspaceId, componentId }); host.bump(componentId, workspaceId) },
     closed: () => closed
   })
   handle('component:settings-get', input => settingsIpc.get(input))
@@ -343,10 +367,6 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     },
     send: summary => send('components:card-summary', summary)
   })
-  // v2 V2 (§21): the user's view of a workspace's action proposals and Negar (the band and queue UI are V3).
-  const ActionsTarget = z.object({ workspaceId: z.string().uuid() }).strict()
-  handle('component:actions-list', input => host.actions.list(ActionsTarget.parse(input).workspaceId))
-  handle('component:action-deny', input => { const parsed = ActionsTarget.extend({ id: z.string().uuid() }).strict().parse(input); return host.actions.deny(parsed.workspaceId, parsed.id) })
   handle('components:card-summary-watch', input => summaries.activate(ComponentCardSummaryTarget.parse(input).workspaceId))
   const stopExposed = host.onExposedChanged((binding, kind) => {
     if (kind === 'preview') previewPush.trigger()
@@ -355,7 +375,7 @@ export function wireComponents(core: Core, launches: Launches, services: Service
   })
   // v1.3 (Agentes): the card's on('message') started or stopped: the watched dialog's view says it (no polling).
   const stopListening = host.onListeningChanged((binding, kind) => { cardWatch.exposedChanged(binding, kind); summaries.instanceChanged(binding, kind) })
-  const stopLayout = store.onLayoutSaved(workspaceId => { cardWatch.layoutSaved(workspaceId); summaries.changed(workspaceId); host.router.readersChanged(workspaceId) })
+  const stopLayout = store.onLayoutSaved(workspaceId => { cardWatch.layoutSaved(workspaceId); summaries.changed(workspaceId); host.router.readersChanged(workspaceId); host.actions.recheck(workspaceId) })
   handle('component:exposed-get', input => cardWatch.get(ComponentExposedTarget.parse(input)))
   handle('component:exposed-unwatch', () => { cardWatch.unwatch() })
   // v1.3 (plan decision 7): the open card dialog's Mensagens recebidas (messageFeed above), for its node only.

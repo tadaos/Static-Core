@@ -6,7 +6,7 @@ import { ComponentExposed } from './exposed'
 import { ComponentInbox } from './messages'
 
 // 'message' is only a subscription (the connection listens); it never has a snapshot to emit.
-type Topic = 'theme' | 'agents' | 'workspace' | 'settings' | 'usage' | 'readers'
+type Topic = 'theme' | 'agents' | 'workspace' | 'settings' | 'usage' | 'readers' | 'actions'
 type Subscription = Topic | 'message'
 type Connection = {
   binding: ComponentBinding
@@ -211,6 +211,10 @@ export class ComponentRouter {
   // instances get the readers count again, sent only when it changed.
   readersChanged(workspaceId: string) {
     this.notify(workspaceId, 'readers')
+  }
+  // v2 V3 (§22): a receipt of this workspace changed; each subscribed instance gets its own card's receipts.
+  actionsChanged(workspaceId: string) {
+    this.notify(workspaceId, 'actions')
   }
   // The user saved this component's settings in this workspace (host IPC): its instances there get a fresh snapshot.
   settingsChanged(workspaceId: string, componentId: string) {

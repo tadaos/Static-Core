@@ -53,6 +53,11 @@ export class ComponentHttp {
   private granted(binding: ComponentBinding, origin: string) {
     return this.deps.origins(binding).includes(origin) && this.deps.permits(binding, `http:${origin}`)
   }
+  // v2 V3 (§22): the same destination policy (granted origin, no .local, every resolved address public, localhost only
+  // over http) for the action executor, which never goes through http.request.
+  destination(binding: ComponentBinding, input: string, signal: AbortSignal) {
+    return this.authorize(binding, input, signal)
+  }
   private async authorize(binding: ComponentBinding, input: string, signal: AbortSignal) {
     let url: URL
     try { url = new URL(input) } catch { throw new Error('component_http_denied') }

@@ -5,6 +5,7 @@ import type { ComponentStorage, ComponentStorageLike } from './storage'
 import type { ComponentHttp } from './http'
 import type { ComponentSettings } from './settings'
 import type { ComponentSecrets } from './secrets'
+import type { ComponentActions } from './actions'
 
 export type ComponentUsageSource = { get(): unknown, refresh(): Promise<unknown> }
 export type ComponentDecision =Pick<ComponentBinding, 'componentId' | 'manifestHash' | 'workspaceId'> & { capability: string }
@@ -27,6 +28,10 @@ export class ComponentReadApi {
     openExternal?: (url: string) => Promise<void>
     // v2 V1 (§20): terminal cards linked to (workspace, node) by an edge (exposedReaders). Absent: 0.
     readers?: (workspaceId: string, nodeId: string) => number
+    // v2 V3 (§22): the host's action proposals (the user's own from the SDK) and this card's receipts.
+    actions?: Pick<ComponentActions, 'propose' | 'receipts'>
+    // v2 V3: a storage.set/remove by this (component, workspace) changes what pending proposals were made against.
+    storageChanged?: (binding: ComponentBinding) => void
     now?: () => number
     // §6.4 §12: a studio preview's binding is judged by its session (grants and storage in memory), never by the
     // persisted decisions or namespace, also once the session is gone (then nothing is allowed).
@@ -78,6 +83,17 @@ export class ComponentReadApi {
       // v2 V1 (§20): basic, only the count of terminal cards linked to this node (a preview: none).
       case 'readers.get':
         return this.readers(binding)
+      // v2 V3 (§22): the user's own proposal from inside the card (the SDK asks for a user gesture; the host's band
+      // still approves each use), with the same grant action:<key>. A studio preview never proposes.
+      case 'actions.propose': {
+        if (!manifest || manifest.id !== binding.componentId || !this.deps.actions || this.deps.preview?.is(binding)) throw new Error('component_permission_denied')
+        const action = (manifest.actions ?? []).find(each => each.key === request.params.key)
+        if (!action) throw new Error('component_action_unknown')
+        if (!this.permits(binding, `action:${action.key}`)) throw new Error('component_permission_denied')
+        return this.deps.actions.propose({ kind: 'user', workspaceId: binding.workspaceId }, binding, action, request.params.requestId, request.params.params)
+      }
+      case 'actions.receipts':
+        return this.receipts(binding)
       // Basic (§6.4 §10): which declared keys are filled and which this hash may use; never a value.
       case 'secrets.status': {
         if (!manifest || manifest.id !== binding.componentId) throw new Error('component_protocol_invalid')
@@ -116,8 +132,10 @@ export class ComponentReadApi {
       case 'storage.remove': {
         const storage = this.storage(binding)
         if (request.method === 'storage.get') return storage.get(binding, request.params.key)
-        if (request.method === 'storage.remove') return storage.remove(binding, request.params.key)
-        return storage.set(binding, request.params.key, request.params.value)
+        if (request.method === 'storage.remove') { const done = storage.remove(binding, request.params.key); this.deps.storageChanged?.(binding); return done }
+        const done = storage.set(binding, request.params.key, request.params.value)
+        this.deps.storageChanged?.(binding)
+        return done
       }
       case 'http.request':
         if (!this.deps.http) throw new Error('component_permission_denied')
@@ -149,14 +167,20 @@ export class ComponentReadApi {
     if (!this.deps.usage) throw new Error('component_permission_denied')
     return this.usageState(this.deps.usage.get())
   }
+  // v2 V3: this card's receipts (state, status and code; never the params). A preview has none.
+  receipts(binding: ComponentBinding) {
+    if (this.deps.preview?.is(binding) || !this.deps.actions) return []
+    return this.deps.actions.receipts(binding.workspaceId, { nodeId: binding.nodeId }, 20)
+  }
   readers(binding: ComponentBinding): ComponentReaders {
     if (this.deps.preview?.is(binding) || !this.deps.readers) return { count: 0 }
     const count = this.deps.readers(binding.workspaceId, binding.nodeId)
     return { count: Number.isInteger(count) && count > 0 ? count : 0 }
   }
-  async snapshot(binding: ComponentBinding, event: 'theme' | 'agents' | 'workspace' | 'settings' | 'usage' | 'readers', manifest?: ComponentManifest) {
+  async snapshot(binding: ComponentBinding, event: 'theme' | 'agents' | 'workspace' | 'settings' | 'usage' | 'readers' | 'actions', manifest?: ComponentManifest) {
     this.workspace(binding)
     if (event === 'theme') return this.deps.theme()
+    if (event === 'actions') return this.receipts(binding)
     if (event === 'readers') return this.readers(binding)
     if (event === 'usage') return this.usage()
     if (event === 'settings') return this.settings(binding, manifest)

@@ -219,25 +219,41 @@ export const ComponentActInput = z.object({
   instance: z.string().uuid(),
   generation: z.number().int().positive(),
   action: z.string().max(64),
+  // v2 V3 (§22): the caller's idempotency id. Same (workspace, actor, requestId) and same digest: the same receipt in
+  // any state; another digest: component_action_conflict.
+  requestId: z.string().uuid(),
   params: z.record(z.string().max(32), z.union([z.string().max(16384), z.boolean()])).refine(value => Object.keys(value).length <= 8)
 }).strict()
 export type ComponentActInput = z.infer<typeof ComponentActInput>
-export type ComponentActionState = 'pending' | 'denied' | 'expired'
-// Immutable once recorded except state. params are canonical (declared order, typed); path is the one the host built.
+// v2 V3 (§22): rejected = the service answered a 4xx other than 408/429 (status kept; the host promises nothing about
+// its effect); failed_unsent = refused before the send (destination, check, context, credential);
+// uncertain = sent and no definite answer (network error, timeout, 5xx, or found sending at boot). No automatic retry.
+export const ComponentActionStates = ['pending', 'denied', 'expired', 'sending', 'confirmed', 'rejected', 'failed_unsent', 'uncertain'] as const
+export type ComponentActionState = (typeof ComponentActionStates)[number]
+export type ComponentActionActorView = { kind: 'agent', agentId: string, generation: number, name: string } | { kind: 'user' }
+// Immutable once recorded except state, status and code. params are canonical (declared order, typed); path is the one
+// the host built. Only the host (main, its renderer's band) sees params; the iframe and the journal never do.
 export type ComponentActionProposal = {
   id: string
+  requestId: string
   state: ComponentActionState
   createdAt: number
   expiresAt: number
-  actor: { agentId: string, generation: number, name: string }
+  actor: ComponentActionActorView
   target: { workspaceId: string, nodeId: string, componentId: string, manifestHash: string, instance: string, generation: number }
   action: { key: string, label: string, method: 'POST' | 'PUT', origin: string, path: string }
   params: Record<string, string | boolean>
+  // The declared labels and types, for the band (host only).
+  labels: Record<string, { label: string, type: 'id' | 'text' | 'bool' | 'enum' }>
   digest: string
-  idempotencyKey: string
+  status: number | null
+  code: string | null
 }
-// What the agent gets: the receipt (a repeated identical proposal returns the same one, duplicate:true).
-export type ComponentActResult = { id: string, state: ComponentActionState, digest: string, duplicate: boolean, sent: false }
+// The receipt (agent, CLI, the component's own): never the params.
+export type ComponentActResult = { id: string, requestId: string, action: string, state: ComponentActionState, digest: string, duplicate: boolean, status: number | null, code: string | null }
+// v2 V3: what the host's renderer gets to draw the bands and the workspace counter (exact params included: host only).
+export type ComponentActionsView = { workspaceId: string, pending: ComponentActionProposal[] }
+export const ComponentActionDecision = z.object({ workspaceId: z.string().uuid(), id: z.string().uuid(), digest: z.string().regex(/^[a-f0-9]{64}$/) }).strict()
 // delivered: the host posted the envelope to the instance's live connection, not that the component processed it.
 export type ComponentSendResult = { delivered: true, id: string }
 export type ComponentReadValue = { value: unknown, updatedAt: number, declared: boolean, label?: string }
@@ -422,7 +438,7 @@ export const ComponentContext = z.object({ state: z.literal('unknown') }).strict
 export const ComponentWorkspaceInfo = z.object({
   id: z.string().uuid(), name: z.string().max(128), cwd: z.string().optional()
 }).strict()
-export const ComponentEventName = z.enum(['theme', 'agents', 'workspace', 'settings', 'usage', 'readers'])
+export const ComponentEventName = z.enum(['theme', 'agents', 'workspace', 'settings', 'usage', 'readers', 'actions'])
 // v2 V1 (Trello, §6.4 §20): basic, no grant. How many terminal cards are linked to this card by an edge of the
 // layout (who can read what it exposes): only the count, never ids, names or agents. A preview has no node: 0.
 export const ComponentReaders = z.object({ count: z.number().int().min(0) }).strict()
@@ -576,6 +592,10 @@ export const ComponentRequest = z.discriminatedUnion('method', [
   request.extend({ method: z.literal('settings.status'), params: empty }).strict(),
   request.extend({ method: z.literal('theme.get'), params: empty }).strict(),
   request.extend({ method: z.literal('readers.get'), params: empty }).strict(),
+  // v2 V3 (§22): the user's own proposal from inside the component (a user gesture; the host's band approves) and the
+  // receipts of this component's card (no params).
+  request.extend({ method: z.literal('actions.propose'), params: z.object({ requestId: z.string().uuid(), key: z.string().max(64), params: ComponentActInput.shape.params }).strict() }).strict(),
+  request.extend({ method: z.literal('actions.receipts'), params: empty }).strict(),
   request.extend({ method: z.literal('secrets.status'), params: empty }).strict(),
   request.extend({ method: z.literal('open'), params: ComponentOpenInput }).strict(),
   request.extend({ method: z.literal('agents.list'), params: empty }).strict(),

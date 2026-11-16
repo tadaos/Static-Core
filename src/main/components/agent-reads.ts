@@ -1,7 +1,8 @@
 import {
-  COMPONENT_READ_RESPONSE_BYTES, ComponentActInput, ComponentReadInput, type ComponentAction, type ComponentActResult, type ComponentActionProposal, componentSafeText, ComponentSendInput, type ComponentBinding, type ComponentExpose, type ComponentListed,
+  COMPONENT_READ_RESPONSE_BYTES, ComponentActInput, ComponentReadInput, type ComponentAction, type ComponentActResult, componentSafeText, ComponentSendInput, type ComponentBinding, type ComponentExpose, type ComponentListed,
   type ComponentMessages, type ComponentMessagesStatus, type ComponentReadResult, type ComponentSendResult
 } from '../../../packages/protocol/components'
+import { z } from 'zod'
 import type { ComponentExposed } from './exposed'
 import type { ComponentInbox } from './messages'
 import type { ComponentActions } from './actions'
@@ -27,7 +28,7 @@ export type ComponentReadsDeps = {
   // v1.3: the router's inbox (its live connections, listening state and limits).
   messages: Pick<ComponentInbox, 'send' | 'status'>
   // v2 V2: the proposals and the live decision action:<key> of this binding's (component, hash, workspace).
-  actions?: Pick<ComponentActions, 'propose' | 'list'>
+  actions?: Pick<ComponentActions, 'propose' | 'status' | 'receipts'>
   permits?: (binding: ComponentBinding, capability: string) => boolean
 }
 // v1.3: the labels of the sender's own card (never from the arguments); identity is the actor's agentId.
@@ -109,12 +110,23 @@ export class ComponentReads {
     const action = (card.actions ?? []).find(each => each.key === parsed.action)
     if (!action) throw new Error('component_action_unknown')
     if (!this.deps.permits(card.binding, `action:${action.key}`)) throw new Error('component_permission_denied')
-    return this.deps.actions.propose({ ...actor, name }, card.binding, action, parsed.params)
+    return this.deps.actions.propose({ kind: 'agent', ...actor, name }, card.binding, action, parsed.requestId, parsed.params)
   }
-  // The actor's own proposals in its workspace (never another agent's).
-  actions(actor: ComponentReadActor): ComponentActionProposal[] {
+  // v2 V3: the receipt of the actor's own requestId (stcore component act --status), any state.
+  actStatus(actor: ComponentReadActor, input: unknown): ComponentActResult {
+    const parsed = z.object({ requestId: z.string().uuid() }).strict().parse(input)
+    if (!this.deps.live(actor) || !this.deps.actions) throw new Error('component_action_unknown')
+    return this.deps.actions.status(actor.workspaceId, { kind: 'agent', ...actor, name: '' }, '', parsed.requestId)
+  }
+  // The actor's own receipts in its workspace (never another agent's; never the params).
+  actions(actor: ComponentReadActor): ComponentActResult[] {
     if (!this.deps.live(actor) || !this.deps.actions) return []
-    return this.deps.actions.list(actor.workspaceId, actor.agentId)
+    return this.deps.actions.receipts(actor.workspaceId, { agentId: actor.agentId })
+  }
+  // v2 V3, right before a send: the agent is still the live actor of this generation, with its edge to this very
+  // instance (same node, instance and generation, kind card).
+  holds(actor: ComponentReadActor, binding: ComponentBinding) {
+    try { return this.exact(actor, binding).card.binding.manifestHash === binding.manifestHash } catch { return false }
   }
   read(actor: ComponentReadActor, input: unknown): ComponentReadResult {
     const parsed = ComponentReadInput.parse(input)

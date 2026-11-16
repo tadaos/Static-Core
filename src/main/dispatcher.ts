@@ -619,6 +619,10 @@ export class Dispatcher {
       if (!this.components) throw new Error('component_not_connected')
       return this.components.act(this.componentActor(session), this.cardName(session, session.id), input)
     }
+    if (method === 'component.act-status') {
+      if (!this.components) throw new Error('component_action_unknown')
+      return this.components.actStatus(this.componentActor(session), input)
+    }
     if (method === 'component.actions') {
       z.object({}).strict().parse(input ?? {})
       return this.components?.actions(this.componentActor(session)) ?? []

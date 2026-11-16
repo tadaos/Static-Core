@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { migrateDelivery } from './delivery/states'
 export function migrate(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as {user_version:number}).user_version
-  if(version>11) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
+  if(version>12) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
   db.exec('PRAGMA foreign_keys=ON')
   if(version<5) migrateV5(db)
   // v6 (A4): a closed workspace keeps its data, off the sidebar and the boot.
@@ -55,6 +55,15 @@ export function migrate(db: DatabaseSync) {
     try {
       db.exec(`CREATE TABLE IF NOT EXISTS component_secrets(component_id TEXT NOT NULL,workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,key TEXT NOT NULL,secret BLOB NOT NULL,PRIMARY KEY(component_id,workspace_id,key));
         PRAGMA user_version=11; COMMIT;`)
+    } catch (error) { db.exec('ROLLBACK'); throw error }
+  }
+  // v12 (Trello v2 V3, §6.4 §22): the journal of component actions, written before anything is sent. Never a token
+  // nor a text param: ids, the digest, the built path, the state and the http status only.
+  if (version < 12) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS component_action_journal(id TEXT PRIMARY KEY,workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,component_id TEXT NOT NULL,node_id TEXT NOT NULL,actor TEXT NOT NULL,request_id TEXT NOT NULL,digest TEXT NOT NULL,action_key TEXT NOT NULL,method TEXT NOT NULL,origin TEXT NOT NULL,path TEXT NOT NULL,state TEXT NOT NULL,status INTEGER,code TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,UNIQUE(workspace_id,actor,request_id));
+        PRAGMA user_version=12; COMMIT;`)
     } catch (error) { db.exec('ROLLBACK'); throw error }
   }
 }

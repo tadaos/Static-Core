@@ -21,7 +21,7 @@ import { Settings } from './menus/Settings'
 import { StudioHost } from './studio/StudioHost'
 import { setVisibleWorkspace } from './agent-count'
 import { acceptSummary, nodeSummary } from './menus/component-exposed'
-import type { ComponentCardSummary } from '../../packages/protocol/components'
+import type { ComponentActionsView, ComponentCardSummary } from '../../packages/protocol/components'
 import { applyTheme, loadTheme } from './theme'
 import '@xyflow/react/dist/style.css'
 import '@xterm/xterm/css/xterm.css'
@@ -75,6 +75,16 @@ function App() {
     let alive = true
     setSummary(null)
     void api.componentCardSummaryWatch(active || null).then(next => { if (alive) setSummary(current => acceptSummary(current, next, active)) }, () => {})
+    return () => { alive = false }
+  }, [active])
+  // v2 V3 (§6.4 §22): the active workspace's pending action proposals (main pushes on every change): each card's band
+  // and the counter. A view of another workspace is dropped.
+  const [actionsView, setActionsView] = useState<ComponentActionsView | null>(null)
+  useEffect(() => api.onComponentActions(next => { if (next.workspaceId === activeRef.current) setActionsView(next) }), [])
+  useEffect(() => {
+    let alive = true
+    setActionsView(null)
+    if (active) void api.componentActionsList(active).then(next => { if (alive && next.workspaceId === activeRef.current) setActionsView(next) }, () => {})
     return () => { alive = false }
   }, [active])
   const [live, setLive] = useState<Record<string, number>>({})
@@ -239,6 +249,9 @@ function App() {
     }
     const context: CardContext = {
       cardSummary: nodeId => nodeSummary(summary, workspaceId, nodeId),
+      actionFor: nodeId => actionsView?.workspaceId === workspaceId ? actionsView.pending.find(each => each.target.nodeId === nodeId) : undefined,
+      decideAction: (proposal, approve) => (approve ? api.componentActionApprove(workspaceId, proposal.id, proposal.digest) : api.componentActionDeny(workspaceId, proposal.id, proposal.digest))
+        .catch(error => setError(`Ação ${proposal.action.label}: ${String(error).match(/\bcomponent_[a-z_]+/)?.[0] ?? 'falhou'}`)),
       duplicate: nodeId => duplicate(nodeId).catch(error => setError(String(error))),
       workspace: workspaceId, visible: workspaceId === active, error: setError, rename, links, capture, settled: () => saveQueue.current,
       grid: layouts.get(workspaceId)?.view?.mode === 'grid', connections,
@@ -293,6 +306,8 @@ function App() {
       onRename={id => setWorkspaceModal({ kind: 'options', id })} onSettings={() => setSettings(true)}/>}
     <main><Toolbar collapsed={collapsed} onSidebar={toggleSidebar} workspace={current?.id} name={current?.name} cwd={current?.cwd} onOptions={current ? () => setWorkspaceModal({ kind: 'options', id: current.id }) : undefined}/>
     {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Fechar</button></div>}
+    {actionsView && actionsView.workspaceId === active && actionsView.pending.length > 0 && <div className="action-queue" role="status" aria-live="polite">
+      {actionsView.pending.length === 1 ? '1 aprovação pendente' : `${actionsView.pending.length} aprovações pendentes`} neste projeto: veja a faixa sobre o card</div>}
     {open.length ? open.map(workspace => {
       const { context, connect, create } = scoped(workspace.id)
       return <div key={workspace.id} className="workspace-canvas" hidden={workspace.id !== active}>

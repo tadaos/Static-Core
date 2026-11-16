@@ -2,7 +2,7 @@ import { app, net, safeStorage, session, shell } from 'electron'
 import { appendFileSync } from 'node:fs'
 import { FakeUsage } from '../usage/fake'
 import { Readable } from 'node:stream'
-import type { ComponentBinding } from '../../../packages/protocol/components'
+import { componentSecretHeaderValue, type ComponentBinding } from '../../../packages/protocol/components'
 import { ComponentAgents } from '../components/agents'
 import { ComponentReadApi } from '../components/api'
 import type { ComponentInstance, ComponentInstanceKind } from '../components/bridge'
@@ -90,6 +90,27 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
       .map(node => ({ sessionId: node.data.sessionId!, name: String(node.data.title), preset: typeof node.data.preset === 'string' ? node.data.preset : undefined }))
   })
   const settings = new ComponentSettings(store.db)
+  // v2 V3 (§6.4 §22): what a pending proposal was made against, per (component, workspace): one counter bumped by any
+  // secret saved or removed, settings saved, or storage written (Trello keeps its board there). Memory only: nothing
+  // executable survives a restart. Never derived from a value.
+  const versions = new Map<string, number>()
+  const bump = (componentId: string, workspaceId: string) => { versions.set(`${componentId}|${workspaceId}`, (versions.get(`${componentId}|${workspaceId}`) ?? 0) + 1); actions.recheck(workspaceId) }
+  const writeSecret = (binding: ComponentBinding, origin: string) => (live(binding)?.pkg.manifest.secrets ?? []).find(secret => secret.use === 'actions' && secret.origins.includes(origin))
+  const actions = new ComponentActions({
+    db: store.db,
+    fetch: componentFetch(),
+    // The same destination policy as http.request (origin granted, DNS: every address public, no .local).
+    destination: (binding, url, signal) => http.destination(binding, url, signal),
+    context: binding => String(versions.get(`${binding.componentId}|${binding.workspaceId}`) ?? 0),
+    // The write token only (use 'actions'), with its own decision secret:<key>; never the read token.
+    secret: (binding, action) => {
+      const secret = writeSecret(binding, action.origin)
+      if (!secret || !permits(binding, `secret:${secret.key}`)) return undefined
+      const value = secrets.value(binding.componentId, binding.workspaceId, secret.key)
+      return value === undefined ? undefined : { header: secret.inject.header, value: componentSecretHeaderValue(secret, value) }
+    }
+  })
+  const stopSecretVersions = secrets.onChange(change => bump(change.componentId, change.workspaceId))
   // Uso das IAs (U3): one service per app, its cache, locks and preferences shared by every instance on this account.
   // It reads only while a visible, granted card holds a retain (router.cardVisible); the preview never does.
   const usageDir = sharedUsageDir()
@@ -104,6 +125,8 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
     decision: key => decisions.permits(key),
     agents, theme, http, settings, secrets, preview,
     storage: new ComponentStorage(store.db),
+    actions: { propose: (...args) => actions.propose(...args), receipts: (...args) => actions.receipts(...args) },
+    storageChanged: binding => bump(binding.componentId, binding.workspaceId),
     // v2 V1 (§20): only the count of terminal cards linked by an edge, from the saved layout.
     readers: (workspaceId, nodeId) => exposedReaders(store.workspace(workspaceId).layout, nodeId).length,
     // snapshot: without a retain it is detection and the shared cache only (no CLI run); refresh is the button.
@@ -121,16 +144,12 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
   const router = new ComponentRouter(api, Date.now, new ComponentExposed({ changed: (binding, kind) => { for (const listener of exposedListeners) listener(binding, kind) } }),
     (binding, kind) => { for (const listener of listeningListeners) listener(binding, kind) })
   router.useUsage(usage)
-  // v2 V2 (§6.4 §21): agents' proposals of declared actions; recorded only, nothing is sent until V3.
-  const actions = new ComponentActions()
   const unsubscribe = [
+    stopSecretVersions,
     usage.onChange(() => router.usageChanged()),
     decisions.onChange(key => router.decisionChanged(key)),
-    // v2 V2: a decision action:<key> no longer allowed ends that tuple's pending proposals.
-    decisions.onChange(key => {
-      if (!key.capability.startsWith('action:') || decisions.permits(key)) return
-      actions.invalidate(each => each.target.workspaceId === key.workspaceId && each.target.componentId === key.componentId && each.target.manifestHash === key.manifestHash && each.action.key === key.capability.slice(7))
-    }),
+    // v2 V3: any decision change re-checks that workspace's pending proposals (the same check runs before a send).
+    decisions.onChange(key => actions.recheck(key.workspaceId)),
     // §6.4 §10: revoking secret:<key>, or changing/removing the key, ends the calls in flight carrying it.
     ...cancelOnSecretChange(decisions, secrets, http),
     // An agent or a shell revoked (it ended, the shell may stay open) or a card's association changed (§6.4 §8).
@@ -147,5 +166,5 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
   }
   const onExposedChanged = (listener: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) => { exposedListeners.add(listener); return () => { exposedListeners.delete(listener) } }
   const onListeningChanged = (listener: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) => { listeningListeners.add(listener); return () => { listeningListeners.delete(listener) } }
-  return { api, actions, decisions, credentials, settings, secrets, router, http, usage, usagePreferences, onExposedChanged, onListeningChanged, close() { for (const each of unsubscribe) each(); router.close(); fakeUsage?.close() } }
+  return { api, actions, bump, live, permits, decisions, credentials, settings, secrets, router, http, usage, usagePreferences, onExposedChanged, onListeningChanged, close() { for (const each of unsubscribe) each(); router.close(); fakeUsage?.close() } }
 }
