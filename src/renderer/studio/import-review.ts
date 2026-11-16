@@ -30,7 +30,8 @@ export function importReview(preview: StudioImportPreview): ImportReview {
     ...(asks.git ? ['Git: pasta do projeto e histórico'] : []),
     ...(asks.storage ? ['Armazenamento (até 1 MiB por projeto)'] : []),
     ...(asks.usage ? ['Uso das IAs: ver plano e uso das suas CLIs de IA'] : []),
-    ...(asks.http ?? []).map(origin => `Rede: ${origin}`)
+    ...(asks.http ?? []).map(origin => `Rede: ${origin}`),
+    ...(asks.open ?? []).map(origin => `Abrir links: ${origin}`)
   ]
   return {
     name: manifest.name, id: manifest.id, icon: ICONS[manifest.icon] ?? manifest.icon,

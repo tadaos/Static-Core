@@ -102,5 +102,99 @@
     return s < 60 ? 'há ' + s + 's' : s < 3600 ? 'há ' + Math.floor(s / 60) + ' min' : 'há ' + Math.floor(s / 3600) + ' h'
   }
   const clock = at => { const d = new Date(at); return pad(d.getHours()) + ':' + pad(d.getMinutes()) }
-  globalThis.TrelloModel = Object.freeze({ parseBoard, parseBoards, initials, dueState, dueLabel, filterCards, classify, backoff, jitter, ago, clock, boardPath, BOARDS_PATH, ME_PATH })
+
+  // T3/T4: what agents connected to the card read (staticcore.expose). Every value carries source:'trello' (the host
+  // already marks it untrusted). Byte budgets per key, inside the host's 256 KiB per instance and 64 KiB per value:
+  // status 2 + board 16 + index 48 + 2 more index pages 96 + tasks 80 + requests 8 = 250 KiB.
+  const BUDGET = Object.freeze({ status: 2048, board: 16384, index: 49152, pages: 2, tasks: 81920, task: 12288, taskCount: 16, pins: 6, requests: 8192 })
+  const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length
+  const cut = (text, max) => (text.length > max ? text.slice(0, max - 1) + '…' : text)
+  function boardValue(board) {
+    const count = new Map(); for (const card of board.cards) count.set(card.listId, (count.get(card.listId) || 0) + 1)
+    let value = { source: 'trello', id: board.id, name: board.name, url: board.url, lists: board.lists.map(list => ({ id: list.id, name: cut(list.name, 120), tasks: count.get(list.id) || 0 })),
+      labels: board.labels.map(label => ({ id: label.id, name: cut(label.name, 60), color: label.color })), members: board.members.map(member => ({ id: member.id, name: cut(member.name, 80) })) }
+    // Each pass removes one element (members, then labels, then lists), so it ends; an empty board value is tiny.
+    while (bytes(value) > BUDGET.board) {
+      if (value.members.length) value = { ...value, members: value.members.slice(0, -1), partial: true }
+      else if (value.labels.length) value = { ...value, labels: value.labels.slice(0, -1), partial: true }
+      else if (value.lists.length) value = { ...value, lists: value.lists.slice(0, -1), partial: true }
+      else break
+    }
+    return value
+  }
+  // Bounded on every field (at most 10 labels of 40, 10 members of 60, list 120, title 120): an entry stays under 2 KiB,
+  // far below a page.
+  function indexEntry(card, lists) {
+    return { id: card.id, title: cut(card.name, 120), list: cut(lists.get(card.listId) || '', 120), due: card.due, done: card.dueComplete,
+      labels: card.labels.slice(0, 10).map(label => cut(label.name || label.color, 40)), members: card.members.slice(0, 10).map(member => cut(member.name, 60)),
+      check: card.check.total ? card.check.done + '/' + card.check.total : null,
+      ...(card.labels.length > 10 || card.members.length > 10 ? { partial: true } : {}) }
+  }
+  // The whole board as pages of the index, each at most BUDGET.index bytes with its envelope: page 0 is key index, page
+  // n is index.<n> (on request). total counts every open card; truncated means there are more pages than page 0.
+  function indexPages(board, revision) {
+    const lists = new Map(board.lists.map(list => [list.id, list.name]))
+    const ordered = board.lists.flatMap(list => board.cards.filter(card => card.listId === list.id))
+    const pages = [[]]
+    const envelope = n => ({ source: 'trello', revision, board: board.id, total: ordered.length, page: n, pages: 99, truncated: true, next: 99, tasks: [] })
+    let used = bytes(envelope(0))
+    for (const card of ordered) {
+      const entry = indexEntry(card, lists), size = bytes(entry) + 1
+      if (used + size > BUDGET.index && pages[pages.length - 1].length) { pages.push([]); used = bytes(envelope(pages.length - 1)) }
+      pages[pages.length - 1].push(entry); used += size
+    }
+    return pages.map((tasks, n) => ({ source: 'trello', revision, board: board.id, total: ordered.length, page: n, pages: pages.length, truncated: pages.length > 1, next: n + 1 < pages.length ? n + 1 : null, tasks }))
+  }
+  const CARD_QUERY = 'fields=name,desc,idList,due,dueComplete,shortUrl&checklists=all&checklist_fields=name&checkItem_fields=name,state'
+    + '&actions=commentCard&actions_limit=5&action_fields=data,date&action_memberCreator_fields=fullName'
+  const cardPath = cardId => '/1/cards/' + encodeURIComponent(cardId) + '?' + CARD_QUERY
+  // task.<id>: the board's view of the card plus its description (≤8 KiB), checklists and last 5 comments, shrunk until
+  // it fits BUDGET.task (comments first, then checklist items, then the description).
+  function taskValue(card, board, detail, sampledAt) {
+    const lists = new Map(board.lists.map(list => [list.id, list.name]))
+    const json = detail && typeof detail === 'object' ? detail : {}
+    const checklists = (Array.isArray(json.checklists) ? json.checklists : []).slice(0, 10).map(list => ({
+      name: cut(str(list && list.name, 200), 120),
+      items: (Array.isArray(list && list.checkItems) ? list.checkItems : []).slice(0, 50).map(item => ({ name: cut(str(item && item.name, 300), 200), done: !!item && item.state === 'complete' }))
+    }))
+    const comments = (Array.isArray(json.actions) ? json.actions : []).slice(0, 5).map(action => ({
+      by: cut(str(action && action.memberCreator && action.memberCreator.fullName, 120), 80), at: str(action && action.date, 40), text: cut(str(action && action.data && action.data.text, 4000), 1000)
+    }))
+    let value = { ...indexEntry(card, lists), source: 'trello', url: card.url, description: cut(typeof json.desc === 'string' ? json.desc : card.desc, 8192), checklists, comments, attachments: card.attachments, sampledAt }
+    // Every pass shrinks something (comments, checklist items, checklists, description, labels/members), so it ends;
+    // past all of them only the id, title and list are left.
+    while (bytes(value) > BUDGET.task) {
+      if (value.comments.length) value = { ...value, comments: value.comments.slice(0, -1) }
+      else if (value.checklists.some(list => list.items.length)) value = { ...value, checklists: value.checklists.map(list => ({ ...list, items: list.items.slice(0, Math.floor(list.items.length / 2)) })) }
+      else if (value.checklists.length) value = { ...value, checklists: [] }
+      else if (value.description) value = { ...value, description: value.description.length > 16 ? cut(value.description, Math.floor(value.description.length / 2)) : '' }
+      else if (value.labels.length || value.members.length) value = { ...value, labels: value.labels.slice(0, -1), members: value.members.slice(0, -1) }
+      else { value = { source: 'trello', id: value.id, title: value.title, list: value.list, url: value.url, partial: true }; break }
+      value.partial = true
+    }
+    return value
+  }
+  // A message from an agent: strict JSON, exactly these shapes. null = component_invalid_request in requests.
+  function parseRequest(payload) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
+    const keys = Object.keys(payload).sort().join(',')
+    if (payload.op === 'refresh' && keys === 'op') return { op: 'refresh' }
+    if (payload.op === 'detail' && keys === 'id,op' && id(payload.id)) return { op: 'detail', id: payload.id }
+    if (payload.op === 'page' && keys === 'n,op' && Number.isInteger(payload.n) && payload.n >= 0 && payload.n < 1000) return { op: 'page', n: payload.n }
+    return null
+  }
+  // LRU of detailed tasks: pinned ones stay; the rest are dropped oldest first past count or bytes.
+  function evict(entries, pinned) {
+    const order = [...entries].sort((a, b) => (pinned.has(a.id) === pinned.has(b.id) ? a.used - b.used : pinned.has(a.id) ? 1 : -1))
+    const drop = []
+    let count = entries.length, total = entries.reduce((sum, entry) => sum + entry.bytes, 0)
+    for (const entry of order) {
+      if (count <= BUDGET.taskCount && total <= BUDGET.tasks) break
+      if (pinned.has(entry.id)) continue
+      drop.push(entry.id); count--; total -= entry.bytes
+    }
+    return drop
+  }
+  globalThis.TrelloModel = Object.freeze({ parseBoard, parseBoards, initials, dueState, dueLabel, filterCards, classify, backoff, jitter, ago, clock, boardPath, cardPath, BOARDS_PATH, ME_PATH,
+    BUDGET, bytes, boardValue, indexPages, taskValue, parseRequest, evict })
 })()

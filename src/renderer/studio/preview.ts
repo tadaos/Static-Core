@@ -45,6 +45,7 @@ export const lineTime = (at: number) => { const d = new Date(at); return [d.getH
 export type RequestItem = { capability: string; label: string; secret: boolean; decision: ComponentGrant['decision'] }
 export function requestLabel(capability: string) {
   if (capability.startsWith('http:')) return `http: ${capability.slice(5)}`
+  if (capability.startsWith('open:')) return `open: ${capability.slice(5)}`
   return capability
 }
 export function requestItems(grants: readonly ComponentGrant[]): RequestItem[] {
@@ -74,7 +75,8 @@ export const SDK_METHODS: readonly [string, string][] = [
   ['expose(key, value)', 'Publica um valor JSON (até 64 KiB) para os agentes ligados ao card; o último vence. Nada é persistido.'],
   ['unexpose(key)', 'Retira um valor exposto.'],
   ['expose.list()', 'As chaves expostas por esta instância: bytes, atualização e revisão (sem os valores).'],
-  ['escape()', 'Devolve o foco ao app (o mesmo que host.escape).'],
+  ['open(url)', 'Abre uma URL https de uma origem de requests.open no navegador, só num clique ou tecla do usuário (concessão open:<origem>; uma por segundo).'],
+  ['escape()','Devolve o foco ao app (o mesmo que host.escape).'],
   ['on(event, listener)', 'Assina um evento; devolve a função que cancela.']
 ]
 export const SDK_EVENTS: Record<(typeof ComponentEventName.options)[number], string> = {

@@ -1,10 +1,12 @@
-// Trello (factory component, plano-trello T2): a read-only board viewer for people. Auth is the host's secret in parts
-// "trello" (API key + token, joined by the host into the Authorization header for https://api.trello.com; the iframe
-// never sees it). Before any fetch it asks secrets.status. One board GET per cycle: 60 s with jitter, only while the
-// card is visible, one fetch in flight, a cooldown on Atualizar, backoff on 429/5xx (Retry-After), 401/403 stops until
-// the user acts. A truncated or malformed answer never shows as an empty board: the last good sample stays, marked
-// stale. The board lives only in memory; storage keeps only the chosen board's id. Everything from Trello goes in by
-// textContent; images, attachments and links never load by themselves.
+// Trello (factory component, plano-trello T2–T4): a read-only board viewer for people, and what agents connected to
+// the card read (agents.js). Auth is the host's secret in parts "trello" (API key + token, joined by the host into the
+// Authorization header for https://api.trello.com; the iframe never sees it). Before any fetch it asks secrets.status.
+// One board GET per cycle: 60 s with jitter, only while the card is visible, one fetch in flight, a cooldown on
+// Atualizar, backoff on 429/5xx (Retry-After); 401/403/404 or a lost permission stops and clears (lost()). A truncated
+// or malformed answer never shows as an empty board: the last good sample stays, marked stale. The board lives only in
+// memory; storage keeps only the chosen board's id. Every answer belongs to the epoch it was asked in (agents.epoch):
+// choosing another board starts a new one and an older answer is dropped, then the current choice is loaded. Everything
+// from Trello goes in by textContent; images, attachments and links never load by themselves.
 const API = 'https://api.trello.com'
 const M = globalThis.TrelloModel
 const $ = id => document.getElementById(id)
@@ -12,10 +14,10 @@ const PERIOD = 60000, COOLDOWN = 10000, SECRET = 'trello', BOARD_KEY = 'board'
 
 const S = {
   phase: 'bridge', // bridge | nosecret | denied | noboard | loading | ok | empty | auth | missing | rate | error
-  boardId: null, board: null, sampledAt: 0, stale: '', nextAt: 0, failures: 0, stopped: false,
+  boardId: null, board: null, sampledAt: 0, stale: '', nextAt: 0, failures: 0, stopped: false, rate: false,
   me: null, filters: { list: '', label: '', mine: false, overdue: false, text: '' }, open: new Set(),
   picker: null, // null | { boards: null | [{id, name}], problem: '' }
-  inFlight: false, pending: false, visible: false, cooldownUntil: 0, storageNote: ''
+  inFlight: false, pending: false, again: false, visible: false, cooldownUntil: 0, note: ''
 }
 let timer = null
 
@@ -26,51 +28,73 @@ function el(tag, className, text) {
   return node
 }
 const code = error => String(error && error.message || error).match(/component_[a-z_]+/)?.[0] || ''
+const get = path => window.staticcore.http.request({ url: API + path, headers: { Accept: 'application/json' } })
+const info = () => ({ state: S.phase, sampledAt: S.sampledAt, stale: S.stale, nextAt: S.nextAt })
 
-async function get(path) {
-  return window.staticcore.http.request({ url: API + path, headers: { Accept: 'application/json' } })
-}
+const A = globalThis.TrelloAgents.create({
+  expose: (key, value) => window.staticcore.expose(key, value),
+  unexpose: key => window.staticcore.unexpose(key),
+  get, now: () => Date.now(), changed: () => render(),
+  lost: kind => lost(kind)
+})
+
 // The secret first: not filled → nosecret; filled but not allowed (Permissões) → denied.
 async function ready() {
   let status
-  try { status = await window.staticcore.secrets.status() } catch { S.phase = 'error'; S.stale = 'A ponte não respondeu.'; return false }
+  try { status = await window.staticcore.secrets.status() } catch { S.stale = 'A ponte não respondeu.'; return 'error' }
   const entry = (status || []).find(each => each.key === SECRET)
-  if (!entry || !entry.set) { S.phase = 'nosecret'; return false }
-  if (!entry.allowed) { S.phase = 'denied'; return false }
-  return true
+  if (!entry || !entry.set) return 'nosecret'
+  if (!entry.allowed) return 'denied'
+  return null
 }
-function forget() { S.board = null; S.sampledAt = 0; S.open.clear() }
+// The one place that drops the board: another board or account, the token refused (auth), the board gone (missing),
+// the secret or a permission lost. What agents read is cleared with it (new epoch).
+function lost(phase) {
+  S.phase = phase; S.board = null; S.sampledAt = 0; S.open.clear(); S.picker = null
+  if (phase === 'auth' || phase === 'missing') S.stopped = true
+  void A.reset(info())
+  schedule(); render()
+}
 
 async function load(reason) {
-  if (S.inFlight) return
+  if (S.inFlight) { if (reason !== 'timer') S.again = true; return }
   if (reason === 'timer' && !S.visible) { S.pending = true; return }
   S.inFlight = true; S.pending = false
+  const epoch = A.epoch
   try {
-    if (!(await ready())) { forget(); return }
+    const blocked = await ready()
+    if (epoch !== A.epoch) return
+    if (blocked) { if (blocked !== S.phase || S.board) lost(blocked); else S.phase = blocked; return }
     if (!S.boardId) { S.phase = 'noboard'; return }
     if (!S.board) S.phase = 'loading'
     render()
     if (S.me === null) void get(M.ME_PATH).then(result => { const answer = M.classify(result); S.me = answer.kind === 'ok' && answer.json && typeof answer.json.id === 'string' ? answer.json.id : '' }, () => { S.me = '' })
     let result
     try { result = await get(M.boardPath(S.boardId)) } catch (error) {
-      if (code(error) === 'component_permission_denied') { S.phase = 'denied'; forget(); return }
+      if (epoch !== A.epoch) return
+      if (code(error) === 'component_permission_denied') return lost('denied')
       return fail('error', 'Sem conexão com o Trello.', null)
     }
+    // Asked for another board (or account) meanwhile: this answer is not the current one.
+    if (epoch !== A.epoch) return
     const answer = M.classify(result)
     if (answer.kind === 'ok') {
       const board = M.parseBoard(answer.json)
       if (!board) return fail('error', 'O Trello respondeu algo que não é um quadro.', null)
       S.board = board; S.sampledAt = Date.now(); S.stale = ''; S.failures = 0; S.nextAt = 0; S.rate = false
       S.phase = board.cards.length ? 'ok' : 'empty'
-    } else if (answer.kind === 'auth') { S.phase = 'auth'; S.stopped = true; forget() }
-    else if (answer.kind === 'missing') { S.phase = 'missing'; S.stopped = true; forget() }
+      // Sets what agents should read now; the reconciler publishes it on its own (the fetch does not wait for it).
+      void A.sampled(board, epoch, info())
+    } else if (answer.kind === 'auth') lost('auth')
+    else if (answer.kind === 'missing') lost('missing')
     else if (answer.kind === 'truncated') fail('error', 'A resposta do Trello passou do limite (1 MiB) e veio cortada.', null)
     else if (answer.kind === 'rate') fail('rate', 'Limite da API do Trello.', result.headers && result.headers['retry-after'])
     else if (answer.kind === 'server') fail('error', 'O Trello está com erro (' + result.status + ').', result.headers && result.headers['retry-after'])
     else fail('error', 'Resposta inesperada do Trello (' + result.status + ').', null)
   } finally {
     S.inFlight = false
-    schedule(); render()
+    if (S.again) { S.again = false; void load('again') }
+    else { schedule(); render(); void A.status(info()) }
   }
 }
 // Keeps the last good sample (marked stale) and waits by backoff; without a sample the state itself is shown.
@@ -90,31 +114,43 @@ function schedule() {
   const wait = S.nextAt ? Math.max(1000, S.nextAt - Date.now()) : M.jitter(PERIOD, Math.random())
   timer = setTimeout(() => void load('timer'), wait)
 }
-function refresh() {
-  if (Date.now() < S.cooldownUntil || S.inFlight) return
+const cooling = () => S.inFlight || Date.now() < S.cooldownUntil
+async function refresh() {
+  if (cooling()) return false
   S.cooldownUntil = Date.now() + COOLDOWN; S.stopped = false; S.nextAt = 0; S.failures = 0
-  void load('user')
+  await load('user')
+  return !!S.board && !S.stale
 }
 
 // Quadro: the user's open boards, listed on demand; the choice is saved (id only) in storage.
 async function openPicker() {
   S.picker = { boards: null, problem: '' }; render()
-  if (!(await ready())) { S.picker = null; render(); return }
+  const blocked = await ready()
+  if (blocked) return lost(blocked)
   try {
     const answer = M.classify(await get(M.BOARDS_PATH))
-    const boards = answer.kind === 'ok' ? M.parseBoards(answer.json) : null
     if (!S.picker) return
-    S.picker = boards ? { boards, problem: '' } : { boards: [], problem: answer.kind === 'auth' ? 'Token inválido ou sem acesso.' : answer.kind === 'rate' ? 'Limite da API; tente daqui a pouco.' : 'Não deu para listar os quadros.' }
+    if (answer.kind === 'auth') return lost('auth')
+    const boards = answer.kind === 'ok' ? M.parseBoards(answer.json) : null
+    S.picker = boards ? { boards, problem: '' } : { boards: [], problem: answer.kind === 'rate' ? 'Limite da API; tente daqui a pouco.' : 'Não deu para listar os quadros.' }
   } catch (error) {
-    if (S.picker) S.picker = { boards: [], problem: code(error) === 'component_permission_denied' ? 'Permita o acesso ao Trello em Permissões.' : 'Sem conexão com o Trello.' }
+    if (code(error) === 'component_permission_denied') return lost('denied')
+    if (S.picker) S.picker = { boards: [], problem: 'Sem conexão com o Trello.' }
   }
   render()
 }
 async function pick(board) {
-  S.picker = null; S.boardId = board.id; forget(); S.stopped = false; S.failures = 0; S.nextAt = 0; S.stale = ''
+  S.boardId = board.id; S.stopped = false; S.failures = 0; S.nextAt = 0; S.stale = ''
   S.filters = { list: '', label: '', mine: false, overdue: false, text: '' }
-  try { await window.staticcore.storage.set(BOARD_KEY, { id: board.id }); S.storageNote = '' } catch { S.storageNote = 'Sem a permissão de armazenamento, o quadro escolhido não fica salvo.' }
+  lost('loading')
+  try { await window.staticcore.storage.set(BOARD_KEY, { id: board.id }); S.note = '' } catch { S.note = 'Sem a permissão de armazenamento, o quadro escolhido não fica salvo.' }
+  // A fetch still in flight belongs to the old epoch: it is dropped and this choice loads when it ends.
   void load('pick')
+}
+async function pin(id) {
+  const failed = await A.pin(id)
+  S.note = failed === 'trello_pin_limit' ? 'Até ' + M.BUDGET.pins + ' tarefas fixadas.' : failed && failed !== 'trello_stale' ? 'Não deu para expor o detalhe (' + failed + ').' : ''
+  render()
 }
 
 const MESSAGES = {
@@ -147,7 +183,14 @@ function render() {
   const stale = $('stale')
   stale.hidden = !(S.stale && board)
   stale.textContent = S.stale && board ? 'desatualizado: ' + S.stale + (S.nextAt ? ' Nova tentativa às ' + M.clock(S.nextAt) + '.' : '') : ''
-  $('note').textContent = S.storageNote
+  $('note').textContent = S.note
+  $('exposed').textContent = exposedText()
+}
+// Only what the bridge confirmed; it does not say how many agents read the card, so that number is not shown.
+function exposedText() {
+  const count = A.exposedCount()
+  if (!S.board || !count) return ''
+  return count.listed + ' tarefas expostas aos agentes ligados' + (count.detailed ? ' · ' + count.detailed + ' com detalhe' : '')
 }
 function statusText(now) {
   if (S.inFlight) return 'Atualizando…'
@@ -201,7 +244,7 @@ function columns(board, now) {
     for (const card of cards) col.append(cardView(card, now))
     wrap.append(col)
   }
-  if (!shown.length) { const none = message('Nenhum cartão com estes filtros.'); return none }
+  if (!shown.length) return message('Nenhum cartão com estes filtros.')
   return wrap
 }
 function cardView(card, now) {
@@ -225,20 +268,32 @@ function cardView(card, now) {
   if (open) {
     const more = el('div', 'tc-x')
     more.append(card.desc ? el('pre', 'desc', card.desc) : el('p', 'mu', 'Sem descrição.'))
+    const actions = el('div', 'acts')
+    const pinned = A.pins.has(card.id), detailed = A.isExposed('task.' + card.id)
+    const button = el('button', 'btn' + (pinned ? ' on' : ''), pinned ? '📌 Exposto (tirar)' : 'Expor detalhe'); button.type = 'button'
+    button.setAttribute('aria-pressed', String(pinned)); button.title = 'Fixa o detalhe desta tarefa para os agentes ligados ao card (task.' + card.id + ')'
+    button.addEventListener('click', () => void pin(card.id))
+    actions.append(button)
+    if (detailed && !pinned) actions.append(el('span', 'mu', 'detalhe exposto a pedido de um agente'))
     if (card.url) {
       const link = el('button', 'btn', 'Abrir no Trello'); link.type = 'button'
       const where = el('code', 'url', card.url); where.hidden = true
-      // The card's page is sandboxed: when the window cannot open, the link is shown to copy.
-      link.addEventListener('click', () => { let opened = null; try { opened = window.open(card.url, '_blank', 'noopener') } catch {} if (!opened) where.hidden = false })
-      more.append(link, where)
-    }
+      // staticcore.open (requests.open, grant "Abrir links: https://trello.com"), inside this click; without the grant
+      // the link is shown to copy.
+      link.addEventListener('click', () => {
+        link.dataset.state = 'opening'
+        window.staticcore.open(card.url).then(() => { link.dataset.state = 'opened' }, error => { link.dataset.state = code(error) || 'failed'; where.hidden = false })
+      })
+      actions.append(link)
+      more.append(actions, where)
+    } else more.append(actions)
     item.append(more)
   }
   return item
 }
 
 function bind() {
-  $('refresh').addEventListener('click', refresh)
+  $('refresh').addEventListener('click', () => void refresh())
   $('pick').addEventListener('click', () => void openPicker())
   $('f-list').addEventListener('change', event => { S.filters.list = event.target.value; render() })
   $('f-label').addEventListener('change', event => { S.filters.label = event.target.value; render() })
@@ -263,8 +318,9 @@ addEventListener('DOMContentLoaded', () => {
   const waiting = setInterval(async () => {
     if (!window.staticcore) return
     clearInterval(waiting)
-    try { const saved = await window.staticcore.storage.get(BOARD_KEY); if (saved && typeof saved.id === 'string' && /^[a-zA-Z0-9]{1,64}$/.test(saved.id)) S.boardId = saved.id } catch { S.storageNote = 'Sem a permissão de armazenamento, o quadro escolhido não fica salvo.' }
+    try { const saved = await window.staticcore.storage.get(BOARD_KEY); if (saved && typeof saved.id === 'string' && /^[a-zA-Z0-9]{1,64}$/.test(saved.id)) S.boardId = saved.id } catch { S.note = 'Sem a permissão de armazenamento, o quadro escolhido não fica salvo.' }
     S.phase = 'loading'
+    window.staticcore.on('message', envelope => { void A.message(envelope, { ready: () => ['ok', 'empty'].includes(S.phase) && !S.stopped, busy: cooling, refresh }) })
     void load('start')
     // Only the clock texts move between samples; the board is not rebuilt under the user's pointer.
     setInterval(() => { if (!S.inFlight) { $('status').textContent = statusText(Date.now()); $('foot-left').textContent = S.sampledAt ? 'atualizado ' + M.ago(S.sampledAt, Date.now()) : '' } }, 5000)

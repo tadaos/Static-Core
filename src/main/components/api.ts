@@ -1,4 +1,4 @@
-import { ComponentUsageState, componentSettingsStatus, type ComponentBinding, type ComponentManifest, type ComponentRequest } from '../../../packages/protocol/components'
+import { ComponentUsageState, componentOpenUrl, componentSettingsStatus, type ComponentBinding, type ComponentManifest, type ComponentRequest } from '../../../packages/protocol/components'
 import type { ComponentAgents } from './agents'
 import { ComponentGit } from './git'
 import type { ComponentStorage, ComponentStorageLike } from './storage'
@@ -23,6 +23,9 @@ export class ComponentReadApi {
     secrets?: Pick<ComponentSecrets, 'isSet'>
     // v1.5 (Uso das IAs): the app's usage service (src/main/usage). Absent: usage.* is component_permission_denied.
     usage?: ComponentUsageSource
+    // v1.6: opens an https url in the system browser (shell.openExternal). Absent: open is component_permission_denied.
+    openExternal?: (url: string) => Promise<void>
+    now?: () => number
     // §6.4 §12: a studio preview's binding is judged by its session (grants and storage in memory), never by the
     // persisted decisions or namespace, also once the session is gone (then nothing is allowed).
     preview?: {
@@ -31,6 +34,8 @@ export class ComponentReadApi {
       storage: (binding: ComponentBinding) => ComponentStorageLike | undefined
     }
   }) {}
+  // v1.6: when each instance last opened a link (rate of open).
+  private opened = new Map<string, number>()
   permits(binding: ComponentBinding, capability: string) {
     if (this.deps.preview?.is(binding)) return this.deps.preview.permits(binding, capability) === true
     return this.deps.decision({ componentId: binding.componentId, manifestHash: binding.manifestHash, workspaceId: binding.workspaceId, capability }) === true
@@ -77,6 +82,20 @@ export class ComponentReadApi {
           allowed: this.permits(binding, `secret:${secret.key}`),
           required: secret.required === true
         }))
+      }
+      // v1.6: a declared https origin with its open:<origin> decision; at most one per second per instance. The SDK
+      // calls only within a user gesture (navigator.userActivation), which the host cannot prove: the grant, the origin
+      // list and the rate are what main enforces.
+      case 'open': {
+        if (!manifest || manifest.id !== binding.componentId || !this.deps.openExternal) throw new Error('component_permission_denied')
+        const url = componentOpenUrl(request.params.url, manifest.requests.open)
+        if (!url || !this.permits(binding, `open:${url.origin}`)) throw new Error('component_permission_denied')
+        const now = (this.deps.now ?? Date.now)(), last = this.opened.get(binding.instance) ?? 0
+        if (now - last < 1000) throw new Error('component_busy')
+        this.opened.set(binding.instance, now)
+        if (this.opened.size > 256) this.opened.delete(this.opened.keys().next().value!)
+        await this.deps.openExternal(url.href)
+        return null
       }
       case 'agents.list':
         return this.deps.agents.list(workspace.id)

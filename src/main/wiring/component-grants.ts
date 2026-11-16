@@ -15,6 +15,7 @@ export const proofOf = (binding: ComponentBinding) => ({ componentId: binding.co
 // declared secret (secret:<key>, §6.4 §10: the per-key decision that lets the host inject it).
 export function asked(manifest: ComponentManifest) {
   return [...(['agents', 'context', 'git', 'storage', 'usage'] as const).filter(capability => manifest.requests[capability] === true), ...(manifest.requests.http ?? []).map(origin => `http:${origin}`),
+    ...(manifest.requests.open ?? []).map(origin => `open:${origin}`),
     ...(manifest.secrets ?? []).map(secret => `secret:${secret.key}`)]
 }
 export function grants(manifest: ComponentManifest, saved: { capability: string; allowed: boolean }[]): ComponentGrant[] {

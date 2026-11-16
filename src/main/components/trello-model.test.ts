@@ -40,7 +40,9 @@ const raw = () => ({
 describe('trello component', () => {
   it('ships a valid manifest with the required secret in parts for api.trello.com', () => {
     const manifest = ComponentManifest.parse(JSON.parse(readFileSync(join(root, 'component.json'), 'utf8')))
-    expect(manifest.requests).toEqual({ http: ['https://api.trello.com'], storage: true })
+    expect(manifest.requests).toEqual({ http: ['https://api.trello.com'], storage: true, open: ['https://trello.com'] })
+    expect(manifest.messages?.description).toContain('"op":"detail"')
+    expect(manifest.exposes!.map(expose => expose.key)).toEqual(['status', 'board', 'index', 'requests'])
     const secret = manifest.secrets![0]
     expect(secret).toMatchObject({ key: 'trello', required: true, origins: ['https://api.trello.com'], inject: { header: 'Authorization' } })
     expect(secret.fields!.map(field => field.key)).toEqual(['apiKey', 'token'])
@@ -89,5 +91,59 @@ describe('trello component', () => {
     expect([M.jitter(60000, 0), M.jitter(60000, 0.999)]).toEqual([54000, 65988])
     expect(M.ago(NOW - 42000, NOW)).toBe('há 42s')
     expect(M.boardPath('b1')).toMatch(/^\/1\/boards\/b1\?fields=name,url&lists=open/)
+  })
+})
+
+describe('trello component: what agents read (T3/T4)', () => {
+  type Page = { source: string, revision: number, total: number, page: number, pages: number, truncated: boolean, next: number | null, tasks: { id: string, title: string, list: string, check: string | null }[] }
+  const X = () => M as unknown as Model & {
+    BUDGET: Record<string, number>, bytes(value: unknown): number, boardValue(board: unknown): { source: string, lists: { id: string, tasks: number }[] }
+    indexPages(board: unknown, revision: number): Page[], taskValue(card: unknown, board: unknown, detail: unknown, at: string): Record<string, unknown> & { description: string, comments: unknown[], checklists: { items: unknown[] }[] }
+    parseRequest(payload: unknown): unknown, evict(entries: { id: string, bytes: number, used: number }[], pinned: Set<string>): string[]
+  }
+  const big = (count: number) => M.parseBoard({ ...raw(), cards: Array.from({ length: count }, (_, at) => ({ id: `c${at}`, name: 'Tarefa '.repeat(30) + at, idList: at % 2 ? 'l1' : 'l2', badges: { checkItems: 2, checkItemsChecked: 1 }, pos: at })) })!
+  it('index: every open card on some page, each page within its budget, total/truncated/next/revision', () => {
+    const one = X().indexPages(M.parseBoard(raw()), 3)
+    expect(one).toHaveLength(1)
+    expect(one[0]).toMatchObject({ source: 'trello', revision: 3, total: 3, page: 0, pages: 1, truncated: false, next: null })
+    expect(one[0].tasks.map(task => task.id)).toEqual(['c2', 'c1', 'c4'])
+    expect(one[0].tasks[1]).toMatchObject({ list: 'A fazer', check: '1/4' })
+    const pages = X().indexPages(big(1500), 1)
+    expect(pages.length).toBeGreaterThan(1)
+    expect(pages.flatMap(page => page.tasks).length).toBe(1500)
+    for (const page of pages) expect(X().bytes(page)).toBeLessThanOrEqual(X().BUDGET.index)
+    expect(pages[0]).toMatchObject({ truncated: true, next: 1, total: 1500 })
+    expect(pages.at(-1)!.next).toBeNull()
+    expect(pages[0].tasks[0].title.length).toBeLessThanOrEqual(120)
+  })
+  it('budgets add up inside the host limits (256 KiB per instance, 64 KiB per value, 32 keys)', () => {
+    const b = X().BUDGET
+    expect(b.status + b.board + b.index * (1 + b.pages) + b.tasks + b.requests).toBeLessThanOrEqual(262144)
+    expect(Math.max(b.status, b.board, b.index, b.task, b.requests)).toBeLessThanOrEqual(65536)
+    expect(4 + b.pages + b.taskCount).toBeLessThanOrEqual(32)
+    expect(b.task * b.pins).toBeLessThanOrEqual(b.tasks)
+  })
+  it('task detail: description, checklists and 5 comments, shrunk to its budget; board value counts lists', () => {
+    const board = M.parseBoard(raw())!, card = board.cards[1]
+    const detail = { desc: 'x'.repeat(20000), checklists: [{ name: 'Passos', checkItems: [{ name: 'a', state: 'complete' }, { name: 'b', state: 'incomplete' }] }],
+      actions: Array.from({ length: 9 }, (_, at) => ({ date: '2026-11-15T10:00:00Z', memberCreator: { fullName: 'Ana' }, data: { text: 'c'.repeat(3000) + at } })) }
+    const value = X().taskValue(card, board, detail, '2026-11-15T12:00:00.000Z')
+    expect(value).toMatchObject({ source: 'trello', id: 'c1', list: 'A fazer', url: 'https://trello.com/c/1' })
+    expect(value.description.length).toBeLessThanOrEqual(8192)
+    expect(value.comments.length).toBeLessThanOrEqual(5)
+    expect(X().bytes(value)).toBeLessThanOrEqual(X().BUDGET.task)
+    expect(X().taskValue(card, board, { checklists: detail.checklists }, 'now').checklists[0].items).toEqual([{ name: 'a', done: true }, { name: 'b', done: false }])
+    expect(X().boardValue(board)).toMatchObject({ source: 'trello', lists: [{ id: 'l1', tasks: 2 }, { id: 'l2', tasks: 1 }] })
+  })
+  it('requests are strict JSON shapes; LRU keeps pins', () => {
+    const P = X().parseRequest
+    expect(P({ op: 'detail', id: 'c1' })).toEqual({ op: 'detail', id: 'c1' })
+    expect(P({ op: 'page', n: 2 })).toEqual({ op: 'page', n: 2 })
+    expect(P({ op: 'refresh' })).toEqual({ op: 'refresh' })
+    for (const bad of ['detail c1', null, [], { op: 'detail' }, { op: 'detail', id: '../x' }, { op: 'detail', id: 'c1', extra: 1 }, { op: 'page', n: -1 }, { op: 'page', n: 1.5 }, { op: 'refresh', now: true }, { op: 'move', id: 'c1' }]) expect(P(bad)).toBeNull()
+    const entries = Array.from({ length: 20 }, (_, at) => ({ id: `t${at}`, bytes: 1000, used: at }))
+    const dropped = X().evict(entries, new Set(['t0', 't1']))
+    expect(dropped).toEqual(['t2', 't3', 't4', 't5'])
+    expect(X().evict([{ id: 'a', bytes: 50000, used: 1 }, { id: 'b', bytes: 50000, used: 2 }], new Set(['a']))).toEqual(['b'])
   })
 })

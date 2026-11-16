@@ -199,6 +199,8 @@ addEventListener('message', e => {
     theme: Object.freeze({get: () => call('theme.get')}),
     secrets: Object.freeze({status: () => call('secrets.status')}),
     usage: Object.freeze({get: () => call('usage.get'), refresh: () => call('usage.refresh')}),
+    // v1.6: only inside a user gesture (a click or key in this page); the host checks origin, grant and rate.
+    open: url => navigator.userActivation && !navigator.userActivation.isActive ? Promise.reject(new Error('component_permission_denied')) : call('open', {url}),
     escape: () => port.postMessage({version:1, kind:'host.escape'}),
     // v1.3 'message': the host's envelope {id, from:{agentId, name, provider}, at, payload}; payload is untrusted data.
     // The host delivers only while this connection has at least one listener (on at the first, off after the last).

@@ -25,10 +25,12 @@ const CAPABILITIES: Record<string, [string, string]> = {
 }
 // labels: the manifest's secret labels by key (secret:<key> shows as its label).
 export const capabilityLabel = (capability: string, labels: Record<string, string> = {}) => capability.startsWith('http:') ? `Rede: ${capability.slice(5)}`
+  : capability.startsWith('open:') ? `Abrir links: ${capability.slice(5)}`
   : capability.startsWith('secret:') ? `Chave: ${labels[capability.slice(7)] ?? capability.slice(7)}` : CAPABILITIES[capability]?.[0] ?? capability
 // The revised promise (§6.4 §10, plan decision 5), word for word.
 export const SECRET_PROMISE = 'O app não entrega a chave ao componente; o servidor da origem pode refleti-la na resposta.'
 const describe = (capability: string) => capability.startsWith('http:') ? `Fazer requisições a ${capability.slice(5)}, sem os seus logins nem cookies; as respostas chegam ao componente.`
+  : capability.startsWith('open:') ? `Abrir páginas de ${capability.slice(5)} no seu navegador quando você clicar num link do componente.`
   : capability.startsWith('secret:') ? `Enviar esta chave, definida em Chaves, nas requisições às origens dela. ${SECRET_PROMISE}` : CAPABILITIES[capability]?.[1] ?? ''
 const KINDS = { 'jira-cloud': 'Jira Cloud', 'jira-dc': 'Jira Data Center' } as const
 // What the Configurações and Chaves tabs say for each closed code (§6.4 §9 §10).

@@ -19,6 +19,17 @@ export const ComponentOrigin = z.string().max(2048).refine(value => {
     return false
   }
 })
+// v1.6: an origin a component may open in the system browser: https only (no localhost exception).
+export const ComponentOpenOrigin = ComponentOrigin.refine(value => value.startsWith('https://'))
+// The url staticcore.open takes: https, no credentials, at most 2048 characters, no control or format characters.
+export const ComponentOpenInput = z.object({ url: z.string().max(2048) }).strict()
+export function componentOpenUrl(value: string, origins: readonly string[] | undefined): URL | null {
+  if (/[\p{Cc}\p{Cf}\s]/u.test(value)) return null
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && !url.username && !url.password && (origins ?? []).includes(url.origin) ? url : null
+  } catch { return null }
+}
 // v1.1 (compatible: schemaVersion stays 1, settings is optional): values the user fills per (component, workspace) in
 // the host, never by the component; the iframe only reads them (settings.get, on('settings')).
 export const ComponentSettingKey = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/)
@@ -279,7 +290,10 @@ export const ComponentManifest = z.object({
     storage: z.boolean().optional(),
     // v1.5 (Uso das IAs, U2): plan and usage of the user's AI CLIs (usage.get/refresh, on('usage')).
     usage: z.boolean().optional(),
-    http: z.array(ComponentOrigin).max(16).optional()
+    http: z.array(ComponentOrigin).max(16).optional(),
+    // v1.6 (Trello T3/T4): https origins whose pages staticcore.open(url) may open in the system browser, each with its
+    // own decision open:<origin>.
+    open: z.array(ComponentOpenOrigin).max(16).optional()
   }).strict(),
   settings: z.array(ComponentSetting).max(16).optional(),
   secrets: z.array(ComponentSecret).max(8).optional(),
@@ -437,6 +451,7 @@ export const ComponentDecisionKey = z.object({
   manifestHash: z.string().regex(/^[a-f0-9]{64}$/),
   workspaceId: z.string().uuid(),
   capability: z.string().max(2100).refine(value => (ComponentReadCapability.options as readonly string[]).includes(value) || value.startsWith('http:') && ComponentOrigin.safeParse(value.slice(5)).success
+    || value.startsWith('open:') && ComponentOpenOrigin.safeParse(value.slice(5)).success
     || value.startsWith('secret:') && ComponentSettingKey.safeParse(value.slice(7)).success)
 }).strict()
 export type ComponentDecisionKey = z.infer<typeof ComponentDecisionKey>
@@ -493,6 +508,7 @@ export const ComponentRequest = z.discriminatedUnion('method', [
   request.extend({ method: z.literal('settings.status'), params: empty }).strict(),
   request.extend({ method: z.literal('theme.get'), params: empty }).strict(),
   request.extend({ method: z.literal('secrets.status'), params: empty }).strict(),
+  request.extend({ method: z.literal('open'), params: ComponentOpenInput }).strict(),
   request.extend({ method: z.literal('agents.list'), params: empty }).strict(),
   request.extend({ method: z.literal('agents.status'), params: agentParams }).strict(),
   request.extend({ method: z.literal('agents.context'), params: agentParams }).strict(),

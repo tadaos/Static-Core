@@ -1,4 +1,5 @@
-import { app, net, safeStorage, session } from 'electron'
+import { app, net, safeStorage, session, shell } from 'electron'
+import { appendFileSync } from 'node:fs'
 import { FakeUsage } from '../usage/fake'
 import { Readable } from 'node:stream'
 import type { ComponentBinding } from '../../../packages/protocol/components'
@@ -102,7 +103,12 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
     agents, theme, http, settings, secrets, preview,
     storage: new ComponentStorage(store.db),
     // snapshot: without a retain it is detection and the shared cache only (no CLI run); refresh is the button.
-    usage: { get: () => usage.snapshot(), refresh: () => usage.refresh() }
+    usage: { get: () => usage.snapshot(), refresh: () => usage.refresh() },
+    // v1.6: the url is already https on a declared and granted origin (ComponentReadApi). The smoke's fake opener
+    // (STCORE_OPEN_FAKE, unpackaged only) appends the url to a file instead of starting a browser.
+    openExternal: !app.isPackaged && process.env.STCORE_OPEN_FAKE
+      ? async url => { appendFileSync(process.env.STCORE_OPEN_FAKE!, url + '\n') }
+      : url => shell.openExternal(url)
   })
   // v1.2 §13: who watches what an instance exposes (the open dialog, the studio); told without values.
   const exposedListeners = new Set<(binding: ComponentBinding, kind: ComponentInstanceKind) => void>()

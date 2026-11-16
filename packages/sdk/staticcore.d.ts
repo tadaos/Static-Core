@@ -61,6 +61,9 @@ export interface StaticCore {
   settings: { get(): Promise<Record<string, unknown>>, status(): Promise<{ key: string, required: boolean, set: boolean }[]> }
   theme: { get(): Promise<Record<string, string>> }
   secrets: { status(): Promise<{ key: string, set: boolean, allowed: boolean, required: boolean }[]> }
+  // v1.6: opens an https url of a requests.open origin in the system browser; only inside a user gesture, with the
+  // grant open:<origin>; at most one per second (component_busy).
+  open(url: string): Promise<null>
   // refresh respects the 60 s minimum between readings and resolves with the current state; the reading comes as 'usage'.
   usage: { get(): Promise<ComponentUsageState>, refresh(): Promise<ComponentUsageState> }
   escape(): void
