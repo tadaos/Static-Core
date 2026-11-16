@@ -42,7 +42,7 @@ describe('trello component', () => {
     const manifest = ComponentManifest.parse(JSON.parse(readFileSync(join(root, 'component.json'), 'utf8')))
     expect(manifest.requests).toEqual({ http: ['https://api.trello.com'], storage: true, open: ['https://trello.com'] })
     expect(manifest.messages?.description).toContain('"op":"detail"')
-    expect(manifest.exposes!.map(expose => expose.key)).toEqual(['status', 'board', 'index', 'queue', 'changes', 'requests'])
+    expect(manifest.exposes!.map(expose => expose.key)).toEqual(['status', 'board', 'index', 'queue', 'changes', 'requests', 'actions'])
     const secret = manifest.secrets![0]
     expect(secret).toMatchObject({ key: 'trello', required: true, origins: ['https://api.trello.com'], inject: { header: 'Authorization' } })
     expect(secret.fields!.map(field => field.key)).toEqual(['apiKey', 'token'])
@@ -76,6 +76,21 @@ describe('trello component', () => {
     expect(M.filterCards(board.cards, { label: 'g' }, null, NOW).map(card => card.id)).toEqual(['c1'])
     expect(M.filterCards(board.cards, { list: 'l2' }, null, NOW).map(card => card.id)).toEqual(['c4'])
     expect(M.filterCards(board.cards, { text: 'PURO' }, null, NOW).map(card => card.id)).toEqual(['c1'])
+  })
+  it('v2 V4: the manifest declares the write token (use actions, in parts) and the three actions; actions and receipts read well', async () => {
+    const { ComponentManifest } = await import('../../../packages/protocol/components')
+    const manifest = ComponentManifest.parse(JSON.parse(readFileSync(join(root, 'component.json'), 'utf8')))
+    expect(manifest.secrets!.map(secret => [secret.key, secret.use ?? 'http', secret.required === true])).toEqual([['trello', 'http', true], ['trelloWrite', 'actions', false]])
+    expect(manifest.actions!.map(action => `${action.key} ${action.method} ${action.path}`)).toEqual(['move PUT /1/cards/{id}', 'comment POST /1/cards/{id}/actions/comments', 'checkItem PUT /1/cards/{id}/checkItem/{idCheckItem}'])
+    expect(manifest.actions!.find(action => action.key === 'checkItem')!.params.state).toMatchObject({ type: 'enum', options: ['complete', 'incomplete'] })
+    const model = M as unknown as { actionsValue(write: unknown): Record<string, unknown>, receiptText(receipt: unknown): string, bytes(value: unknown): number, BUDGET: Record<string, number> }
+    expect(model.actionsValue({ set: true, allowed: true })).toMatchObject({ available: true })
+    expect(model.actionsValue(null)).toMatchObject({ available: false, reason: expect.stringContaining('sem token') })
+    expect(model.actionsValue({ set: true, allowed: false })).toMatchObject({ available: false, reason: expect.stringContaining('Permissões') })
+    expect(model.bytes(model.actionsValue(null))).toBeLessThanOrEqual(model.BUDGET.actions)
+    expect(model.receiptText({ state: 'rejected', status: 404 })).toBe('erro 404 do Trello')
+    expect(model.receiptText({ state: 'uncertain' })).toContain('incerto')
+    expect(model.receiptText({ state: 'failed_unsent', code: 'component_credential_unavailable' })).toContain('sem token')
   })
   it('v2 V1: search folds case and accents, needs every word, and reads etiquetas and membros', () => {
     const model = M as unknown as { matchText(card: unknown, query: string): boolean, exposedFooter(count: unknown, readers: unknown): string }

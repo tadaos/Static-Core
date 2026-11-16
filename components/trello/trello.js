@@ -17,8 +17,12 @@ const S = {
   boardId: null, board: null, sampledAt: 0, stale: '', nextAt: 0, failures: 0, stopped: false, rate: false,
   me: null, filters: { list: '', label: '', mine: false, overdue: false, text: '', queue: false }, open: new Set(),
   picker: null, // null | { boards: null | [{id, name}], problem: '' }
-  inFlight: false, pending: false, again: false, visible: false, cooldownUntil: 0, note: ''
+  inFlight: false, pending: false, again: false, visible: false, cooldownUntil: 0, note: '',
+  // v2 V4: the write token's status (secrets.status), this card's receipts by requestId (on('actions')), which card each
+  // of the user's own proposals is for, checklists read on demand and the comment drafts.
+  write: undefined, receipts: new Map(), mine: new Map(), checklists: new Map(), drafts: new Map()
 }
+const WRITE_SECRET = 'trelloWrite'
 let timer = null
 
 function el(tag, className, text) {
@@ -43,6 +47,9 @@ async function ready() {
   let status
   try { status = await window.staticcore.secrets.status() } catch { S.stale = 'A ponte não respondeu.'; return 'error' }
   const entry = (status || []).find(each => each.key === SECRET)
+  // v2 V4: the optional write token (use actions; only the host uses it, for an approved action).
+  const write = (status || []).find(each => each.key === WRITE_SECRET) || null
+  if (JSON.stringify(write) !== JSON.stringify(S.write)) { S.write = write; void A.actions(write) }
   if (!entry || !entry.set) return 'nosecret'
   if (!entry.allowed) return 'denied'
   return null
@@ -321,9 +328,107 @@ function cardView(card, now) {
       actions.append(link)
       more.append(actions, where)
     } else more.append(actions)
+    more.append(writeView(card))
     item.append(more)
   }
   return item
+}
+
+// v2 V4: writing goes only through staticcore.actions.propose (the host shows its band, the user approves once, the
+// host sends with the write token); never http.request. Without the write token the controls are off and say why.
+const canWrite = () => !!(S.write && S.write.set && S.write.allowed)
+function writeOff() {
+  if (!S.write || !S.write.set) return 'Para mover, comentar ou marcar itens, defina o token com escrita em Configurações e chaves (Trello (escrita)).'
+  if (!S.write.allowed) return 'O token de escrita está definido, mas falta permitir “Chave: Trello (escrita)” em Permissões.'
+  return ''
+}
+async function propose(card, key, params, what) {
+  let receipt
+  try { receipt = await window.staticcore.actions.propose(key, params) } catch (error) {
+    S.mine.set('local:' + card.id, { cardId: card.id, what, failed: code(error) === 'component_permission_denied' ? 'sem permissão: permita “Ação” em Permissões' : code(error) || 'falhou' })
+    render(); return
+  }
+  S.mine.delete('local:' + card.id)
+  S.mine.set(receipt.requestId, { cardId: card.id, what })
+  S.receipts.set(receipt.requestId, receipt)
+  render()
+}
+function receipts(list) {
+  if (!Array.isArray(list)) return
+  let confirmed = false
+  for (const receipt of list) {
+    if (!receipt || typeof receipt.requestId !== 'string') continue
+    const before = S.receipts.get(receipt.requestId)
+    if (receipt.state === 'confirmed' && before && before.state !== 'confirmed') confirmed = true
+    S.receipts.set(receipt.requestId, receipt)
+  }
+  // A write the service confirmed (the user's or an agent's): read the board again now.
+  if (confirmed) void load('action')
+  render()
+}
+async function loadChecklist(card) {
+  S.checklists.set(card.id, { loading: true }); render()
+  let result
+  try { result = await get(M.cardPath(card.id)) } catch (error) { S.checklists.set(card.id, { error: code(error) || 'falhou' }); render(); return }
+  const answer = M.classify(result)
+  if (answer.kind !== 'ok') { S.checklists.set(card.id, { error: 'não foi possível ler (' + answer.kind + ')' }); render(); return }
+  const lists = (Array.isArray(answer.json && answer.json.checklists) ? answer.json.checklists : []).slice(0, 10).map(list => ({
+    name: String(list && list.name || '').slice(0, 120),
+    items: (Array.isArray(list && list.checkItems) ? list.checkItems : []).slice(0, 50).filter(item => item && /^[a-zA-Z0-9]{1,64}$/.test(item.id)).map(item => ({ id: item.id, name: String(item.name || '').slice(0, 200), done: item.state === 'complete' }))
+  }))
+  S.checklists.set(card.id, { lists }); render()
+}
+function writeView(card) {
+  const box = el('div', 'wr'); box.setAttribute('aria-label', 'Escrever no Trello')
+  const off = writeOff(), disabled = !canWrite()
+  if (off) box.append(el('p', 'mu write-off', off))
+  // Mover para a lista
+  const move = el('div', 'wr-row')
+  const select = el('select'); select.setAttribute('aria-label', 'Lista de destino'); select.disabled = disabled
+  for (const list of S.board.lists) if (list.id !== card.listId) { const option = el('option', '', list.name); option.value = list.id; select.append(option) }
+  const moveButton = el('button', 'btn', 'Mover'); moveButton.type = 'button'; moveButton.disabled = disabled || !select.options.length
+  moveButton.addEventListener('click', () => { const target = S.board.lists.find(list => list.id === select.value); if (target) void propose(card, 'move', { id: card.id, idList: target.id }, 'mover para ' + target.name) })
+  move.append(select, moveButton)
+  // Comentar
+  const comment = el('div', 'wr-row')
+  const text = el('textarea'); text.setAttribute('aria-label', 'Comentário'); text.maxLength = 4000; text.rows = 2; text.disabled = disabled
+  text.value = S.drafts.get(card.id) || ''
+  text.addEventListener('input', () => S.drafts.set(card.id, text.value))
+  const send = el('button', 'btn', 'Comentar'); send.type = 'button'; send.disabled = disabled
+  send.addEventListener('click', () => { const value = text.value.trim(); if (!value) return; S.drafts.delete(card.id); void propose(card, 'comment', { id: card.id, text: value }, 'comentar') })
+  comment.append(text, send)
+  // Checklist: read on demand; each item asks for an explicit state (never a toggle).
+  const check = el('div', 'wr-check')
+  const state = S.checklists.get(card.id)
+  if (!state) { const read = el('button', 'btn', 'Ver checklist'); read.type = 'button'; read.addEventListener('click', () => void loadChecklist(card)); check.append(read) }
+  else if (state.loading) check.append(el('p', 'mu', 'Lendo checklist…'))
+  else if (state.error) check.append(el('p', 'mu', 'Checklist: ' + state.error))
+  else if (!state.lists.some(list => list.items.length)) check.append(el('p', 'mu', 'Sem itens de checklist.'))
+  else for (const list of state.lists) {
+    if (!list.items.length) continue
+    check.append(el('p', 'wr-cl', list.name || 'Checklist'))
+    for (const entry of list.items) {
+      const row = el('div', 'wr-item' + (entry.done ? ' done' : ''))
+      row.append(el('span', '', (entry.done ? '☑ ' : '☐ ') + entry.name))
+      const toggle = el('button', 'btn', entry.done ? 'Desmarcar' : 'Marcar'); toggle.type = 'button'; toggle.disabled = disabled
+      toggle.addEventListener('click', () => void propose(card, 'checkItem', { id: card.id, idCheckItem: entry.id, state: entry.done ? 'incomplete' : 'complete' }, (entry.done ? 'desmarcar ' : 'marcar ') + entry.name))
+      row.append(toggle); check.append(row)
+    }
+  }
+  box.append(move, comment, check)
+  // This card's receipts (the user's own proposals; newest first).
+  const mine = [...S.mine].filter(([, value]) => value.cardId === card.id).reverse().slice(0, 4)
+  if (mine.length) {
+    const list = el('ul', 'wr-rc'); list.setAttribute('aria-label', 'Recibos')
+    for (const [requestId, value] of mine) {
+      const receipt = S.receipts.get(requestId)
+      const line = el('li', 'rc-' + (receipt ? receipt.state : 'failed'), value.what + ': ' + (value.failed || M.receiptText(receipt)))
+      if (receipt) line.dataset.state = receipt.state
+      list.append(line)
+    }
+    box.append(list)
+  }
+  return box
 }
 
 function bind() {
@@ -358,6 +463,8 @@ addEventListener('DOMContentLoaded', () => {
     window.staticcore.on('message', envelope => { void A.message(envelope, { ready: () => ['ok', 'empty'].includes(S.phase) && !S.stopped, busy: cooling, refresh }) })
     // v2 V1: an older host has no readers (the footer then omits the terminals part).
     try { window.staticcore.on('readers', setReaders); window.staticcore.readers.get().then(setReaders, () => {}) } catch { /* older host */ }
+    // v2 V4: this card's receipts (state, status, code; never params). A confirmed one re-reads the board.
+    try { window.staticcore.on('actions', receipts); window.staticcore.actions.receipts().then(list => { for (const each of list || []) S.receipts.set(each.requestId, each) }, () => {}) } catch { /* older host */ }
     void load('start')
     // Only the clock texts move between samples; the board is not rebuilt under the user's pointer.
     setInterval(() => { if (!S.inFlight) { $('status').textContent = statusText(Date.now()); $('foot-left').textContent = S.sampledAt ? 'atualizado ' + M.ago(S.sampledAt, Date.now()) : '' } }, 5000)

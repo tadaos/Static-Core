@@ -161,6 +161,8 @@
         return { listed, detailed: [...tasks.keys()].filter(id => confirmed('task.' + id)).length }
       },
       status(info) { statusInfo = info; return publishStatus() },
+      // v2 V4: what agents may propose and whether the write token is there; kept across a board change.
+      actions(write) { return want('actions', M.actionsValue(write), epoch, M.BUDGET.actions) },
       // A board or account change: new epoch; everything but status and requests leaves `desired` (the loop removes it).
       // The user's member id became known (after the first sample): queue follows without a new board GET.
       setMe(me) {
@@ -173,7 +175,7 @@
         epoch++
         previous = null
         board = null; indexPages = null; tasks.clear(); pins.clear(); pages.clear(); pendingDetail.clear()
-        for (const key of [...desired.keys()]) if (key !== 'status' && key !== 'requests') unwant(key)
+        for (const key of [...desired.keys()]) if (key !== 'status' && key !== 'requests' && key !== 'actions') unwant(key)
         if (info) statusInfo = info
         return publishStatus()
       },

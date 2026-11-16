@@ -159,13 +159,13 @@ describe('card indicator summary (acabamentos A1)', () => {
     const exposed = new ComponentExposed({})
     const binding = ComponentBinding.parse({ workspaceId: workspace.id, nodeId: component, componentId: 'demo', manifestHash: 'a'.repeat(64), instance: randomUUID(), generation: 1 })
     exposed.open(binding, 'card')
-    exposed.expose(binding, 'segredo', { senha: 'abc' })
+    exposed.expose(binding, 'segredo', { senha: 'xyz-senha' })
     exposed.expose(binding, 'contador', 3)
     const live = (nodeId: string) => nodeId === component ? { keyCount: exposed.count(binding.instance)!.keys, listening: true } : undefined
     const summary = cardSummary(workspace.id, store.workspace(workspace.id).layout, live)
     expect(summary).toEqual({ workspaceId: workspace.id, nodes: { [component]: { keyCount: 2, readerCount: 2, listening: true }, [idle]: { keyCount: 0, readerCount: 0, listening: false } } })
     const text = JSON.stringify(summary)
-    for (const leak of ['segredo', 'contador', 'abc', 'Codex', 'Claude', 'Olá', a, b]) expect(text).not.toContain(leak)
+    for (const leak of ['segredo', 'contador', 'xyz-senha', 'Codex', 'Claude', 'Olá', a, b]) expect(text).not.toContain(leak)
     // Closed (the instance removed): counted as none.
     exposed.close(binding.instance)
     expect(exposed.count(binding.instance)).toBeUndefined()

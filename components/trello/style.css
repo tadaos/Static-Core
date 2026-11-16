@@ -70,3 +70,11 @@ button, select, input { font: inherit; color: inherit }
 .sk-h { height: 12px; width: 60% } .sk-card { height: 44px }
 @keyframes pulse { 50% { opacity: .45 } }
 @media (prefers-reduced-motion: reduce) { .sk { animation: none } }
+/* v2 V4: writing (proposals the host approves) */
+.wr { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--stcore-border) }
+.wr-row { display: flex; gap: 6px; align-items: flex-start }
+.wr-row select, .wr-row textarea { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--stcore-bg); border: 1px solid var(--stcore-border); border-radius: var(--stcore-radius); padding: 3px 6px }
+.wr-row textarea { resize: vertical }
+.wr-cl { margin: 4px 0 0; font-weight: 600 }
+.wr-item { display: flex; justify-content: space-between; gap: 6px; align-items: center } .wr-item.done span { color: var(--stcore-muted) }
+.wr-rc { margin: 0; padding-left: 16px; color: var(--stcore-muted) } .wr-rc .rc-confirmed { color: var(--stcore-accent) } .wr-rc .rc-rejected, .wr-rc .rc-failed_unsent, .wr-rc .rc-failed { color: var(--stcore-danger) } .wr-rc .rc-uncertain { color: var(--stcore-warn) }

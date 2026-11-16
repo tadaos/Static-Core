@@ -120,7 +120,37 @@
   // T3/T4: what agents connected to the card read (staticcore.expose). Every value carries source:'trello' (the host
   // already marks it untrusted). Byte budgets per key, inside the host's 256 KiB per instance and 64 KiB per value:
   // status 2 + board 16 + index 48 + 2 more index pages 96 + tasks 64 + requests 8 + queue 8 + changes 8 = 250 KiB.
-  const BUDGET = Object.freeze({ status: 2048, board: 16384, index: 49152, pages: 2, tasks: 65536, task: 12288, taskCount: 16, pins: 5, requests: 8192, queue: 8192, changes: 8192 })
+  const BUDGET = Object.freeze({ status: 2048, board: 16384, index: 49152, pages: 2, tasks: 65536, task: 12288, taskCount: 16, pins: 5, requests: 8192, queue: 8192, changes: 8192, actions: 4096 })
+  // v2 V4: a receipt as the card shows it (no params are ever in a receipt).
+  function receiptText(receipt) {
+    if (!receipt) return ''
+    if (receipt.state === 'pending') return 'aguardando sua aprovação na faixa'
+    if (receipt.state === 'sending') return 'enviando…'
+    if (receipt.state === 'confirmed') return 'confirmado'
+    if (receipt.state === 'rejected') return 'erro ' + (receipt.status ?? '') + ' do Trello'
+    if (receipt.state === 'uncertain') return 'incerto: confira no Trello antes de repetir'
+    if (receipt.state === 'denied') return 'negado'
+    if (receipt.state === 'expired') return 'expirou sem aprovação'
+    if (receipt.state === 'failed_unsent') return receipt.code === 'component_credential_unavailable' ? 'não enviado: sem token de escrita' : 'não enviado'
+    return receipt.state
+  }
+  // v2 V4: the declared writes, whether this card can do them (the write token set and allowed), and how an agent
+  // proposes one. A proposal still waits for the user's approval in the host's band; nothing is written by http.request.
+  function actionsValue(write) {
+    const ready = !!(write && write.set && write.allowed)
+    const how = 'stcore component act <este card> <ação> --param chave=valor ... [--request-id <uuid>]; depois stcore component act --status <request-id>'
+    return {
+      source: 'trello', available: ready,
+      ...(ready ? {} : { reason: !write || !write.set ? 'sem token de escrita (Chaves: Trello (escrita))' : 'token de escrita sem permissão (Permissões)' }),
+      how,
+      actions: [
+        { key: 'move', does: 'move o cartão para outra lista do quadro', params: { id: 'id do cartão (index/task)', idList: 'id da lista de destino (board.lists)' } },
+        { key: 'comment', does: 'comenta no cartão', params: { id: 'id do cartão', text: 'texto do comentário (até 4 KiB)' } },
+        { key: 'checkItem', does: 'marca ou desmarca um item de checklist (valor explícito)', params: { id: 'id do cartão', idCheckItem: 'id do item (task.<id>.checklists[].items[].id)', state: 'complete | incomplete' } }
+      ],
+      note: 'Cada pedido mostra uma faixa ao usuário, que aprova uma vez ou nega. Repetir com o mesmo --request-id devolve o mesmo recibo; não peça de novo um uncertain ou rejected sem conferir o quadro.'
+    }
+  }
   const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length
   const cut = (text, max) => (text.length > max ? text.slice(0, max - 1) + '…' : text)
   function boardValue(board) {
@@ -169,7 +199,7 @@
     const json = detail && typeof detail === 'object' ? detail : {}
     const checklists = (Array.isArray(json.checklists) ? json.checklists : []).slice(0, 10).map(list => ({
       name: cut(str(list && list.name, 200), 120),
-      items: (Array.isArray(list && list.checkItems) ? list.checkItems : []).slice(0, 50).map(item => ({ name: cut(str(item && item.name, 300), 200), done: !!item && item.state === 'complete' }))
+      items: (Array.isArray(list && list.checkItems) ? list.checkItems : []).slice(0, 50).map(item => ({ ...(item && id(item.id) ? { id: item.id } : {}), name: cut(str(item && item.name, 300), 200), done: !!item && item.state === 'complete' }))
     }))
     const comments = (Array.isArray(json.actions) ? json.actions : []).slice(0, 5).map(action => ({
       by: cut(str(action && action.memberCreator && action.memberCreator.fullName, 120), 80), at: str(action && action.date, 40), text: cut(str(action && action.data && action.data.text, 4000), 1000)
@@ -254,6 +284,6 @@
   }
   // What changesValue needs of a sample to compare later (the board itself is replaced).
   const snapshot = (board, sampledAt) => ({ id: board.id, sampledAt, listNames: new Map(board.lists.map(list => [list.id, list.name])), cards: board.cards.map(card => ({ id: card.id, name: card.name, listId: card.listId, dueComplete: card.dueComplete })) })
-  globalThis.TrelloModel = Object.freeze({ parseBoard, parseBoards, initials, dueState, dueLabel, filterCards, matchText, exposedFooter, classify, backoff, jitter, ago, clock, boardPath, cardPath, BOARDS_PATH, ME_PATH,
+  globalThis.TrelloModel = Object.freeze({ parseBoard, parseBoards, initials, dueState, dueLabel, filterCards, matchText, exposedFooter, actionsValue, receiptText, classify, backoff, jitter, ago, clock, boardPath, cardPath, BOARDS_PATH, ME_PATH,
     BUDGET, bytes, boardValue, indexPages, taskValue, parseRequest, evict, myQueue, queueValue, changesValue, snapshot })
 })()
