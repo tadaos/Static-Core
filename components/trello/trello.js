@@ -200,11 +200,15 @@ function render() {
   $('note').textContent = S.note
   $('exposed').textContent = exposedText()
 }
-// Only what the bridge confirmed; it does not say how many agents read the card, so that number is not shown.
+// Only what the bridge confirmed; the host gives the count of terminal cards linked to this card, never who.
 function exposedText() {
-  const count = A.exposedCount()
-  if (!S.board || !count) return ''
-  return count.listed + ' tarefas expostas aos agentes ligados' + (count.detailed ? ' · ' + count.detailed + ' com detalhe' : '')
+  return S.board ? M.exposedFooter(A.exposedCount(), S.readers) : ''
+}
+function setReaders(value) {
+  const count = value && Number.isInteger(value.count) && value.count >= 0 ? value.count : null
+  if (count === S.readers) return
+  S.readers = count
+  $('exposed').textContent = exposedText()
 }
 function statusText(now) {
   if (S.inFlight) return 'Atualizando…'
@@ -250,8 +254,7 @@ function renderFilters() {
 }
 // T5 Minha fila: one column with the user's open tasks by due date (the same order agents read in queue).
 function queueView(board, now) {
-  const text = S.filters.text.trim().toLowerCase()
-  const cards = A.queueOf().filter(card => !text || card.name.toLowerCase().includes(text) || card.desc.toLowerCase().includes(text))
+  const cards = A.queueOf().filter(card => M.matchText(card, S.filters.text))
   if (!S.me) return message('Lendo quem é você no Trello…')
   const wrap = el('div', 'cols queue'), col = el('section', 'col wide'); col.setAttribute('aria-label', 'Minha fila')
   const head = el('h2', 'col-h'); head.append(el('span', 'col-n', 'Minha fila'), el('span', 'mu', String(cards.length)))
@@ -353,6 +356,8 @@ addEventListener('DOMContentLoaded', () => {
     try { const saved = await window.staticcore.storage.get(BOARD_KEY); if (saved && typeof saved.id === 'string' && /^[a-zA-Z0-9]{1,64}$/.test(saved.id)) S.boardId = saved.id } catch { S.note = 'Sem a permissão de armazenamento, o quadro escolhido não fica salvo.' }
     S.phase = 'loading'
     window.staticcore.on('message', envelope => { void A.message(envelope, { ready: () => ['ok', 'empty'].includes(S.phase) && !S.stopped, busy: cooling, refresh }) })
+    // v2 V1: an older host has no readers (the footer then omits the terminals part).
+    try { window.staticcore.on('readers', setReaders); window.staticcore.readers.get().then(setReaders, () => {}) } catch { /* older host */ }
     void load('start')
     // Only the clock texts move between samples; the board is not rebuilt under the user's pointer.
     setInterval(() => { if (!S.inFlight) { $('status').textContent = statusText(Date.now()); $('foot-left').textContent = S.sampledAt ? 'atualizado ' + M.ago(S.sampledAt, Date.now()) : '' } }, 5000)

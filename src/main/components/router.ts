@@ -6,7 +6,7 @@ import { ComponentExposed } from './exposed'
 import { ComponentInbox } from './messages'
 
 // 'message' is only a subscription (the connection listens); it never has a snapshot to emit.
-type Topic = 'theme' | 'agents' | 'workspace' | 'settings' | 'usage'
+type Topic = 'theme' | 'agents' | 'workspace' | 'settings' | 'usage' | 'readers'
 type Subscription = Topic | 'message'
 type Connection = {
   binding: ComponentBinding
@@ -25,6 +25,8 @@ type Connection = {
   // v1.5 (U3): on screen as the host's renderer says (never the iframe), and the usage service's retain it holds.
   visible: boolean
   usageRelease?: () => void
+  // v2 V1: the readers count last sent (a layout save that keeps it sends nothing); reset by a new on('readers').
+  readers?: number
 }
 export type ComponentUsageInterest = { retain(): () => void }
 export class ComponentRouter {
@@ -144,6 +146,7 @@ export class ComponentRouter {
         const listened = connection.subscriptions.has('message')
         if (request.method === 'off') connection.subscriptions.delete(request.params.event)
         else connection.subscriptions.add(request.params.event)
+        if (request.params.event === 'readers') connection.readers = undefined
         if (listened !== connection.subscriptions.has('message')) this.listeningChanged?.(connection.binding, connection.kind)
         value = null
       } else if (request.method === 'expose') {
@@ -203,6 +206,11 @@ export class ComponentRouter {
       clearTimeout(connection.timers.get(topic))
       connection.timers.set(topic, setTimeout(() => { void this.emit(connection, topic) }, 100))
     }
+  }
+  // v2 V1 (§20): the workspace's layout was saved (an edge or a terminal card added or removed): its subscribed
+  // instances get the readers count again, sent only when it changed.
+  readersChanged(workspaceId: string) {
+    this.notify(workspaceId, 'readers')
   }
   // The user saved this component's settings in this workspace (host IPC): its instances there get a fresh snapshot.
   settingsChanged(workspaceId: string, componentId: string) {
@@ -272,6 +280,11 @@ export class ComponentRouter {
       if (topic === 'workspace' && !this.allowed(connection, 'git')) {
         const workspace = this.api.workspace(connection.binding)
         value = { id: workspace.id, name: workspace.name.slice(0, 128) }
+      }
+      if (topic === 'readers') {
+        const count = (value as { count: number }).count
+        if (connection.readers === count) return
+        connection.readers = count
       }
       this.send(connection, { version: 1, kind: 'event', event: topic, seq: ++connection.seq, value })
     } catch {

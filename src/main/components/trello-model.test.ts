@@ -77,6 +77,23 @@ describe('trello component', () => {
     expect(M.filterCards(board.cards, { list: 'l2' }, null, NOW).map(card => card.id)).toEqual(['c4'])
     expect(M.filterCards(board.cards, { text: 'PURO' }, null, NOW).map(card => card.id)).toEqual(['c1'])
   })
+  it('v2 V1: search folds case and accents, needs every word, and reads etiquetas and membros', () => {
+    const model = M as unknown as { matchText(card: unknown, query: string): boolean, exposedFooter(count: unknown, readers: unknown): string }
+    const card = { name: 'Revisão do plano', desc: 'texto', labels: [{ name: 'Urgente' }], members: [{ name: 'Ana Souza', username: 'ana' }] }
+    expect(model.matchText(card, '')).toBe(true)
+    expect(model.matchText(card, '  REVISAO  ')).toBe(true)
+    expect(model.matchText(card, 'plano urgente')).toBe(true)
+    expect(model.matchText(card, 'souza')).toBe(true)
+    expect(model.matchText(card, 'plano ausente')).toBe(false)
+    expect(model.matchText({ name: 'x', desc: '' }, 'x')).toBe(true)
+    expect(model.matchText(card, `${'plano '.repeat(16)}ausente`)).toBe(false)
+    expect(model.exposedFooter(null, 2)).toBe('')
+    expect(model.exposedFooter({ listed: 0, detailed: 0 }, 2)).toBe('')
+    expect(model.exposedFooter({ listed: 12, detailed: 0 }, 2)).toBe('12 tarefas expostas a 2 terminais ligados')
+    expect(model.exposedFooter({ listed: 1, detailed: 1 }, 1)).toBe('1 tarefa exposta a 1 terminal ligado · 1 com detalhe')
+    expect(model.exposedFooter({ listed: 3, detailed: 0 }, 0)).toBe('3 tarefas expostas a 0 terminais ligados')
+    expect(model.exposedFooter({ listed: 3, detailed: 0 }, null)).toBe('3 tarefas expostas')
+  })
   it('classifies answers: truncated is never a board, auth stops, rate and 5xx back off', () => {
     expect(M.classify({ status: 200, body: '{"id":"b1"}', truncated: true }).kind).toBe('truncated')
     expect(M.classify({ status: 200, body: '{"id":"b1"}' })).toEqual({ kind: 'ok', json: { id: 'b1' } })

@@ -348,7 +348,7 @@ export function wireComponents(core: Core, launches: Launches, services: Service
   })
   // v1.3 (Agentes): the card's on('message') started or stopped: the watched dialog's view says it (no polling).
   const stopListening = host.onListeningChanged((binding, kind) => { cardWatch.exposedChanged(binding, kind); summaries.instanceChanged(binding, kind) })
-  const stopLayout = store.onLayoutSaved(workspaceId => { cardWatch.layoutSaved(workspaceId); summaries.changed(workspaceId) })
+  const stopLayout = store.onLayoutSaved(workspaceId => { cardWatch.layoutSaved(workspaceId); summaries.changed(workspaceId); host.router.readersChanged(workspaceId) })
   handle('component:exposed-get', input => cardWatch.get(ComponentExposedTarget.parse(input)))
   handle('component:exposed-unwatch', () => { cardWatch.unwatch() })
   // v1.3 (plan decision 7): the open card dialog's Mensagens recebidas (messageFeed above), for its node only.

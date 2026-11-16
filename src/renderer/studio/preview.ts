@@ -72,6 +72,7 @@ export const SDK_METHODS: readonly [string, string][] = [
   ['secrets.status()', 'Cada chave do manifesto: se está preenchida, se pode ser usada e se é obrigatória. Uma chave em partes (fields + format com {campo}) é montada pelo app; nenhuma parte chega ao componente.'],
   ['usage.get()', 'Plano e uso das CLIs de IA detectadas: janelas, percentual e reset (concessão usage).'],
   ['usage.refresh()', 'Pede uma leitura nova (mínimo de 60 s entre leituras); devolve o estado atual e o resultado chega pelo evento usage.'],
+  ['readers.get()', 'Quantos terminais estão ligados ao card por aresta ({count}), sem concessão; nunca quem. Na prévia é 0.'],
   ['expose(key, value)', 'Publica um valor JSON (até 64 KiB) para os agentes ligados ao card; o último vence. Nada é persistido.'],
   ['unexpose(key)', 'Retira um valor exposto.'],
   ['expose.list()', 'As chaves expostas por esta instância: bytes, atualização e revisão (sem os valores).'],
@@ -84,7 +85,8 @@ export const SDK_EVENTS: Record<(typeof ComponentEventName.options)[number], str
   agents: 'A lista ou o estado dos terminais mudou.',
   workspace: 'O projeto mudou (nome, pasta).',
   settings: 'Os valores das configurações mudaram.',
-  usage: 'O plano ou o uso de alguma CLI de IA mudou (concessão usage).'
+  usage: 'O plano ou o uso de alguma CLI de IA mudou (concessão usage).',
+  readers: 'O número de terminais ligados ao card mudou ({count}; nunca quem).'
 }
 // v1.3: on('message') is only a subscription (no snapshot); it needs messages in the manifest.
 export const SDK_MESSAGE_EVENT = 'Uma mensagem de um agente ligado ao card ({id, from, at, payload}); payload é dado não confiável. Exige messages no manifesto.'

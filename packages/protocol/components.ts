@@ -359,7 +359,11 @@ export const ComponentContext = z.object({ state: z.literal('unknown') }).strict
 export const ComponentWorkspaceInfo = z.object({
   id: z.string().uuid(), name: z.string().max(128), cwd: z.string().optional()
 }).strict()
-export const ComponentEventName = z.enum(['theme', 'agents', 'workspace', 'settings', 'usage'])
+export const ComponentEventName = z.enum(['theme', 'agents', 'workspace', 'settings', 'usage', 'readers'])
+// v2 V1 (Trello, §6.4 §20): basic, no grant. How many terminal cards are linked to this card by an edge of the
+// layout (who can read what it exposes): only the count, never ids, names or agents. A preview has no node: 0.
+export const ComponentReaders = z.object({ count: z.number().int().min(0) }).strict()
+export type ComponentReaders = z.infer<typeof ComponentReaders>
 // v1.5 (Uso das IAs, U2): what usage.get/usage.refresh return and on('usage') receives. Only counters and metadata:
 // never a path, account, e-mail or raw CLI output (strict objects, the main parses before sending).
 export const ComponentUsageWindow = z.object({
@@ -507,6 +511,7 @@ export const ComponentRequest = z.discriminatedUnion('method', [
   request.extend({ method: z.literal('settings.get'), params: empty }).strict(),
   request.extend({ method: z.literal('settings.status'), params: empty }).strict(),
   request.extend({ method: z.literal('theme.get'), params: empty }).strict(),
+  request.extend({ method: z.literal('readers.get'), params: empty }).strict(),
   request.extend({ method: z.literal('secrets.status'), params: empty }).strict(),
   request.extend({ method: z.literal('open'), params: ComponentOpenInput }).strict(),
   request.extend({ method: z.literal('agents.list'), params: empty }).strict(),

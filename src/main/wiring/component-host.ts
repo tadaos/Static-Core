@@ -7,6 +7,7 @@ import { ComponentAgents } from '../components/agents'
 import { ComponentReadApi } from '../components/api'
 import type { ComponentInstance, ComponentInstanceKind } from '../components/bridge'
 import { ComponentExposed } from '../components/exposed'
+import { exposedReaders } from '../components/exposed-view'
 import { ComponentCredentials, componentCredentialHandlers } from '../components/credentials'
 import { ComponentDecisions } from '../components/decisions'
 import { ComponentHttp, type ComponentFetch } from '../components/http'
@@ -102,6 +103,8 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
     decision: key => decisions.permits(key),
     agents, theme, http, settings, secrets, preview,
     storage: new ComponentStorage(store.db),
+    // v2 V1 (§20): only the count of terminal cards linked by an edge, from the saved layout.
+    readers: (workspaceId, nodeId) => exposedReaders(store.workspace(workspaceId).layout, nodeId).length,
     // snapshot: without a retain it is detection and the shared cache only (no CLI run); refresh is the button.
     usage: { get: () => usage.snapshot(), refresh: () => usage.refresh() },
     // v1.6: the url is already https on a declared and granted origin (ComponentReadApi). The smoke's fake opener

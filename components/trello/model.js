@@ -64,13 +64,27 @@
     return pad(at.getDate()) + '/' + pad(at.getMonth() + 1) + ' ' + pad(at.getHours()) + ':' + pad(at.getMinutes())
   }
   // filters: {list, label, mine, overdue, text}; me: the user's member id (mine needs it).
+  // v2 V1 busca: lower case without accents; every word of the query must appear in the name, the description,
+  // an etiqueta or a membro of the card (in any order). An empty query matches all.
+  function fold(text) { return String(text || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase() }
+  function matchText(card, query) {
+    const words = fold(query).split(/\s+/).filter(Boolean)
+    if (!words.length) return true
+    const hay = fold([card.name, card.desc, ...(card.labels || []).map(label => label.name), ...(card.members || []).map(member => member.name + ' ' + (member.username || ''))].join('\n'))
+    return words.every(word => hay.includes(word))
+  }
   function filterCards(cards, filters, me, now) {
-    const text = String(filters.text || '').trim().toLowerCase()
     return cards.filter(card => (!filters.list || card.listId === filters.list)
       && (!filters.label || card.labels.some(label => label.id === filters.label))
       && (!filters.mine || (me && card.members.some(member => member.id === me)))
       && (!filters.overdue || dueState(card, now) === 'over')
-      && (!text || card.name.toLowerCase().includes(text) || card.desc.toLowerCase().includes(text)))
+      && matchText(card, filters.text))
+  }
+  // v2 V1 rodapé: listed comes only from what the host confirmed (A.exposedCount), readers from readers.get/on('readers').
+  function exposedFooter(count, readers) {
+    if (!count || !count.listed) return ''
+    const terminals = typeof readers === 'number' ? ' a ' + readers + (readers === 1 ? ' terminal ligado' : ' terminais ligados') : ''
+    return count.listed + (count.listed === 1 ? ' tarefa exposta' : ' tarefas expostas') + terminals + (count.detailed ? ' · ' + count.detailed + ' com detalhe' : '')
   }
   // What an http.request answer is. truncated never reads as a board (the main caps a body at 1 MiB).
   function classify(result) {
@@ -240,6 +254,6 @@
   }
   // What changesValue needs of a sample to compare later (the board itself is replaced).
   const snapshot = (board, sampledAt) => ({ id: board.id, sampledAt, listNames: new Map(board.lists.map(list => [list.id, list.name])), cards: board.cards.map(card => ({ id: card.id, name: card.name, listId: card.listId, dueComplete: card.dueComplete })) })
-  globalThis.TrelloModel = Object.freeze({ parseBoard, parseBoards, initials, dueState, dueLabel, filterCards, classify, backoff, jitter, ago, clock, boardPath, cardPath, BOARDS_PATH, ME_PATH,
+  globalThis.TrelloModel = Object.freeze({ parseBoard, parseBoards, initials, dueState, dueLabel, filterCards, matchText, exposedFooter, classify, backoff, jitter, ago, clock, boardPath, cardPath, BOARDS_PATH, ME_PATH,
     BUDGET, bytes, boardValue, indexPages, taskValue, parseRequest, evict, myQueue, queueValue, changesValue, snapshot })
 })()

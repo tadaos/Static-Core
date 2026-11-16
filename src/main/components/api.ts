@@ -1,4 +1,4 @@
-import { ComponentUsageState, componentOpenUrl, componentSettingsStatus, type ComponentBinding, type ComponentManifest, type ComponentRequest } from '../../../packages/protocol/components'
+import { ComponentUsageState, componentOpenUrl, componentSettingsStatus, type ComponentReaders, type ComponentBinding, type ComponentManifest, type ComponentRequest } from '../../../packages/protocol/components'
 import type { ComponentAgents } from './agents'
 import { ComponentGit } from './git'
 import type { ComponentStorage, ComponentStorageLike } from './storage'
@@ -25,6 +25,8 @@ export class ComponentReadApi {
     usage?: ComponentUsageSource
     // v1.6: opens an https url in the system browser (shell.openExternal). Absent: open is component_permission_denied.
     openExternal?: (url: string) => Promise<void>
+    // v2 V1 (§20): terminal cards linked to (workspace, node) by an edge (exposedReaders). Absent: 0.
+    readers?: (workspaceId: string, nodeId: string) => number
     now?: () => number
     // §6.4 §12: a studio preview's binding is judged by its session (grants and storage in memory), never by the
     // persisted decisions or namespace, also once the session is gone (then nothing is allowed).
@@ -73,6 +75,9 @@ export class ComponentReadApi {
         return componentSettingsStatus(manifest?.settings, this.settings(binding, manifest))
       case 'theme.get':
         return this.deps.theme()
+      // v2 V1 (§20): basic, only the count of terminal cards linked to this node (a preview: none).
+      case 'readers.get':
+        return this.readers(binding)
       // Basic (§6.4 §10): which declared keys are filled and which this hash may use; never a value.
       case 'secrets.status': {
         if (!manifest || manifest.id !== binding.componentId) throw new Error('component_protocol_invalid')
@@ -144,9 +149,15 @@ export class ComponentReadApi {
     if (!this.deps.usage) throw new Error('component_permission_denied')
     return this.usageState(this.deps.usage.get())
   }
-  async snapshot(binding: ComponentBinding, event: 'theme' | 'agents' | 'workspace' | 'settings' | 'usage', manifest?: ComponentManifest) {
+  readers(binding: ComponentBinding): ComponentReaders {
+    if (this.deps.preview?.is(binding) || !this.deps.readers) return { count: 0 }
+    const count = this.deps.readers(binding.workspaceId, binding.nodeId)
+    return { count: Number.isInteger(count) && count > 0 ? count : 0 }
+  }
+  async snapshot(binding: ComponentBinding, event: 'theme' | 'agents' | 'workspace' | 'settings' | 'usage' | 'readers', manifest?: ComponentManifest) {
     this.workspace(binding)
     if (event === 'theme') return this.deps.theme()
+    if (event === 'readers') return this.readers(binding)
     if (event === 'usage') return this.usage()
     if (event === 'settings') return this.settings(binding, manifest)
     if (event === 'agents') return this.deps.agents.list(binding.workspaceId)

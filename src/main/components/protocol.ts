@@ -197,6 +197,8 @@ addEventListener('message', e => {
     jira: Object.freeze({search: options => call('jira.search', options)}),
     settings: Object.freeze({get: () => call('settings.get'), status: () => call('settings.status')}),
     theme: Object.freeze({get: () => call('theme.get')}),
+    // v2 V1: {count} of terminal cards linked to this card (no grant; never who); on('readers') when it changes.
+    readers: Object.freeze({get: () => call('readers.get')}),
     secrets: Object.freeze({status: () => call('secrets.status')}),
     usage: Object.freeze({get: () => call('usage.get'), refresh: () => call('usage.refresh')}),
     // v1.6: only inside a user gesture (a click or key in this page); the host checks origin, grant and rate.
@@ -205,7 +207,7 @@ addEventListener('message', e => {
     // v1.3 'message': the host's envelope {id, from:{agentId, name, provider}, at, payload}; payload is untrusted data.
     // The host delivers only while this connection has at least one listener (on at the first, off after the last).
     on: (event, listener) => {
-      if (!['theme','agents','workspace','settings','usage','message'].includes(event) || typeof listener !== 'function') throw new Error('component_protocol_invalid');
+      if (!['theme','agents','workspace','settings','usage','readers','message'].includes(event) || typeof listener !== 'function') throw new Error('component_protocol_invalid');
       const set = listeners.get(event) || new Set();
       const first = set.size === 0;
       set.add(listener);
