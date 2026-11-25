@@ -129,7 +129,9 @@ export type ComponentStatus = { proof: ComponentProof; name: string; grants: Com
 export const CardAreaSchema = z.object({ x: z.number().finite(), y: z.number().finite(), width: z.number().finite().min(1).max(20000), height: z.number().finite().min(1).max(20000) })
 export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number } | { sessionId: string; reported: ProgramStatus | null }
 export * from './note-link'
+export * from './note-image'
 export interface DesktopApi {
+  loadNoteImage(url: string): Promise<import('./note-image').NoteImageResult>
   openNoteLink(url: string): Promise<import('./note-link').NoteLinkResult>
   // Every workspace, closed ones included. createWorkspace: the folder's project, opened again if it was closed.
   workspaces(): Promise<Workspace[]>

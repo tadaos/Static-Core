@@ -20,6 +20,16 @@ function publicAddress(raw: string) {
   // Only global unicast, excluding IPv4-mapped/compatible, link-local and unique-local.
   return isIP(host) === 6 && /^[23][a-f0-9]{3}:/.test(host) && !/^2002:/.test(host)
 }
+export async function resolvePublicAddress(url: URL, resolve = async (name: string) => (await lookup(name, { all: true })).map(item => item.address)) {
+  const hostname = url.hostname.replace(/^\[|\]$/g, '')
+  const name = hostname.replace(/\.+$/, '')
+  if (name === 'localhost' || name.endsWith('.localhost') || name.endsWith('.local')) throw new Error('component_http_denied')
+  try {
+    const addresses = isIP(hostname) ? [hostname] : await resolve(hostname)
+    if (addresses.length && addresses.every(publicAddress)) return addresses[0]
+  } catch { /* Treat resolver failures as denied destinations. */ }
+  throw new Error('component_http_denied')
+}
 function abortError(signal: AbortSignal) {
   return new Error(['component_permission_denied', 'component_cancelled'].includes(signal.reason) ? signal.reason : 'component_timeout')
 }
@@ -63,15 +73,7 @@ export class ComponentHttp {
     try { url = new URL(input) } catch { throw new Error('component_http_denied') }
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || !this.granted(binding, url.origin)) throw new Error('component_permission_denied')
     if (localhost(url.hostname) && url.protocol !== 'http:') throw new Error('component_http_denied')
-    if (!localhost(url.hostname)) {
-      if (url.hostname.replace(/\.+$/, '').endsWith('.local')) throw new Error('component_http_denied')
-      const hostname = url.hostname.replace(/^\[|\]$/g, '')
-      let addresses: string[]
-      try {
-        addresses = isIP(hostname) ? [hostname] : await (this.deps.resolve ?? (async name => (await lookup(name, { all: true })).map(item => item.address)))(hostname)
-      } catch { throw new Error('component_http_denied') }
-      if (!addresses.length || addresses.some(address => !publicAddress(address))) throw new Error('component_http_denied')
-    }
+    if (!localhost(url.hostname)) await resolvePublicAddress(url, this.deps.resolve)
     if (signal.aborted) throw abortError(signal)
     if (!this.granted(binding, url.origin)) throw new Error('component_permission_denied')
     return url

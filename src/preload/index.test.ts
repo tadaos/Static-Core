@@ -4,6 +4,14 @@ const electron=vi.hoisted(()=>({contextBridge:{exposeInMainWorld:vi.fn()},ipcRen
 vi.mock('electron',()=>electron)
 import './index'
 
+it('requests a note image on demand and returns the main process result', async () => {
+  const api = electron.contextBridge.exposeInMainWorld.mock.calls.find(call => call[0] === 'stcore')![1] as DesktopApi
+  const result = { ok: true, dataUrl: 'data:image/gif;base64,R0lGODlh' }
+  electron.ipcRenderer.invoke.mockResolvedValueOnce(result)
+  expect(await api.loadNoteImage('https://example.org/image')).toEqual(result)
+  expect(electron.ipcRenderer.invoke).toHaveBeenCalledWith('note:load-image', 'https://example.org/image')
+})
+
 it('forwards the original note link and returns the main process decision', async () => {
   const api = electron.contextBridge.exposeInMainWorld.mock.calls.find(call => call[0] === 'stcore')![1] as DesktopApi
   const result = { ok: false, reason: 'url' }
