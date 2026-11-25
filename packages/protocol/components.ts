@@ -222,7 +222,7 @@ export const ComponentActInput = z.object({
   // v2 V3 (§22): the caller's idempotency id. Same (workspace, actor, requestId) and same digest: the same receipt in
   // any state; another digest: component_action_conflict.
   requestId: z.string().uuid(),
-  params: z.record(z.string().max(32), z.union([z.string().max(16384), z.boolean()])).refine(value => Object.keys(value).length <= 8)
+  params: z.record(z.string().max(32), z.union([z.string().max(16384), z.boolean(), z.number()])).refine(value => Object.keys(value).length <= 8)
 }).strict()
 export type ComponentActInput = z.infer<typeof ComponentActInput>
 // v2 V3 (§22): rejected = the service answered a 4xx other than 408/429 (status kept; the host promises nothing about
@@ -241,10 +241,10 @@ export type ComponentActionProposal = {
   expiresAt: number
   actor: ComponentActionActorView
   target: { workspaceId: string, nodeId: string, componentId: string, manifestHash: string, instance: string, generation: number }
-  action: { key: string, label: string, method: 'POST' | 'PUT', origin: string, path: string }
-  params: Record<string, string | boolean>
+  action: { key: string, label: string, method: ComponentAction['method'], origin: string, path: string }
+  params: ComponentActInput['params']
   // The declared labels and types, for the band (host only).
-  labels: Record<string, { label: string, type: 'id' | 'text' | 'bool' | 'enum' }>
+  labels: Record<string, { label: string, type: ComponentActionParam['type'] }>
   digest: string
   status: number | null
   code: string | null
@@ -326,16 +326,22 @@ export function componentSafeText(text: string) {
   return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => Array.from({ length: char.length }, (_, index) => `\\u${char.charCodeAt(index).toString(16).padStart(4, '0')}`).join(''))
 }
 // v2 V2 (§6.4 §21): declared write actions. The host builds the request from the declaration (method, origin, path
-// template) and typed params; the component never names a url. Path params are id-typed only (one whole segment each),
-// the other params go in the JSON body. Nothing is sent in V2: a proposal is only recorded.
-export const COMPONENT_ACTIONS = 16
+// template) and typed params. By default, whole ID placeholders go in the path and other params in the JSON body.
+export const COMPONENT_ACTIONS = 32
 export const COMPONENT_ACTION_TEXT_BYTES = 4096
 export const ComponentActionId = z.string().regex(/^[A-Za-z0-9]{1,64}$/)
+const actionParamFields = {
+  label: z.string().min(1).max(80),
+  optional: z.boolean().optional(),
+  in: z.enum(['path', 'query', 'body']).optional()
+}
 export const ComponentActionParam = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('id'), label: z.string().min(1).max(80) }).strict(),
-  z.object({ type: z.literal('text'), label: z.string().min(1).max(80), max: z.number().int().min(1).max(COMPONENT_ACTION_TEXT_BYTES) }).strict(),
-  z.object({ type: z.literal('bool'), label: z.string().min(1).max(80) }).strict(),
-  z.object({ type: z.literal('enum'), label: z.string().min(1).max(80), options: z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/)).min(1).max(16) }).strict()
+  z.object({ type: z.literal('id'), ...actionParamFields }).strict(),
+  z.object({ type: z.literal('text'), ...actionParamFields, allowEmpty: z.boolean().optional(), max: z.number().int().min(1).max(COMPONENT_ACTION_TEXT_BYTES) }).strict(),
+  z.object({ type: z.literal('bool'), ...actionParamFields }).strict(),
+  z.object({ type: z.literal('date'), ...actionParamFields }).strict(),
+  z.object({ type: z.literal('position'), ...actionParamFields }).strict(),
+  z.object({ type: z.literal('enum'), ...actionParamFields, options: z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/)).min(1).max(16) }).strict()
     .refine(value => new Set(value.options).size === value.options.length, { message: 'enum options must be unique' })
 ])
 export type ComponentActionParam = z.infer<typeof ComponentActionParam>
@@ -343,17 +349,28 @@ export type ComponentActionParam = z.infer<typeof ComponentActionParam>
 const ACTION_SEGMENT = /^(?:[A-Za-z0-9_~-][A-Za-z0-9._~-]*|\{[a-zA-Z][a-zA-Z0-9_]{0,31}\})$/
 export const componentActionPlaceholders = (path: string) => [...path.matchAll(/\{([a-zA-Z][a-zA-Z0-9_]{0,31})\}/g)].map(match => match[1])
 export const ComponentActionPath = z.string().min(2).max(256).refine(path => path.startsWith('/') && path.slice(1).split('/').every(segment => ACTION_SEGMENT.test(segment) && segment !== '.' && segment !== '..'), { message: 'path must be /segments with whole {param} segments' })
+export const ComponentStorageKey = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_.-]+$/)
+const scopeField = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/)
 export const ComponentAction = z.object({
   key: ComponentSettingKey,
   label: z.string().min(1).max(80),
-  method: z.enum(['POST', 'PUT']),
+  method: z.enum(['POST', 'PUT', 'DELETE']),
+  risk: z.enum(['write', 'destructive']).optional(),
+  scope: z.object({ path: ComponentActionPath, field: scopeField, storageKey: ComponentStorageKey, storageField: scopeField.optional() }).strict().optional(),
   origin: ComponentOrigin,
   path: ComponentActionPath,
   params: z.record(ComponentSecretFieldKey, ComponentActionParam).refine(value => Object.keys(value).length <= 8, { message: 'at most 8 params' })
 }).strict().refine(value => {
   const found = componentActionPlaceholders(value.path)
-  return new Set(found).size === found.length && found.every(key => Object.hasOwn(value.params, key) && value.params[key].type === 'id')
-}, { message: 'each {param} once, declared and of type id', path: ['path'] })
+  const requiredId = (key: string) => Object.hasOwn(value.params, key) && value.params[key].type === 'id' && !value.params[key].optional
+  if (new Set(found).size !== found.length || !found.every(requiredId)) return false
+  if (value.scope && !componentActionPlaceholders(value.scope.path).every(requiredId)) return false
+  return Object.entries(value.params).every(([key, spec]) => {
+    const destination = spec.in ?? (found.includes(key) ? 'path' : 'body')
+    return (destination === 'path') === found.includes(key) && !(value.method === 'DELETE' && destination === 'body')
+      && !/^(?:_?method|httpMethod|x-http-method-override|key|token|authorization|constructor|prototype)$/i.test(key)
+  })
+}, { message: 'invalid action parameter destination, scope path or reserved name', path: ['path'] })
 export type ComponentAction = z.infer<typeof ComponentAction>
 export const ComponentManifest = z.object({
   schemaVersion: z.literal(1),
@@ -400,6 +417,7 @@ export const ComponentManifest = z.object({
   }, { message: 'one secret per origin and header', path: ['secrets'] })
   .refine(value => !value.actions || new Set(value.actions.map(action => action.key)).size === value.actions.length, { message: 'actions keys must be unique', path: ['actions'] })
   .refine(value => (value.actions ?? []).every(action => (value.requests.http ?? []).includes(action.origin)), { message: 'action origin must be in requests.http', path: ['actions'] })
+  .refine(value => value.requests.storage || !value.actions?.some(action => action.scope), { message: 'scoped actions require requests.storage', path: ['actions'] })
 export type ComponentManifest = z.infer<typeof ComponentManifest>
 export const ComponentBinding = z.object({
   workspaceId: z.string().uuid(),
@@ -541,7 +559,6 @@ export type ComponentDispatchTarget = { id: string, label: string, state: 'idle'
 export type ComponentReadCapability = z.infer<typeof ComponentReadCapability>
 const empty = z.object({}).strict()
 const agentParams = z.object({ id: z.string().uuid() }).strict()
-export const ComponentStorageKey = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_.-]+$/)
 export const ComponentDecisionKey = z.object({
   componentId: ComponentId,
   manifestHash: z.string().regex(/^[a-f0-9]{64}$/),

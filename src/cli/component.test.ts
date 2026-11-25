@@ -25,6 +25,9 @@ describe('stcore component act (v2 V2)', () => {
     const requestId = randomUUID()
     await run(['component', 'act', 'Trello', 'move', '--param', 'id=c1', '--param', 'text=a=b', '--request-id', requestId], call)
     expect(call.mock.calls.at(-1)!.slice(1)).toEqual(['component.act', { nodeId: one.nodeId, instance: one.instance, generation: 1, action: 'move', requestId, params: { id: 'c1', text: 'a=b' } }])
+    await run(['component', 'act', 'Trello', 'edit', '--param', 'due=', '--param', 'pos=12.5', '--param', 'notify=false'], call)
+    expect(call.mock.calls.at(-1)![2]).toMatchObject({ params: { due: '', pos: '12.5', notify: 'false' } })
+    expect(commandHelp(['component', '--help'])).toContain('--param due=')
     // v2 V3: without --request-id the CLI makes one (printed in the receipt); --status reads one receipt.
     await run(['component', 'act', 'Trello', 'move', '--param', 'id=c1'], call)
     expect((call.mock.calls.at(-1)![2] as { requestId: string }).requestId).toMatch(/^[0-9a-f-]{36}$/)

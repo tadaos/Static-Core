@@ -99,7 +99,7 @@ async function act(args: string[], invoke: Invoke) {
     if (value === '--param') {
       const at = option.indexOf('=')
       const key = at > 0 ? option.slice(0, at) : ''
-      if (!key || Object.hasOwn(params, key)) throw new Error(componentUsage)
+      if (!/^[a-zA-Z][a-zA-Z0-9_]{0,31}$/.test(key) || Object.hasOwn(params, key)) throw new Error(componentUsage)
       params[key] = option.slice(at + 1)
       continue
     }

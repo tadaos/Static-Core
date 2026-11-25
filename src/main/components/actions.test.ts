@@ -22,8 +22,8 @@ describe('component actions: manifest', () => {
   it('accepts declared actions and keeps manifests without them valid', () => {
     expect(manifest.actions).toHaveLength(3)
     expect(parse({})).toBe(true)
-    expect(parse({ actions: Array.from({ length: 16 }, (_, i) => ({ ...move, key: `a${i}` })) })).toBe(true)
-    expect(parse({ actions: Array.from({ length: 17 }, (_, i) => ({ ...move, key: `a${i}` })) })).toBe(false)
+    expect(parse({ actions: Array.from({ length: 32 }, (_, i) => ({ ...move, key: `a${i}` })) })).toBe(true)
+    expect(parse({ actions: Array.from({ length: 33 }, (_, i) => ({ ...move, key: `a${i}` })) })).toBe(false)
   })
   it('refuses what escapes the template, other methods and origins, undeclared or ill-typed params', () => {
     for (const bad of [
@@ -124,6 +124,64 @@ export function setup() {
 const moveParams = { id: 'c1', idList: 'l2' }
 
 const journal = (t: ReturnType<typeof setup>) => t.db.prepare('SELECT * FROM component_action_journal').all() as Record<string, unknown>[]
+describe('W1 action contracts', () => {
+  const scope = { path: '/1/lists/{idList}', field: 'idBoard', storageKey: 'board', storageField: 'id' }
+  const edit = ComponentAction.parse({ ...move, scope, params: {
+    ...move.params, desc: { type: 'text', max: 100, label: 'Descrição', allowEmpty: true, optional: true },
+    due: { type: 'date', label: 'Prazo', optional: true }, pos: { type: 'position', label: 'Posição', optional: true },
+    notify: { type: 'bool', label: 'Avisar', optional: true }
+  } })
+  it('keeps absent, empty and false distinct and types dates and positions', () => {
+    expect(canonicalParams(edit, moveParams)).toEqual(moveParams)
+    expect(canonicalParams(edit, { ...moveParams, desc: '', due: '', notify: false, pos: '12.5' }))
+      .toEqual({ ...moveParams, desc: '', due: '', notify: false, pos: 12.5 })
+    for (const pos of ['top', 'bottom', 0]) expect(canonicalParams(edit, { ...moveParams, pos }).pos).toBe(pos)
+    for (const due of ['2024-02-29', '2026-11-25T12:30:00-03:00']) expect(canonicalParams(edit, { ...moveParams, due }).due).toBe(due)
+    for (const [key, value] of [['due', '2026-02-29'], ['pos', 'Infinity'], ['pos', true], ['due', 'tomorrow']] as const)
+      expect(() => canonicalParams(edit, { ...moveParams, [key]: value })).toThrow('component_action_invalid')
+  })
+  it('rejects ambiguous placement, optional path IDs, overrides and unsafe scope declarations', () => {
+    expect(parse({ actions: [edit] })).toBe(false)
+    expect(parse({ requests: { ...base.requests, storage: true }, actions: [edit] })).toBe(true)
+    for (const patch of [
+      { params: { ...move.params, id: { ...move.params.id, optional: true } } },
+      { params: { ...move.params, id: { ...move.params.id, in: 'body' } } },
+      { params: { ...move.params, method: { type: 'text', max: 10, label: 'Override', in: 'query' } } },
+      { scope: { ...scope, path: '//external.test/{id}' } }, { scope: { ...scope, path: '/{unknown}' } },
+      { scope: { ...scope, method: 'POST' } }, { risk: 'safe' }
+    ]) expect(ComponentAction.safeParse({ ...move, ...patch }).success).toBe(false)
+  })
+  it('sends DELETE without a body, encodes query values and keeps them out of the journal', async () => {
+    const t = setup(), b = t.card()
+    const action = ComponentAction.parse({ ...comment, method: 'DELETE', risk: 'destructive',
+      params: { ...comment.params, text: { ...comment.params.text, in: 'query' } } })
+    const proposal = t.actions.propose({ kind: 'user', workspaceId: t.workspace }, b, action, randomUUID(), { id: 'c1', text: 'privado &token=#' })
+    expect((await t.actions.approve(t.workspace, proposal.id, proposal.digest)).state).toBe('confirmed')
+    expect(t.sent[0].url).toBe(origin + '/1/cards/c1/actions/comments?text=privado+%26token%3D%23')
+    expect(t.sent[0].init.method).toBe('DELETE')
+    expect(t.sent[0].init).not.toHaveProperty('body')
+    expect(JSON.stringify(journal(t))).not.toContain('privado')
+  })
+  it.each(['match', 'foreign', 'missing', 'malformed', 'oversize', 'redirect', 'revoked'])('checks scope before mutation (%s)', async scenario => {
+    const t = setup(), b = t.card(), methods: string[] = []
+    const actions = new ComponentActions({ ...t.deps, storageValue: () => ({ id: 'board1' }),
+      fetch: async (url, init) => {
+        methods.push(init.method!)
+        if (init.method !== 'GET') return new Response(null, { status: 204 })
+        expect(url).toBe(origin + '/1/lists/l2')
+        expect(init).toMatchObject({ redirect: 'manual', headers: { Authorization: 'OAuth write-token' } })
+        if (scenario === 'revoked') t.state.check = 'component_permission_denied'
+        if (scenario === 'redirect') return new Response(null, { status: 302 })
+        if (scenario === 'oversize') return new Response(' '.repeat(1048576) + '{"idBoard":"board1"}')
+        if (scenario === 'malformed') return new Response('{')
+        return Response.json(scenario === 'missing' ? {} : { idBoard: scenario === 'foreign' ? 'board2' : 'board1' })
+      } })
+    const request = actions.propose({ kind: 'user', workspaceId: t.workspace }, b, edit, randomUUID(), moveParams)
+    const result = await actions.approve(t.workspace, request.id, request.digest)
+    expect(result.state).toBe(scenario === 'match' ? 'confirmed' : 'failed_unsent')
+    expect(methods).toEqual(scenario === 'match' ? ['GET', 'PUT'] : ['GET'])
+  })
+})
 describe('component actions: proposals, idempotency and the journal', () => {
   it('records an immutable pending proposal; the same requestId and digest is the same receipt, another digest is refused', () => {
     const t = setup(), b = t.card(), requestId = randomUUID()

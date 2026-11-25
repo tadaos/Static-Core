@@ -135,6 +135,7 @@ export function wireComponents(core: Core, launches: Launches, services: Service
         if (card.pkg.manifest.requests.notes !== true || !host.permits(binding, 'notes')) return 'component_permission_denied'
         return host.noteTargets(binding).some(each => each.nodeId === recipient) ? null : 'component_not_connected'
       }
+      if (action.scope && (!card.pkg.manifest.requests.storage || !host.permits(binding, 'storage'))) return 'component_permission_denied'
       if (!(card.pkg.manifest.actions ?? []).some(each => JSON.stringify(each) === JSON.stringify(action))) return 'component_document_changed'
       if (!host.permits(binding, `action:${action.key}`) || !host.permits(binding, `http:${action.origin}`)) return 'component_permission_denied'
       if (actor.kind === 'agent' && !reads.holds(actor, binding)) return 'component_not_connected'

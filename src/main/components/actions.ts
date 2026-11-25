@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { z } from 'zod'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   COMPONENT_DISPATCH_BYTES, COMPONENT_NOTE_APPEND_BYTES, ComponentActionId, componentActionPlaceholders, type ComponentAction, type ComponentActionProposal, type ComponentActionState, type ComponentActResult, type ComponentBinding
@@ -22,17 +23,21 @@ export const COMPONENT_DISPATCH_WAIT = 10 * 60 * 1000
 export const COMPONENT_ACTION_JOURNAL_ROWS = 500
 export const COMPONENT_ACTION_JOURNAL_AGE = 7 * 24 * 3600 * 1000
 export type ComponentActionActor = { kind: 'agent', workspaceId: string, agentId: string, generation: number, name: string } | { kind: 'user', workspaceId: string }
+const isoDate = z.union([z.iso.date(), z.iso.datetime({ offset: true })])
 const INVALID = 'component_action_invalid'
 // No C0/C1 control (besides \n) and no format character (bidi overrides, zero width): the band shows the exact text.
 const textOk = (value: string, max: number) => !/[\x00-\x09\x0b-\x1f\x7f-\x9f\p{Cf}\p{Zl}\p{Zp}]/u.test(value) && Buffer.byteLength(value) <= max
 // The declared params in declaration order, each typed; an unknown, missing or ill-typed one is component_action_invalid.
-export function canonicalParams(action: ComponentAction, input: Record<string, string | boolean>) {
+export function canonicalParams(action: ComponentAction, input: ComponentActionProposal['params']) {
   const declared = Object.keys(action.params)
   if (Object.keys(input).some(key => !Object.hasOwn(action.params, key))) throw new Error(INVALID)
-  const params: Record<string, string | boolean> = {}
+  const params: ComponentActionProposal['params'] = {}
   for (const key of declared) {
     const spec = action.params[key]
-    if (!Object.hasOwn(input, key)) throw new Error(INVALID)
+    if (!Object.hasOwn(input, key)) {
+      if (spec.optional) continue
+      throw new Error(INVALID)
+    }
     const raw = input[key]
     if (spec.type === 'bool') {
       if (typeof raw === 'boolean') params[key] = raw
@@ -40,19 +45,30 @@ export function canonicalParams(action: ComponentAction, input: Record<string, s
       else throw new Error(INVALID)
       continue
     }
+    if (spec.type === 'position') {
+      if (raw === 'top' || raw === 'bottom') params[key] = raw
+      else {
+        if (typeof raw !== 'number' && !(typeof raw === 'string' && /^\d+(?:\.\d+)?$/.test(raw))) throw new Error(INVALID)
+        const position = Number(raw)
+        if (!Number.isFinite(position) || position < 0) throw new Error(INVALID)
+        params[key] = position
+      }
+      continue
+    }
     if (typeof raw !== 'string') throw new Error(INVALID)
+    if (spec.type === 'date' && raw !== '' && !isoDate.safeParse(raw).success) throw new Error(INVALID)
     if (spec.type === 'id' && !ComponentActionId.safeParse(raw).success) throw new Error(INVALID)
     if (spec.type === 'enum' && !spec.options.includes(raw)) throw new Error(INVALID)
-    if (spec.type === 'text' && (!raw.trim() || !textOk(raw, spec.max))) throw new Error(INVALID)
+    if (spec.type === 'text' && ((!raw.trim() && !(spec.allowEmpty && raw === '')) || !textOk(raw, spec.max))) throw new Error(INVALID)
     params[key] = raw
   }
   return params
 }
 // The template filled with id params only; the result must parse back to the same origin and exactly this path (no
 // normalization, query or fragment), or the action is refused.
-export function actionPath(action: ComponentAction, params: Record<string, string | boolean>) {
-  const names = new Set(componentActionPlaceholders(action.path))
-  const path = action.path.replace(/\{([a-zA-Z][a-zA-Z0-9_]{0,31})\}/g, (_whole, key: string) => {
+export function actionPath(action: ComponentAction, params: ComponentActionProposal['params'], template = action.path) {
+  const names = new Set(componentActionPlaceholders(template))
+  const path = template.replace(/\{([a-zA-Z][a-zA-Z0-9_]{0,31})\}/g, (_whole, key: string) => {
     const value = params[key]
     if (!names.has(key) || typeof value !== 'string' || !ComponentActionId.safeParse(value).success) throw new Error(INVALID)
     return value
@@ -62,10 +78,21 @@ export function actionPath(action: ComponentAction, params: Record<string, strin
   if (url.origin !== action.origin || url.pathname !== path || url.search || url.hash || url.username || url.password) throw new Error(INVALID)
   return path
 }
-// The JSON body: every param that is not in the path.
-export function actionBody(action: ComponentAction, params: Record<string, string | boolean>) {
+// Only present body parameters are serialized. Explicit empty and false values survive.
+export function actionBody(action: ComponentAction, params: ComponentActionProposal['params']) {
   const inPath = new Set(componentActionPlaceholders(action.path))
-  return Object.fromEntries(Object.entries(params).filter(([key]) => !inPath.has(key)))
+  return Object.fromEntries(Object.entries(params).filter(([key]) => !inPath.has(key) && action.params[key].in !== 'query'))
+}
+function actionQuery(action: ComponentAction, params: ComponentActionProposal['params']) {
+  const query = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (action.params[key].in === 'query') query.set(key, String(value))
+  }
+  return query.toString()
+}
+function fieldOf(value: unknown, field: string): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, field)) return undefined
+  return (value as Record<string, unknown>)[field]
 }
 const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const actorKey = (actor: ComponentActionActor, nodeId: string) => actor.kind === 'agent' ? `agent:${actor.agentId}` : `user:${nodeId}`
@@ -95,6 +122,7 @@ export type ComponentActionsDeps = {
   context?: (binding: ComponentBinding, action: ComponentAction) => string
   // The write secret's header for this action's origin, or undefined when there is none (failed_unsent).
   secret?: (binding: ComponentBinding, action: ComponentAction) => { header: string, value: string } | undefined
+  storageValue?: (binding: ComponentBinding, key: string) => unknown
   fetch?: ComponentFetch
   dispatchWait?: number
   // http.request's destination policy (ComponentHttp.destination): rejects with a closed code. Absent: nothing is sent.
@@ -141,22 +169,29 @@ export class ComponentActions {
     for (const entry of [...this.entries.values()]) if (entry.proposal.state === 'pending' && entry.proposal.expiresAt <= now) this.set(entry, 'expired')
   }
   // binding is the live card instance the caller already authorized (edge, actor, generation, grant).
-  propose(actor: ComponentActionActor, binding: ComponentBinding, action: ComponentAction, requestId: string, input: Record<string, string | boolean>): ComponentActResult {
+  propose(actor: ComponentActionActor, binding: ComponentBinding, action: ComponentAction, requestId: string, input: ComponentActionProposal['params']): ComponentActResult {
     return this.record(actor, binding, action, requestId, input, 'http')
   }
-  private record(actor: ComponentActionActor, binding: ComponentBinding, action: ComponentAction, requestId: string, input: Record<string, string | boolean>, kind: Kind, recipient?: { nodeId: string, label: string }): ComponentActResult {
+  private record(actor: ComponentActionActor, binding: ComponentBinding, action: ComponentAction, requestId: string, input: ComponentActionProposal['params'], kind: Kind, recipient?: { nodeId: string, label: string }): ComponentActResult {
     this.sweep()
     const params = canonicalParams(action, input)
     const path = actionPath(action, params)
     const target = { workspaceId: binding.workspaceId, nodeId: binding.nodeId, componentId: binding.componentId, manifestHash: binding.manifestHash, instance: binding.instance, generation: binding.generation }
     const described = { method: action.method, origin: action.origin, path, key: action.key }
-    const digest = sha({ workspaceId: target.workspaceId, nodeId: target.nodeId, componentId: target.componentId, manifestHash: target.manifestHash, action: described, params, kind })
+    const query = actionQuery(action, params)
+    const requestPath = query ? path + '?' + query : path
+    const body = action.method === 'DELETE' ? null : actionBody(action, params)
+    const identity = { workspaceId: target.workspaceId, nodeId: target.nodeId, componentId: target.componentId, manifestHash: target.manifestHash, action: described, params, kind }
+    const digest = sha({ ...identity, query, body })
     const who = actorKey(actor, binding.nodeId)
     // Idempotency: (workspace, actor, requestId). The same digest is the same receipt in any state, also after the send
     // or a restart; another digest under the same requestId is refused.
     const known = this.row(binding.workspaceId, who, requestId)
     if (known) {
-      if (known.digest !== digest) throw new Error('component_action_conflict')
+      if (known.digest !== digest) {
+        // Receipts persisted before W1 used the same manifest hash and canonical params.
+        if (known.digest !== sha(identity)) throw new Error('component_action_conflict')
+      }
       this.sweep()
       return this.receipt(this.row(binding.workspaceId, who, requestId)!, true)
     }
@@ -167,7 +202,7 @@ export class ComponentActions {
     const proposal: ComponentActionProposal = {
       id: randomUUID(), requestId, state: 'pending', createdAt: now, expiresAt: now + COMPONENT_ACTION_TTL,
       actor: Object.freeze(actor.kind === 'agent' ? { kind: 'agent' as const, agentId: actor.agentId, generation: actor.generation, name: actor.name } : { kind: 'user' as const }),
-      target: Object.freeze(target), action: Object.freeze({ key: action.key, label: action.label, method: action.method, origin: action.origin, path }),
+      target: Object.freeze(target), action: Object.freeze({ key: action.key, label: action.label, method: action.method, origin: action.origin, path: requestPath }),
       params: Object.freeze(params), labels: Object.freeze(Object.fromEntries(Object.entries(action.params).map(([key, spec]) => [key, { label: spec.label, type: spec.type }]))),
       digest, status: null, code: null, kind, ...(recipient ? { recipient: recipient.label } : {})
     }
@@ -263,6 +298,7 @@ export class ComponentActions {
       // http.request's destination policy (granted origin, DNS: every address public, no .local). Refused: nothing sent.
       try {
         if (!this.deps.destination) throw new Error('component_http_denied')
+        if (action.scope) await this.verifyScope(entry, action.scope, controller.signal)
         await this.deps.destination(entry.binding, url, controller.signal)
       } catch (error) {
         if (entry.proposal.state === 'pending') this.set(entry, 'failed_unsent', null, String((error as Error)?.message).match(/\bcomponent_[a-z_]+/)?.[0] ?? 'component_http_denied')
@@ -284,6 +320,39 @@ export class ComponentActions {
       clearTimeout(timer)
       this.approving.delete(id)
     }
+  }
+  private async verifyScope(entry: Entry, scope: NonNullable<ComponentAction['scope']>, signal: AbortSignal) {
+    const { binding, action, proposal } = entry
+    const url = action.origin + actionPath(action, proposal.params, scope.path)
+    await this.deps.destination!(binding, url, signal)
+    this.sweep()
+    if (proposal.state !== 'pending' || this.invalid(entry)) throw new Error('component_action_stale')
+    try {
+      const stored = this.deps.storageValue?.(binding, scope.storageKey)
+      const expected = scope.storageField ? fieldOf(stored, scope.storageField) : stored
+      if (typeof expected !== 'string' || !expected.length) throw new Error()
+      const secret = this.deps.secret?.(binding, action)
+      if (!secret || !this.deps.fetch) throw new Error()
+      const response = await this.deps.fetch(url, {
+        method: 'GET', credentials: 'omit', redirect: 'manual', signal,
+        headers: { [secret.header]: secret.value, accept: 'application/json' }
+      })
+      if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error() }
+      const reader = response.body.getReader()
+      const chunks: Uint8Array[] = []
+      let size = 0
+      try {
+        for (;;) {
+          const chunk = await reader.read()
+          if (chunk.done) break
+          size += chunk.value.byteLength
+          if (size > 1048576 || signal.aborted) { await reader.cancel(); throw new Error() }
+          chunks.push(chunk.value)
+        }
+      } finally { reader.releaseLock() }
+      const data: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))
+      if (fieldOf(data, scope.field) !== expected) throw new Error()
+    } catch { throw new Error('component_action_scope_denied') }
   }
   // v2 V5: the check above ran in this same synchronous stretch; 'sending' is journaled before the enqueue. delivered →
   // confirmed (entregue, never "accepted"); not_sent → failed_unsent; unknown or timeout → uncertain.
@@ -318,12 +387,12 @@ export class ComponentActions {
   }
   // 2xx confirmed. 408, 429, 3xx (never followed), 5xx and no answer are uncertain. Any other 4xx is rejected: the
   // service answered that error; the host promises nothing about its effect.
-  private async send(entry: Entry, url: string, action: ComponentAction, params: Record<string, string | boolean>, secret: { header: string, value: string }, controller: AbortController, receipt: () => ComponentActResult) {
+  private async send(entry: Entry, url: string, action: ComponentAction, params: ComponentActionProposal['params'], secret: { header: string, value: string }, controller: AbortController, receipt: () => ComponentActResult) {
     try {
       const response = await this.deps.fetch!(url, {
         method: action.method, credentials: 'omit', redirect: 'manual', signal: controller.signal,
-        headers: { [secret.header]: secret.value, 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify(actionBody(action, params))
+        headers: { [secret.header]: secret.value, accept: 'application/json', ...(action.method === 'DELETE' ? {} : { 'content-type': 'application/json' }) },
+        ...(action.method === 'DELETE' ? {} : { body: JSON.stringify(actionBody(action, params)) })
       })
       try { await response.body?.cancel() } catch { /* the body is never read */ }
       const status = response.status

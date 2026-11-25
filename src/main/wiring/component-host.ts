@@ -89,6 +89,7 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
     cards: workspaceId => store.workspace(workspaceId).layout.nodes.filter(node => node.type === 'terminal' && typeof node.data.sessionId === 'string')
       .map(node => ({ sessionId: node.data.sessionId!, name: String(node.data.title), preset: typeof node.data.preset === 'string' ? node.data.preset : undefined }))
   })
+  const storage = new ComponentStorage(store.db)
   const settings = new ComponentSettings(store.db)
   // v2 V3 (§6.4 §22): what a pending proposal was made against, per (component, workspace): one counter bumped by any
   // secret saved or removed, settings saved, or storage written (Trello keeps its board there). Memory only: nothing
@@ -98,6 +99,7 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
   const writeSecret = (binding: ComponentBinding, origin: string) => (live(binding)?.pkg.manifest.secrets ?? []).find(secret => secret.use === 'actions' && secret.origins.includes(origin))
   const actions = new ComponentActions({
     db: store.db,
+    storageValue: (binding, key) => storage.get(binding, key),
     fetch: componentFetch(),
     // The same destination policy as http.request (origin granted, DNS: every address public, no .local).
     destination: (binding, url, signal) => http.destination(binding, url, signal),
@@ -129,7 +131,7 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
     workspace: workspaceId => { const saved = store.workspace(workspaceId); return { id: saved.id, name: saved.name, cwd: saved.cwd, closed: saved.closed } },
     decision: key => decisions.permits(key),
     agents, theme, http, settings, secrets, preview,
-    storage: new ComponentStorage(store.db),
+    storage,
     actions: { propose: (...args) => actions.propose(...args), receipts: (...args) => actions.receipts(...args) },
     dispatch: {
       targets: binding => dispatchTargets(binding).map(each => ({ id: each.id, label: each.label, state: each.state })),
