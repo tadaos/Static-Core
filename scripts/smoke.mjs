@@ -293,6 +293,19 @@ try {
   await setEdges([{ id: edge.id, source: edge.terminal, target: edge.note }])
   await readNote('AFTER')
   await until('nota lida pela conexão', async () => (await screen()).includes('AFTER_True'), 20000)
+  // K3: a task box in Ler flips only its marker, through the same save (revision +1), and the CLI reads [x].
+  await activate('Plano do dia')
+  await noteReader.dblclick()
+  await noteEditor.fill('ação 🙂 persistida\n\n- [ ] tarefa')
+  await noteEditor.press('Escape')
+  await page.locator('.card.note .card-state', { hasText: 'r2' }).waitFor()
+  await noteReader.getByRole('checkbox', { name: 'Marcar item da lista' }).click()
+  await page.locator('.card.note .card-state', { hasText: 'r3' }).waitFor()
+  await noteReader.getByRole('checkbox', { name: 'Marcar item da lista', checked: true }).waitFor()
+  // The edge above was saved behind the renderer's back; switching the note's mode saved the renderer's layout over it.
+  await setEdges([{ id: edge.id, source: edge.terminal, target: edge.note }])
+  await page.evaluate(async ({ id, note }) => { await window.stcore.input(id, `$r = stcore note read ${note} 2>&1; 'TASK_' + ([string]$r -match '- \\[x\\] tarefa')\r`) }, { id, note: edge.note })
+  await until('stcore note read mostra [x]', async () => (await screen()).includes('TASK_True'), 20000)
   // Card names (L1.2): the cards were renamed above; both are reachable by name.
   await page.evaluate(async id => { await window.stcore.input(id, "$r = stcore note read 'Plano do dia' 2>&1; $n = (stcore list --json | ConvertFrom-Json | Where-Object title -eq 'Servidor').Count; 'NAMED_' + ([string]$r -match 'persistida') + '_' + $n\r") }, id)
   await until('nota e terminal pelo nome', async () => (await screen()).includes('NAMED_True_1'), 20000)

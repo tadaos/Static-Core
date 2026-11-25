@@ -3,18 +3,20 @@ import { marked, type Token, type Tokens } from 'marked'
 
 // A note in Ler (plano-notas-markdown K1): marked only tokenizes (GFM); this file turns the tokens into React nodes from
 // a closed list of elements. Nothing goes through innerHTML: raw HTML is shown as text, a link is its text and its
-// destination (nothing opens yet, K4), an image is "imagem: alt (url)" with no element that loads it (K5), a task box only
-// shows its state (K3 makes it clickable). Past a size, depth or node budget the note falls back to plain text.
+// destination (nothing opens yet, K4), an image is "imagem: alt (url)" with no element that loads it (K5), a task box is
+// clickable when onToggle is given and its marker was located (K3), otherwise it only shows its state. Past a size, depth or node budget the note falls back to plain text.
 export const MAX_NOTE_CHARS = 65_536
 export const MAX_DEPTH = 24
 export const MAX_NODES = 8_000
 
 class Budget extends Error {}
 
-export function renderNoteMarkdown(text: string): ReactNode {
+// K3: onToggle(offset) receives the offset of the '[' of that item's marker in `text` as given (CRLF and all).
+export function renderNoteMarkdown(text: string, onToggle?: (offset: number) => void): ReactNode {
   if (text.length > MAX_NOTE_CHARS || tableBound(text) > MAX_NODES) return plain(text)
   try {
     const tokens = marked.lexer(text, { gfm: true })
+    const offsets = onToggle ? taskOffsets(text, tokens) : null
     let nodes = 0
     // Every element costs one; a table or list pays for all its rows, cells and items before any of them is built.
     const count = (depth: number, cost = 1) => { nodes += cost; if (nodes > MAX_NODES || depth > MAX_DEPTH) throw new Budget() }
@@ -29,7 +31,13 @@ export function renderNoteMarkdown(text: string): ReactNode {
         case 'br': return <br/>
         case 'link': { const link = token as Tokens.Link; return <span className="note-md-link" title={link.href}>{inline(link.tokens, depth + 1)} <small>({link.href})</small></span> }
         case 'image': { const image = token as Tokens.Image; return <span className="note-md-image">imagem: {decodeEntities(image.text)} ({image.href})</span> }
-        case 'checkbox': return <input type="checkbox" checked={Boolean((token as Tokens.Checkbox).checked)} disabled readOnly aria-label="Item da lista"/>
+        case 'checkbox': {
+          // Clickable only when its marker was located in the original text; otherwise it only shows its state.
+          const checked = Boolean((token as Tokens.Checkbox).checked), offset = offsets?.get(token)
+          return offset !== undefined && onToggle
+            ? <input type="checkbox" className="nodrag" checked={checked} onChange={() => onToggle(offset)} onDoubleClick={event => event.stopPropagation()} aria-label="Marcar item da lista"/>
+            : <input type="checkbox" checked={checked} disabled readOnly aria-label="Item da lista"/>
+        }
         case 'text': return 'tokens' in token && token.tokens?.length ? inline(token.tokens, depth + 1) : decodeEntities(token.text)
         case 'escape': return token.text
         // html and anything unknown: its source, as text.
@@ -110,6 +118,55 @@ export function tableBound(text: string): number {
     if (bound > MAX_NODES) return bound
   }
   return bound
+}
+
+// K3: the lexer gives an item only its raw (dedented inside lists, without the '>' inside quotes, CRLF already LF), so
+// the markers are found again in the original text: every line (outside a fenced block) that starts, after any '>' and
+// list bullets, with '[ ]'/'[x]' then space and text, as the lexer requires. The k-th task item of the lexer (document
+// order) is paired with the k-th such line only when the counts agree and each pair has the same state and the same rest
+// of line; any disagreement makes every box of the note read-only (never a guess at which marker a click means).
+const TASK_LINE = /^((?:[ \t]*>)*[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)+)\[([ xX])\][ \t]+(\S.*)$/
+const FENCE_LINE = /^(?:[ \t]*>)*[ \t]*(`{3,}|~{3,})/
+export function taskMarkers(text: string): { offset: number; checked: boolean; rest: string }[] {
+  const markers: { offset: number; checked: boolean; rest: string }[] = []
+  let fence = ''
+  for (let start = 0; start <= text.length;) {
+    const lineBreak = /\r\n|\r|\n/g; lineBreak.lastIndex = start
+    const found = lineBreak.exec(text), end = found ? found.index : text.length
+    const line = text.slice(start, end)
+    const opening = FENCE_LINE.exec(line)
+    if (fence) { if (opening && opening[1][0] === fence[0] && opening[1].length >= fence.length) fence = '' }
+    else if (opening) fence = opening[1]
+    else { const task = TASK_LINE.exec(line); if (task) markers.push({ offset: start + task[1].length, checked: task[2] !== ' ', rest: task[3].trimEnd() }) }
+    if (!found) break
+    start = end + found[0].length
+  }
+  return markers
+}
+// Keyed by the item's checkbox token (in a loose item it sits inside the paragraph, not in the item's own tokens).
+function taskOffsets(text: string, tokens: Token[]): Map<Token, number> | null {
+  const items: Tokens.ListItem[] = []
+  marked.walkTokens(tokens, token => { if (token.type === 'list_item' && (token as Tokens.ListItem).task) items.push(token as Tokens.ListItem) })
+  const markers = taskMarkers(text)
+  if (items.length !== markers.length) return null
+  const offsets = new Map<Token, number>()
+  for (let index = 0; index < items.length; index++) {
+    const first = items[index].raw.split('\n')[0], marker = /\[([ xX])\][ \t]+/.exec(first)
+    if (!marker || (marker[1] !== ' ') !== markers[index].checked || first.slice(marker.index + marker[0].length).trimEnd() !== markers[index].rest) return null
+    // The item's own checkbox: the first one under it that is not inside a nested item.
+    let box: Token | undefined
+    const find = (list: Token[] | undefined) => { for (const token of list ?? []) { if (box) return; if (token.type === 'checkbox') box = token; else if (token.type !== 'list' && 'tokens' in token) find(token.tokens) } }
+    find(items[index].tokens)
+    if (!box) return null
+    offsets.set(box, markers[index].offset)
+  }
+  return offsets
+}
+// The text with the marker at offset flipped, or null when offset is not a task marker of this exact text.
+export function toggleTask(text: string, offset: number): string | null {
+  const marker = taskMarkers(text).find(candidate => candidate.offset === offset)
+  if (!marker || !/^\[[ xX]\]$/.test(text.slice(offset, offset + 3))) return null
+  return text.slice(0, offset + 1) + (marker.checked ? ' ' : 'x') + text.slice(offset + 2)
 }
 
 function plain(text: string): ReactNode { return <pre className="note-md-plain">{text}</pre> }

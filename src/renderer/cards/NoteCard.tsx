@@ -1,5 +1,5 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { renderNoteMarkdown } from './note-markdown'
+import { renderNoteMarkdown, toggleTask } from './note-markdown'
 import type { NodeProps } from '@xyflow/react'
 import type { DesktopApi } from '../../../packages/protocol'
 import { api } from '../api'
@@ -36,13 +36,14 @@ export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBod
   const revisionRef = useRef(revision); revisionRef.current = revision
   const savedText = useRef(text), chain = useRef(Promise.resolve()), timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const conflictRef = useRef(false); conflictRef.current = conflict
+  const savingRef = useRef(false)
   const save = () => { clearTimeout(timer.current); chain.current = chain.current.then(async () => {
     const content = textRef.current
     if (content === savedText.current || conflictRef.current) return
-    setSaving(true)
+    savingRef.current = true; setSaving(true)
     try { const result = await api.saveNote(context.workspace, id, content, revisionRef.current); savedText.current = content; revisionRef.current = result.revision; setRevision(result.revision); context.noteSaved(id, content, result.revision); setMessage(''); setConflict(false) }
     catch (error) { setMessage(String(error)); conflictRef.current = true; setConflict(true) }
-    finally { setSaving(false) }
+    finally { savingRef.current = false; setSaving(false) }
   }) }
   const edit = (value: string) => { setText(value); clearTimeout(timer.current); timer.current = setTimeout(save, 500) }
   useEffect(() => () => { clearTimeout(timer.current); if (textRef.current !== savedText.current) save() }, [])
@@ -54,7 +55,16 @@ export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBod
     scroll.current = null
     if (body && kept) body.scrollTop = kept.atEnd ? body.scrollHeight : kept.top
   }, [text])
-  const rendered = useMemo(() => mode === 'read' ? renderNoteMarkdown(text) : null, [mode, text])
+  // K3: a click on a task box flips only that marker of the text it was rendered from, through edit() and the same save
+  // (revision CAS); refused in a conflict, while saving, or when the text or the revision changed since that render.
+  const toggle = (shown: string, shownRevision: number, offset: number) => {
+    if (conflictRef.current || savingRef.current) { setMessage('Marcação recusada: a nota está salvando ou em conflito.'); return }
+    if (textRef.current !== shown || revisionRef.current !== shownRevision) { setMessage('Marcação recusada: a nota mudou; tente de novo.'); return }
+    const next = toggleTask(shown, offset)
+    if (next === null) { setMessage('Marcação recusada: o item não está mais nessa posição.'); return }
+    textRef.current = next; edit(next); save()
+  }
+  const rendered = useMemo(() => mode === 'read' ? renderNoteMarkdown(text, offset => toggle(text, revision, offset)) : null, [mode, text, revision])
   const toRead = () => { save(); setMode('read') }
   const toEdit = () => { caretToEnd.current = true; setMode('edit') }
   const adopt = (content: string, next: number) => {

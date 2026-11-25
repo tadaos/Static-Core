@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createElement, Fragment } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { marked } from 'marked'
-import { decodeEntities, MAX_DEPTH, MAX_NODES, MAX_NOTE_CHARS, renderNoteMarkdown, tableBound } from './note-markdown'
+import { decodeEntities, MAX_DEPTH, MAX_NODES, MAX_NOTE_CHARS, renderNoteMarkdown, tableBound, taskMarkers, toggleTask } from './note-markdown'
 
 const html = (text: string) => renderToStaticMarkup(createElement(Fragment, null, renderNoteMarkdown(text)))
 const ALLOWED = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'ul', 'ol', 'li', 'input', 'blockquote', 'pre', 'code', 'em', 'strong', 'del', 'hr', 'br', 'div', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'span', 'small'])
@@ -45,6 +45,35 @@ describe('renderNoteMarkdown', () => {
     const out = html('- [ ] a\n- [x] b')
     expect(out.match(/<input type="checkbox" disabled=""/g)?.length).toBe(2)
     expect(out).toContain('checked=""')
+  })
+  it('K3: locates each marker in the original text (repeated items, nesting, CRLF, quote)', () => {
+    const at = (text: string) => { const offsets: number[] = []; renderToStaticMarkup(createElement(Fragment, null, renderNoteMarkdown(text, offset => offsets.push(offset)))); return offsets }
+    const clickable = (text: string) => renderToStaticMarkup(createElement(Fragment, null, renderNoteMarkdown(text, () => {}))).match(/aria-label="Marcar item da lista"/g)?.length ?? 0
+    const cases = ['- [ ] a\n- [ ] a\n- [x] a', '- [ ] pai\n  - [x] filho\n    - [ ] neto\n- [ ] pai', '- [ ] a\r\n- [x] b\r\n\r\n- [ ] c', '> - [ ] citado\n> - [x] citado\n\n- [ ] fora', '1. [ ] um\r2) [X] dois']
+    for (const text of cases) {
+      const markers = taskMarkers(text)
+      expect(clickable(text)).toBe(markers.length)
+      for (const marker of markers) expect(text.slice(marker.offset, marker.offset + 3)).toMatch(/^\[[ xX]\]$/)
+      expect(at(text)).toEqual([])
+    }
+    // Repeated identical items: flipping the second touches only the second.
+    const same = '- [ ] a\n- [ ] a\n- [ ] a', second = taskMarkers(same)[1].offset
+    expect(toggleTask(same, second)).toBe('- [ ] a\n- [x] a\n- [ ] a')
+    const crlf = '- [x] a\r\n- [ ] b', [, b] = taskMarkers(crlf)
+    expect(toggleTask(crlf, b.offset)).toBe('- [x] a\r\n- [x] b')
+    expect(toggleTask(crlf, taskMarkers(crlf)[0].offset)).toBe('- [ ] a\r\n- [ ] b')
+    const quoted = '> - [ ] q', [q] = taskMarkers(quoted)
+    expect(toggleTask(quoted, q.offset)).toBe('> - [x] q')
+  })
+  it('K3: a task line inside a fence or a mismatch makes the boxes read-only; a stale offset is refused', () => {
+    const clickable = (text: string) => renderToStaticMarkup(createElement(Fragment, null, renderNoteMarkdown(text, () => {}))).match(/aria-label="Marcar item da lista"/g)?.length ?? 0
+    expect(clickable('```\n- [ ] no código\n```\n- [ ] real')).toBe(1)
+    expect(clickable('    - [ ] código indentado\n\n- [ ] real')).toBe(0) // counts disagree: read-only, no guess
+    expect(html('    - [ ] código indentado\n\n- [ ] real')).toContain('disabled=""')
+    const text = '- [ ] a\n- [ ] b', offset = taskMarkers(text)[1].offset
+    expect(toggleTask('x' + text, offset)).toBeNull() // the text changed since the render: that position is not a marker
+    expect(toggleTask(text, offset + 1)).toBeNull()
+    expect(toggleTask('- [ ]a', 2)).toBeNull()
   })
   it('counts every row and cell of a table: a wide table over the budget falls back to plain text', () => {
     const columns = 200, rows = 40 // 41 rows × 201 elements ≈ 8.2k > MAX_NODES, from only ~40 row tokens
