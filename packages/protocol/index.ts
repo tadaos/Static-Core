@@ -128,7 +128,9 @@ export type UsageProviderSetting = { id: string; name: string; enabled: boolean 
 export type ComponentStatus = { proof: ComponentProof; name: string; grants: ComponentGrant[]; credentials: ComponentCredentialInfo[]; credential: string | null }
 export const CardAreaSchema = z.object({ x: z.number().finite(), y: z.number().finite(), width: z.number().finite().min(1).max(20000), height: z.number().finite().min(1).max(20000) })
 export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number } | { sessionId: string; reported: ProgramStatus | null }
+export * from './note-link'
 export interface DesktopApi {
+  openNoteLink(url: string): Promise<import('./note-link').NoteLinkResult>
   // Every workspace, closed ones included. createWorkspace: the folder's project, opened again if it was closed.
   workspaces(): Promise<Workspace[]>
   createWorkspace(): Promise<Workspace | null>

@@ -4,6 +4,14 @@ const electron=vi.hoisted(()=>({contextBridge:{exposeInMainWorld:vi.fn()},ipcRen
 vi.mock('electron',()=>electron)
 import './index'
 
+it('forwards the original note link and returns the main process decision', async () => {
+  const api = electron.contextBridge.exposeInMainWorld.mock.calls.find(call => call[0] === 'stcore')![1] as DesktopApi
+  const result = { ok: false, reason: 'url' }
+  electron.ipcRenderer.invoke.mockResolvedValueOnce(result)
+  expect(await api.openNoteLink('//host')).toEqual(result)
+  expect(electron.ipcRenderer.invoke).toHaveBeenCalledWith('note:open-link', '//host')
+})
+
 it('exposes onNoteChanged with the exact payload and a removable listener',()=>{
   const api=electron.contextBridge.exposeInMainWorld.mock.calls.find(call=>call[0]==='stcore')![1] as DesktopApi
   const callback=vi.fn(),stop=api.onNoteChanged(callback)

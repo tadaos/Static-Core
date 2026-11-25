@@ -1,6 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import { NOTE_OPEN_LINK } from '../../packages/protocol/note-link'
 import type { AutoResumeProgress, CanvasCardChanged, DesktopApi, NoteCardChanged, NoteChanged, PortalNode, PortalProgress, TerminalEvent } from '../../packages/protocol'
 const api: DesktopApi = {
+  openNoteLink: url => ipcRenderer.invoke(NOTE_OPEN_LINK, url),
   workspaces: () => ipcRenderer.invoke('workspace:list'),
   createWorkspace: () => ipcRenderer.invoke('workspace:create'),
   updateWorkspace: (workspace, input) => ipcRenderer.invoke('workspace:update', workspace, input),
