@@ -4,6 +4,29 @@ import { Store } from './store'
 import { Requests } from './requests'
 import { SessionRegistry } from './session-registry'
 import { sessionServices, preferredRole } from './session-services'
+it('checks the composed note.edit size and preserves oversized legacy notes until explicitly shortened', () => {
+  const store = new Store(':memory:'), registry = new SessionRegistry('pipe')
+  try {
+    const ws = store.create('project', 'C:/project'), noteId = randomUUID()
+    store.saveLayout(ws.id, { nodes: [{ id: noteId, type: 'note', schemaVersion: 1, position: { x: 0, y: 0 }, data: { title: 'Note' } }], edges: [] })
+    const requests = new Requests(store.db)
+    requests.connections = () => true
+    const services = sessionServices(store, requests, () => []), agent = registry.create(ws.id, 'codex')
+    const full = 'x' + 'a'.repeat(65_535)
+    services(agent, 'note.write', { noteId, content: full })
+    const grow = () => services(agent, 'note.edit', { noteId, old: 'x', new: '🙂' })
+    expect(grow).toThrow('65.536 unidades UTF-16')
+    expect(services(agent, 'note.read', { noteId })).toEqual({ content: full, revision: 1 })
+
+    const legacy = full + 'z'
+    store.db.prepare('UPDATE notes SET content=? WHERE workspace_id=? AND id=?').run(legacy, ws.id, noteId)
+    expect(grow).toThrow('65.536 unidades UTF-16')
+    expect(store.list()[0].layout.nodes[0].data.content).toBe(legacy)
+    expect(services(agent, 'note.read', { noteId })).toEqual({ content: legacy, revision: 1 })
+    expect(services(agent, 'note.edit', { noteId, old: 'z', new: '' })).toEqual({ revision: 2 })
+    expect(services(agent, 'note.read', { noteId })).toEqual({ content: full, revision: 2 })
+  } finally { registry.close(); store.close() }
+})
 it('note services enforce the connection, workspace and CAS; role set applies only to next launch',()=>{
   const store=new Store(':memory:'), requests=new Requests(store.db),registry=new SessionRegistry('pipe'),ws=store.create('project','C:\\project'),noteId=randomUUID(),foreign=randomUUID()
   store.saveLayout(ws.id,{nodes:[{id:noteId,type:'note',schemaVersion:1,position:{x:0,y:0},data:{title:'Note'}}],edges:[]})

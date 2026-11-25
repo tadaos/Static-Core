@@ -104,6 +104,7 @@ export class Store {
     return { ...layout, gridAccepted: accepted }
   }
   saveNote(workspace: string, id: string, content: string, revision: number) {
+    if (content.length > 65_536) throw new Error('A nota excede o limite de 65.536 unidades UTF-16')
     this.workspace(workspace)
     this.db.prepare('INSERT OR IGNORE INTO notes VALUES(?,?,?,0)').run(id, workspace, '')
     const result = this.db.prepare('UPDATE notes SET content=?,revision=revision+1 WHERE workspace_id=? AND id=? AND revision=?').run(content, workspace, id, revision)

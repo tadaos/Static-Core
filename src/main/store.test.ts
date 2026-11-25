@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { Store } from './store'
+import { appendToNote } from './components/exposed-view'
 const stores: Store[] = []
 const open = () => { const store = new Store(':memory:'); stores.push(store); return store }
 afterEach(() => { for (const store of stores.splice(0)) store.close() })
@@ -44,6 +45,28 @@ describe('workspaces (A4)', () => {
   })
 })
 describe('workspace persistence', () => {
+  it('counts UTF-16 units and rejects an oversized first save before inserting or notifying', () => {
+    const store = open(), workspace = store.create('A', 'C:/A'), id = randomUUID()
+    const full = '🙂'.repeat(32_768)
+    const revisions: number[] = []
+    store.onNoteChanged(change => revisions.push(change.revision))
+    expect(() => store.saveNote(workspace.id, id, full + 'x', 0)).toThrow('65.536 unidades UTF-16')
+    expect(store.db.prepare('SELECT id FROM notes WHERE id=?').get(id)).toBeUndefined()
+    expect(store.saveNote(workspace.id, id, full, 0)).toEqual({ revision: 1 })
+    expect(revisions).toEqual([1])
+  })
+  it('accepts a component append at the limit and preserves the note when full', () => {
+    const store = open(), workspace = store.create('A', 'C:/A'), id = randomUUID()
+    const prefix = 'a'.repeat(65_532)
+    store.saveNote(workspace.id, id, prefix, 0)
+    const note = {
+      read: () => store.db.prepare('SELECT content,revision FROM notes WHERE workspace_id=? AND id=?').get(workspace.id, id) as { content: string, revision: number },
+      save: (content: string, revision: number) => store.saveNote(workspace.id, id, content, revision)
+    }
+    expect(appendToNote(note, '🙂')).toBe('appended')
+    expect(appendToNote(note, 'x')).toBe('full')
+    expect(note.read()).toEqual({ content: prefix + '\n\n🙂', revision: 2 })
+  })
   it('keeps projects independent and preserves unknown module configuration', () => {
     const store = open(), a = store.create('A', 'C:/A'), b = store.create('B', 'C:/B')
     store.saveLayout(a.id, { nodes: [{ id: randomUUID(), type: 'future-module', schemaVersion: 1, position: { x: 2, y: 3 }, data: { title: 'future', config: { value: 8 } } }], edges: [] })
