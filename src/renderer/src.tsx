@@ -24,6 +24,7 @@ import { acceptSummary, nodeSummary } from './menus/component-exposed'
 import type { ComponentActionsView, ComponentCardSummary } from '../../packages/protocol/components'
 import { applyTheme, loadTheme } from './theme'
 import '@xyflow/react/dist/style.css'
+import { withoutNoteText } from './note-layout'
 import '@xterm/xterm/css/xterm.css'
 import './tokens.css'
 import './style.css'
@@ -109,7 +110,7 @@ function App() {
   }, [])
   const updateIn = (workspaceId: string, layout: Layout) => {
     replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout } : w))
-    saveQueue.current = saveQueue.current.catch(() => {}).then(async () => { const sending = withRev(workspaceId, layout); return { sending, result: await api.saveLayout(workspaceId, sending) } }).then(({ sending, result }) => { applyTitles(workspaceId, result?.titles); adoptGrid(workspaceId, layout.grid, sending.grid?.rev, result) }).catch(error => setError(String(error)))
+    saveQueue.current = saveQueue.current.catch(() => {}).then(async () => { const sending = withRev(workspaceId, withoutNoteText(layout)); return { sending, result: await api.saveLayout(workspaceId, sending) } }).then(({ sending, result }) => { applyTitles(workspaceId, result?.titles); adoptGrid(workspaceId, layout.grid, sending.grid?.rev, result) }).catch(error => setError(String(error)))
   }
   // Grid revisions (plano-modo-grade G1, P2): an accepted save moves rev r to r'; a save queued before that reply was
   // made on r and goes with r' (it follows this renderer's own accepted edits), never past a refused one.
@@ -263,6 +264,8 @@ function App() {
       // C1: the card to its factory original or a copy of it (main checks the relation); the error is the caller's.
       switchComponent: (nodeId, componentId) => switchCard(api, layouts, workspaceId, nodeId, componentId),
       noteSaved: (id, content, revision) => replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, content, revision } } : n) } } : w)),
+      // K1: a note's Ler/Editar mode is the renderer's own data (like its color), saved with the layout.
+      setNoteMode: (nodeId, mode) => { const layout = layouts.get(workspaceId); if (layout) layouts.set(workspaceId, { ...layout, nodes: layout.nodes.map(n => n.id === nodeId ? { ...n, data: { ...n.data, mode } } : n) }) },
       options: nodeId => setOptions({ workspaceId, nodeId }),
       autoResume: nodeId => resumes[`${workspaceId}/${nodeId}`],
       cancelAutoResume: nodeId => api.cancelAutoResume(workspaceId, nodeId).then(() => {}, error => setError(String(error)))

@@ -190,6 +190,15 @@ try {
   await page.getByRole('textbox', { name: 'Conteúdo da nota' }).fill('ação 🙂 persistida')
   // Saved by itself (D21): no Salvar button; the revision goes up after the pause.
   await page.locator('.card.note .card-state', { hasText: 'r1' }).waitFor()
+  // K1: an empty note opened in Editar; Esc goes to Ler (rendered), double click comes back, the header button toggles.
+  const noteEditor = page.getByRole('textbox', { name: 'Conteúdo da nota' }), noteReader = page.locator('.card.note .note-md')
+  await noteEditor.press('Escape')
+  await noteReader.filter({ hasText: 'ação 🙂 persistida' }).waitFor()
+  if (await page.locator('.card.note .note-mode').getAttribute('aria-pressed') !== 'false') throw new Error('Nota em Ler com botão pressionado')
+  await noteReader.dblclick()
+  await noteEditor.waitFor()
+  await page.locator('.card.note .note-mode').click()
+  await noteReader.waitFor()
   await choose('Terminal')
   await draw(460, 90, 680, 420)
   await created('Opções do terminal')
@@ -307,7 +316,8 @@ try {
   await page.getByText('Ativo', { exact: true }).waitFor()
   await page.reload()
   await page.getByText('Ativo', { exact: true }).waitFor()
-  if (await page.getByRole('textbox', { name: 'Conteúdo da nota' }).inputValue() !== 'ação 🙂 persistida') throw new Error('Nota não persistiu')
+  // The note reopens in Ler (its saved mode) with the text rendered.
+  if (await page.locator('.card.note .note-md p').first().textContent() !== 'ação 🙂 persistida') throw new Error('Nota não persistiu')
   const snapshot = await page.evaluate(id => window.stcore.snapshot(id), id)
   if (!snapshot.data.includes('SMOKE_ação_391')) {
     writeFileSync(resolve(directory, 'snapshot-after-reload.json'), JSON.stringify(snapshot, null, 2))

@@ -1,0 +1,115 @@
+import { Fragment, type ReactNode } from 'react'
+import { marked, type Token, type Tokens } from 'marked'
+
+// A note in Ler (plano-notas-markdown K1): marked only tokenizes (GFM); this file turns the tokens into React nodes from
+// a closed list of elements. Nothing goes through innerHTML: raw HTML is shown as text, a link is its text and its
+// destination (nothing opens yet, K4), an image is "imagem: alt (url)" with no element that loads it (K5), a task box only
+// shows its state (K3 makes it clickable). Past a size, depth or node budget the note falls back to plain text.
+export const MAX_NOTE_CHARS = 65_536
+export const MAX_DEPTH = 24
+export const MAX_NODES = 8_000
+
+class Budget extends Error {}
+
+export function renderNoteMarkdown(text: string): ReactNode {
+  if (text.length > MAX_NOTE_CHARS || tableBound(text) > MAX_NODES) return plain(text)
+  try {
+    const tokens = marked.lexer(text, { gfm: true })
+    let nodes = 0
+    // Every element costs one; a table or list pays for all its rows, cells and items before any of them is built.
+    const count = (depth: number, cost = 1) => { nodes += cost; if (nodes > MAX_NODES || depth > MAX_DEPTH) throw new Budget() }
+    const inline = (tokens: Token[] | undefined, depth: number): ReactNode[] => (tokens ?? []).map((token, index) => <Fragment key={index}>{inlineOne(token, depth)}</Fragment>)
+    const inlineOne = (token: Token, depth: number): ReactNode => {
+      count(depth)
+      switch (token.type) {
+        case 'strong': return <strong>{inline(token.tokens, depth + 1)}</strong>
+        case 'em': return <em>{inline(token.tokens, depth + 1)}</em>
+        case 'del': return <del>{inline(token.tokens, depth + 1)}</del>
+        case 'codespan': return <code>{token.text}</code>
+        case 'br': return <br/>
+        case 'link': { const link = token as Tokens.Link; return <span className="note-md-link" title={link.href}>{inline(link.tokens, depth + 1)} <small>({link.href})</small></span> }
+        case 'image': { const image = token as Tokens.Image; return <span className="note-md-image">imagem: {decodeEntities(image.text)} ({image.href})</span> }
+        case 'checkbox': return <input type="checkbox" checked={Boolean((token as Tokens.Checkbox).checked)} disabled readOnly aria-label="Item da lista"/>
+        case 'text': return 'tokens' in token && token.tokens?.length ? inline(token.tokens, depth + 1) : decodeEntities(token.text)
+        case 'escape': return token.text
+        // html and anything unknown: its source, as text.
+        default: return 'raw' in token ? String(token.raw) : ''
+      }
+    }
+    const block = (tokens: Token[], depth: number): ReactNode[] => tokens.map((token, index) => <Fragment key={index}>{blockOne(token, depth)}</Fragment>)
+    const blockOne = (token: Token, depth: number): ReactNode => {
+      count(depth)
+      switch (token.type) {
+        case 'space': return null
+        case 'heading': { const Tag = `h${Math.min(6, Math.max(1, (token as Tokens.Heading).depth))}` as 'h1'; return <Tag>{inline(token.tokens, depth + 1)}</Tag> }
+        case 'paragraph': return <p>{inline(token.tokens, depth + 1)}</p>
+        case 'text': return <p>{'tokens' in token && token.tokens?.length ? inline(token.tokens, depth + 1) : decodeEntities(token.text)}</p>
+        case 'blockquote': return <blockquote>{block((token as Tokens.Blockquote).tokens, depth + 1)}</blockquote>
+        case 'code': return <pre><code>{(token as Tokens.Code).text}</code></pre>
+        case 'hr': return <hr/>
+        case 'list': {
+          const list = token as Tokens.List
+          count(depth + 1, list.items.length)
+          const items = list.items.map((item, index) => { return <li key={index} className={item.task ? 'task' : undefined}>{listItem(item, depth + 2)}</li> })
+          return list.ordered ? <ol start={typeof list.start === 'number' && list.start !== 1 ? list.start : undefined}>{items}</ol> : <ul>{items}</ul>
+        }
+        case 'table': {
+          const table = token as Tokens.Table
+          // div, table, thead, tbody, then a tr per row and a cell per column (the header is a row too).
+          count(depth + 1, 4 + (table.rows.length + 1) * (1 + table.header.length))
+          const align = (index: number) => table.align[index] ?? undefined
+          return <div className="note-md-table"><table>
+            <thead><tr>{table.header.map((cell, index) => <th key={index} style={align(index) ? { textAlign: align(index)! } : undefined}>{inline(cell.tokens, depth + 1)}</th>)}</tr></thead>
+            <tbody>{table.rows.map((row, r) => <tr key={r}>{row.map((cell, index) => <td key={index} style={align(index) ? { textAlign: align(index)! } : undefined}>{inline(cell.tokens, depth + 1)}</td>)}</tr>)}</tbody>
+          </table></div>
+        }
+        // html blocks and anything unknown: the source, as text.
+        default: return <p className="note-md-raw">{'raw' in token ? String(token.raw) : ''}</p>
+      }
+    }
+    // A tight item's children are text tokens (rendered inline); a loose item's are blocks.
+    const listItem = (item: Tokens.ListItem, depth: number): ReactNode[] => item.tokens.map((token, index) => <Fragment key={index}>{
+      token.type === 'checkbox' ? <>{inlineOne(token, depth)} </> : token.type === 'text' && !item.loose ? inlineOne(token, depth) : blockOne(token, depth)
+    }</Fragment>)
+    return block(tokens, 0)
+  } catch { return plain(text) } // over budget (Budget) or a lexer failure: the text as it is
+
+}
+
+// marked 18 keeps character references in text tokens (&amp; stays "&amp;"; its HTML renderer leaves them to the
+// browser). React shows text literally, so they are decoded here: the common named ones and numeric ones. The result is
+// a React text child, never markup. Code (spans and blocks) keeps them as written, as Markdown says.
+// A Map, so an inherited name (&constructor;, &__proto__;) is never a reference.
+const NAMED = new Map(Object.entries({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', copy: '©', reg: '®', hellip: '…', mdash: '—', ndash: '–' }))
+export function decodeEntities(text: string): string {
+  return text.replace(/&(#\d{1,7}|#[xX][\da-fA-F]{1,6}|[a-zA-Z]+);/g, (match, body: string) => {
+    if (body[0] !== '#') return NAMED.get(body) ?? match
+    const code = body[1] === 'x' || body[1] === 'X' ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10)
+    return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : '�'
+  })
+}
+
+// marked.lexer builds a table whole and pads every row to the header's width, before any budget here can count it: a
+// wide header over many short rows (with or without '|': any line until a blank one is a row) would be millions of
+// cells inside the size cap. So, before tokenizing, an upper bound of the cells of every table that could start: a line
+// that could be a delimiter row (only space, tab, > | : - * + digits . ) and at least one '-'; a superset, so a table
+// inside a quote or a list is counted too) makes columns = max('|' of the line before, '|' of it) + 1 and rows = the
+// lines after it until a blank one; the bound sums columns × (rows + 2). Line breaks are the lexer's (\r\n, \r, \n).
+const DELIMITER = /^[ \t>|:\-*+\d.)]*-[ \t>|:\-*+\d.)]*$/
+const pipes = (line: string) => { let count = 0; for (let index = 0; index < line.length; index++) if (line.charCodeAt(index) === 124) count++; return count }
+export function tableBound(text: string): number {
+  const lines = text.split(/\r\n|\r|\n/)
+  // untilBlank[i]: how many lines from i on come before the first blank one (computed backwards: linear, not quadratic).
+  const untilBlank = new Array<number>(lines.length + 1).fill(0)
+  for (let index = lines.length - 1; index >= 0; index--) untilBlank[index] = lines[index].length ? untilBlank[index + 1] + 1 : 0 // only an empty line ends it: the lexer keeps a row of U+00A0
+  let bound = 0
+  for (let index = 0; index < lines.length; index++) {
+    if (!DELIMITER.test(lines[index])) continue
+    const columns = Math.max(index ? pipes(lines[index - 1]) : 0, pipes(lines[index])) + 1
+    bound += columns * (untilBlank[index + 1] + 2)
+    if (bound > MAX_NODES) return bound
+  }
+  return bound
+}
+
+function plain(text: string): ReactNode { return <pre className="note-md-plain">{text}</pre> }

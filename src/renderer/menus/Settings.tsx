@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { UsageProviderSetting, Workspace } from '../../../packages/protocol'
 import { api } from '../api'
+import { withoutNoteText } from '../note-layout'
 import { PRESETS, applyTheme, loadTheme } from '../theme'
 import { Modal } from './Modal'
 
@@ -72,7 +73,7 @@ function Connections({ workspace, onChanged }: { workspace?: Workspace; onChange
   if (!edges.length) return <p>Nenhuma conexão neste projeto. No canvas, arraste da alça de um card até outro card (ou use Conectar no menu do card) para ligar os dois; cards ligados interagem livremente.</p>
   const remove = (edgeId: string) => {
     const layout = { ...workspace.layout, edges: workspace.layout.edges.filter(edge => edge.id !== edgeId) }
-    void api.saveLayout(workspace.id, layout).then(() => onChanged(workspace.id, layout), failure => setError(String(failure)))
+    void api.saveLayout(workspace.id, withoutNoteText(layout)).then(() => onChanged(workspace.id, layout), failure => setError(String(failure)))
   }
   return <>{error && <p className="modal-error" role="alert">{error}</p>}
     <ul className="settings-connections">{edges.map(edge => <li key={edge.id}><b>{title(edge.source)} ↔ {title(edge.target)}</b>

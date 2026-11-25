@@ -1,4 +1,5 @@
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { renderNoteMarkdown } from './note-markdown'
 import type { NodeProps } from '@xyflow/react'
 import type { DesktopApi } from '../../../packages/protocol'
 import { api } from '../api'
@@ -14,13 +15,21 @@ export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBod
   const [message, setMessage] = useState('')
   const [conflict, setConflict] = useState(false)
   const [renaming, setRenaming] = useState(false)
-  // Activated by its first click (A2a), the note is ready to type in, unless the click went to a control of the card
-  // (its name field); deactivated, it lets the keys go.
+  // K1: Ler (rendered Markdown) or Editar (the textarea). A note with text opens in Ler, an empty one in Editar; the
+  // choice is the note's own (data.mode). The first click only activates the card (A2a), never changes the mode.
+  const [mode, setModeState] = useState<'read' | 'edit'>(data.mode === 'read' || data.mode === 'edit' ? data.mode : text ? 'read' : 'edit')
+  const setMode = (next: 'read' | 'edit') => { setModeState(next); context.setNoteMode?.(id, next) }
+  // Activated by its first click (A2a), a note in Editar is ready to type in, unless the click went to a control of the
+  // card (its name field); deactivated, it lets the keys go. In Ler nothing takes the focus.
   const field = useRef<HTMLTextAreaElement>(null)
+  const reader = useRef<HTMLDivElement>(null)
+  const caretToEnd = useRef(false)
   useEffect(() => {
-    if (!active) field.current?.blur()
-    else if (!field.current?.closest('.card')?.contains(document.activeElement)) field.current?.focus()
-  }, [active])
+    if (!active) { field.current?.blur(); return }
+    if (mode !== 'edit' || !field.current) return
+    if (caretToEnd.current) { caretToEnd.current = false; const end = field.current.value.length; field.current.focus(); field.current.setSelectionRange(end, end) }
+    else if (!field.current.closest('.card')?.contains(document.activeElement)) field.current.focus()
+  }, [active, mode])
   // Saved by itself (D21, like the Maestri): 500 ms after the last key and when the note loses the focus; one save at a
   // time, the last text wins. A revision conflict stops it until Ler revisão atual.
   const textRef = useRef(text); textRef.current = text
@@ -39,8 +48,20 @@ export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBod
   useEffect(() => () => { clearTimeout(timer.current); if (textRef.current !== savedText.current) save() }, [])
   // A write from outside (stcore note write, D22) replaces the text when nothing here is waiting to be saved. The main
   // process announces it on note:changed (onNoteChanged); a newer revision in the card's data is taken the same way.
+  const scroll = useRef<{ top: number; atEnd: boolean } | null>(null)
+  useLayoutEffect(() => {
+    const body = reader.current, kept = scroll.current
+    scroll.current = null
+    if (body && kept) body.scrollTop = kept.atEnd ? body.scrollHeight : kept.top
+  }, [text])
+  const rendered = useMemo(() => mode === 'read' ? renderNoteMarkdown(text) : null, [mode, text])
+  const toRead = () => { save(); setMode('read') }
+  const toEdit = () => { caretToEnd.current = true; setMode('edit') }
   const adopt = (content: string, next: number) => {
     if (next <= revisionRef.current || textRef.current !== savedText.current) return
+    // In Ler the reading position survives the new text; at the end it stays at the end (a note agents append to).
+    const body = reader.current
+    if (body) scroll.current = { top: body.scrollTop, atEnd: body.scrollTop + body.clientHeight >= body.scrollHeight - 4 }
     savedText.current = content; textRef.current = content; revisionRef.current = next; setText(content); setRevision(next); setConflict(false); setMessage('')
   }
   useEffect(() => adopt(String(data.content ?? ''), Number(data.revision ?? 0)), [data.content, data.revision])
@@ -61,8 +82,13 @@ export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBod
     onContextMenu={event => menu.show(event, [{ label: 'Copiar conteúdo', disabled: !text, onSelect: () => void navigator.clipboard.writeText(text).catch(() => {}) }])}>
     {menu.element}
     <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)}/>
-    <CardHeader id={id} title={String(data.title)}><span className="card-icon" aria-hidden>≡</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/> <small className="card-state" title={conflict ? 'Conflito de revisão' : saving ? 'Salvando' : 'Salvo'}><i className={`state-dot tone-${conflict ? 'error' : saving ? 'progress' : 'ok'}`} aria-hidden/>r{revision}</small></CardHeader>{ports}
-    <div className="card-body"><textarea ref={field} className="nodrag nowheel" value={text} onChange={e => edit(e.target.value)} onBlur={save} placeholder="Nota em Markdown" aria-label="Conteúdo da nota"/><Shield active={active}/></div>
+    <CardHeader id={id} title={String(data.title)}><span className="card-icon" aria-hidden>≡</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/> <button type="button" className="nodrag note-mode" aria-pressed={mode === 'edit'} title={mode === 'edit' ? 'Voltar a Ler (Esc)' : 'Editar (duplo clique no texto)'} onClick={() => mode === 'edit' ? toRead() : toEdit()}>{mode === 'edit' ? 'Ler' : 'Editar'}</button> <small className="card-state" title={conflict ? 'Conflito de revisão' : saving ? 'Salvando' : 'Salvo'}><i className={`state-dot tone-${conflict ? 'error' : saving ? 'progress' : 'ok'}`} aria-hidden/>r{revision}</small></CardHeader>{ports}
+    <div className="card-body">{mode === 'edit'
+      ? <textarea ref={field} className="nodrag nowheel" value={text} onChange={e => edit(e.target.value)} onBlur={save} placeholder="Nota em Markdown" aria-label="Conteúdo da nota"
+          onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); toRead() } }}/>
+      : <div ref={reader} className="note-md nodrag nowheel" tabIndex={0} aria-label="Nota (leitura)" onDoubleClick={event => { event.stopPropagation(); toEdit() }}>
+          {text ? rendered : <p className="note-md-empty">Nota vazia. Duplo clique para editar.</p>}
+        </div>}<Shield active={active}/></div>
     {(message || conflict) && <footer><small>{message}</small>{conflict && <button className="nodrag" onClick={() => void readCurrent()}>Ler revisão atual</button>}</footer>}
   </article>
 }
