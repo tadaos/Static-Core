@@ -12,7 +12,8 @@ export const MAX_NODES = 8_000
 class Budget extends Error {}
 
 // K3: onToggle(offset) receives the offset of the '[' of that item's marker in `text` as given (CRLF and all).
-export function renderNoteMarkdown(text: string, onToggle?: (offset: number) => void): ReactNode {
+// K4: onOpenLink(href) receives the token's destination exactly, only for https:// links.
+export function renderNoteMarkdown(text: string, onToggle?: (offset: number) => void, onOpenLink?: (href: string) => void): ReactNode {
   if (text.length > MAX_NOTE_CHARS || tableBound(text) > MAX_NODES) return plain(text)
   try {
     const tokens = marked.lexer(text, { gfm: true })
@@ -29,7 +30,16 @@ export function renderNoteMarkdown(text: string, onToggle?: (offset: number) => 
         case 'del': return <del>{inline(token.tokens, depth + 1)}</del>
         case 'codespan': return <code>{token.text}</code>
         case 'br': return <br/>
-        case 'link': { const link = token as Tokens.Link; return <span className="note-md-link" title={link.href}>{inline(link.tokens, depth + 1)} <small>({link.href})</small></span> }
+        case 'link': {
+          // K4: never an <a href>. An https destination (and only with onOpenLink) is a focusable span that opens by
+          // Ctrl+click or Ctrl+Enter through the main process, which validates it again; a plain click only selects.
+          const link = token as Tokens.Link, href = link.href
+          if (!onOpenLink || !href.startsWith('https://')) return <span className="note-md-link" title={href}>{inline(link.tokens, depth + 1)} <small>({href})</small></span>
+          return <span className="note-md-link note-md-open" role="link" tabIndex={0} title="Ctrl+clique para abrir" aria-description={href}
+            onClick={event => { if (event.ctrlKey || event.metaKey) { event.preventDefault(); event.stopPropagation(); onOpenLink(href) } }}
+            onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); onOpenLink(href) } }}>
+            {inline(link.tokens, depth + 1)} <small>({href})</small></span>
+        }
         case 'image': { const image = token as Tokens.Image; return <span className="note-md-image">imagem: {decodeEntities(image.text)} ({image.href})</span> }
         case 'checkbox': {
           // Clickable only when its marker was located in the original text; otherwise it only shows its state.

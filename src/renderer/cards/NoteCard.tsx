@@ -64,7 +64,12 @@ export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBod
     if (next === null) { setMessage('Marcação recusada: o item não está mais nessa posição.'); return }
     textRef.current = next; edit(next); save()
   }
-  const rendered = useMemo(() => mode === 'read' ? renderNoteMarkdown(text, offset => toggle(text, revision, offset)) : null, [mode, text, revision])
+  // K4: Ctrl+click (or Ctrl+Enter) on an https link asks the main process to open it; a refusal shows in the footer.
+  const openLink = (url: string) => {
+    const why = { sender: 'pedido fora da janela principal', url: 'endereço não permitido', 'open-failed': 'o sistema não abriu o navegador' } as const
+    api.openNoteLink(url).then(result => setMessage(result.ok ? '' : `Link não aberto: ${why[result.reason]}.`), error => setMessage(`Link não aberto: ${String(error)}`))
+  }
+  const rendered = useMemo(() => mode === 'read' ? renderNoteMarkdown(text, offset => toggle(text, revision, offset), openLink) : null, [mode, text, revision])
   const toRead = () => { save(); setMode('read') }
   const toEdit = () => { caretToEnd.current = true; setMode('edit') }
   const adopt = (content: string, next: number) => {

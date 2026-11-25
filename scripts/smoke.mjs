@@ -296,12 +296,27 @@ try {
   // K3: a task box in Ler flips only its marker, through the same save (revision +1), and the CLI reads [x].
   await activate('Plano do dia')
   await noteReader.dblclick()
-  await noteEditor.fill('ação 🙂 persistida\n\n- [ ] tarefa')
+  await noteEditor.fill('ação 🙂 persistida\n\n- [ ] tarefa\n\n[site](https://example.com/nota?k=1)')
   await noteEditor.press('Escape')
   await page.locator('.card.note .card-state', { hasText: 'r2' }).waitFor()
   await noteReader.getByRole('checkbox', { name: 'Marcar item da lista' }).click()
   await page.locator('.card.note .card-state', { hasText: 'r3' }).waitFor()
   await noteReader.getByRole('checkbox', { name: 'Marcar item da lista', checked: true }).waitFor()
+  // K4: Ctrl+click on an https link goes through openNoteLink to shell.openExternal, replaced here in the main process
+  // by a recorder (checked before any click, so no real browser can open); a plain click opens nothing.
+  const replaced = await application.evaluate(({ shell }) => {
+    const fake = async url => { globalThis.__smokeOpened.push(url) }
+    globalThis.__smokeOpened = []; shell.openExternal = fake
+    return shell.openExternal === fake
+  })
+  if (!replaced) throw new Error('shell.openExternal não foi substituído; o smoke não clica em link real')
+  const opened = () => application.evaluate(() => globalThis.__smokeOpened)
+  const noteLink = noteReader.getByRole('link', { name: /site/ })
+  await noteLink.click()
+  await page.waitForTimeout(300)
+  if ((await opened()).length) throw new Error('Clique simples abriu link')
+  await noteLink.click({ modifiers: ['Control'] })
+  await until('Ctrl+clique abriu o link pelo main', async () => (await opened()).includes('https://example.com/nota?k=1'))
   // The edge above was saved behind the renderer's back; switching the note's mode saved the renderer's layout over it.
   await setEdges([{ id: edge.id, source: edge.terminal, target: edge.note }])
   await page.evaluate(async ({ id, note }) => { await window.stcore.input(id, `$r = stcore note read ${note} 2>&1; 'TASK_' + ([string]$r -match '- \\[x\\] tarefa')\r`) }, { id, note: edge.note })

@@ -36,6 +36,33 @@ describe('renderNoteMarkdown', () => {
     expect(out).toContain('site <small>(https://example.com)</small>')
     expect(out).toContain('(javascript:alert(1))')
   })
+  it('K4: only https links are actionable, with the exact destination, and nothing has an href', () => {
+    const element = (text: string) => renderNoteMarkdown(text, undefined, () => {})
+    const out = renderToStaticMarkup(createElement(Fragment, null, element('[a](http://x.example) [b](javascript:alert(1)) [c](data:text/html,x) [d](./rel) [e](//host/x) [f](HTTPS://up.example) [g](https://ok.example/p?q=1#h) <https://auto.example/z> www.gfm.example')))
+    expect(out).not.toMatch(/href=|<a\b/)
+    expect(out.match(/role="link"/g)?.length).toBe(2)
+    expect(out).toContain('aria-description="https://ok.example/p?q=1#h"')
+    expect(out).toContain('aria-description="https://auto.example/z"')
+    expect(out).toContain('title="Ctrl+clique para abrir"')
+    expect(html('[g](https://ok.example)')).not.toContain('role="link"') // without the callback: text only
+    // The handler gets the token's destination exactly, on Ctrl+click or Ctrl+Enter only.
+    const opened: string[] = []
+    const find = (node: unknown): { props: Record<string, (event: unknown) => void> } | undefined => {
+      if (!node || typeof node !== 'object') return
+      if (Array.isArray(node)) { for (const child of node) { const hit = find(child); if (hit) return hit } return }
+      const props = (node as { props?: Record<string, unknown> }).props
+      if (props?.role === 'link') return node as never
+      return find(props?.children)
+    }
+    const link = find(renderNoteMarkdown('[g](https://ok.example/a%20b)', undefined, href => opened.push(href)))!
+    const event = (extra: object) => ({ preventDefault() {}, stopPropagation() {}, ctrlKey: false, metaKey: false, key: '', ...extra })
+    link.props.onClick(event({}))
+    link.props.onKeyDown(event({ key: 'Enter' }))
+    expect(opened).toEqual([])
+    link.props.onClick(event({ ctrlKey: true }))
+    link.props.onKeyDown(event({ ctrlKey: true, key: 'Enter' }))
+    expect(opened).toEqual(['https://ok.example/a%20b', 'https://ok.example/a%20b'])
+  })
   it('turns an image into text, with no element that loads it', () => {
     const out = html('![gato](https://example.com/g.png)')
     expect(out).toContain('imagem: gato (https://example.com/g.png)')
