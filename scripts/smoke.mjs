@@ -13,7 +13,9 @@ const FORM = '<!doctype html><title>Fixture Form</title><p id="msg">Aguardando</
 // a redirect to it (main follows it, authorizing the hop) and one that never answers (cut by a revocation).
 const componentHits = { slow: 0, data: 0 }
 const TRELLO_AUTH = 'OAuth oauth_consumer_key="smoke-key", oauth_token="smoke-token"'
-const trello = { mode: 'ok', calls: [], badAuth: 0, writes: [], moved: {} }
+const trello = { mode: 'ok', calls: [], badAuth: 0, writes: [], moved: {}, gone: new Set(), created: [], scopes: [] }
+// v3 W3: one key reads and writes; the host's scope check is a GET of the bare path (no query).
+const TRELLO_WRITE_AUTH = TRELLO_AUTH
 const fixture = createServer((request, response) => {
   const path = new URL(request.url ?? '/', 'http://localhost').pathname
   if (path === '/component-data') { componentHits.data++; response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"smoke":"ok"}'); return }
@@ -29,12 +31,31 @@ const fixture = createServer((request, response) => {
       let body = ''
       request.on('data', chunk => { body += chunk })
       request.on('end', () => {
-        trello.writes.push({ method: request.method, path, auth: request.headers.authorization, body })
-        // v2 V4: a move takes effect on the fake board (the next GET shows the card in its new list).
-        if (request.method === 'PUT' && path === '/1/cards/c1') { try { const idList = JSON.parse(body).idList; if (idList) trello.moved.c1 = idList } catch { /* not JSON */ } }
-        json({ id: 'c1' })
+        const search = new URL(request.url ?? '/', 'http://localhost').search
+        trello.writes.push({ method: request.method, path, search, auth: request.headers.authorization, body })
+        let parsed = {}
+        try { parsed = body ? JSON.parse(body) : {} } catch { /* not JSON */ }
+        const card = path.match(/^\/1\/cards\/([a-z0-9]+)$/)?.[1]
+        // v2 V4 / v3 W4: writes take effect on the fake board (the next GET shows them): move, create, archive, delete.
+        if (request.method === 'PUT' && card && parsed.idList) trello.moved[card] = parsed.idList
+        if (request.method === 'PUT' && card && search === '?closed=true') trello.gone.add(card)
+        if (request.method === 'PUT' && card && search === '?closed=false') trello.gone.delete(card)
+        if (request.method === 'DELETE' && card) trello.gone.add(card)
+        if (request.method === 'POST' && path === '/1/cards') {
+          const idList = new URLSearchParams(search).get('idList')
+          const created = { id: `cn${trello.created.length + 1}`, name: parsed.name, desc: '', idList, idLabels: [], idMembers: [], due: null, dueComplete: false, shortUrl: 'https://trello.com/c/new', badges: {}, pos: 9 }
+          trello.created.push(created)
+          return json({ id: created.id, idBoard: 'board1', name: created.name })
+        }
+        json({ id: card ?? 'c1' })
       })
       return
+    }
+    // v3 W1/W2: the host's scope check (GET with the write token): a card or a list answers the board it belongs to.
+    const scoped = path.match(/^\/1\/(cards|lists)\/([a-z0-9]+)$/)
+    if (scoped && request.headers.authorization === TRELLO_WRITE_AUTH && !new URL(request.url ?? '/', 'http://localhost').search) {
+      trello.scopes.push(path)
+      return json({ id: scoped[2], idBoard: scoped[2] === 'lx' ? 'board9' : 'board1' })
     }
     if (request.headers.authorization !== TRELLO_AUTH) { trello.badAuth++; response.writeHead(401); response.end('invalid token'); return }
     if (path === '/1/members/me') return json({ id: 'me1', username: 'smoke', fullName: 'Smoke User' })
@@ -43,7 +64,9 @@ const fixture = createServer((request, response) => {
     if (path === '/1/boards/board1') {
       if (trello.mode === '401') { response.writeHead(401); response.end(); return }
       if (trello.mode === 'huge') { response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"id":"board1","lists":[],"cards":[],"pad":"' + 'x'.repeat(1100000) + '"}'); return }
-      return json({ id: 'board1', name: 'Quadro Smoke', url: 'https://trello.com/b/smoke', lists: [{ id: 'l1', name: 'A fazer', pos: 1 }, { id: 'l2', name: 'Feito', pos: 2 }],
+      // v3 W4: the board follows the writes (moved list, created cards, archived or deleted ones gone).
+      const boardJson = board => json({ ...board, cards: [...board.cards, ...trello.created].filter(card => !trello.gone.has(card.id)).map(card => ({ ...card, idList: trello.moved[card.id] ?? card.idList })) })
+      return boardJson({ id: 'board1', name: 'Quadro Smoke', url: 'https://trello.com/b/smoke', lists: [{ id: 'l1', name: 'A fazer', pos: 1 }, { id: 'l2', name: 'Feito', pos: 2 }],
         labels: [{ id: 'g1', name: 'bug', color: 'red' }], members: [{ id: 'me1', fullName: 'Smoke User', initials: 'SU', username: 'smoke' }],
         cards: [{ id: 'c1', name: 'Cartão <b>um</b>', desc: 'Descrição <img src=x onerror=alert(1)>', idList: trello.moved.c1 ?? 'l1', idLabels: ['g1'], idMembers: ['me1'], due: '2020-01-01T00:00:00.000Z', dueComplete: false, shortUrl: 'https://trello.com/c/c1', badges: { checkItems: 3, checkItemsChecked: 1, comments: 2, attachments: 0 }, pos: 1 },
           { id: 'c2', name: 'Cartão dois', desc: '', idList: trello.mode === 'changed' ? 'l1' : 'l2', idLabels: [], idMembers: [], due: null, dueComplete: false, shortUrl: 'https://trello.com/c/c2', badges: {}, pos: 1 },
@@ -78,8 +101,7 @@ userComponent('hello', 'Falso', {})
   cpSync(resolve('components', 'trello'), target, { recursive: true })
   const manifest = JSON.parse(readFileSync(resolve(target, 'component.json'), 'utf8'))
   manifest.id = 'trello-smoke'; manifest.name = 'Trello Smoke'; manifest.requests.http = [fixtureOrigin]; manifest.secrets[0].origins = [fixtureOrigin]
-  // v2 V4: the factory's write token (use actions, in parts) and its three actions, pointed at this smoke's origin.
-  manifest.secrets[1].origins = [fixtureOrigin]
+  // v3 W3: the one key (GET for http.request, also the executor's) and every action, pointed at this smoke's origin.
   for (const action of manifest.actions) action.origin = fixtureOrigin
   writeFileSync(resolve(target, 'component.json'), JSON.stringify(manifest))
   const script = readFileSync(resolve(target, 'trello.js'), 'utf8')
@@ -162,7 +184,9 @@ const usageState = session => ({ scannedAt: '2026-11-15T10:00:00.000Z', provider
 writeFileSync(usageFake, JSON.stringify(usageState(20)))
 // Trello T3/T4: staticcore.open writes the url here (STCORE_OPEN_FAKE, unpackaged only), never a browser.
 const openFake = resolve(directory, 'opened.txt')
-const start = () => electron.launch({ args: ['.'], env: { ...env, STCORE_USAGE_FAKE: usageFake, STCORE_OPEN_FAKE: openFake,STCORE_INSTANCE: `smoke-${Date.now()}`, STCORE_DATA_DIR: directory, STCORE_SHELL_ISOLATION: '1', STCORE_NO_AUTORUN: '1', SMOKE_AGENT_OUT: agentOut } })
+// The flags keep the window painting when it is covered or the screen is locked: without them the terminals' DOM rows
+// stay blank and every step that reads a card's screen times out.
+const start = () => electron.launch({ args: ['.', '--disable-features=CalculateNativeWinOcclusion', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'], env: { ...env, STCORE_USAGE_FAKE: usageFake, STCORE_OPEN_FAKE: openFake,STCORE_INSTANCE: `smoke-${Date.now()}`, STCORE_DATA_DIR: directory, STCORE_SHELL_ISOLATION: '1', STCORE_NO_AUTORUN: '1', SMOKE_AGENT_OUT: agentOut } })
 let application = await start()
 const errors = []
 try {
@@ -530,6 +554,15 @@ try {
     const lines = [...rows.children].map(row => row.textContent.replace(/\s/g, ''))
     return lines.slice(lines.findLastIndex(line => line.startsWith('PS'))).join('')
   })
+  // The same line read from the PTY's own screen, for when the DOM rows are blank or garbled (covered window, a fit
+  // redrawing the wrapped prompt): what follows the last prompt, with no line break after it, was typed and not run.
+  const ptyLine = name => page.evaluate(async title => {
+    const node = (await window.stcore.workspaces())[0].layout.nodes.find(node => node.data.title === title)
+    const data = (await window.stcore.snapshot(node.data.sessionId)).data.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+    const tail = data.slice(data.lastIndexOf('PS '))
+    return /[\r\n]/.test(tail.trimEnd()) ? '' : tail.replace(/\s/g, '')
+  }, name).catch(() => '')
+  const wasTyped = async (name, expected) => expected.test(await promptLine(name)) || expected.test(await ptyLine(name))
   const restored = async () => { const titles = Object.fromEntries((await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes)).map(node => [node.id, node.data.title])); return (await boot()).map(item => ({ title: titles[item.nodeId], state: item.state, reason: item.reason, resume: item.resume, association: item.association })) }
   const expectedBoot = JSON.stringify([{ title: 'Último nome', state: 'prefilled', reason: 'no_autorun', resume: 'exact', association: 'saved' }, { title: 'Legado', state: 'prefilled', reason: 'no_autorun', resume: 'exact', association: 'saved' }])
   await until('boot restaurou os dois cards sem Enter', async () => JSON.stringify(await restored()) === expectedBoot, 30000)
@@ -539,10 +572,10 @@ try {
     // line was typed redraws a wrapped prompt with gaps and overwritten cells (the product holds the resize only when an
     // Enter follows, never under STCORE_NO_AUTORUN). The text still on the last prompt's line means it did not run.
     const expected = new RegExp(`^PS.*${typed}`)
-    await until(`boot pré-digitou em ${name}`, async () => expected.test(await promptLine(name)), 20000)
+    await until(`boot pré-digitou em ${name}`, async () => wasTyped(name, expected), 20000)
       .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ line: await promptLine(name), alert: await page.locator('[role=alert]').allInnerTexts(), saved: await page.evaluate(async title => { const node = (await window.stcore.workspaces())[0].layout.nodes.find(node => node.data.title === title); return { data: node.data, screen: await window.stcore.snapshot(node.data.sessionId).then(snapshot => snapshot.data.slice(-300), String) } }, name) })}`) })
     await page.waitForTimeout(800)
-    if (!expected.test(await promptLine(name))) throw new Error(`O boot executou o comando de ${name}: ${await promptLine(name)}`)
+    if (!await wasTyped(name, expected)) throw new Error(`O boot executou o comando de ${name}: ${await promptLine(name)}`)
   }
   // A1a: choosing a component makes the canvas its drawing tool; the drawn area becomes the card, at the drawn size, and
   // its options open. Esc leaves the tool (a drag pans again); a rectangle below the minimum is discarded.
@@ -639,10 +672,10 @@ try {
   if (kept.preset !== 'claude' || kept.startup !== verbatim || kept.autoResume !== true || 'cwd' in kept) throw new Error('saveLayout alterou as opções do terminal: ' + JSON.stringify(kept))
   // As in the boot's check: a fit right after the prefill may garble the wrapped prompt's cells, not the typed text.
   const typedStartup = /^PS.*claude--modelopus--advisoropus/
-  await until('startup pré-digitado no Terminal desenhado', async () => typedStartup.test(await promptLine('Claude')))
+  await until('startup pré-digitado no Terminal desenhado', async () => wasTyped('Claude', typedStartup))
     .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ line: await promptLine('Claude'), alert: await page.locator('[role=alert]').allInnerTexts() })}`) })
   await page.waitForTimeout(800)
-  if (!typedStartup.test(await promptLine('Claude'))) throw new Error('O startup rodou com STCORE_NO_AUTORUN: ' + await promptLine('Claude'))
+  if (!await wasTyped('Claude', typedStartup)) throw new Error('O startup rodou com STCORE_NO_AUTORUN: ' + await promptLine('Claude'))
   // A Shell runs nothing: its prompt stays bare.
   await choose('Terminal')
   await draw(480, 470, 300, 200)
@@ -1864,26 +1897,33 @@ try {
   const trelloRenamed = page.getByRole('button', { name: 'Renomear Trello Smoke', exact: true })
   const trelloCard = shown('.card.component').filter({ has: trelloRenamed })
   await trelloDialog.locator('input[aria-label="API key de Trello"]').fill('smoke-key')
-  await trelloDialog.locator('input[aria-label="Token (somente leitura) de Trello"]').fill('smoke-token')
+  await trelloDialog.locator('input[aria-label="Token de Trello"]').fill('smoke-token')
   await trelloDialog.getByRole('group', { name: 'Trello', exact: true }).getByRole('button', { name: 'Definir', exact: true }).click()
   await trelloDialog.getByText('Trello: definida.').waitFor()
-  await trelloDialog.locator('input[aria-label="API key de Trello (escrita)"]').fill('smoke-key')
-  await trelloDialog.locator('input[aria-label="Token com escrita de Trello (escrita)"]').fill('smoke-write')
-  await trelloDialog.getByRole('group', { name: 'Trello (escrita)', exact: true }).getByRole('button', { name: 'Definir', exact: true }).click()
-  await trelloDialog.getByText('Trello (escrita): definida.').waitFor()
   await trelloDialog.getByRole('button', { name: 'Concluir', exact: true }).click()
   await trelloDialog.waitFor({ state: 'detached' })
   await until('Falta configurar some depois da chave', async () => await trelloCard.locator('.card-hint', { hasText: 'Falta configurar' }).count() === 0, 10000)
   await trelloCard.locator('.card-hint', { hasText: 'pede acesso a' }).getByRole('button', { name: 'Revisar', exact: true }).click()
   const trelloGrants = page.getByRole('dialog', { name: 'Componente: Trello Smoke' })
-  for (const capability of [`Rede: ${fixtureOrigin}`, 'Abrir links: https://trello.com', 'Chave: Trello', 'Chave: Trello (escrita)', 'Ação: move', 'Entregar a agentes', 'Anexar a notas', 'Armazenamento']) {
-    await trelloGrants.getByRole('group', { name: capability, exact: true }).getByRole('button', { name: 'Permitir', exact: true }).click()
+  for (const capability of [`Rede: ${fixtureOrigin}`, 'Abrir links: https://trello.com', 'Chave: Trello', 'Ação: move', 'Entregar a agentes', 'Anexar a notas', 'Armazenamento']) {
+    // v3: the panel is long now (every action and Agir sem perguntar); a DOM click avoids the scroll container.
+    await trelloGrants.getByRole('group', { name: capability, exact: true }).getByRole('button', { name: 'Permitir', exact: true }).evaluate(node => node.click())
     await trelloGrants.getByRole('group', { name: capability, exact: true }).getByRole('button', { name: 'Permitir', exact: true, pressed: true }).waitFor()
   }
   await trelloGrants.getByRole('button', { name: 'Concluir', exact: true }).click()
   await trelloGrants.waitFor({ state: 'detached' })
-  const trelloFrame = page.frameLocator(`.workspace-canvas:not([hidden]) iframe.component-view[data-component-instance="${await trelloCard.locator('iframe.component-view').getAttribute('data-component-instance')}"]`)
+  const trelloInstance = await trelloCard.locator('iframe.component-view').getAttribute('data-component-instance')
+  const trelloFrame = page.frameLocator(`.workspace-canvas:not([hidden]) iframe.component-view[data-component-instance="${trelloInstance}"]`)
   await trelloFrame.locator('#body[data-phase=noboard]').waitFor({ timeout: 20000 })
+  // v3 W3 (decision 7): the preset is for factory packages only; this smoke's Trello is a user copy, so it is refused
+  // (the preset itself, scope waiting and granting on the pick, is covered by trello-w3.test.ts).
+  const presetTarget = await page.evaluate(async () => { const workspace = (await window.stcore.workspaces()).find(each => each.layout.nodes.some(node => node.data.title === 'Trello Smoke')); return { ws: workspace.id, node: workspace.layout.nodes.find(node => node.data.title === 'Trello Smoke').id } })
+  const presetCall = (method, extra) => page.evaluate(async ({ ws, node, instance, method, extra }) => {
+    const proof = (await window.stcore.componentStatus(ws, node, instance)).proof
+    return method === 'apply' ? window.stcore.componentPresetApply(ws, node, proof) : method === 'view' ? window.stcore.componentActionGrants(ws, node, proof) : window.stcore.componentActionGrantsEdit(ws, node, proof, extra)
+  }, { ...presetTarget, instance: trelloInstance, method, extra })
+  const preset = await presetCall('apply').then(result => 'aplicou ' + JSON.stringify(result), error => String(error))
+  if (!preset.includes('component_permission_denied')) throw new Error('Preset de fábrica aplicado a um pacote do usuário: ' + preset)
   await trelloFrame.getByRole('button', { name: 'Escolher quadro', exact: true }).evaluate(node => node.click())
   await trelloFrame.getByRole('button', { name: 'Quadro Smoke', exact: true }).evaluate(node => node.click())
   await trelloFrame.locator('#body[data-phase=ok] .col').first().waitFor({ timeout: 20000 })
@@ -1971,7 +2011,7 @@ try {
   if (proposed.status !== 0 || proposed.json?.state !== 'pending') throw new Error('component act: ' + JSON.stringify(proposed))
   await band.waitFor({ timeout: 15000 })
   const bandText = await band.textContent()
-  if (!bandText.includes('Mover para a lista') || !bandText.includes(`PUT ${fixtureOrigin}/1/cards/c1`) || !bandText.includes('Lista') || !bandText.includes('l2')) throw new Error('Faixa: ' + bandText)
+  if (!bandText.includes('Mover') || !bandText.includes(`PUT ${fixtureOrigin}/1/cards/c1`) || !bandText.includes('Lista') || !bandText.includes('l2')) throw new Error('Faixa: ' + bandText)
   if (await band.getByRole('button', { name: 'Aprovar uma vez', exact: true }).isEnabled()) throw new Error('Aprovar habilitado antes do atraso')
   await band.focus()
   await page.keyboard.press('Escape')
@@ -1984,25 +2024,16 @@ try {
   await page.waitForTimeout(900)
   await band.getByRole('button', { name: 'Aprovar uma vez', exact: true }).click()
   await until('recibo confirmado', async () => (await actStatus(approved))?.state === 'confirmed', 15000)
-  if (trello.writes.length !== 1 || trello.writes[0].method !== 'PUT' || trello.writes[0].path !== '/1/cards/c1' || trello.writes[0].auth !== 'OAuth oauth_consumer_key="smoke-key", oauth_token="smoke-write"' || trello.writes[0].body !== '{"idList":"l2"}') throw new Error('PUT do executor: ' + JSON.stringify(trello.writes))
+  if (trello.writes.length !== 1 || trello.writes[0].method !== 'PUT' || trello.writes[0].path !== '/1/cards/c1' || trello.writes[0].auth !== TRELLO_AUTH || trello.writes[0].body !== '{"idList":"l2"}') throw new Error('PUT do executor: ' + JSON.stringify(trello.writes))
   // v2 V4: the confirmed receipt reaches the component (on('actions')), which reads the board again: c1 is now in Feito.
   await until('c1 mudou de coluna', async () => await trelloFrame.locator('section.col[aria-label="Feito"] .tc[data-card=c1]').count() === 1, 20000)
   const repeated = await act(approved)
   if (repeated.json?.state !== 'confirmed' || repeated.json?.duplicate !== true) throw new Error('repetir o pedido: ' + JSON.stringify(repeated))
   await page.waitForTimeout(500)
   if (trello.writes.length !== 1 || await band.count()) throw new Error('repetir enviou de novo ou reabriu a faixa: ' + JSON.stringify(trello.writes))
-  // v2 V4: without the write token the approved proposal fails before any send (failed_unsent).
-  await page.evaluate(async () => {
-    const workspace = (await window.stcore.workspaces()).find(each => each.layout.nodes.some(node => node.data.title === 'Trello Smoke'))
-    await window.stcore.componentSecretRemove(workspace.id, 'trello-smoke', 'trelloWrite')
-  })
-  const unsent = randomUUID()
-  await agentRun(['component', 'act', 'Trello Smoke', 'move', '--param', 'id=c1', '--param', 'idList=l1', '--request-id', unsent, '--json'])
-  await band.waitFor({ timeout: 15000 })
-  await page.waitForTimeout(900)
-  await band.getByRole('button', { name: 'Aprovar uma vez', exact: true }).click()
-  await until('sem token de escrita: failed_unsent', async () => { const receipt = await actStatus(unsent); return receipt?.state === 'failed_unsent' && receipt.code === 'component_credential_unavailable' }, 15000)
-  if (trello.writes.length !== 1) throw new Error('sem token de escrita enviou: ' + JSON.stringify(trello.writes))
+  // v3 W3 (decision 6): the one key serves http.request only with GET; a PUT through it is refused before any send.
+  const putRefused = await trelloFrame.locator('body').evaluate(origin => window.staticcore.http.request({ url: origin + '/1/cards/c1', method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{"idList":"l1"}' }).then(() => 'enviou', error => String(error && error.message || error)), fixtureOrigin)
+  if (!putRefused.includes('component_http_denied') || trello.writes.length !== 1) throw new Error('PUT por http.request com a chave: ' + JSON.stringify({ putRefused, writes: trello.writes }))
   // v2 V5 (§23): Entregar a… on task c2 lists the linked agent card (Criado), the host's band shows the destination and
   // the fixed text, and after Aprovar the fake agent receives it by the normal message path; the badge says enviada.
   const c2 = trelloFrame.locator('.tc[data-card=c2]')
@@ -2050,6 +2081,94 @@ try {
   const finalNote = await noteText()
   if (!finalNote.startsWith('Conteúdo do usuário, editado durante a espera\n\n> Copiado do Trello')) throw new Error('A nota perdeu conteúdo ou não anexou ao fim: ' + finalNote.slice(0, 300))
   await until('selo copiada', async () => (await c2.locator('.cp-badge').textContent().catch(() => '')) === 'copiada para Notas Smoke', 15000)
+  // v3 W2 + W4 (plano-trello-v3, decisions 1, 2 and 5): grants through the host's API (Permissões → Agir sem perguntar)
+  // make writes go with no band, from the iframe and from stcore component act; each one checked on the fake server
+  // (method, path, query, body, write token) after the scope GETs; the negatives send nothing.
+  {
+    const workspaceId = noteSmoke.workspace
+    const instance = await trelloCard.locator('iframe.component-view').getAttribute('data-component-instance')
+    const grantArgs = { ws: workspaceId, node: trelloNode, instance }
+    const grantView = () => page.evaluate(async ({ ws, node, instance }) => window.stcore.componentActionGrants(ws, node, (await window.stcore.componentStatus(ws, node, instance)).proof), grantArgs)
+    const grantEdit = edit => page.evaluate(async ({ ws, node, instance, edit }) => window.stcore.componentActionGrantsEdit(ws, node, (await window.stcore.componentStatus(ws, node, instance)).proof, edit), { ...grantArgs, edit })
+    let view = await grantView()
+    const writeKeys = view.actions.filter(action => action.risk === 'write').map(action => action.key)
+    if (view.actions.find(action => action.key === 'delete')?.risk !== 'destructive' || !writeKeys.includes('create') || writeKeys.includes('delete') || !view.actions.every(action => action.scopeReady)) throw new Error('Concessões do Trello: ' + JSON.stringify(view))
+    view = await grantEdit({ revision: view.revision, actor: 'component', allowed: true, change: { kind: 'actions', keys: [...writeKeys, 'delete'] } })
+    view = await grantEdit({ revision: view.revision, actor: 'agent', allowed: true, change: { kind: 'actions', keys: [...writeKeys, 'delete'] } })
+    const stale = await grantEdit({ revision: 'f'.repeat(64), actor: 'agent', allowed: true, change: { kind: 'destructive' } }).then(() => 'aceitou', error => String(error))
+    if (!stale.includes('component_action_stale')) throw new Error('Revisão vencida aceita: ' + stale)
+    const base = trello.writes.length
+    const fresh = () => trello.writes.slice(base)
+    const actAgent = (action, ...params) => agentRun(['component', 'act', 'Trello Smoke', action, ...params.flatMap(param => ['--param', param]), '--request-id', randomUUID(), '--json'])
+    const settled = async (label, result, state) => {
+      const requestId = result.json?.requestId
+      if (!requestId) throw new Error(label + ': ' + JSON.stringify(result))
+      let receipt = result.json
+      await until(label, async () => { receipt = (await agentRun(['component', 'act', '--status', requestId, '--json'])).json; return receipt?.state === state }, 15000)
+        .catch(error => { throw new Error(error.message + ': ' + JSON.stringify(receipt)) })
+      return receipt
+    }
+    // Criar no rodapé de A fazer, pelo iframe: POST com idList na query, o corpo exato, nenhuma faixa; o cartão novo
+    // (id devolvido pelo corpo) aparece aberto.
+    const todo = trelloFrame.locator('section.col[aria-label="A fazer"]')
+    await todo.getByRole('button', { name: '+ Cartão', exact: true }).evaluate(node => node.click())
+    await todo.locator('.add input').fill('Novo smoke')
+    await todo.locator('.add input').press('Enter')
+    await until('POST do criar', async () => fresh().some(write => write.method === 'POST'), 15000)
+    const created = fresh().find(write => write.method === 'POST')
+    if (created.path !== '/1/cards' || created.search !== '?idList=l1' || created.body !== '{"name":"Novo smoke","pos":"bottom"}' || created.auth !== TRELLO_WRITE_AUTH || !trello.scopes.includes('/1/lists/l1')) throw new Error('Criar: ' + JSON.stringify({ created, scopes: trello.scopes }))
+    await trelloFrame.locator('.tc[data-card=cn1] .tc-h[aria-expanded=true]').waitFor({ timeout: 20000 })
+    if (await band.count()) throw new Error('Criar com concessão abriu a faixa')
+    // Mover pelo agente (stcore component act): confirmado sem faixa, um PUT, as duas verificações de escopo.
+    await settled('mover pelo agente sem faixa', await actAgent('move', 'id=c2', 'idList=l2'), 'confirmed')
+    const moved = fresh().filter(write => write.path === '/1/cards/c2')
+    if (moved.length !== 1 || moved[0].method !== 'PUT' || moved[0].body !== '{"idList":"l2"}' || !trello.scopes.includes('/1/cards/c2') || !trello.scopes.includes('/1/lists/l2') || await band.count()) throw new Error('Mover pelo agente: ' + JSON.stringify(fresh()))
+    await until('c2 em Feito', async () => await trelloFrame.locator('section.col[aria-label="Feito"] .tc[data-card=c2]').count() === 1, 20000)
+    // Lista de outro quadro: a verificação recusa e nada é enviado.
+    const before = fresh().length
+    const outside = await settled('lista de outro quadro recusada', await actAgent('move', 'id=c2', 'idList=lx'), 'failed_unsent')
+    if (outside.code !== 'component_action_scope_denied' || fresh().length !== before) throw new Error('Escopo: ' + JSON.stringify({ outside, writes: fresh() }))
+    // Arquivar pelo iframe e desfazer pelo rodapé: closed=true e closed=false na query, o cartão some e volta.
+    const newCard = trelloFrame.locator('.tc[data-card=cn1]')
+    await newCard.getByRole('button', { name: 'Arquivar', exact: true }).evaluate(node => node.click())
+    await until('arquivado', async () => fresh().some(write => write.path === '/1/cards/cn1' && write.search === '?closed=true'), 15000)
+    await trelloFrame.locator('#undo').getByRole('button', { name: 'Desfazer', exact: true }).waitFor({ timeout: 20000 })
+    await until('cn1 some do quadro', async () => await newCard.count() === 0, 20000)
+    await trelloFrame.locator('#undo').getByRole('button', { name: 'Desfazer', exact: true }).evaluate(node => node.click())
+    await until('restaurado', async () => fresh().some(write => write.path === '/1/cards/cn1' && write.search === '?closed=false'), 15000)
+    await until('cn1 volta', async () => await newCard.count() === 1, 20000)
+    // Excluir pelo iframe sem concessão de exclusão: o segundo clique leva à faixa; Esc nega, nada sai.
+    const quiet = fresh().length
+    if (await newCard.locator('.tc-h').getAttribute('aria-expanded') !== 'true') await newCard.locator('.tc-h').evaluate(node => node.click())
+    await newCard.getByRole('button', { name: 'Excluir…', exact: true }).evaluate(node => node.click())
+    await newCard.getByRole('button', { name: 'Confirmar exclusão', exact: true }).evaluate(node => node.click())
+    await band.waitFor({ timeout: 15000 })
+    if (!(await band.textContent()).includes(`DELETE ${fixtureOrigin}/1/cards/cn1`)) throw new Error('Faixa da exclusão: ' + await band.textContent())
+    await band.focus(); await page.keyboard.press('Escape'); await band.waitFor({ state: 'detached', timeout: 10000 })
+    // Excluir pelo agente: com a ação concedida mas sem o interruptor, pede a faixa (Esc nega, nada sai)...
+    const asked = await actAgent('delete', 'id=cn1')
+    if (asked.json?.state !== 'pending') throw new Error('Excluir sem o interruptor não pediu a faixa: ' + JSON.stringify(asked))
+    await band.waitFor({ timeout: 15000 })
+    await band.focus(); await page.keyboard.press('Escape'); await band.waitFor({ state: 'detached', timeout: 10000 })
+    if (fresh().length !== quiet) throw new Error('Exclusão negada enviou: ' + JSON.stringify(fresh()))
+    // ...e com "Excluir sem perguntar" ligado para os agentes, sai direto: um DELETE sem corpo.
+    view = await grantView()
+    view = await grantEdit({ revision: view.revision, actor: 'agent', allowed: true, change: { kind: 'destructive' } })
+    if (!view.destructive.agent || view.destructive.component) throw new Error('Interruptor de exclusão: ' + JSON.stringify(view.destructive))
+    await settled('excluir pelo agente com o interruptor', await actAgent('delete', 'id=cn1'), 'confirmed')
+    const deleted = fresh().filter(write => write.method === 'DELETE')
+    if (deleted.length !== 1 || deleted[0].path !== '/1/cards/cn1' || deleted[0].body !== '' || await band.count()) throw new Error('Excluir: ' + JSON.stringify(fresh()))
+    await until('cn1 excluído', async () => await newCard.count() === 0, 20000)
+    // Revogado: volta a pedir a faixa e nada sai sem aprovação.
+    view = await grantView()
+    view = await grantEdit({ revision: view.revision, actor: 'agent', allowed: false, change: { kind: 'actions', keys: view.actions.filter(action => action.allowed.agent).map(action => action.key) } })
+    const after = fresh().length
+    const revoked = await actAgent('move', 'id=c2', 'idList=l1')
+    if (revoked.json?.state !== 'pending') throw new Error('Revogado não pediu a faixa: ' + JSON.stringify(revoked))
+    await band.waitFor({ timeout: 15000 })
+    await band.focus(); await page.keyboard.press('Escape'); await band.waitFor({ state: 'detached', timeout: 10000 })
+    if (fresh().length !== after) throw new Error('Revogado enviou: ' + JSON.stringify(fresh()))
+  }
   }
   await trelloFrame.locator('#f-queue').evaluate(node => node.click())
   await until('visão Minha fila', async () => (await trelloFrame.locator('.col.wide .tc').evaluateAll(cards => cards.map(card => card.dataset.card))).join() === 'c1,c3', 10000)
@@ -2077,5 +2196,5 @@ try {
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close(); fixture.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, granted on connecting with no dialog, band, Interromper revokes, new agent in the same card inherits (B3.3b, 5.30b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight, credential manager from the menu creates, lists and deletes a profile without showing the token, credential chosen and unselected (Nenhuma) for jira (B2 part 2)', 'studio: Novo componente from the Olá template, preview connected with settings and theme.get, console relay, CodeMirror typing + Ctrl+S reloads the preview, preview CSP blocks an outside fetch and its self-navigation is refused (same instance, revoked), export by IPC, import under another id through the review screen, closing ends the preview (T8)', 'component exposes (E4): Olá exposes contador and saudacao, the agent connected by an edge reads them with stcore component list/read (text, --json envelope untrusted:true, --key, stcore list section), component_not_connected revealing nothing without the edge and after removing it, Recarregar clears and the old binding fails (component_document_changed), the studio preview is never listed', 'component messages (Mensagens M4, §14): the connected agent sends text by name (shown by Olá) and --data {contador:7} by binding (read back by component read), a parallel burst gets component_limit_exceeded without the payload, the old binding after Recarregar is component_document_changed, the studio preview takes Enviar mensagem de teste (from Teste) and never a CLI send, no edge is component_not_connected, a manifest without messages is component_not_accepting and declared without on(message) is component_not_listening', 'card indicators (Acabamentos A1, §15): none without an edge, expose and messages buttons (counts only) with it, opening the dialog on Agentes, gone when the edge is removed', 'switch card to the copy (C1): Editar duplicates Tarefas with origin, the studio notice, Usar cópia… and Voltar ao original in the card menu open new instances, the grant is not copied and the original keeps its own, an imported package drops origin (shown in the review) and is not offered as a copy', 'draft in the preview (B1/B2): Ctrl+Shift+Enter shows the unsaved file in the preview with the disk untouched, Ctrl+S clears the band, an invalid draft manifest blocks the preview and Ver última prévia válida resumes', 'unique card names (N3): two Shell presets are Terminal and Terminal #2, renaming to another card\'s name in other case is refused in the card and by card:rename, Duplicar Terminal #2 gives Terminal #3, two new notes are Nota and Nota #2, the numbered name in quotes reaches the right connected note (stcore note read / list) and the right Shell (stcore ask "Terminal #2" runs the line there and replies)', 'Trello (T2): creating the card opens Chaves for the required secret in parts, the host joins key and token into the header the fake API checks, board picked from the list, columns, plain-text title and description, overdue/checklist/member, meus filter, truncated answer keeps the board marked desatualizado, 401 stops with its state', 'Trello (T3/T4): Abrir no Trello through staticcore.open (fake opener), an unconnected agent gets component_not_connected, the connected one reads status/board/index, asks detail by component send and reads task.<id>, a bad id is a closed code in requests, losing access clears the expose', 'Trello (T5): queue has the user tasks by due date, after a board change and an agent refresh changes says moved and created, queue and the Minha fila view follow', 'Trello v2 V1: search folds accents and needs every word, the footer says N tarefas expostas a M terminais ligados with M from readers (0, then 1 after the edge)', 'Trello v2 V3: an agent proposes move by stcore component act, the host band over the card shows the action, PUT and built path and the params, Aprovar starts disabled, Esc denies with no request, Aprovar uma vez makes exactly one PUT with the write token (use actions) and the body, repeating the request id returns the confirmed receipt with no second PUT', 'Trello v2 V4: the factory manifest\'s write token in parts and actions; after the confirmed move the component re-reads the board and c1 is in Feito; with the write token removed an approved move is failed_unsent with no request', 'Trello v2 V5: Entregar a… lists the linked agent card, the host band shows the destination and the fixed text (no description), after Aprovar it enters the agent\'s normal message queue with the Trello node as origin, the task is pinned and the badge says na fila de Criado', 'Trello v2 V6: Copiar para nota… lists the linked note, the band shows the note and the exact Markdown, the user edits the note during the wait, after Aprovar the block is appended at the end and the edit is kept, the badge says copiada', 'real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, granted on connecting with no dialog, band, Interromper revokes, new agent in the same card inherits (B3.3b, 5.30b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight, credential manager from the menu creates, lists and deletes a profile without showing the token, credential chosen and unselected (Nenhuma) for jira (B2 part 2)', 'studio: Novo componente from the Olá template, preview connected with settings and theme.get, console relay, CodeMirror typing + Ctrl+S reloads the preview, preview CSP blocks an outside fetch and its self-navigation is refused (same instance, revoked), export by IPC, import under another id through the review screen, closing ends the preview (T8)', 'component exposes (E4): Olá exposes contador and saudacao, the agent connected by an edge reads them with stcore component list/read (text, --json envelope untrusted:true, --key, stcore list section), component_not_connected revealing nothing without the edge and after removing it, Recarregar clears and the old binding fails (component_document_changed), the studio preview is never listed', 'component messages (Mensagens M4, §14): the connected agent sends text by name (shown by Olá) and --data {contador:7} by binding (read back by component read), a parallel burst gets component_limit_exceeded without the payload, the old binding after Recarregar is component_document_changed, the studio preview takes Enviar mensagem de teste (from Teste) and never a CLI send, no edge is component_not_connected, a manifest without messages is component_not_accepting and declared without on(message) is component_not_listening', 'card indicators (Acabamentos A1, §15): none without an edge, expose and messages buttons (counts only) with it, opening the dialog on Agentes, gone when the edge is removed', 'switch card to the copy (C1): Editar duplicates Tarefas with origin, the studio notice, Usar cópia… and Voltar ao original in the card menu open new instances, the grant is not copied and the original keeps its own, an imported package drops origin (shown in the review) and is not offered as a copy', 'draft in the preview (B1/B2): Ctrl+Shift+Enter shows the unsaved file in the preview with the disk untouched, Ctrl+S clears the band, an invalid draft manifest blocks the preview and Ver última prévia válida resumes', 'unique card names (N3): two Shell presets are Terminal and Terminal #2, renaming to another card\'s name in other case is refused in the card and by card:rename, Duplicar Terminal #2 gives Terminal #3, two new notes are Nota and Nota #2, the numbered name in quotes reaches the right connected note (stcore note read / list) and the right Shell (stcore ask "Terminal #2" runs the line there and replies)', 'Trello (T2): creating the card opens Chaves for the required secret in parts, the host joins key and token into the header the fake API checks, board picked from the list, columns, plain-text title and description, overdue/checklist/member, meus filter, truncated answer keeps the board marked desatualizado, 401 stops with its state', 'Trello (T3/T4): Abrir no Trello through staticcore.open (fake opener), an unconnected agent gets component_not_connected, the connected one reads status/board/index, asks detail by component send and reads task.<id>, a bad id is a closed code in requests, losing access clears the expose', 'Trello (T5): queue has the user tasks by due date, after a board change and an agent refresh changes says moved and created, queue and the Minha fila view follow', 'Trello v2 V1: search folds accents and needs every word, the footer says N tarefas expostas a M terminais ligados with M from readers (0, then 1 after the edge)', 'Trello v2 V3: an agent proposes move by stcore component act, the host band over the card shows the action, PUT and built path and the params, Aprovar starts disabled, Esc denies with no request, Aprovar uma vez makes exactly one PUT with the write token (use actions) and the body, repeating the request id returns the confirmed receipt with no second PUT', 'Trello v2 V4: the factory manifest\'s write token in parts and actions; after the confirmed move the component re-reads the board and c1 is in Feito; a PUT by http.request with the one GET-only key is component_http_denied with nothing sent', 'Trello v2 V5: Entregar a… lists the linked agent card, the host band shows the destination and the fixed text (no description), after Aprovar it enters the agent\'s normal message queue with the Trello node as origin, the task is pinned and the badge says na fila de Criado', 'Trello v3 W3: one key for reading and writing, the factory preset refused for a user package', 'Trello v3 W2+W4: grants by the host API (stale revision refused), create from the list footer with no band (POST, idList in the query, exact body, the new card opened from the returned id), an agent move with no band after both scope GETs, a list of another board refused with nothing sent, archive and Desfazer (closed=true/false), delete asks the band without the switch (iframe and agent, Esc sends nothing) and goes straight with Excluir sem perguntar, revoked grants go back to the band', 'Trello v2 V6: Copiar para nota… lists the linked note, the band shows the note and the exact Markdown, the user edits the note during the wait, after Aprovar the block is appended at the end and the edit is kept, the badge says copiada', 'real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)

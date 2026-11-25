@@ -24,9 +24,14 @@ const S = {
   // v2 V5: the "Entregar a…" menu (one card at a time) and, in memory, which task went to whom (gone when it closes).
   targets: null, handoffs: new Map(),
   // v2 V6: the "Copiar para nota…" menu and which task was copied to which note (in memory).
-  noteTargets: null, copies: new Map()
+  noteTargets: null, copies: new Map(),
+  // v3 W4: the column whose inline create is open (and its draft), the edit drafts per card, a delete waiting for its
+  // second click, the archived card the footer offers to undo and the card being dragged.
+  adding: null, edits: new Map(), confirmDelete: null, undo: null, dragging: null, focus: null
 }
-const WRITE_SECRET = 'trelloWrite'
+const UNDO_MS = 8000, CONFIRM_MS = 4000
+// v3 W3: one key reads (http.request, GET only) and writes (the host's executor, declared actions only).
+const WRITE_SECRET = SECRET
 let timer = null
 
 function el(tag, className, text) {
@@ -51,7 +56,7 @@ async function ready() {
   let status
   try { status = await window.staticcore.secrets.status() } catch { S.stale = 'A ponte não respondeu.'; return 'error' }
   const entry = (status || []).find(each => each.key === SECRET)
-  // v2 V4: the optional write token (use actions; only the host uses it, for an approved action).
+  // v3 W3: the same key also writes, only through the host's executor.
   const write = (status || []).find(each => each.key === WRITE_SECRET) || null
   if (JSON.stringify(write) !== JSON.stringify(S.write)) { S.write = write; void A.actions(write) }
   if (!entry || !entry.set) return 'nosecret'
@@ -211,6 +216,9 @@ function render() {
   stale.hidden = !(S.stale && board)
   stale.textContent = S.stale && board ? 'desatualizado: ' + S.stale + (S.nextAt ? ' Nova tentativa às ' + M.clock(S.nextAt) + '.' : '') : ''
   $('note').textContent = S.note
+  if (S.focus && board && board.cards.some(card => card.id === S.focus)) { const head = body.querySelector('.tc[data-card="' + S.focus + '"] .tc-h'); S.focus = null; if (head) { head.focus(); head.scrollIntoView({ block: 'nearest' }) } }
+  $('mode').textContent = canWrite() ? 'escrita' : 'somente leitura'
+  undoView()
   $('exposed').textContent = exposedText()
 }
 // Only what the bridge confirmed; the host gives the count of terminal cards linked to this card, never who.
@@ -289,6 +297,8 @@ function columns(board, now) {
     const head = el('h2', 'col-h'); head.append(el('span', 'col-n', list.name), el('span', 'mu', String(cards.length)))
     col.append(head)
     for (const card of cards) col.append(cardView(card, now))
+    dropZone(col, list, cards)
+    col.append(addView(list))
     wrap.append(col)
   }
   if (!shown.length) return message('Nenhum cartão com estes filtros.')
@@ -311,6 +321,11 @@ function cardView(card, now) {
   const people = el('span', 'who'); for (const member of card.members) { const avatar = el('span', 'av', member.initials); avatar.title = member.name; people.append(avatar) }
   meta.append(people)
   head.append(meta)
+  if (canWrite()) {
+    item.draggable = true
+    item.addEventListener('dragstart', event => { S.dragging = card.id; event.dataTransfer.setData('text/plain', card.id); event.dataTransfer.effectAllowed = 'move'; item.classList.add('drag') })
+    item.addEventListener('dragend', () => { S.dragging = null; item.classList.remove('drag') })
+  }
   item.append(head)
   if (open) {
     const more = el('div', 'tc-x')
@@ -344,31 +359,38 @@ function cardView(card, now) {
 // host sends with the write token); never http.request. Without the write token the controls are off and say why.
 const canWrite = () => !!(S.write && S.write.set && S.write.allowed)
 function writeOff() {
-  if (!S.write || !S.write.set) return 'Para mover, comentar ou marcar itens, defina o token com escrita em Configurações e chaves (Trello (escrita)).'
-  if (!S.write.allowed) return 'O token de escrita está definido, mas falta permitir “Chave: Trello (escrita)” em Permissões.'
+  if (!S.write || !S.write.set) return 'Para escrever, defina a chave Trello (API key e token de leitura e escrita) em Configurações e chaves.'
+  if (!S.write.allowed) return 'A chave Trello está definida, mas falta permitir “Chave: Trello” em Permissões.'
   return ''
 }
-async function propose(card, key, params, what) {
+async function propose(card, key, params, what, extra) {
   let receipt
   try { receipt = await window.staticcore.actions.propose(key, params) } catch (error) {
     S.mine.set('local:' + card.id, { cardId: card.id, what, failed: code(error) === 'component_permission_denied' ? 'sem permissão: permita “Ação” em Permissões' : code(error) || 'falhou' })
     render(); return
   }
   S.mine.delete('local:' + card.id)
-  S.mine.set(receipt.requestId, { cardId: card.id, what })
-  S.receipts.set(receipt.requestId, receipt)
+  S.mine.set(receipt.requestId, { cardId: card.id, what, key, name: card.name, ...extra })
+  if (settle(receipt)) void load('action')
   render()
+}
+// A receipt seen for the first time as confirmed (approved in the band, or sent directly under a grant, by this card
+// or by an agent) re-reads the board; the user's own archive offers its undo; a create that answered the new card's id
+// opens and focuses it once the board shows it.
+function settle(receipt) {
+  const before = S.receipts.get(receipt.requestId)
+  S.receipts.set(receipt.requestId, receipt)
+  if (receipt.state !== 'confirmed' || before && before.state === 'confirmed') return false
+  const mine = S.mine.get(receipt.requestId)
+  if (mine && mine.key === 'archive') { S.undo = { cardId: mine.cardId, name: mine.name, until: Date.now() + UNDO_MS }; setTimeout(() => { if (S.undo && Date.now() >= S.undo.until) { S.undo = null; render() } }, UNDO_MS + 50) }
+  const created = mine && mine.key === 'create' && receipt.body && typeof receipt.body.id === 'string' && /^[a-zA-Z0-9]{1,64}$/.test(receipt.body.id) ? receipt.body.id : null
+  if (created) { S.open.add(created); S.focus = created }
+  return true
 }
 function receipts(list) {
   if (!Array.isArray(list)) return
   let confirmed = false
-  for (const receipt of list) {
-    if (!receipt || typeof receipt.requestId !== 'string') continue
-    const before = S.receipts.get(receipt.requestId)
-    if (receipt.state === 'confirmed' && before && before.state !== 'confirmed') confirmed = true
-    S.receipts.set(receipt.requestId, receipt)
-  }
-  // A write the service confirmed (the user's or an agent's): read the board again now.
+  for (const receipt of list) if (receipt && typeof receipt.requestId === 'string' && settle(receipt)) confirmed = true
   if (confirmed) void load('action')
   render()
 }
@@ -485,13 +507,15 @@ function writeView(card) {
   const box = el('div', 'wr'); box.setAttribute('aria-label', 'Escrever no Trello')
   const off = writeOff(), disabled = !canWrite()
   if (off) box.append(el('p', 'mu write-off', off))
-  // Mover para a lista
+  // Mover: lista e posição (o caminho por teclado do arrastar).
   const move = el('div', 'wr-row')
   const select = el('select'); select.setAttribute('aria-label', 'Lista de destino'); select.disabled = disabled
-  for (const list of S.board.lists) if (list.id !== card.listId) { const option = el('option', '', list.name); option.value = list.id; select.append(option) }
-  const moveButton = el('button', 'btn', 'Mover'); moveButton.type = 'button'; moveButton.disabled = disabled || !select.options.length
-  moveButton.addEventListener('click', () => { const target = S.board.lists.find(list => list.id === select.value); if (target) void propose(card, 'move', { id: card.id, idList: target.id }, 'mover para ' + target.name) })
-  move.append(select, moveButton)
+  for (const list of S.board.lists) { const option = el('option', '', list.name + (list.id === card.listId ? ' (atual)' : '')); option.value = list.id; option.selected = list.id === card.listId; select.append(option) }
+  const where = el('select'); where.setAttribute('aria-label', 'Posição'); where.disabled = disabled
+  for (const [value, label] of [['top', 'no topo'], ['bottom', 'no fim']]) { const option = el('option', '', label); option.value = value; where.append(option) }
+  const moveButton = el('button', 'btn', 'Mover'); moveButton.type = 'button'; moveButton.disabled = disabled
+  moveButton.addEventListener('click', () => { const target = S.board.lists.find(list => list.id === select.value); if (target) void propose(card, 'move', { id: card.id, idList: target.id, pos: where.value }, 'mover para ' + target.name + ' (' + where.selectedOptions[0].textContent + ')') })
+  move.append(select, where, moveButton)
   // Comentar
   const comment = el('div', 'wr-row')
   const text = el('textarea'); text.setAttribute('aria-label', 'Comentário'); text.maxLength = 4000; text.rows = 2; text.disabled = disabled
@@ -518,7 +542,7 @@ function writeView(card) {
       row.append(toggle); check.append(row)
     }
   }
-  box.append(move, comment, check)
+  box.append(editView(card, disabled), move, comment, check, dangerView(card, disabled))
   // This card's receipts (the user's own proposals; newest first).
   const mine = [...S.mine].filter(([, value]) => value.cardId === card.id).reverse().slice(0, 4)
   if (mine.length) {
@@ -532,6 +556,155 @@ function writeView(card) {
     box.append(list)
   }
   return box
+}
+
+// v3 W4: editing a card. Each field is a draft until its button sends one declared action; the board shows the
+// Trello value again after the confirmed write re-reads it. Until W2 every write still waits for the host's band.
+const draft = (card, field, fallback) => { const edits = S.edits.get(card.id); return edits && field in edits ? edits[field] : fallback }
+const setDraft = (card, field, value) => { const edits = S.edits.get(card.id) || {}; edits[field] = value; S.edits.set(card.id, edits) }
+const dropDraft = (card, field) => { const edits = S.edits.get(card.id); if (edits) delete edits[field] }
+function editView(card, disabled) {
+  const box = el('div', 'ed')
+  // Título (Enter salva, Esc desfaz o rascunho).
+  const title = el('div', 'wr-row')
+  const name = el('input'); name.type = 'text'; name.maxLength = 500; name.setAttribute('aria-label', 'Título'); name.disabled = disabled
+  name.value = draft(card, 'name', card.name)
+  name.addEventListener('input', () => setDraft(card, 'name', name.value))
+  const saveName = () => { const value = name.value.trim(); if (!value || value === card.name) return; dropDraft(card, 'name'); void propose(card, 'rename', { id: card.id, name: value }, 'renomear') }
+  name.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); saveName() } else if (event.key === 'Escape') { event.stopPropagation(); dropDraft(card, 'name'); render() } })
+  const rename = el('button', 'btn', 'Renomear'); rename.type = 'button'; rename.disabled = disabled; rename.addEventListener('click', saveName)
+  title.append(name, rename)
+  // Descrição (pode esvaziar).
+  const desc = el('div', 'wr-row')
+  const text = el('textarea'); text.rows = 3; text.maxLength = 4000; text.setAttribute('aria-label', 'Descrição'); text.disabled = disabled
+  text.value = draft(card, 'desc', card.desc)
+  text.addEventListener('input', () => setDraft(card, 'desc', text.value))
+  const saveDesc = el('button', 'btn', 'Salvar descrição'); saveDesc.type = 'button'; saveDesc.disabled = disabled
+  saveDesc.addEventListener('click', () => { if (text.value === card.desc) return; dropDraft(card, 'desc'); void propose(card, 'desc', { id: card.id, desc: text.value }, text.value ? 'editar descrição' : 'apagar descrição') })
+  desc.append(text, saveDesc)
+  // Prazo e concluído.
+  const due = el('div', 'wr-row')
+  const when = el('input'); when.type = 'datetime-local'; when.setAttribute('aria-label', 'Prazo'); when.disabled = disabled
+  when.value = draft(card, 'due', M.localInput(card.due))
+  when.addEventListener('input', () => setDraft(card, 'due', when.value))
+  const saveDue = el('button', 'btn', 'Definir prazo'); saveDue.type = 'button'; saveDue.disabled = disabled
+  saveDue.addEventListener('click', () => { const at = new Date(when.value); if (!when.value || Number.isNaN(at.getTime())) return; dropDraft(card, 'due'); void propose(card, 'due', { id: card.id, due: at.toISOString() }, 'prazo ' + M.clock(at.getTime())) })
+  due.append(when, saveDue)
+  if (card.due) {
+    const clear = el('button', 'btn', 'Sem prazo'); clear.type = 'button'; clear.disabled = disabled
+    clear.addEventListener('click', () => { dropDraft(card, 'due'); void propose(card, 'due', { id: card.id, due: '' }, 'remover prazo') })
+    const done = el('label', 'wr-ck'); const check = el('input'); check.type = 'checkbox'; check.checked = card.dueComplete; check.disabled = disabled
+    check.addEventListener('change', () => void propose(card, 'dueComplete', { id: card.id, dueComplete: check.checked }, check.checked ? 'prazo concluído' : 'prazo em aberto'))
+    done.append(check, document.createTextNode(' concluído'))
+    due.append(clear, done)
+  }
+  box.append(title, desc, due,
+    toggles(card, disabled, 'Etiquetas', S.board.labels.filter(label => label.name || label.color !== 'none'), card.labels, 'label', label => label.name || label.color),
+    toggles(card, disabled, 'Membros', S.board.members, card.members, 'member', member => member.name))
+  return box
+}
+// Etiquetas e membros: one pressed button per item of the board; pressing sends add or remove for that one id.
+function toggles(card, disabled, title, items, current, kind, labelOf) {
+  const row = el('div', 'tg'); row.setAttribute('role', 'group'); row.setAttribute('aria-label', title)
+  row.append(el('span', 'mu', title + ':'))
+  if (!items.length) row.append(el('span', 'mu', 'nenhum no quadro'))
+  const on = new Set(current.map(item => item.id))
+  for (const item of items) {
+    const pressed = on.has(item.id)
+    const button = el('button', 'btn tg-b' + (pressed ? ' on' : ''), labelOf(item)); button.type = 'button'
+    if (kind === 'label') button.prepend(el('span', 'lb-dot c-' + item.color))
+    button.setAttribute('aria-pressed', String(pressed))
+    button.disabled = disabled
+    button.addEventListener('click', () => {
+      if (pressed) void propose(card, kind + 'Remove', { id: card.id, [kind === 'label' ? 'idLabel' : 'idMember']: item.id }, 'tirar ' + labelOf(item))
+      else void propose(card, kind + 'Add', { id: card.id, [kind === 'label' ? 'labelId' : 'memberId']: item.id }, 'pôr ' + labelOf(item))
+    })
+    row.append(button)
+  }
+  return row
+}
+// Arquivar (desfaz pelo rodapé) e excluir (segundo clique em até 4 s; ação destrutiva).
+function dangerView(card, disabled) {
+  const row = el('div', 'wr-row dz')
+  const archive = el('button', 'btn', 'Arquivar'); archive.type = 'button'; archive.disabled = disabled
+  archive.addEventListener('click', () => void propose(card, 'archive', { id: card.id, closed: 'true' }, 'arquivar'))
+  const asking = !!S.confirmDelete && S.confirmDelete.cardId === card.id && Date.now() < S.confirmDelete.until
+  const remove = el('button', 'btn bad-b' + (asking ? ' on' : ''), asking ? 'Confirmar exclusão' : 'Excluir…'); remove.type = 'button'; remove.disabled = disabled
+  remove.title = 'Exclui o cartão no Trello sem volta (arquivar pode ser desfeito)'
+  remove.addEventListener('click', () => {
+    if (!asking) {
+      S.confirmDelete = { cardId: card.id, until: Date.now() + CONFIRM_MS }
+      setTimeout(() => { if (S.confirmDelete && S.confirmDelete.cardId === card.id && Date.now() >= S.confirmDelete.until) { S.confirmDelete = null; render() } }, CONFIRM_MS + 50)
+      render(); return
+    }
+    S.confirmDelete = null
+    void propose(card, 'delete', { id: card.id }, 'excluir definitivamente')
+  })
+  row.append(archive, remove)
+  if (asking) row.append(el('span', 'bad', 'sem volta'))
+  return row
+}
+function undoView() {
+  const box = $('undo')
+  const undo = S.undo && Date.now() < S.undo.until ? S.undo : null
+  box.hidden = !undo
+  box.replaceChildren()
+  if (!undo) return
+  box.append(el('span', '', 'arquivado: ' + undo.name.slice(0, 40) + ' '))
+  const back = el('button', 'btn', 'Desfazer'); back.type = 'button'
+  back.addEventListener('click', () => { S.undo = null; void propose({ id: undo.cardId, name: undo.name }, 'unarchive', { id: undo.cardId, closed: 'false' }, 'restaurar') })
+  box.append(back)
+}
+// Criar no rodapé da lista: Enter cria no fim; Esc fecha. Os recibos da criação ficam abaixo, como os de um cartão.
+function addView(list) {
+  const box = el('div', 'add')
+  const key = 'list:' + list.id
+  if (S.adding && S.adding.listId === list.id) {
+    const input = el('input'); input.type = 'text'; input.maxLength = 500; input.placeholder = 'Título do cartão'; input.setAttribute('aria-label', 'Título do novo cartão em ' + list.name)
+    input.value = S.adding.text
+    input.addEventListener('input', () => { if (S.adding) S.adding.text = input.value })
+    const create = () => { const value = input.value.trim(); if (!value) return; S.adding = null; void propose({ id: key, name: value }, 'create', { idList: list.id, name: value, pos: 'bottom' }, 'criar “' + value.slice(0, 40) + '”') }
+    input.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); create() } else if (event.key === 'Escape') { event.stopPropagation(); S.adding = null; render() } })
+    const ok = el('button', 'btn', 'Criar'); ok.type = 'button'; ok.addEventListener('click', create)
+    const cancel = el('button', 'btn', 'Cancelar'); cancel.type = 'button'; cancel.addEventListener('click', () => { S.adding = null; render() })
+    const row = el('div', 'wr-row'); row.append(input, ok, cancel); box.append(row)
+    setTimeout(() => { if (input.isConnected && document.activeElement !== input) input.focus() }, 0)
+  } else if (canWrite()) {
+    const open = el('button', 'btn add-b', '+ Cartão'); open.type = 'button'
+    open.addEventListener('click', () => { S.adding = { listId: list.id, text: '' }; render() })
+    box.append(open)
+  }
+  const mine = [...S.mine].filter(([, value]) => value.cardId === key).reverse().slice(0, 3)
+  if (mine.length) {
+    const lines = el('ul', 'wr-rc')
+    for (const [requestId, value] of mine) {
+      const receipt = S.receipts.get(requestId)
+      const line = el('li', 'rc-' + (receipt ? receipt.state : 'failed'), value.what + ': ' + (value.failed || M.receiptText(receipt)))
+      if (receipt) line.dataset.state = receipt.state
+      lines.append(line)
+    }
+    box.append(lines)
+  }
+  return box
+}
+// Arrastar: soltar sobre um cartão põe antes dele (posição no meio dos vizinhos); no vazio da lista, no fim.
+function dropZone(col, list, cards) {
+  if (!canWrite()) return
+  col.addEventListener('dragover', event => { if (!S.dragging) return; event.preventDefault(); event.dataTransfer.dropEffect = 'move'; col.classList.add('over') })
+  col.addEventListener('dragleave', event => { if (!col.contains(event.relatedTarget)) col.classList.remove('over') })
+  col.addEventListener('drop', event => {
+    event.preventDefault(); col.classList.remove('over')
+    const id = S.dragging; S.dragging = null
+    const card = id && S.board.cards.find(each => each.id === id)
+    if (!card) return
+    const over = event.target.closest && event.target.closest('.tc')
+    if (over && over.dataset.card === id) return
+    const others = cards.filter(each => each.id !== id)
+    const before = over ? others.findIndex(each => each.id === over.dataset.card) : -1
+    const pos = M.dropPosition(others.map(each => each.pos), before)
+    if (card.listId === list.id && pos === 'bottom' && others.length && others[others.length - 1].pos < card.pos) return
+    void propose(card, 'move', { id: card.id, idList: list.id, pos }, 'mover para ' + list.name)
+  })
 }
 
 function bind() {

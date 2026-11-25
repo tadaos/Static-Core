@@ -1,14 +1,18 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import {
-  ComponentId, ComponentSecretRemove, ComponentSecretSet, ComponentSecretValue, ComponentSettingKey, componentSecretJoin,
-  type ComponentManifest, type ComponentSecretsState
+  ComponentId, ComponentSecretAdopt, ComponentSecretRemove, ComponentSecretSet, ComponentSecretValue, ComponentSettingKey, componentSecretJoin,
+  type ComponentManifest, type ComponentSecret, type ComponentSecretsState
 } from '../../../packages/protocol/components'
 import type { ComponentSafeStorage } from './credentials'
 import type { ComponentDecisions } from './decisions'
 import type { ComponentHttp } from './http'
 import { componentTarget, type ComponentTargetDeps } from './settings'
 
+// The key that serves the action executor on an origin: a write key (use 'actions') or, W3, an http key that declares its
+// methods (one key for reading and writing). Never a key without either.
+export const executorSecret = (secrets: readonly ComponentSecret[] | undefined, origin: string) =>
+  (secrets ?? []).find(secret => (secret.use === 'actions' || secret.methods) && secret.origins.includes(origin))
 export type ComponentSecretChange = { componentId: string, workspaceId: string, key: string }
 // §6.4 §10: a secret:<key> decision no longer allowed (that hash), or the key's value changed or removed (every hash),
 // ends the calls in flight that carry it. Returns the unsubscribers.
@@ -24,12 +28,20 @@ export function cancelOnSecretChange(decisions: Pick<ComponentDecisions, 'onChan
 // malformed input answers component_secret_invalid, never a validation error that could quote the value.
 export function componentSecretsHandlers(deps: ComponentTargetDeps & { secrets: ComponentSecrets }) {
   const target = componentTarget(deps, 'component_secret_invalid')
-  const state = async (input: unknown) => {
-    const { workspaceId, manifest } = await target(input)
-    return deps.secrets.state(manifest, workspaceId)
-  }
   return {
-    state,
+    state: async (input: unknown) => {
+      const { workspaceId, manifest } = await target(input)
+      // W3: a value saved under a key this manifest replaces is adopted here when the new key is empty (never overwrites).
+      try { deps.secrets.migrateLegacy(manifest, workspaceId) } catch { /* the state still answers */ }
+      return deps.secrets.state(manifest, workspaceId)
+    },
+    adopt: async (input: unknown) => {
+      const parsed = ComponentSecretAdopt.safeParse(input)
+      if (!parsed.success) throw new Error('component_secret_invalid')
+      const { workspaceId, manifest } = await target({ workspaceId: parsed.data.workspaceId, componentId: parsed.data.componentId })
+      if (deps.secrets.migrateLegacy(manifest, workspaceId, { key: parsed.data.key, from: parsed.data.from }) !== 'migrated') throw new Error('component_secret_invalid')
+      return deps.secrets.state(manifest, workspaceId)
+    },
     set: async (input: unknown) => {
       const parsed = ComponentSecretSet.safeParse(input)
       if (!parsed.success) throw new Error('component_secret_invalid')
@@ -75,13 +87,47 @@ export class ComponentSecrets {
   // The declared keys of this manifest and whether each is filled; never a value.
   state(manifest: ComponentManifest, workspaceId: string): ComponentSecretsState {
     this.scope(manifest.id, workspaceId)
+    const declared = new Set((manifest.secrets ?? []).map(secret => secret.key))
     return {
       componentId: manifest.id,
       secrets: (manifest.secrets ?? []).map(secret => ({
         key: secret.key, label: secret.label, set: this.isSet(manifest.id, workspaceId, secret.key), required: secret.required === true,
-        ...(secret.fields ? { fields: secret.fields.map(field => ({ key: field.key, label: field.label, required: field.required !== false })) } : {})
+        // Saved values of keys this one replaces that were not adopted (both set: the user chooses, adoptLegacy).
+        ...(secret.replaces?.some(old => !declared.has(old) && this.isSet(manifest.id, workspaceId, old)) ? { legacy: secret.replaces.filter(old => !declared.has(old) && this.isSet(manifest.id, workspaceId, old)) } : {}),
+        ...(secret.fields ? { fields: secret.fields.map(field => ({ key: field.key, label: field.label, required: field.required !== false, ...(field.help ? { help: { label: field.help.label, url: field.help.url } } : {}) })) } : {})
       }))
     }
+  }
+  // W3 (Trello v3, decision 9): a key this manifest declares with replaces:[old] adopts the saved value of an old key.
+  // Only when the new key is still empty; the value is copied (same encrypted bytes: the old key's format is the same
+  // joined text) and the old row is deleted only after the new one is written, in one transaction. Two saved values
+  // (the new key already set) never merge on their own: 'conflict', both kept, the user chooses (replace). An old key
+  // that is still declared is never touched. Returns what was done; never throws for a missing old key.
+  migrateLegacy(manifest: ComponentManifest, workspaceId: string, replace?: { key: string, from: string }): 'none' | 'migrated' | 'conflict' | 'unavailable' {
+    this.scope(manifest.id, workspaceId)
+    const declared = new Set((manifest.secrets ?? []).map(secret => secret.key))
+    let result: 'none' | 'migrated' | 'conflict' | 'unavailable' = 'none'
+    for (const secret of manifest.secrets ?? []) {
+      for (const old of secret.replaces ?? []) {
+        if (declared.has(old) || replace && (replace.key !== secret.key || replace.from !== old)) continue
+        const saved = this.db.prepare('SELECT secret FROM component_secrets WHERE component_id=? AND workspace_id=? AND key=?').get(manifest.id, workspaceId, old) as { secret: Uint8Array } | undefined
+        if (!saved) continue
+        if (this.isSet(manifest.id, workspaceId, secret.key) && !replace) { if (result === 'none') result = 'conflict'; continue }
+        try { this.available() } catch { result = 'unavailable'; continue }
+        this.db.exec('BEGIN IMMEDIATE')
+        try {
+          this.db.prepare('INSERT INTO component_secrets VALUES(?,?,?,?) ON CONFLICT(component_id,workspace_id,key) DO UPDATE SET secret=excluded.secret').run(manifest.id, workspaceId, secret.key, saved.secret)
+          const written = this.db.prepare('SELECT secret FROM component_secrets WHERE component_id=? AND workspace_id=? AND key=?').get(manifest.id, workspaceId, secret.key) as { secret: Uint8Array } | undefined
+          if (!written || Buffer.compare(Buffer.from(written.secret), Buffer.from(saved.secret)) !== 0) throw new Error('component_secret_invalid')
+          this.db.prepare('DELETE FROM component_secrets WHERE component_id=? AND workspace_id=? AND key=?').run(manifest.id, workspaceId, old)
+          this.db.exec('COMMIT')
+        } catch { this.db.exec('ROLLBACK'); result = 'unavailable'; continue }
+        this.changed({ componentId: manifest.id, workspaceId, key: secret.key })
+        this.changed({ componentId: manifest.id, workspaceId, key: old })
+        result = 'migrated'
+      }
+    }
+    return result
   }
   // T1: the required secrets of this manifest still without a value.
   missing(manifest: ComponentManifest, workspaceId: string) {

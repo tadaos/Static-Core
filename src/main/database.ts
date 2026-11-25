@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { migrateDelivery } from './delivery/states'
 export function migrate(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as {user_version:number}).user_version
-  if(version>12) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
+  if(version>14) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
   db.exec('PRAGMA foreign_keys=ON')
   if(version<5) migrateV5(db)
   // v6 (A4): a closed workspace keeps its data, off the sidebar and the boot.
@@ -64,6 +64,26 @@ export function migrate(db: DatabaseSync) {
     try {
       db.exec(`CREATE TABLE IF NOT EXISTS component_action_journal(id TEXT PRIMARY KEY,workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,component_id TEXT NOT NULL,node_id TEXT NOT NULL,actor TEXT NOT NULL,request_id TEXT NOT NULL,digest TEXT NOT NULL,action_key TEXT NOT NULL,method TEXT NOT NULL,origin TEXT NOT NULL,path TEXT NOT NULL,state TEXT NOT NULL,status INTEGER,code TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,UNIQUE(workspace_id,actor,request_id));
         PRAGMA user_version=12; COMMIT;`)
+    } catch (error) { db.exec('ROLLBACK'); throw error }
+  }
+  if (version < 13) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const columns = db.prepare('PRAGMA table_xinfo(component_action_journal)').all()
+      if (!columns.some(column => column.name === 'direct')) db.exec('ALTER TABLE component_action_journal ADD COLUMN direct INTEGER NOT NULL DEFAULT 0')
+      if (!columns.some(column => column.name === 'actor_kind')) db.exec("ALTER TABLE component_action_journal ADD COLUMN actor_kind TEXT GENERATED ALWAYS AS (CASE WHEN actor LIKE 'agent:%' THEN 'agent' ELSE 'component' END) VIRTUAL")
+      db.exec(`CREATE TABLE IF NOT EXISTS component_action_grants(workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,node_id TEXT NOT NULL,component_id TEXT NOT NULL,manifest_hash TEXT NOT NULL,actor_kind TEXT NOT NULL,action_key TEXT NOT NULL,scope_hash TEXT NOT NULL,PRIMARY KEY(workspace_id,node_id,component_id,manifest_hash,actor_kind,action_key));
+        CREATE INDEX IF NOT EXISTS component_direct_rate ON component_action_journal(workspace_id,created_at) WHERE direct=1;
+        PRAGMA user_version=13; COMMIT;`)
+    } catch (error) { db.exec('ROLLBACK'); throw error }
+  }
+  // v14 (Trello v3 W3): the factory preset's intent per node, action and actor: the permanent grant it will become the
+  // first time that action's scope is ready. Ids only; consumed (deleted) when granted, never reapplied.
+  if (version < 14) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS component_action_intents(workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,node_id TEXT NOT NULL,component_id TEXT NOT NULL,manifest_hash TEXT NOT NULL,actor_kind TEXT NOT NULL,action_key TEXT NOT NULL,PRIMARY KEY(workspace_id,node_id,component_id,manifest_hash,actor_kind,action_key));
+        PRAGMA user_version=14; COMMIT;`)
     } catch (error) { db.exec('ROLLBACK'); throw error }
   }
 }

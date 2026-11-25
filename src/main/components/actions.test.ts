@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 import { migrate } from '../database'
-import { ComponentAction, ComponentBinding, ComponentManifest } from '../../../packages/protocol/components'
+import { type ActionGrantEdit, type ComponentActResult, ComponentAction, ComponentBinding, ComponentManifest } from '../../../packages/protocol/components'
 import { ComponentExposed } from './exposed'
 import { ComponentReads, type ComponentReadActor, type ComponentReadCard, type ComponentReadNode } from './agent-reads'
 import { ComponentActions, COMPONENT_ACTION_TTL, actionPath, canonicalParams } from './actions'
 import { ComponentHttp } from './http'
+import { ComponentAgents } from './agents'
+import { ComponentReadApi } from './api'
 import { appendToNote, appendedNote, dispatchTargets, linkedNotes } from './exposed-view'
 
 // v2 V2 (§6.4 §21): declared actions, the write token's use and agents' proposals (recorded only, nothing sent).
@@ -117,14 +119,214 @@ export function setup() {
     return binding
   }
   const act = (binding: ComponentBinding, action: string, params: Record<string, string>, who = actor, requestId: string = randomUUID()) =>
-    reads.act(who, 'Codex', { nodeId: binding.nodeId, instance: binding.instance, generation: binding.generation, action, requestId, params })
+    manual(reads.act(who, 'Codex', { nodeId: binding.nodeId, instance: binding.instance, generation: binding.generation, action, requestId, params }))
   const pending = () => actions.pending(workspace)
   return { workspace, actor, edges, granted, state, clock, actions, reads, card, act, cards, exposed, db, sent, deps, pending, dns, httpOrigins }
+}
+function manual(result: ComponentActResult | Promise<ComponentActResult>) {
+  if (result instanceof Promise) throw new Error('expected manual approval')
+  return result
 }
 const moveParams = { id: 'c1', idList: 'l2' }
 
 const journal = (t: ReturnType<typeof setup>) => t.db.prepare('SELECT * FROM component_action_journal').all() as Record<string, unknown>[]
+describe('direct component writes', () => {
+  const cardScope = { path: '/cards/{id}', field: 'idBoard', storageKey: 'board', storageField: 'id' }
+  const listScope = { ...cardScope, path: '/lists/{idList}' }
+  const moveAction = ComponentAction.parse({ ...move, scope: [cardScope, listScope], returns: 'json' })
+  const remove = ComponentAction.parse({ ...move, key: 'remove', method: 'DELETE', params: { id: move.params.id }, scope: cardScope, risk: 'destructive' })
+  const declarations = [moveAction, remove]
+  function direct() {
+    const t = setup(), b = t.card(), calls: string[] = []
+    const remote = { board: 'one', card: 'one', list: 'one', body: '{"id":"created"}', onGet: () => {} }
+    const actions = new ComponentActions({ ...t.deps, timeout: 3000, storageValue: () => ({ id: remote.board }),
+      fetch: async (url, init) => {
+        calls.push(init.method!)
+        if (init.method === 'GET') {
+          remote.onGet()
+          return Response.json({ idBoard: url.includes('/lists/') ? remote.list : remote.card })
+        }
+        return new Response(remote.body)
+      } })
+    const component = { kind: 'user' as const, workspaceId: t.workspace }
+    const agent = { kind: 'agent' as const, ...t.actor, name: 'Codex' }
+    function grant(actor: ActionGrantEdit['actor'], change: ActionGrantEdit['change'], allowed = true) {
+      const revision = actions.grants.list(b, declarations).revision
+      const result = actions.grants.edit(b, declarations, { revision, actor, change, allowed })
+      actions.recheck(t.workspace)
+      return result
+    }
+    return { t, b, remote, actions, calls, component, agent, grant }
+  }
+  const bundle = { kind: 'actions' as const, keys: ['move', 'remove'] }
+  it('serves both authenticated entry points and denies stale, disconnected and preview callers before a mutation', async () => {
+    const { t, b, actions, calls, grant } = direct()
+    let preview = false
+    const api = new ComponentReadApi({
+      workspace: id => ({ id, name: 'workspace', cwd: '.' }), decision: () => false, actions,
+      theme: () => ({}), agents: new ComponentAgents({ registry: { list: () => [], agentForCard: () => undefined }, cards: () => [] }),
+      preview: { is: () => preview, permits: () => true, storage: () => undefined }
+    })
+    const reads = new ComponentReads({
+      nodes: () => [{ nodeId: b.nodeId, componentId: b.componentId, title: 'Trello' }],
+      cards: () => [{ binding: b, exposes: [], actions: declarations }], exposed: t.exposed, actions,
+      messages: { status: () => ({ accepted: false, listening: false }), send: () => { throw new Error('unexpected message') } }, permits: () => false,
+      live: actor => actor.generation === t.actor.generation, connected: (_, id) => t.edges.has(id)
+    })
+    const input = { nodeId: b.nodeId, instance: b.instance, generation: b.generation, action: 'move', requestId: randomUUID(), params: moveParams }
+    const iframe = () => api.invoke(b, { version: 1, kind: 'request', requestId: randomUUID(), method: 'actions.propose', params: { key: 'move', params: moveParams, requestId: randomUUID() } }, undefined, { ...manifest, actions: declarations })
+    grant('component', bundle)
+    grant('agent', bundle)
+    expect(await iframe()).toMatchObject({ state: 'confirmed', body: { id: 'created' }, actorKind: 'component' })
+    expect(await reads.act(t.actor, 'Codex', input)).toMatchObject({ state: 'confirmed', body: { id: 'created' }, actorKind: 'agent' })
+    const count = calls.length
+    preview = true
+    await expect(iframe()).rejects.toThrow('component_permission_denied')
+    expect(() => reads.act({ ...t.actor, generation: 2 }, 'Codex', input)).toThrow('component_not_connected')
+    expect(() => reads.act(t.actor, 'Codex', { ...input, generation: 2 })).toThrow('component_document_changed')
+    t.edges.delete(b.nodeId)
+    expect(() => reads.act(t.actor, 'Codex', input)).toThrow('component_not_connected')
+    expect(calls).toHaveLength(count)
+  })
+  it('binds grants to actor, node, definition, package and board, with a separate destructive switch', async () => {
+    const { t, b, actions, component, remote, calls, grant } = direct()
+    const before = actions.grants.list(b, declarations)
+    const view = grant('component', bundle)
+    expect(view.destructive.component).toBe(false)
+    expect(() => actions.grants.edit(b, declarations, { actor: 'agent', revision: before.revision, change: bundle, allowed: true })).toThrow('component_action_stale')
+    expect(actions.grants.permits(t.card(), moveAction, 'component')).toBe(false)
+    expect(actions.grants.permits({ ...b, manifestHash: 'b'.repeat(64) }, moveAction, 'component')).toBe(false)
+    expect(actions.grants.permits(b, { ...moveAction, method: 'POST' }, 'component')).toBe(false)
+    expect(actions.grants.permits(b, moveAction, 'agent')).toBe(false)
+    remote.board = 'two'
+    expect(actions.grants.permits(b, moveAction, 'component')).toBe(false)
+    remote.board = 'one'
+    expect((await actions.propose(component, b, remove, randomUUID(), { id: 'c1' })).state).toBe('pending')
+    expect(calls).toEqual([])
+    grant('component', { kind: 'destructive' })
+    expect((await actions.propose(component, b, remove, randomUUID(), { id: 'c1' })).state).toBe('confirmed')
+    expect(calls).toEqual(['GET', 'DELETE'])
+    grant('component', { kind: 'destructive' }, false)
+    expect(actions.grants.permits(b, remove, 'component')).toBe(false)
+    expect(actions.grants.permits(b, moveAction, 'component')).toBe(true)
+  })
+  it.each(['card', 'list', 'revoke', 'generation', 'edge', 'account', 'board'])('sends zero mutations on %s denial', async which => {
+    const { t, b, actions, agent, grant, calls, remote } = direct()
+    grant('agent', bundle)
+    if (which === 'card' || which === 'list') remote[which] = 'foreign'
+    remote.onGet = () => {
+      if (which === 'revoke') {
+        grant('agent', bundle, false)
+        grant('agent', bundle)
+      }
+      if (which === 'generation' || which === 'edge') t.state.check = 'component_not_connected'
+      if (which === 'account') t.state.version++
+      if (which === 'board') remote.board = 'changed'
+    }
+    const result = await actions.propose(agent, b, moveAction, randomUUID(), moveParams)
+    expect(result).toMatchObject({ state: 'failed_unsent', actorKind: 'agent' })
+    expect(calls.every(method => method === 'GET')).toBe(true)
+    expect(actions.pending(t.workspace)).toEqual([])
+  })
+  it('deduplicates concurrent requests, skips the band and returns opt-in JSON only to the caller', async () => {
+    const { t, b, actions, agent, grant, calls } = direct(), id = randomUUID()
+    grant('agent', bundle)
+    const first = actions.propose(agent, b, moveAction, id, moveParams)
+    expect(actions.pending(t.workspace)).toEqual([])
+    expect(await actions.propose(agent, b, moveAction, id, moveParams)).toMatchObject({ state: 'sending', duplicate: true })
+    expect(await first).toMatchObject({ state: 'confirmed', body: { id: 'created' } })
+    expect(await actions.propose(agent, b, moveAction, id, moveParams)).toMatchObject({ duplicate: true, body: { id: 'created' } })
+    expect(calls).toEqual(['GET', 'GET', 'PUT'])
+    expect(journal(t)[0]).toMatchObject({ direct: 1, actor_kind: 'agent' })
+    expect(JSON.stringify(actions.receipts(t.workspace, { nodeId: b.nodeId }))).not.toContain('created')
+    expect(JSON.stringify(journal(t)[0])).not.toContain('"id":"created"')
+  })
+  it('a restart during the scope check or DNS reads as failed_unsent, never uncertain, with nothing sent', async () => {
+    const { t, b, actions, agent, grant, calls } = direct()
+    grant('agent', bundle)
+    const id = randomUUID()
+    let release: (value: string[]) => void = () => {}
+    let first = true
+    t.dns.answer = async () => first ? new Promise<string[]>(resolve => { first = false; release = resolve }) : ['93.184.216.34']
+    const held = actions.propose(agent, b, moveAction, id, moveParams)
+    expect(journal(t)[0]).toMatchObject({ state: 'pending', direct: 1 })
+    expect(actions.pending(t.workspace)).toEqual([])
+    expect(actions.receipts(t.workspace, { nodeId: b.nodeId })[0]).toMatchObject({ state: 'sending' })
+    const restarted = new ComponentActions({ ...t.deps, storageValue: () => ({ id: 'one' }) })
+    expect(journal(t)[0]).toMatchObject({ state: 'failed_unsent', code: 'component_action_interrupted' })
+    expect(restarted.status(t.workspace, agent, b.nodeId, id)).toMatchObject({ state: 'failed_unsent' })
+    // The old process is gone at this point: nothing had been sent and nothing reads as uncertain.
+    expect(calls).toEqual([])
+    expect(journal(t).filter(row => row.state === 'uncertain')).toEqual([])
+    release(['93.184.216.34'])
+    await held
+  })
+  it('a direct run is never approvable or deniable from the band, and only its last check journals sending', async () => {
+    const { t, b, actions, agent, grant } = direct()
+    grant('agent', bundle)
+    const seen: unknown[] = []
+    const first = actions.propose(agent, b, moveAction, randomUUID(), moveParams)
+    const row = journal(t)[0]
+    await expect(actions.approve(t.workspace, row.id as string, row.digest as string)).rejects.toThrow('component_action_unknown')
+    expect(() => actions.deny(t.workspace, row.id as string)).toThrow('component_action_unknown')
+    seen.push((await first).state)
+    expect(seen).toEqual(['confirmed'])
+  })
+  it('enforces 30/min per actor and 60/min per node before any GET, also after restart', async () => {
+    const { t, b, actions, agent, grant, calls } = direct()
+    grant('agent', bundle)
+    const second = { ...agent, agentId: randomUUID() }, third = { ...agent, agentId: randomUUID() }
+    const run = (who: typeof agent) => actions.propose(who, b, moveAction, randomUUID(), moveParams)
+    for (const who of [agent, second]) {
+      const burst = Array.from({ length: 30 }, () => run(who))
+      expect(() => run(who)).toThrow('component_limit_exceeded')
+      expect((await Promise.all(burst)).every(r => r.state === 'confirmed')).toBe(true)
+    }
+    expect(() => run(third)).toThrow('component_limit_exceeded')
+    const restarted = new ComponentActions({ ...t.deps, storageValue: () => ({ id: 'one' }) })
+    expect(() => restarted.propose(third, b, moveAction, randomUUID(), moveParams)).toThrow('component_limit_exceeded')
+    expect(calls.filter(method => method === 'PUT')).toHaveLength(60)
+    t.clock.now += 60000
+    expect((await run(third)).state).toBe('confirmed')
+  })
+  it('confirms a completed write even when the JSON exceeds the body limit or is invalid', async () => {
+    const { b, actions, component, grant, remote } = direct()
+    grant('component', bundle)
+    for (const body of ['{', JSON.stringify('x'.repeat(65536))]) {
+      remote.body = body
+      const result = await actions.propose(component, b, moveAction, randomUUID(), moveParams)
+      expect(result).toMatchObject({ state: 'confirmed', code: 'component_action_body_unavailable', actorKind: 'component' })
+      expect(result).not.toHaveProperty('body')
+    }
+  })
+  it('accepts one to three declared checks and rolls back a partially invalid grant bundle', () => {
+    expect(ComponentAction.safeParse({ ...move, scope: [] }).success).toBe(false)
+    expect(ComponentAction.safeParse({ ...move, scope: [cardScope, listScope, cardScope] }).success).toBe(true)
+    expect(ComponentAction.safeParse({ ...move, scope: Array(4).fill(cardScope) }).success).toBe(false)
+    const { b, actions, grant } = direct()
+    expect(() => grant('component', { kind: 'actions', keys: ['move', 'unknown'] })).toThrow('component_action_unknown')
+    expect(actions.grants.permits(b, moveAction, 'component')).toBe(false)
+  })
+})
 describe('W1 action contracts', () => {
+  it('uses declared keys for callers and unique wire names for the request and digest', async () => {
+    const t = setup(), b = t.card(), actor = { kind: 'user' as const, workspaceId: t.workspace }
+    const label = { ...move.params.idList, name: 'value' }
+    const params = { id: move.params.id, label, notify: { type: 'bool', label: 'Avisar', in: 'query', name: 'notifyUser' } }
+    const action = ComponentAction.parse({ ...move, method: 'POST', path: '/1/cards/{id}/idLabels', params })
+    const input = { id: 'c1', label: 'abc', notify: false }, requestId = randomUUID()
+    const result = await t.actions.propose(actor, b, action, requestId, input)
+    for (const name of ['other', undefined]) {
+      const renamed = ComponentAction.parse({ ...action, params: { ...params, label: { ...label, name } } })
+      expect(() => t.actions.propose(actor, b, renamed, requestId, input)).toThrow('component_action_conflict')
+    }
+    expect(() => canonicalParams(action, { ...input, value: 'abc' })).toThrow('component_action_invalid')
+    for (const name of ['notifyUser', 'id', 'Token', 'bad-name'])
+      expect(ComponentAction.safeParse({ ...action, params: { ...params, label: { ...label, name } } }).success).toBe(false)
+    expect(ComponentAction.safeParse({ ...action, params: { ...params, id: { ...params.id, name: 'card' } } }).success).toBe(false)
+    await t.actions.approve(t.workspace, result.id, result.digest)
+    expect(t.sent).toMatchObject([{ url: origin + '/1/cards/c1/idLabels?notifyUser=false', init: { body: '{"value":"abc"}' } }])
+  })
   const scope = { path: '/1/lists/{idList}', field: 'idBoard', storageKey: 'board', storageField: 'id' }
   const edit = ComponentAction.parse({ ...move, scope, params: {
     ...move.params, desc: { type: 'text', max: 100, label: 'Descrição', allowEmpty: true, optional: true },
@@ -155,7 +357,7 @@ describe('W1 action contracts', () => {
     const t = setup(), b = t.card()
     const action = ComponentAction.parse({ ...comment, method: 'DELETE', risk: 'destructive',
       params: { ...comment.params, text: { ...comment.params.text, in: 'query' } } })
-    const proposal = t.actions.propose({ kind: 'user', workspaceId: t.workspace }, b, action, randomUUID(), { id: 'c1', text: 'privado &token=#' })
+    const proposal = manual(t.actions.propose({ kind: 'user', workspaceId: t.workspace }, b, action, randomUUID(), { id: 'c1', text: 'privado &token=#' }))
     expect((await t.actions.approve(t.workspace, proposal.id, proposal.digest)).state).toBe('confirmed')
     expect(t.sent[0].url).toBe(origin + '/1/cards/c1/actions/comments?text=privado+%26token%3D%23')
     expect(t.sent[0].init.method).toBe('DELETE')
@@ -176,7 +378,7 @@ describe('W1 action contracts', () => {
         if (scenario === 'malformed') return new Response('{')
         return Response.json(scenario === 'missing' ? {} : { idBoard: scenario === 'foreign' ? 'board2' : 'board1' })
       } })
-    const request = actions.propose({ kind: 'user', workspaceId: t.workspace }, b, edit, randomUUID(), moveParams)
+    const request = manual(actions.propose({ kind: 'user', workspaceId: t.workspace }, b, edit, randomUUID(), moveParams))
     const result = await actions.approve(t.workspace, request.id, request.digest)
     expect(result.state).toBe(scenario === 'match' ? 'confirmed' : 'failed_unsent')
     expect(methods).toEqual(scenario === 'match' ? ['GET', 'PUT'] : ['GET'])
@@ -302,7 +504,7 @@ describe('component actions: approval and execution', () => {
       t.httpOrigins.add(where)
       t.dns.answer = async () => addresses
       const action = ComponentAction.parse({ ...move, origin: where })
-      const receipt = t.actions.propose({ kind: 'user', workspaceId: t.workspace }, b, action, randomUUID(), moveParams)
+      const receipt = manual(t.actions.propose({ kind: 'user', workspaceId: t.workspace }, b, action, randomUUID(), moveParams))
       const result = await t.actions.approve(t.workspace, receipt.id, receipt.digest)
       expect(result, where).toMatchObject({ state: 'failed_unsent', code: 'component_http_denied' })
       expect(t.sent, where).toEqual([])

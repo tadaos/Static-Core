@@ -104,6 +104,8 @@ export class ComponentHttp {
         if (!this.deps.permits(binding, `secret:${secret.key}`)) continue
         const value = this.deps.secrets!.value(binding, secret.key)
         if (value === undefined) continue
+        // W3: a key that declares its methods is refused, before anything is sent, with any other method.
+        if (secret.methods && !secret.methods.includes(input.method)) throw new Error('component_http_denied')
         headers[secret.inject.header.toLowerCase()] = componentSecretHeaderValue(secret, value)
         injected.push(secret)
       }

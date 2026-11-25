@@ -54,7 +54,7 @@ export async function startPipe(options: { pipe: string; registry: SessionRegist
             throw error
           }
           options.registry.pipeConnected(session.id)
-          if (frame.method === 'portal.command') socket.setTimeout(20000, () => socket.destroy())
+          if (frame.method === 'portal.command' || frame.method === 'component.act') socket.setTimeout(20000, () => socket.destroy())
           let lifecycle = lifecycles.get(socket)
           if (!lifecycle && frame.method.startsWith('invocation.') && options.invocations) {
             lifecycle = options.invocations.connection(); lifecycles.set(socket,lifecycle)

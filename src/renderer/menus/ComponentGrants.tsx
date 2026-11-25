@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { ComponentCredentialInfo, ComponentGrant, ComponentStatus } from '../../../packages/protocol'
-import { COMPONENT_MESSAGE_SEEN_LIMIT, type ComponentExposedView, type ComponentMessageSeen, type ComponentSecretsState, type ComponentSettingsState } from '../../../packages/protocol/components'
+import { COMPONENT_MESSAGE_SEEN_LIMIT, componentSecretHelpUrl, type ComponentExposedView, type ComponentMessageSeen, type ComponentSecretsState, type ComponentSettingsState } from '../../../packages/protocol/components'
 import { api } from '../api'
 import { lineTime } from '../studio/preview'
 import { CONNECTED_NOTE, NOT_LIVE, addSeen, messageStatusLabel, messagesLabel } from './component-exposed'
 import { ExposedTable } from './ExposedTable'
 import { settingDefaultLabel, settingDraft, settingsValues, type SettingDraft } from './component-settings'
 import { Modal } from './Modal'
+import { ActionGrantsSection } from './ActionGrants'
+import { PRESET_NOTE, helpOpenFailure, presetDone, presetFailure } from './action-grants-view'
 
 const clean = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 const failure = (error: unknown) => {
@@ -122,7 +124,24 @@ function GrantsTab({ workspaceId, nodeId, initial, labels, onCredentials }: { wo
   const decide = (grant: ComponentGrant, allowed: boolean) => run(() => allowed ? api.componentAuthorize(workspaceId, nodeId, proof, grant.capability, true)
     : grant.decision === 'allowed' ? api.componentRevoke(workspaceId, nodeId, proof, grant.capability) : api.componentAuthorize(workspaceId, nodeId, proof, grant.capability, false))
   const network = status.grants.some(grant => grant.capability.startsWith('http:'))
+  // W3 (decision 7): a factory package offers its preset in one click (main refuses any other package).
+  const [factory, setFactory] = useState(false)
+  const [preset, setPreset] = useState('')
+  const [grantsKey, setGrantsKey] = useState(0)
+  useEffect(() => { void api.componentsList().then(list => setFactory(!!list.find(each => each.id === proof.componentId)?.factory), () => {}) }, [proof.componentId])
+  const applyPreset = () => run(async () => {
+    try {
+      const result = await api.componentPresetApply(workspaceId, nodeId, proof)
+      setPreset(presetDone(result)); setGrantsKey(value => value + 1)
+      return await api.componentStatus(workspaceId, nodeId, proof.instance)
+    } catch (error) { setPreset(presetFailure(clean(error))) }
+  })
   return <>
+    {factory && <div className="component-preset">
+      <button type="button" disabled={busy || stale} onClick={() => void applyPreset()}>Permitir o que o {status.name} precisa</button>
+      <small>{PRESET_NOTE}</small>
+      {preset && <small role="status">{preset}</small>}
+    </div>}
     <p className="modal-note">Vale para esta versão do componente neste projeto; um manifesto novo pede de novo. Negar ou revogar corta na hora o que estiver em andamento.</p>
     {!status.grants.length && <p className="modal-note">Este componente não pede nenhuma capacidade.</p>}
     <ul className="component-grants" aria-label="Capacidades pedidas">
@@ -134,6 +153,7 @@ function GrantsTab({ workspaceId, nodeId, initial, labels, onCredentials }: { wo
         </div>
       </li>)}
     </ul>
+    <ActionGrantsSection key={grantsKey} workspaceId={workspaceId} nodeId={nodeId} proof={proof} disabled={stale}/>
     {network && <label>Credencial (receitas como o Jira)
       <select aria-label="Credencial do componente" value={status.credential ?? ''} disabled={busy || stale || !status.credentials.length && !status.credential}
         onChange={event => void run(() => event.target.value ? api.componentCredential(workspaceId, nodeId, proof, event.target.value) : api.componentCredentialUnselect(workspaceId, nodeId, proof))}>
@@ -227,17 +247,27 @@ function SecretsTab({ workspaceId, componentId, onLabels }: { workspaceId: strin
         <div><strong>{secret.label}</strong><small>{secret.key} · {secret.set ? 'definida' : secret.required ? 'obrigatória, não definida' : 'não definida'}</small>
           {secret.fields
             ? secret.fields.map(part => <label key={part.key} className="component-secret-part">{part.label}{part.required ? '' : ' (opcional)'}
-              {field(secret, `${secret.key}\n${part.key}`, `${part.label} de ${secret.label}`, secret.set ? 'Novo valor (substitui o atual)' : 'Cole o valor')}</label>)
+              {field(secret, `${secret.key}\n${part.key}`, `${part.label} de ${secret.label}`, secret.set ? 'Novo valor (substitui o atual)' : 'Cole o valor')}
+              {part.help && <HelpLink label={part.help.label} url={componentSecretHelpUrl(part.help.url, partsOf(secret))} onProblem={setProblem}/>}</label>)
             : field(secret, secret.key, `Valor de ${secret.label}`, secret.set ? 'Nova chave (substitui a atual)' : 'Cole a chave')}</div>
         <div className="component-grant-actions" role="group" aria-label={secret.label}>
           <button type="button" disabled={busy || !ready(secret)} onClick={() => define(secret)}>Definir</button>
           <button type="button" disabled={busy || !secret.set} onClick={() => void run(secret.key, () => api.componentSecretRemove(workspaceId, componentId, secret.key), `${secret.label}: removida.`)}>Remover</button>
+          {(secret.legacy ?? []).map(from => <button key={from} type="button" disabled={busy} title={`Copia para ${secret.label} o valor salvo em ${from} e apaga ${from}`}
+            onClick={() => void run(secret.key, () => api.componentSecretAdopt(workspaceId, componentId, secret.key, from), `${secret.label}: agora usa a chave de escrita já salva.`)}>Usar a chave de escrita já salva</button>)}
         </div>
       </li>)}
     </ul>
     {problem && <p className="modal-error" role="alert">{problem}</p>}
     {done && <p className="modal-note" role="status">{done}</p>}
   </>
+}
+
+// W3 (decision 8): a field's help link, filled by the host from what was typed (null: a part it needs is still empty);
+// it opens in the system browser by the app's link path (https only, checked again in main).
+function HelpLink({ label, url, onProblem }: { label: string; url: string | null; onProblem(text: string): void }) {
+  return <button type="button" className="component-secret-help" disabled={!url} title={url ?? 'Preencha antes o campo de que o link precisa'}
+    onClick={() => { if (url) void api.openNoteLink(url).then(result => { if (!result.ok) onProblem(helpOpenFailure(result.reason)) }, () => onProblem(helpOpenFailure('open-failed'))) }}>{label} ↗</button>
 }
 
 // Agentes (v1.3, plan decision 7): Conectados (one list: the same edge reads and writes), Exposto (what the card's live

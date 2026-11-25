@@ -2,7 +2,7 @@ import { app, dialog, MessageChannelMain, protocol, webContents, type MessagePor
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
-import { componentSwitchedData, ComponentCardSummaryTarget, ComponentCredentialRef, ComponentCredentialUnselect, ComponentExposedTarget, ComponentHandshake, ComponentId, type ComponentBinding, type ComponentExposedView, type ComponentMessages, type ComponentMessagesStatus, type ComponentConfigChanged, type ComponentMissing, type StudioPreviewExposed, ComponentActionDecision, type ComponentActionsView } from '../../../packages/protocol/components'
+import { ActionGrantEdit, componentSwitchedData, ComponentCardSummaryTarget, ComponentCredentialRef, ComponentCredentialUnselect, ComponentExposedTarget, ComponentHandshake, ComponentId, type ComponentBinding, type ComponentExposedView, type ComponentMessages, type ComponentMessagesStatus, type ComponentConfigChanged, type ComponentMissing, type StudioPreviewExposed, ComponentActionDecision, type ComponentActionsView } from '../../../packages/protocol/components'
 import { ComponentCardSummaries, ComponentMessageFeed, ExposedCardWatch, appendToNote, cardSummary, exposedKeys, exposedReaders, throttled } from '../components/exposed-view'
 import { componentSettingsHandlers, componentTarget } from '../components/settings'
 import { componentSecretsHandlers } from '../components/secrets'
@@ -137,7 +137,8 @@ export function wireComponents(core: Core, launches: Launches, services: Service
       }
       if (action.scope && (!card.pkg.manifest.requests.storage || !host.permits(binding, 'storage'))) return 'component_permission_denied'
       if (!(card.pkg.manifest.actions ?? []).some(each => JSON.stringify(each) === JSON.stringify(action))) return 'component_document_changed'
-      if (!host.permits(binding, `action:${action.key}`) || !host.permits(binding, `http:${action.origin}`)) return 'component_permission_denied'
+      if (!host.permits(binding, `http:${action.origin}`)) return 'component_permission_denied'
+      if (!host.permits(binding, `action:${action.key}`) && !host.actions.grants.allowsProposal(binding, action, actor.kind === 'agent' ? 'agent' : 'component')) return 'component_permission_denied'
       if (actor.kind === 'agent' && !reads.holds(actor, binding)) return 'component_not_connected'
       return null
     },
@@ -294,6 +295,26 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     host.usage.rescan()
     return usageProviders()
   })
+  handle('component:action-grants', (workspace, nodeId, proof) => {
+    const { target, value } = current(workspace, nodeId)
+    const binding = proven(value?.binding, target, proof)
+    return host.actions.grants.list(binding, value!.pkg.manifest.actions ?? [])
+  })
+  // W3 (decision 7): the factory preset in one click, for the card's live instance with its proof. Only a package of
+  // the app's own factory directory (never a copy, an import or a manifest claiming origin) and never a preview.
+  handle('component:preset-apply', (workspace, nodeId, proof) => {
+    const { target, value } = current(workspace, nodeId)
+    const binding = proven(value?.binding, target, proof)
+    if (dirname(value!.pkg.root) !== resolve(factory)) throw new Error('component_permission_denied')
+    return host.applyPreset(binding, value!.pkg.manifest)
+  })
+  handle('component:action-grants-edit', (workspace, nodeId, proof, edit) => {
+    const { target, value } = current(workspace, nodeId)
+    const binding = proven(value?.binding, target, proof)
+    const result = host.actions.grants.edit(binding, value!.pkg.manifest.actions ?? [], ActionGrantEdit.parse(edit))
+    host.actions.recheck(binding.workspaceId)
+    return result
+  })
   handle('component:authorize',(workspace, nodeId, proof, capability, allowed) => decide(workspace, nodeId, proof, capability, z.boolean().parse(allowed)))
   handle('component:revoke', (workspace, nodeId, proof, capability) => decide(workspace, nodeId, proof, capability, false))
   // The credential profile a component uses: chosen here by the user, never named by the component; only one whose
@@ -339,6 +360,7 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     closed: () => closed
   })
   handle('component:secrets-state', input => secretsIpc.state(input))
+  handle('component:secret-adopt', input => secretsIpc.adopt(input))
   handle('component:secret-set', input => secretsIpc.set(input))
   handle('component:secret-remove', input => secretsIpc.remove(input))
   // T1: what the card says while a required setting or secret of the installed manifest has no value (Falta
@@ -347,6 +369,8 @@ export function wireComponents(core: Core, launches: Launches, services: Service
   handle('component:missing', async (input): Promise<ComponentMissing> => {
     const { workspaceId, manifest } = await missingTarget(input)
     const settings = new Set(host.settings.missing(manifest, workspaceId))
+    // W3: a key this manifest replaces is adopted first, so a card that already had its write key is not "missing".
+    try { host.secrets.migrateLegacy(manifest, workspaceId) } catch { /* the answer below still holds */ }
     return {
       settings: (manifest.settings ?? []).filter(setting => settings.has(setting.key)).map(setting => ({ key: setting.key, label: setting.label })),
       secrets: host.secrets.missing(manifest, workspaceId).map(secret => ({ key: secret.key, label: secret.label }))

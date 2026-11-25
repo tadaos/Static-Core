@@ -3,7 +3,7 @@ import type { AutoResumeCancelResult, AutoResumeDetailCode, AutoResumeProgress, 
 import type { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, DeliveryCaptureSaveResult } from './delivery-capture'
 import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } from './delivery'
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
-import type { ComponentActionsView, ComponentActResult, ComponentBinding, ComponentCardSummary, ComponentSwitchResult,ComponentChanged, ComponentExposedView, ComponentHandshake, ComponentMessagesSeen, ComponentMissing, ComponentConfigChanged, ComponentSecretsState, StudioPreviewExposed, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewDraftResult, StudioPreviewLogEvent } from './components'
+import type { ActionGrantEdit, ActionGrantView, ComponentPresetResult, ComponentActionsView, ComponentActResult, ComponentBinding, ComponentCardSummary, ComponentSwitchResult,ComponentChanged, ComponentExposedView, ComponentHandshake, ComponentMessagesSeen, ComponentMissing, ComponentConfigChanged, ComponentSecretsState, StudioPreviewExposed, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewDraftResult, StudioPreviewLogEvent } from './components'
 import type { HookDiagnostics } from './hook-diagnostics'
 export * from './invocations'
 export * from './delivery'
@@ -229,6 +229,16 @@ export interface DesktopApi {
   componentVisible(workspace: string, node: string, instance: string, visible: boolean): Promise<boolean>
   usageProviders(): Promise<UsageProviderSetting[]>
   usageProviderSet(id: string, enabled: boolean): Promise<UsageProviderSetting[]>
+  componentActionGrants(workspace: string, node: string, proof: ComponentProof): Promise<ActionGrantView>
+  componentActionGrantsEdit(workspace: string, node: string, proof: ComponentProof, edit: ActionGrantEdit): Promise<ActionGrantView>
+  // W3 (Trello v3 decision 7): the factory preset in one click (factory package of a live card only; error
+  // component_permission_denied otherwise). Grants the capabilities for network, key, storage and open links and the
+  // non destructive actions for the card and its agents; actions whose scope is not ready (board not chosen) are granted
+  // once, the first time it is ready, with no new click. Changing the board later never reapplies.
+  componentPresetApply(workspace: string, node: string, proof: ComponentProof): Promise<ComponentPresetResult>
+  // W3 (decision 9): both the new key and a key it replaces hold a value (ComponentSecretsState.legacy): the user picks the
+  // old one, whose value becomes the new key's; the old one is removed only after the new is written.
+  componentSecretAdopt(workspace: string, componentId: string, key: string, from: string): Promise<ComponentSecretsState>
   componentAuthorize(workspace: string, node: string, proof: ComponentProof, capability: string, allowed: boolean): Promise<ComponentStatus>
   componentRevoke(workspace: string, node: string, proof: ComponentProof, capability: string): Promise<ComponentStatus>
   componentCredential(workspace: string, node: string, proof: ComponentProof, ref: string): Promise<ComponentStatus>

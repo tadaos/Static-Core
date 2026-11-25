@@ -172,26 +172,42 @@
     if (receipt.state === 'uncertain') return 'incerto: confira no Trello antes de repetir'
     if (receipt.state === 'denied') return 'negado'
     if (receipt.state === 'expired') return 'expirou sem aprovação'
-    if (receipt.state === 'failed_unsent') return receipt.code === 'component_credential_unavailable' ? 'não enviado: sem token de escrita' : 'não enviado'
+    if (receipt.state === 'failed_unsent') return receipt.code === 'component_credential_unavailable' ? 'não enviado: sem a chave Trello' : 'não enviado'
     return receipt.state
   }
   // v2 V4: the declared writes, whether this card can do them (the write token set and allowed), and how an agent
   // proposes one. A proposal still waits for the user's approval in the host's band; nothing is written by http.request.
+  // v3 W3/W4: every declared write, for the agents (the same key reads and writes; the host decides band or direct).
   function actionsValue(write) {
     const ready = !!(write && write.set && write.allowed)
-    const how = 'stcore component act <este card> <ação> --param chave=valor ... [--request-id <uuid>]; depois stcore component act --status <request-id>'
+    const card = 'id do cartão (index/task)'
     return {
       source: 'trello', available: ready,
-      ...(ready ? {} : { reason: !write || !write.set ? 'sem token de escrita (Chaves: Trello (escrita))' : 'token de escrita sem permissão (Permissões)' }),
-      how,
-      actions: [
-        { key: 'move', does: 'move o cartão para outra lista do quadro', params: { id: 'id do cartão (index/task)', idList: 'id da lista de destino (board.lists)' } },
-        { key: 'comment', does: 'comenta no cartão', params: { id: 'id do cartão', text: 'texto do comentário (até 4 KiB)' } },
-        { key: 'checkItem', does: 'marca ou desmarca um item de checklist (valor explícito)', params: { id: 'id do cartão', idCheckItem: 'id do item (task.<id>.checklists[].items[].id)', state: 'complete | incomplete' } }
+      ...(ready ? {} : { reason: !write || !write.set ? 'sem a chave Trello (Chaves)' : 'chave Trello sem permissão (Permissões)' }),
+      how: 'stcore component act <este card> <ação> --param chave=valor ... [--request-id <uuid>]; depois stcore component act --status <request-id>',
+      examples: [
+        'stcore component act "Trello" create --param idList=<lista> --param name="Título"',
+        'stcore component act "Trello" move --param id=<cartão> --param idList=<lista> --param pos=top',
+        'stcore component act "Trello" archive --param id=<cartão> --param closed=true'
       ],
-      note: 'Cada pedido mostra uma faixa ao usuário, que aprova uma vez ou nega. Repetir com o mesmo --request-id devolve o mesmo recibo; não peça de novo um uncertain ou rejected sem conferir o quadro.'
+      actions: [
+        { key: 'create', does: 'cria um cartão (devolve o id)', params: { idList: 'lista (board.lists)', name: 'título', desc: 'opcional', due: 'opcional, ISO', pos: 'opcional: top, bottom ou número' } },
+        { key: 'rename', params: { id: card, name: 'novo título' } },
+        { key: 'desc', params: { id: card, desc: 'texto; vazio apaga' } },
+        { key: 'due', params: { id: card, due: 'ISO; vazio remove' } },
+        { key: 'dueComplete', params: { id: card, dueComplete: 'true | false' } },
+        { key: 'labelAdd', params: { id: card, labelId: 'board.labels' } }, { key: 'labelRemove', params: { id: card, idLabel: 'board.labels' } },
+        { key: 'memberAdd', params: { id: card, memberId: 'board.members' } }, { key: 'memberRemove', params: { id: card, idMember: 'board.members' } },
+        { key: 'move', params: { id: card, idList: 'lista de destino', pos: 'opcional' } },
+        { key: 'archive', params: { id: card, closed: 'true' } }, { key: 'unarchive', params: { id: card, closed: 'false' } },
+        { key: 'delete', does: 'exclui sem volta (prefira archive)', params: { id: card } },
+        { key: 'comment', params: { id: card, text: 'até 4 KiB' } },
+        { key: 'checkItem', params: { id: card, idCheckItem: 'task.<id>.checklists[].items[].id', state: 'complete | incomplete' } }
+      ],
+      note: 'Com a concessão do usuário a escrita sai direto; sem ela, cada pedido espera a faixa. delete sempre pede a faixa, a menos que o usuário ligue Excluir sem perguntar. Só cartões do quadro escolhido. Repetir o mesmo --request-id devolve o mesmo recibo; não repita um uncertain ou rejected sem conferir o quadro.'
     }
   }
+
   const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length
   const cut = (text, max) => (text.length > max ? text.slice(0, max - 1) + '…' : text)
   function boardValue(board) {
@@ -325,6 +341,21 @@
   }
   // What changesValue needs of a sample to compare later (the board itself is replaced).
   const snapshot = (board, sampledAt) => ({ id: board.id, sampledAt, listNames: new Map(board.lists.map(list => [list.id, list.name])), cards: board.cards.map(card => ({ id: card.id, name: card.name, listId: card.listId, dueComplete: card.dueComplete })) })
-  globalThis.TrelloModel = Object.freeze({ parseBoard, parseBoards, initials, dueState, dueLabel, filterCards, matchText, exposedFooter, actionsValue, receiptText, handoffText, handoffBlock, handoffBadge, noteMarkdown, classify, backoff, jitter, ago, clock, boardPath, cardPath, BOARDS_PATH, ME_PATH,
+  // v3 W4: datetime-local (local time, no zone) from the ISO instant Trello keeps; '' when there is none.
+  function localInput(iso) {
+    if (!iso) return ''
+    const at = new Date(iso); if (Number.isNaN(at.getTime())) return ''
+    const pad = value => String(value).padStart(2, '0')
+    return at.getFullYear() + '-' + pad(at.getMonth() + 1) + '-' + pad(at.getDate()) + 'T' + pad(at.getHours()) + ':' + pad(at.getMinutes())
+  }
+  // v3 W4: the Trello pos for a drop before others[before] (the positions of the list without the dragged card, in
+  // order): the middle of the neighbours, 'top' before the first, 'bottom' past the end (before = -1).
+  function dropPosition(positions, before) {
+    if (before < 0 || before >= positions.length) return 'bottom'
+    if (before === 0) return 'top'
+    const middle = (positions[before - 1] + positions[before]) / 2
+    return Number.isFinite(middle) && middle > positions[before - 1] ? middle : 'bottom'
+  }
+  globalThis.TrelloModel = Object.freeze({ localInput, dropPosition, parseBoard, parseBoards, initials, dueState, dueLabel, filterCards, matchText, exposedFooter, actionsValue, receiptText, handoffText, handoffBlock, handoffBadge, noteMarkdown, classify, backoff, jitter, ago, clock, boardPath, cardPath, BOARDS_PATH, ME_PATH,
     BUDGET, bytes, boardValue, indexPages, taskValue, parseRequest, evict, myQueue, queueValue, changesValue, snapshot })
 })()

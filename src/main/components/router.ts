@@ -131,7 +131,7 @@ export class ComponentRouter {
     }
     connection.seen.set(request.requestId, this.now() + 60000)
     const capability = this.capability(request)
-    const mutable = ['storage.set', 'storage.remove', 'http.request', 'jira.search'].includes(request.method)
+    const mutable = ['storage.set', 'storage.remove', 'http.request', 'jira.search', 'actions.propose'].includes(request.method)
     const network = request.method === 'http.request' || request.method === 'jira.search'
     const controller = new AbortController()
     connection.inflight.set(request.requestId, { controller, capability: network ? 'http:*' : capability })
@@ -170,7 +170,7 @@ export class ComponentRouter {
             timer = setTimeout(() => {
               reject(new Error('component_timeout'))
               deadline.abort('component_timeout')
-            }, request.method === 'http.request' || request.method === 'jira.search' ? 16000 : 10000)
+            }, network || request.method === 'actions.propose' ? 16000 : 10000)
           })
         ])
       }
@@ -183,13 +183,13 @@ export class ComponentRouter {
         const workspace = this.api.workspace(connection.binding)
         value = { id: workspace.id, name: workspace.name.slice(0, 128) }
       }
-      respond({ ok: true, value, ...(mutable ? { mayHaveActed: true } : {}) }, request.method === 'http.request' ? 7 * 1024 * 1024 : request.method === 'git.log' ? 1024 * 1024 : request.method === 'storage.get' ? 270336 : 65536)
+      respond({ ok: true, value, ...(mutable ? { mayHaveActed: true } : {}) }, request.method === 'http.request' ? 7 * 1024 * 1024 : request.method === 'git.log' ? 1024 * 1024 : request.method === 'storage.get' ? 270336 : request.method === 'actions.propose' ? 69632 : 65536)
       if (request.method === 'on' && request.params.event !== 'message') this.notify(connection.binding.workspaceId, request.params.event, request.params.event === 'settings' ? connection.binding.componentId : undefined)
     } catch (error) {
       const code = ComponentReadError.safeParse((error as Error)?.message)
       try {
         const effect = (error as { mayHaveActed?: unknown })?.mayHaveActed
-        respond({ ok: false, code: code.success ? code.data : 'component_transport_failed', ...(mutable ? { mayHaveActed: typeof effect === 'boolean' ? effect : completed || network && invoked } : {}) })
+        respond({ ok: false, code: code.success ? code.data : 'component_transport_failed', ...(mutable ? { mayHaveActed: typeof effect === 'boolean' ? effect : completed || (network || request.method === 'actions.propose' && signal.aborted) && invoked } : {}) })
       } catch {
         this.detach(instance)
       }

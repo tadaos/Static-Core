@@ -86,8 +86,8 @@ addEventListener('message', e => {
     const id = requestId();
     const timer = setTimeout(() => {
       pending.delete(id);
-      reject(Object.assign(new Error('component_timeout'), {mayHaveActed: ['storage.set','storage.remove','http.request','jira.search'].includes(method)}));
-    }, method === 'http.request' || method === 'jira.search' ? 17000 : 11000);
+      reject(Object.assign(new Error('component_timeout'), {mayHaveActed: ['storage.set','storage.remove','http.request','jira.search','actions.propose'].includes(method)}));
+    }, method === 'http.request' || method === 'jira.search' || method === 'actions.propose' ? 17000 : 11000);
     pending.set(id, { resolve, reject, timer });
     port.postMessage({version:1, kind:'request', requestId:id, method, params});
   });

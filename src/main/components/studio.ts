@@ -82,6 +82,7 @@ export function forgetComponentGrants(db: DatabaseSync, componentId: string) {
   ComponentId.parse(componentId)
   db.exec('SAVEPOINT studio_forget')
   try {
+    db.prepare('DELETE FROM component_action_grants WHERE component_id=?').run(componentId)
     db.prepare('DELETE FROM component_decisions WHERE component_id=?').run(componentId)
     db.prepare('DELETE FROM component_credential_profiles WHERE component_id=?').run(componentId)
     db.exec('RELEASE studio_forget')

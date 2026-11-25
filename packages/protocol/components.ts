@@ -88,14 +88,35 @@ export const ComponentSecretHeader = z.enum(['Authorization', 'X-API-Key'])
 // T1 (Trello plan): a secret in parts. fields are what the user types (e.g. API key and token); the host joins them by
 // format, where each field appears exactly once as {<field key>} and {value} does not appear, checks every part and
 // stores the joined text encrypted as one value. No part ever reaches the iframe, a log or a state.
-export const ComponentSecretFieldKey = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,31}$/).refine(value => value !== 'value')
+const fieldIdentifier = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,31}$/)
+export const ComponentSecretFieldKey = fieldIdentifier.refine(value => value !== 'value')
 export const ComponentSecretField = z.object({
   key: ComponentSecretFieldKey,
   label: z.string().min(1).max(80),
   // absent: true (a part may be left empty only when the manifest says required:false).
-  required: z.boolean().optional()
+  required: z.boolean().optional(),
+  // W3 (Trello v3, decision 8): a help link the dialog shows beside this field: https, its origin in requests.open, and
+  // {other field} placeholders (never this field's own) that the HOST fills, URL-encoded, with what the user typed. The
+  // component never sees the link filled. Checked against the manifest by the ComponentManifest refine.
+  help: z.object({ label: z.string().min(1).max(80).regex(/^[^\x00-\x1f\x7f]*$/), url: z.string().min(9).max(512).regex(/^[^\x00-\x20\x7f"'<>\\]*$/) }).strict().optional()
 }).strict()
 export type ComponentSecretField = z.infer<typeof ComponentSecretField>
+const helpPlaceholders = (url: string) => [...url.matchAll(/\{([a-zA-Z][a-zA-Z0-9_]*)\}/g)].map(match => match[1])
+// The host fills a help link (never the component): every {field} becomes encodeURIComponent of the trimmed typed value;
+// an empty or unknown part, or a result that is not https on the template's own origin, gives null (no link).
+export function componentSecretHelpUrl(template: string, values: Readonly<Record<string, string>>): string | null {
+  if (!/^https:\/\/[^/?#{}\s@]+(?:[/?#]|$)/.test(template)) return null
+  try {
+    const origin = new URL(template.replace(/\{[a-zA-Z][a-zA-Z0-9_]*\}/g, 'x')).origin
+    const filled = template.replace(/\{([a-zA-Z][a-zA-Z0-9_]*)\}/g, (_whole, name: string) => {
+      const value = Object.hasOwn(values, name) ? values[name].trim() : ''
+      if (!value) throw new Error('empty')
+      return encodeURIComponent(value)
+    })
+    const url = new URL(filled)
+    return filled.length <= 2048 && url.protocol === 'https:' && url.origin === origin && !url.username && !url.password ? url.href : null
+  } catch { return null }
+}
 const placeholders = (format: string) => [...format.matchAll(/\{([a-zA-Z][a-zA-Z0-9_]*)\}/g)].map(match => match[1])
 export const ComponentSecret = z.object({
   key: ComponentSettingKey,
@@ -106,6 +127,13 @@ export const ComponentSecret = z.object({
   // v2 V2 (§6.4 §21): 'actions' is a write token the host uses only for an approved declared action (V3), never in
   // http.request; absent or 'http': the v1 behaviour (injected into http.request to its origins).
   use: z.enum(['http', 'actions']).optional(),
+  // W3 (Trello v3, decision 6): the methods http.request may use with this key (not with use 'actions'). Declared, the
+  // same key also serves the action executor (one key for reading and writing); http.request with another method and
+  // this key is refused before anything is sent. Absent: the v1 behaviour.
+  methods: z.array(z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])).min(1).max(5).optional(),
+  // W3 (decision 9): keys of an older manifest this one replaces. The host adopts a saved value of a replaced key as
+  // this key's when this one is still empty; the old value is removed only after the new one is written.
+  replaces: z.array(ComponentSettingKey).min(1).max(4).optional(),
   inject: z.object({
     header: ComponentSecretHeader,
     // Without fields: {value} exactly once (e.g. "Bearer {value}" or "{value}"); with fields: each {<field>} once and
@@ -113,6 +141,9 @@ export const ComponentSecret = z.object({
     format: z.string().min(7).max(256).regex(/^[^\x00-\x1f\x7f]*$/)
   }).strict()
 }).strict().refine(value => new Set(value.origins).size === value.origins.length, { message: 'secret origins must be unique', path: ['origins'] })
+  .refine(value => !value.methods || value.use !== 'actions' && new Set(value.methods).size === value.methods.length, { message: 'methods: http keys only, each once', path: ['methods'] })
+  .refine(value => !value.replaces || !value.replaces.includes(value.key) && new Set(value.replaces).size === value.replaces.length, { message: 'replaces: other keys, each once', path: ['replaces'] })
+  .refine(value => !value.fields || value.fields.every(field => !field.help || helpPlaceholders(field.help.url).every(name => name !== field.key && value.fields!.some(other => other.key === name))), { message: 'help placeholders: other fields of this secret', path: ['fields'] })
   .refine(value => {
     if (!value.fields) return value.inject.format.split('{value}').length === 2
     const keys = value.fields.map(field => field.key), found = placeholders(value.inject.format)
@@ -253,7 +284,7 @@ export type ComponentActionProposal = {
   recipient?: string
 }
 // The receipt (agent, CLI, the component's own): never the params.
-export type ComponentActResult = { id: string, requestId: string, action: string, state: ComponentActionState, digest: string, duplicate: boolean, status: number | null, code: string | null }
+export type ComponentActResult = { id: string, requestId: string, action: string, state: ComponentActionState, digest: string, duplicate: boolean, status: number | null, code: string | null, actorKind?: 'component' | 'agent', body?: unknown }
 // v2 V3: what the host's renderer gets to draw the bands and the workspace counter (exact params included: host only).
 export type ComponentActionsView = { workspaceId: string, pending: ComponentActionProposal[] }
 export const ComponentActionDecision = z.object({ workspaceId: z.string().uuid(), id: z.string().uuid(), digest: z.string().regex(/^[a-f0-9]{64}$/) }).strict()
@@ -331,6 +362,7 @@ export const COMPONENT_ACTIONS = 32
 export const COMPONENT_ACTION_TEXT_BYTES = 4096
 export const ComponentActionId = z.string().regex(/^[A-Za-z0-9]{1,64}$/)
 const actionParamFields = {
+  name: fieldIdentifier.optional(),
   label: z.string().min(1).max(80),
   optional: z.boolean().optional(),
   in: z.enum(['path', 'query', 'body']).optional()
@@ -351,12 +383,34 @@ export const componentActionPlaceholders = (path: string) => [...path.matchAll(/
 export const ComponentActionPath = z.string().min(2).max(256).refine(path => path.startsWith('/') && path.slice(1).split('/').every(segment => ACTION_SEGMENT.test(segment) && segment !== '.' && segment !== '..'), { message: 'path must be /segments with whole {param} segments' })
 export const ComponentStorageKey = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_.-]+$/)
 const scopeField = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/)
+const actionScope = z.object({ path: ComponentActionPath, field: scopeField, storageKey: ComponentStorageKey, storageField: scopeField.optional() }).strict()
+export type ComponentActionScope = z.infer<typeof actionScope>
+export function actionScopes(action: ComponentAction): ComponentActionScope[] {
+  return Array.isArray(action.scope) ? action.scope : action.scope ? [action.scope] : []
+}
+export const ActionGrantChange = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('actions'), keys: z.array(ComponentSettingKey).min(1).max(COMPONENT_ACTIONS) }).strict(),
+  z.object({ kind: z.literal('destructive') }).strict()
+])
+export const ActionGrantEdit = z.object({
+  revision: z.string().regex(/^[a-f0-9]{64}$/), actor: z.enum(['component', 'agent']), allowed: z.boolean(), change: ActionGrantChange
+}).strict()
+export type ActionGrantEdit = z.infer<typeof ActionGrantEdit>
+// W3 (decision 7): the factory preset applied in one click. decisions: the capabilities granted now; intended: the
+// grants (action x actor, non destructive, scoped) still waiting for their scope; granted: those granted by this call.
+export type ComponentPresetResult = { decisions: string[], intended: number, granted: number, grants: ActionGrantView }
+export type ActionGrantFlags = Record<ActionGrantEdit['actor'], boolean>
+export type ActionGrantView = {
+  revision: string, destructive: ActionGrantFlags,
+  actions: { key: string, label: string, method: ComponentAction['method'], risk: 'write' | 'destructive', scopeReady: boolean, allowed: ActionGrantFlags }[]
+}
 export const ComponentAction = z.object({
   key: ComponentSettingKey,
   label: z.string().min(1).max(80),
   method: z.enum(['POST', 'PUT', 'DELETE']),
   risk: z.enum(['write', 'destructive']).optional(),
-  scope: z.object({ path: ComponentActionPath, field: scopeField, storageKey: ComponentStorageKey, storageField: scopeField.optional() }).strict().optional(),
+  scope: z.union([actionScope, z.array(actionScope).min(1).max(3)]).optional(),
+  returns: z.literal('json').optional(),
   origin: ComponentOrigin,
   path: ComponentActionPath,
   params: z.record(ComponentSecretFieldKey, ComponentActionParam).refine(value => Object.keys(value).length <= 8, { message: 'at most 8 params' })
@@ -364,11 +418,15 @@ export const ComponentAction = z.object({
   const found = componentActionPlaceholders(value.path)
   const requiredId = (key: string) => Object.hasOwn(value.params, key) && value.params[key].type === 'id' && !value.params[key].optional
   if (new Set(found).size !== found.length || !found.every(requiredId)) return false
-  if (value.scope && !componentActionPlaceholders(value.scope.path).every(requiredId)) return false
-  return Object.entries(value.params).every(([key, spec]) => {
+  const checks = Array.isArray(value.scope) ? value.scope : value.scope ? [value.scope] : []
+  if (checks.some(scope => !componentActionPlaceholders(scope.path).every(requiredId))) return false
+  const entries = Object.entries(value.params)
+  if (new Set(entries.map(([key, spec]) => spec.name ?? key)).size !== entries.length) return false
+  const reserved = /^(?:_?method|httpMethod|x-http-method-override|key|token|authorization|constructor|prototype)$/i
+  return entries.every(([key, spec]) => {
     const destination = spec.in ?? (found.includes(key) ? 'path' : 'body')
     return (destination === 'path') === found.includes(key) && !(value.method === 'DELETE' && destination === 'body')
-      && !/^(?:_?method|httpMethod|x-http-method-override|key|token|authorization|constructor|prototype)$/i.test(key)
+      && !(destination === 'path' && spec.name !== undefined) && !reserved.test(key) && !reserved.test(spec.name ?? key)
   })
 }, { message: 'invalid action parameter destination, scope path or reserved name', path: ['path'] })
 export type ComponentAction = z.infer<typeof ComponentAction>
@@ -410,6 +468,18 @@ export const ComponentManifest = z.object({
   .refine(value => !value.secrets || new Set(value.secrets.map(secret => secret.key)).size === value.secrets.length, { message: 'secrets keys must be unique', path: ['secrets'] })
   // Origins ⊆ requests.http; and one secret per (origin, header), so an injection is never ambiguous.
   .refine(value => (value.secrets ?? []).every(secret => secret.origins.every(origin => (value.requests.http ?? []).includes(origin))), { message: 'secret origins must be in requests.http', path: ['secrets'] })
+  // W3: a help link's origin is one the manifest may open (requests.open), and its host part holds no placeholder.
+  .refine(value => (value.secrets ?? []).every(secret => (secret.fields ?? []).every(field => {
+    if (!field.help) return true
+    if (!/^https:\/\/[^/?#{}\s@]+(?:[/?#]|$)/.test(field.help.url)) return false
+    try { return (value.requests.open ?? []).includes(new URL(field.help.url.replace(/\{[a-zA-Z][a-zA-Z0-9_]*\}/g, 'x')).origin) } catch { return false }
+  })), { message: 'help links must be https on an origin of requests.open', path: ['secrets'] })
+  // W3: a replaced key is not declared here, and at most one key per origin and header serves the action executor.
+  .refine(value => (value.secrets ?? []).every(secret => (secret.replaces ?? []).every(old => !(value.secrets ?? []).some(other => other.key === old))), { message: 'replaces: keys no longer declared', path: ['secrets'] })
+  .refine(value => {
+    const serving = (value.secrets ?? []).filter(secret => secret.use === 'actions' || secret.methods).flatMap(secret => secret.origins.map(origin => origin + ' ' + secret.inject.header))
+    return new Set(serving).size === serving.length
+  }, { message: 'one key per origin serves actions', path: ['secrets'] })
   // Per use: a read token and a write token may share (origin, header), each class is never ambiguous on its own.
   .refine(value => {
     const pairs = (value.secrets ?? []).flatMap(secret => secret.origins.map(origin => `${secret.use ?? 'http'} ${origin} ${secret.inject.header}`))
@@ -535,13 +605,18 @@ export type ComponentConfigChanged = { workspaceId: string, componentId: string 
 export const componentConfigApplies = (change: ComponentConfigChanged, workspaceId: string, componentId: string | null) =>
   change.workspaceId === workspaceId && change.componentId === componentId
 export type ComponentMissing = { settings: { key: string, label: string }[], secrets: { key: string, label: string }[] }
-export const ComponentSecretRemove = ComponentSecretsTarget.extend({ key: ComponentSettingKey }).strict()
+// W3: the user's choice when both the new key and a replaced one hold a value: the replaced one's value becomes the new key's.
+export const ComponentSecretAdopt = ComponentSecretsTarget.extend({ key: ComponentSettingKey, from: ComponentSettingKey }).strict()
+export const ComponentSecretRemove =ComponentSecretsTarget.extend({ key: ComponentSettingKey }).strict()
 export const ComponentSecretsState = z.object({
   componentId: ComponentId,
   secrets: z.array(z.object({
     key: ComponentSettingKey, label: z.string(), set: z.boolean(), required: z.boolean(),
-    // A secret in parts: the fields the dialog asks for (labels only, never a part's value).
-    fields: z.array(z.object({ key: ComponentSecretFieldKey, label: z.string(), required: z.boolean() }).strict()).optional()
+    // W3 (decision 9): replaced keys that still hold a saved value (both set): componentSecretAdopt picks the old one.
+    legacy: z.array(ComponentSettingKey).optional(),
+    // A secret in parts: the fields the dialog asks for (labels only, never a part's value). help: the declared link
+    // template; the dialog fills it with componentSecretHelpUrl from what the user typed.
+    fields: z.array(z.object({ key: ComponentSecretFieldKey, label: z.string(), required: z.boolean(), help: z.object({ label: z.string(), url: z.string() }).strict().optional() }).strict()).optional()
   }).strict())
 }).strict()
 export type ComponentSecretsState = z.infer<typeof ComponentSecretsState>

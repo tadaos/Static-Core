@@ -158,8 +158,8 @@ export function componentOutput(args: readonly string[], result: unknown): strin
   }
   if (args[0] === 'act') {
     const receipt = result as ComponentActResult
-    if (json) return JSON.stringify(receipt) + '\n'
-    return actLine(receipt) + '\n'
+    if (json) return safe(JSON.stringify(receipt)) + '\n'
+    return actLine(receipt) + '\n' + (Object.hasOwn(receipt, 'body') ? safe(JSON.stringify(receipt.body)) + '\n' : '')
   }
   if (args[0] === 'actions') {
     const rows = result as ComponentActResult[]

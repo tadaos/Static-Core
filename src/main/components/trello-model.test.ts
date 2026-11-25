@@ -77,15 +77,27 @@ describe('trello component', () => {
     expect(M.filterCards(board.cards, { list: 'l2' }, null, NOW).map(card => card.id)).toEqual(['c4'])
     expect(M.filterCards(board.cards, { text: 'PURO' }, null, NOW).map(card => card.id)).toEqual(['c1'])
   })
-  it('v2 V4: the manifest declares the write token (use actions, in parts) and the three actions; actions and receipts read well', async () => {
+  it('v3 W3/W4: one key (GET only for http, replaces trelloWrite, help links) and every card action; actions and receipts read well', async () => {
     const { ComponentManifest } = await import('../../../packages/protocol/components')
     const manifest = ComponentManifest.parse(JSON.parse(readFileSync(join(root, 'component.json'), 'utf8')))
-    expect(manifest.secrets!.map(secret => [secret.key, secret.use ?? 'http', secret.required === true])).toEqual([['trello', 'http', true], ['trelloWrite', 'actions', false]])
-    expect(manifest.actions!.map(action => `${action.key} ${action.method} ${action.path}`)).toEqual(['move PUT /1/cards/{id}', 'comment POST /1/cards/{id}/actions/comments', 'checkItem PUT /1/cards/{id}/checkItem/{idCheckItem}'])
+    expect(manifest.secrets!.map(secret => [secret.key, secret.use ?? 'http', secret.required === true])).toEqual([['trello', 'http', true]])
+    expect(manifest.secrets![0]).toMatchObject({ methods: ['GET'], replaces: ['trelloWrite'] })
+    expect(manifest.secrets![0].fields!.map(field => field.help?.url)).toEqual(['https://trello.com/power-ups/admin', 'https://trello.com/1/authorize?expiration=never&scope=read,write&response_type=token&key={apiKey}&name=staticCore'])
+    expect(JSON.stringify(manifest)).not.toContain('somente leitura')
+    expect(manifest.actions!.map(action => `${action.key} ${action.method} ${action.path}`)).toEqual(["create POST /1/cards", "rename PUT /1/cards/{id}", "desc PUT /1/cards/{id}", "due PUT /1/cards/{id}", "dueComplete PUT /1/cards/{id}", "labelAdd POST /1/cards/{id}/idLabels", "labelRemove DELETE /1/cards/{id}/idLabels/{idLabel}", "memberAdd POST /1/cards/{id}/idMembers", "memberRemove DELETE /1/cards/{id}/idMembers/{idMember}", "move PUT /1/cards/{id}", "archive PUT /1/cards/{id}", "unarchive PUT /1/cards/{id}", "delete DELETE /1/cards/{id}", "comment POST /1/cards/{id}/actions/comments", "checkItem PUT /1/cards/{id}/checkItem/{idCheckItem}"])
+    // W4: every write is checked against the saved board (create by its list); only delete is destructive.
+    const cardScope = { path: "/1/cards/{id}", field: "idBoard", storageKey: "board", storageField: "id" }, listScope = { path: "/1/lists/{idList}", field: "idBoard", storageKey: "board", storageField: "id" }
+    for (const action of manifest.actions!) expect(action.scope).toEqual(action.key === "create" ? listScope : action.key === "move" ? [cardScope, listScope] : cardScope)
+    // The wire name: the caller passes labelId/memberId, Trello gets value in the body.
+    expect(["labelAdd", "memberAdd"].map(key => Object.values(manifest.actions!.find(action => action.key === key)!.params).find(param => param.name === "value")?.in)).toEqual(["body", "body"])
+    expect(manifest.actions!.filter(action => action.returns === "json").map(action => action.key)).toEqual(["create"])
+    // A DELETE that only unlinks (label, member) is declared write; without it the host would read DELETE as destructive.
+    expect(manifest.actions!.filter(action => action.method === "DELETE" && action.risk !== "destructive").map(action => [action.key, action.risk])).toEqual([["labelRemove", "write"], ["memberRemove", "write"]])
+    expect(manifest.actions!.filter(action => action.risk === "destructive").map(action => action.key)).toEqual(["delete"])
     expect(manifest.actions!.find(action => action.key === 'checkItem')!.params.state).toMatchObject({ type: 'enum', options: ['complete', 'incomplete'] })
     const model = M as unknown as { actionsValue(write: unknown): Record<string, unknown>, receiptText(receipt: unknown): string, bytes(value: unknown): number, BUDGET: Record<string, number> }
     expect(model.actionsValue({ set: true, allowed: true })).toMatchObject({ available: true })
-    expect(model.actionsValue(null)).toMatchObject({ available: false, reason: expect.stringContaining('sem token') })
+    expect(model.actionsValue(null)).toMatchObject({ available: false, reason: expect.stringContaining('sem a chave') })
     expect(model.actionsValue({ set: true, allowed: false })).toMatchObject({ available: false, reason: expect.stringContaining('Permissões') })
     expect(model.bytes(model.actionsValue(null))).toBeLessThanOrEqual(model.BUDGET.actions)
     expect(model.receiptText({ state: 'rejected', status: 404 })).toBe('erro 404 do Trello')
@@ -125,7 +137,7 @@ describe('trello component', () => {
     expect(ho.handoffBadge(undefined, 'Codex')).toContain('aguardando')
     expect(ho.handoffBadge({ state: 'failed_unsent' }, 'Codex')).toContain('não enviada a Codex')
     expect(model.receiptText({ state: 'uncertain' })).toContain('incerto')
-    expect(model.receiptText({ state: 'failed_unsent', code: 'component_credential_unavailable' })).toContain('sem token')
+    expect(model.receiptText({ state: 'failed_unsent', code: 'component_credential_unavailable' })).toContain('sem a chave')
   })
   it('v2 V1: search folds case and accents, needs every word, and reads etiquetas and membros', () => {
     const model = M as unknown as { matchText(card: unknown, query: string): boolean, exposedFooter(count: unknown, readers: unknown): string }
@@ -238,5 +250,19 @@ describe('trello component: what agents read (T3/T4)', () => {
     const dropped = X().evict(entries, new Set(['t0', 't1']))
     expect(dropped).toEqual(['t2', 't3', 't4', 't5'])
     expect(X().evict([{ id: 'a', bytes: 50000, used: 1 }, { id: 'b', bytes: 50000, used: 2 }], new Set(['a']))).toEqual(['b'])
+  })
+  it("v3 W4: drop position between neighbours and the due input in local time", () => {
+    const W = M as unknown as { dropPosition(positions: number[], before: number): number | string, localInput(iso: string | null): string }
+    expect(W.dropPosition([], -1)).toBe("bottom")
+    expect(W.dropPosition([10, 20, 40], -1)).toBe("bottom")
+    expect(W.dropPosition([10, 20, 40], 0)).toBe("top")
+    expect(W.dropPosition([10, 20, 40], 2)).toBe(30)
+    expect(W.dropPosition([10, 20], 5)).toBe("bottom")
+    expect(W.dropPosition([1, 1], 1)).toBe("bottom")
+    expect(W.localInput(null)).toBe("")
+    expect(W.localInput("nada")).toBe("")
+    const local = W.localInput("2026-11-15T10:05:00Z")
+    expect(local).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)
+    expect(new Date(local).toISOString()).toBe("2026-11-15T10:05:00.000Z")
   })
 })

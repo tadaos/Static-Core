@@ -2,8 +2,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { DatabaseSync } from 'node:sqlite'
 import {
-  COMPONENT_DISPATCH_BYTES, COMPONENT_NOTE_APPEND_BYTES, ComponentActionId, componentActionPlaceholders, type ComponentAction, type ComponentActionProposal, type ComponentActionState, type ComponentActResult, type ComponentBinding
+  actionScopes, type ComponentActionScope, COMPONENT_DISPATCH_BYTES, COMPONENT_NOTE_APPEND_BYTES, ComponentActionId, componentActionPlaceholders, type ComponentAction, type ComponentActionProposal, type ComponentActionState, type ComponentActResult, type ComponentBinding
 } from '../../../packages/protocol/components'
+import { ActionGrants, ownField } from './action-grants'
 import type { ComponentFetch } from './http'
 
 // v2 V2/V3 (§6.4 §21 §22, Trello v2 plan, decision 1): proposals of declared actions, the user's single-use approval
@@ -81,18 +82,32 @@ export function actionPath(action: ComponentAction, params: ComponentActionPropo
 // Only present body parameters are serialized. Explicit empty and false values survive.
 export function actionBody(action: ComponentAction, params: ComponentActionProposal['params']) {
   const inPath = new Set(componentActionPlaceholders(action.path))
-  return Object.fromEntries(Object.entries(params).filter(([key]) => !inPath.has(key) && action.params[key].in !== 'query'))
+  return Object.fromEntries(Object.entries(params)
+    .filter(([key]) => !inPath.has(key) && action.params[key].in !== 'query')
+    .map(([key, value]) => [action.params[key].name ?? key, value]))
 }
 function actionQuery(action: ComponentAction, params: ComponentActionProposal['params']) {
   const query = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) {
-    if (action.params[key].in === 'query') query.set(key, String(value))
+    if (action.params[key].in === 'query') query.set(action.params[key].name ?? key, String(value))
   }
   return query.toString()
 }
-function fieldOf(value: unknown, field: string): unknown {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, field)) return undefined
-  return (value as Record<string, unknown>)[field]
+async function readJsonBody(response: Response, limit: number, signal: AbortSignal): Promise<unknown> {
+  const reader = response.body?.getReader()
+  if (!reader) throw new Error()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  try {
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      size += chunk.value.byteLength
+      if (size > limit || signal.aborted) { await reader.cancel(); throw new Error() }
+      chunks.push(chunk.value)
+    }
+  } finally { reader.releaseLock() }
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))
 }
 const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const actorKey = (actor: ComponentActionActor, nodeId: string) => actor.kind === 'agent' ? `agent:${actor.agentId}` : `user:${nodeId}`
@@ -101,7 +116,7 @@ type Row = { id: string, workspace_id: string, node_id: string, actor: string, r
 // A pending proposal in memory: the only place its params live (the journal never has them), with the binding and the
 // context (credential, settings and storage versions) it was made against.
 type Kind = 'http' | 'dispatch' | 'note'
-type Entry = { proposal: ComponentActionProposal, binding: ComponentBinding, action: ComponentAction, actor: ComponentActionActor, context: string, kind: Kind, recipient?: string }
+type Entry = { direct: boolean, preflight: boolean, controller?: AbortController, proposal: ComponentActionProposal, binding: ComponentBinding, action: ComponentAction, actor: ComponentActionActor, context: string, kind: Kind, recipient?: string }
 export type ComponentDispatchOutcome = 'delivered' | 'not_sent' | 'uncertain'
 export type ComponentActionsDeps = {
   db: DatabaseSync
@@ -133,10 +148,17 @@ export class ComponentActions {
   private entries = new Map<string, Entry>()
   // Approvals in progress (between Aprovar and the send: the destination check awaits DNS).
   private approving = new Set<string>()
+  // Returned data is transient. Only a replay by the same live caller can retrieve it after a manual approval.
+  private bodies = new Map<string, { body: unknown, entry: Entry, expires: number }>()
+  readonly grants: ActionGrants
   constructor(private deps: ComponentActionsDeps) {
+    this.grants = new ActionGrants(deps.db, deps.storageValue, deps.context)
     const now = this.now()
     // Boot: a send that never got its answer recorded is uncertain; an unapproved proposal is gone with its params.
     deps.db.prepare("UPDATE component_action_journal SET state='uncertain',code='component_action_interrupted',updated_at=? WHERE state='sending'").run(now)
+    // A direct run is journaled 'pending' (not on the band) until the last revalidation, right before the send: a restart
+    // before that point means nothing was sent.
+    deps.db.prepare("UPDATE component_action_journal SET state='failed_unsent',code='component_action_interrupted',updated_at=? WHERE state='pending' AND direct=1").run(now)
     deps.db.prepare("UPDATE component_action_journal SET state='expired',updated_at=? WHERE state='pending'").run(now)
     this.prune()
   }
@@ -147,16 +169,20 @@ export class ComponentActions {
     const now = this.now()
     const final = [...FINAL].map(state => `'${state}'`).join(',')
     this.deps.db.prepare(`DELETE FROM component_action_journal WHERE state IN (${final}) AND updated_at < ?`).run(now - COMPONENT_ACTION_JOURNAL_AGE)
-    this.deps.db.prepare(`DELETE FROM component_action_journal WHERE state IN (${final}) AND id IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY workspace_id ORDER BY updated_at DESC) AS n FROM component_action_journal) WHERE n > ?)`).run(COMPONENT_ACTION_JOURNAL_ROWS)
+    this.deps.db.prepare(`DELETE FROM component_action_journal WHERE state IN (${final}) AND (direct=0 OR created_at <= ?) AND id IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY workspace_id ORDER BY updated_at DESC) AS n FROM component_action_journal) WHERE n > ?)`).run(now - 60000, COMPONENT_ACTION_JOURNAL_ROWS)
   }
   private row(workspaceId: string, actor: string, requestId: string) {
     return this.deps.db.prepare('SELECT * FROM component_action_journal WHERE workspace_id=? AND actor=? AND request_id=?').get(workspaceId, actor, requestId) as Row | undefined
   }
   private receipt(row: Row, duplicate = false): ComponentActResult {
-    return { id: row.id, requestId: row.request_id, action: row.action_key, state: row.state, digest: row.digest, duplicate, status: row.status, code: row.code }
+    // A direct run still checking scope and destination reads as 'sending', never as awaiting approval.
+    const state = row.state === 'pending' && Number((row as { direct?: number }).direct) === 1 ? 'sending' : row.state
+    return { id: row.id, requestId: row.request_id, action: row.action_key, actorKind: row.actor.startsWith('agent:') ? 'agent' : 'component', state, digest: row.digest, duplicate, status: row.status, code: row.code }
   }
   private set(entry: Entry, state: ComponentActionState, status: number | null = null, code: string | null = null) {
     const proposal = entry.proposal
+    if (entry.preflight && FINAL.has(state)) entry.controller?.abort()
+    entry.preflight = false
     proposal.state = state
     proposal.status = status
     proposal.code = code
@@ -169,8 +195,11 @@ export class ComponentActions {
     for (const entry of [...this.entries.values()]) if (entry.proposal.state === 'pending' && entry.proposal.expiresAt <= now) this.set(entry, 'expired')
   }
   // binding is the live card instance the caller already authorized (edge, actor, generation, grant).
-  propose(actor: ComponentActionActor, binding: ComponentBinding, action: ComponentAction, requestId: string, input: ComponentActionProposal['params']): ComponentActResult {
-    return this.record(actor, binding, action, requestId, input, 'http')
+  propose(actor: ComponentActionActor, binding: ComponentBinding, action: ComponentAction, requestId: string, input: ComponentActionProposal['params']) {
+    const result = this.record(actor, binding, action, requestId, input, 'http')
+    const live = this.entries.get(result.id)
+    if (!result.duplicate && live?.direct) return this.execute(live)
+    return result
   }
   private record(actor: ComponentActionActor, binding: ComponentBinding, action: ComponentAction, requestId: string, input: ComponentActionProposal['params'], kind: Kind, recipient?: { nodeId: string, label: string }): ComponentActResult {
     this.sweep()
@@ -193,10 +222,21 @@ export class ComponentActions {
         if (known.digest !== sha(identity)) throw new Error('component_action_conflict')
       }
       this.sweep()
-      return this.receipt(this.row(binding.workspaceId, who, requestId)!, true)
+      const repeated = this.receipt(this.row(binding.workspaceId, who, requestId)!, true)
+      const cached = this.bodies.get(known.id)
+      if (cached && cached.expires > this.now() && cached.entry.binding.instance === binding.instance
+        && cached.entry.actor.kind === actor.kind && (actor.kind !== 'agent' || cached.entry.actor.kind === 'agent' && actor.generation === cached.entry.actor.generation)
+        && this.canReturnBody(cached.entry)) repeated.body = cached.body
+      return repeated
     }
-    const pending = [...this.entries.values()].filter(each => each.proposal.state === 'pending' && each.proposal.target.workspaceId === binding.workspaceId)
-    if (pending.length >= COMPONENT_ACTION_PENDING || pending.filter(each => each.proposal.target.nodeId === binding.nodeId).length >= COMPONENT_ACTION_CARD_PENDING) throw new Error('component_limit_exceeded')
+    const direct = kind === 'http' && this.grants.permits(binding, action, actor.kind === 'agent' ? 'agent' : 'component')
+    if (direct) {
+      const counts = this.deps.db.prepare('SELECT COUNT(*) FILTER (WHERE actor=?) AS by_actor, COUNT(*) FILTER (WHERE node_id=?) AS by_node FROM component_action_journal WHERE workspace_id=? AND direct=1 AND created_at>?')
+        .get(who, binding.nodeId, binding.workspaceId, this.now() - 60000)!
+      if (Number(counts.by_actor) >= 30 || Number(counts.by_node) >= 60) throw new Error('component_limit_exceeded')
+    }
+    const pending = [...this.entries.values()].filter(each => !each.direct && each.proposal.state === 'pending' && each.proposal.target.workspaceId === binding.workspaceId)
+    if (!direct && (pending.length >= COMPONENT_ACTION_PENDING || pending.filter(each => each.proposal.target.nodeId === binding.nodeId).length >= COMPONENT_ACTION_CARD_PENDING)) throw new Error('component_limit_exceeded')
     const context = this.deps.context?.(binding, action) ?? ''
     const now = this.now()
     const proposal: ComponentActionProposal = {
@@ -206,9 +246,9 @@ export class ComponentActions {
       params: Object.freeze(params), labels: Object.freeze(Object.fromEntries(Object.entries(action.params).map(([key, spec]) => [key, { label: spec.label, type: spec.type }]))),
       digest, status: null, code: null, kind, ...(recipient ? { recipient: recipient.label } : {})
     }
-    this.deps.db.prepare('INSERT INTO component_action_journal(id,workspace_id,component_id,node_id,actor,request_id,digest,action_key,method,origin,path,state,status,code,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,?)')
-      .run(proposal.id, target.workspaceId, target.componentId, target.nodeId, who, requestId, digest, action.key, action.method, action.origin, path, 'pending', now, now)
-    this.entries.set(proposal.id, { proposal, binding, action, actor, context, kind, recipient: recipient?.nodeId })
+    this.deps.db.prepare('INSERT INTO component_action_journal(id,workspace_id,component_id,node_id,actor,request_id,digest,action_key,method,origin,path,state,status,code,created_at,updated_at,direct) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,?,?)')
+      .run(proposal.id, target.workspaceId, target.componentId, target.nodeId, who, requestId, digest, action.key, action.method, action.origin, path, proposal.state, now, now, Number(direct))
+    this.entries.set(proposal.id, { direct, preflight: true, proposal, binding, action, actor, context, kind, recipient: recipient?.nodeId })
     this.prune()
     this.deps.changed?.(target.workspaceId, target.nodeId)
     return this.receipt(this.row(target.workspaceId, who, requestId)!)
@@ -233,7 +273,7 @@ export class ComponentActions {
   // The host's renderer: the pending proposals of a workspace, oldest first (each card shows its first: FIFO).
   pending(workspaceId: string): ComponentActionProposal[] {
     this.sweep()
-    return [...this.entries.values()].filter(each => each.proposal.state === 'pending' && each.proposal.target.workspaceId === workspaceId)
+    return [...this.entries.values()].filter(each => !each.direct && each.proposal.state === 'pending' && each.proposal.target.workspaceId === workspaceId)
       .sort((a, b) => a.proposal.createdAt - b.proposal.createdAt).map(each => ({ ...each.proposal }))
   }
   // Receipts by actor (an agent's own, stcore component act --status / actions) or by card (the component's own).
@@ -254,7 +294,7 @@ export class ComponentActions {
   deny(workspaceId: string, id: string, digest?: string) {
     this.sweep()
     const entry = this.entries.get(id)
-    if (!entry || entry.proposal.target.workspaceId !== workspaceId || entry.proposal.state !== 'pending' || digest !== undefined && entry.proposal.digest !== digest) throw new Error('component_action_unknown')
+    if (!entry || entry.direct || entry.proposal.target.workspaceId !== workspaceId || entry.proposal.state !== 'pending' || digest !== undefined && entry.proposal.digest !== digest) throw new Error('component_action_unknown')
     this.set(entry, 'denied', null, 'component_action_denied')
     return { id, state: entry.proposal.state }
   }
@@ -262,16 +302,22 @@ export class ComponentActions {
   // with the reason. The same check runs again, synchronously, right before any send: this is for the bands only.
   recheck(workspaceId?: string) {
     for (const entry of [...this.entries.values()]) {
-      if (entry.proposal.state !== 'pending' || workspaceId !== undefined && entry.proposal.target.workspaceId !== workspaceId) continue
+      if (!entry.preflight || workspaceId !== undefined && entry.proposal.target.workspaceId !== workspaceId) continue
       const code = this.invalid(entry)
-      if (code) this.set(entry, 'denied', null, code)
+      if (code) this.set(entry, entry.direct ? 'failed_unsent' : 'denied', null, code)
     }
   }
   private invalid(entry: Entry) {
+    if (entry.direct && !this.deps.check) return 'component_permission_denied'
     const code = this.deps.check?.({ binding: entry.binding, action: entry.action, actor: entry.actor, kind: entry.kind, recipient: entry.recipient }) ?? null
     if (code) return code
+    if (entry.direct && !this.grants.permits(entry.binding, entry.action, entry.actor.kind === 'agent' ? 'agent' : 'component')) return 'component_permission_denied'
     if ((this.deps.context?.(entry.binding, entry.action) ?? '') !== entry.context) return 'component_action_stale'
     return null
+  }
+  private canReturnBody(entry: Entry) {
+    try { return !this.invalid(entry) && !!this.deps.secret?.(entry.binding, entry.action) }
+    catch { return false }
   }
   // The user's Aprovar uma vez: single use, bound to the digest the band showed. Everything up to the journal's
   // 'sending' is synchronous (expiry, digest, revalidation, the context versions, the write secret); only then the
@@ -280,13 +326,18 @@ export class ComponentActions {
   async approve(workspaceId: string, id: string, digest: string): Promise<ComponentActResult> {
     this.sweep()
     const entry = this.entries.get(id)
-    if (!entry || entry.proposal.target.workspaceId !== workspaceId || entry.proposal.state !== 'pending' || entry.proposal.digest !== digest || this.approving.has(id)) throw new Error('component_action_unknown')
-    const who = actorKey(entry.actor, entry.binding.nodeId), requestId = entry.proposal.requestId
+    if (!entry || entry.direct || entry.proposal.target.workspaceId !== workspaceId || entry.proposal.state !== 'pending' || entry.proposal.digest !== digest || this.approving.has(id)) throw new Error('component_action_unknown')
+    return this.execute(entry)
+  }
+  private async execute(entry: Entry) {
+    const { id, requestId } = entry.proposal
+    const workspaceId = entry.binding.workspaceId, who = actorKey(entry.actor, entry.binding.nodeId)
     const receipt = () => this.receipt(this.row(workspaceId, who, requestId)!)
     // The approval is taken now (a second Aprovar is refused) but not yet consumed: Negar still works while the
     // destination is checked, and the final check below sees it.
     this.approving.add(id)
     const controller = new AbortController()
+    entry.controller = controller
     const timer = setTimeout(() => controller.abort(), this.deps.timeout ?? COMPONENT_ACTION_TIMEOUT)
     try {
       const first = this.invalid(entry)
@@ -298,16 +349,16 @@ export class ComponentActions {
       // http.request's destination policy (granted origin, DNS: every address public, no .local). Refused: nothing sent.
       try {
         if (!this.deps.destination) throw new Error('component_http_denied')
-        if (action.scope) await this.verifyScope(entry, action.scope, controller.signal)
+        for (const scope of actionScopes(action)) await this.verifyScope(entry, scope, controller.signal)
         await this.deps.destination(entry.binding, url, controller.signal)
       } catch (error) {
-        if (entry.proposal.state === 'pending') this.set(entry, 'failed_unsent', null, String((error as Error)?.message).match(/\bcomponent_[a-z_]+/)?.[0] ?? 'component_http_denied')
+        if (entry.preflight) this.set(entry, 'failed_unsent', null, String((error as Error)?.message).match(/\bcomponent_[a-z_]+/)?.[0] ?? 'component_http_denied')
         return receipt()
       }
       // The final check, synchronous from here to the journal's 'sending': still pending (not denied or expired while the
       // DNS ran), actor, binding, grants, context and the write credential.
       this.sweep()
-      if (entry.proposal.state !== 'pending') return receipt()
+      if (!entry.preflight) return receipt()
       const code = this.invalid(entry)
       if (code) { this.set(entry, 'failed_unsent', null, code); return receipt() }
       let secret: { header: string, value: string } | undefined
@@ -321,15 +372,14 @@ export class ComponentActions {
       this.approving.delete(id)
     }
   }
-  private async verifyScope(entry: Entry, scope: NonNullable<ComponentAction['scope']>, signal: AbortSignal) {
+  private async verifyScope(entry: Entry, scope: ComponentActionScope, signal: AbortSignal) {
     const { binding, action, proposal } = entry
     const url = action.origin + actionPath(action, proposal.params, scope.path)
     await this.deps.destination!(binding, url, signal)
     this.sweep()
-    if (proposal.state !== 'pending' || this.invalid(entry)) throw new Error('component_action_stale')
+    if (!entry.preflight || this.invalid(entry)) throw new Error('component_action_stale')
     try {
-      const stored = this.deps.storageValue?.(binding, scope.storageKey)
-      const expected = scope.storageField ? fieldOf(stored, scope.storageField) : stored
+      const expected = this.grants.expected(binding, scope)
       if (typeof expected !== 'string' || !expected.length) throw new Error()
       const secret = this.deps.secret?.(binding, action)
       if (!secret || !this.deps.fetch) throw new Error()
@@ -338,20 +388,8 @@ export class ComponentActions {
         headers: { [secret.header]: secret.value, accept: 'application/json' }
       })
       if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error() }
-      const reader = response.body.getReader()
-      const chunks: Uint8Array[] = []
-      let size = 0
-      try {
-        for (;;) {
-          const chunk = await reader.read()
-          if (chunk.done) break
-          size += chunk.value.byteLength
-          if (size > 1048576 || signal.aborted) { await reader.cancel(); throw new Error() }
-          chunks.push(chunk.value)
-        }
-      } finally { reader.releaseLock() }
-      const data: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))
-      if (fieldOf(data, scope.field) !== expected) throw new Error()
+      const data = await readJsonBody(response, 1048576, signal)
+      if (ownField(data, scope.field) !== expected) throw new Error()
     } catch { throw new Error('component_action_scope_denied') }
   }
   // v2 V5: the check above ran in this same synchronous stretch; 'sending' is journaled before the enqueue. delivered →
@@ -394,8 +432,25 @@ export class ComponentActions {
         headers: { [secret.header]: secret.value, accept: 'application/json', ...(action.method === 'DELETE' ? {} : { 'content-type': 'application/json' }) },
         ...(action.method === 'DELETE' ? {} : { body: JSON.stringify(actionBody(action, params)) })
       })
-      try { await response.body?.cancel() } catch { /* the body is never read */ }
       const status = response.status
+      if (response.ok && action.returns === 'json') {
+        let body: unknown
+        try {
+          body = await readJsonBody(response, 65536, controller.signal)
+          const encoded = JSON.stringify(body)
+          if (Buffer.byteLength(encoded) > 65536 || encoded.includes(JSON.stringify(secret.value).slice(1, -1))) body = undefined
+        } catch { body = undefined }
+        if (body !== undefined && this.canReturnBody(entry)) {
+          for (const [id, cached] of this.bodies) if (cached.expires <= this.now()) this.bodies.delete(id)
+          if (this.bodies.size >= 64) this.bodies.delete(this.bodies.keys().next().value!)
+          this.bodies.set(entry.proposal.id, { entry, body, expires: this.now() + COMPONENT_ACTION_TTL })
+          this.set(entry, 'confirmed', status)
+          return { ...receipt(), body }
+        }
+        this.set(entry, 'confirmed', status, 'component_action_body_unavailable')
+        return receipt()
+      }
+      try { await response.body?.cancel() } catch { /* receipt only */ }
       if (status >= 200 && status < 300) this.set(entry, 'confirmed', status)
       else if (status >= 400 && status < 500 && status !== 408 && status !== 429) this.set(entry, 'rejected', status, 'component_action_rejected')
       else this.set(entry, 'uncertain', status, 'component_action_uncertain')

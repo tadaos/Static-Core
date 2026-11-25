@@ -82,3 +82,18 @@ button, select, input { font: inherit; color: inherit }
 .wr-cl { margin: 4px 0 0; font-weight: 600 }
 .wr-item { display: flex; justify-content: space-between; gap: 6px; align-items: center } .wr-item.done span { color: var(--stcore-muted) }
 .wr-rc { margin: 0; padding-left: 16px; color: var(--stcore-muted) } .wr-rc .rc-confirmed { color: var(--stcore-accent) } .wr-rc .rc-rejected, .wr-rc .rc-failed_unsent, .wr-rc .rc-failed { color: var(--stcore-danger) } .wr-rc .rc-uncertain { color: var(--stcore-warn) }
+/* v3 W4: editing, create, drag, archive/undo and delete (still through the host's band until W2) */
+.ed { display: flex; flex-direction: column; gap: 6px; width: 100% }
+.wr-row input[type=text], .wr-row input[type=datetime-local], .add input { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: var(--r); padding: 2px 6px }
+.wr-ck { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap }
+.tg { display: flex; flex-wrap: wrap; gap: 4px; align-items: center }
+.tg-b { display: inline-flex; align-items: center; gap: 4px; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.tg-b.on { border-color: var(--accent2); color: var(--accent2) }
+.lb-dot { width: 8px; height: 8px; border-radius: 50%; flex: none }
+.dz { margin-top: 4px; align-items: center }
+.bad-b:hover:not(:disabled), .bad-b.on { border-color: var(--hot); color: var(--hot) }
+.add { display: flex; flex-direction: column; gap: 4px }
+.add-b { align-self: flex-start; color: var(--muted); border-style: dashed }
+.tc[draggable=true] { cursor: grab } .tc.drag { opacity: .5 }
+.col.over { border-color: var(--accent) }
+.ft .undo { display: inline-flex; gap: 6px; align-items: center; color: var(--text) }

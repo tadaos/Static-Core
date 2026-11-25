@@ -21,7 +21,7 @@ function nodeExchange(pipe:string,frame:string,timeoutMs:number,signal?:AbortSig
 export async function rpcCall<T>(credentials:Credentials,method:string,params:unknown,options:{timeoutMs?:number;signal?:AbortSignal;allowWindowsHelper?:boolean}={}):Promise<T> {
   const id=randomUUID(),frame=JSON.stringify({jsonrpc:'2.0',v:1,id,auth:credentials,method,params})+'\n'
   if(Buffer.byteLength(frame)>MAX_FRAME)throw new RpcTransportError('RPC frame too large',false)
-  const timeoutMs=options.timeoutMs??3000
+  const timeoutMs=options.timeoutMs??(method === 'component.act' ? 18000 : 3000)
   const started=performance.now()
   const responseLimit = method === 'portal.command' && (params as {operation?:{command?:string}})?.operation?.command === 'screenshot' ? PORTAL_RESPONSE_LIMIT : method === 'component.read' ? COMPONENT_READ_FRAME_LIMIT : MAX_FRAME
   let raw:string

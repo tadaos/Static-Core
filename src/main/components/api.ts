@@ -29,7 +29,7 @@ export class ComponentReadApi {
     // v2 V1 (§20): terminal cards linked to (workspace, node) by an edge (exposedReaders). Absent: 0.
     readers?: (workspaceId: string, nodeId: string) => number
     // v2 V3 (§22): the host's action proposals (the user's own from the SDK) and this card's receipts.
-    actions?: Pick<ComponentActions, 'propose' | 'receipts'>
+    actions?: Pick<ComponentActions, 'propose' | 'receipts' | 'grants'>
     // v2 V3: a storage.set/remove by this (component, workspace) changes what pending proposals were made against.
     storageChanged?: (binding: ComponentBinding) => void
     // v2 V5 (§23): the linked agent cards (opaque ids) and a dispatch proposal for the band.
@@ -99,7 +99,7 @@ export class ComponentReadApi {
         if (!manifest || manifest.id !== binding.componentId || !this.deps.actions || this.deps.preview?.is(binding)) throw new Error('component_permission_denied')
         const action = (manifest.actions ?? []).find(each => each.key === request.params.key)
         if (!action) throw new Error('component_action_unknown')
-        if (!this.permits(binding, `action:${action.key}`)) throw new Error('component_permission_denied')
+        if (!this.permits(binding, `action:${action.key}`) && !this.deps.actions.grants.allowsProposal(binding, action, 'component')) throw new Error('component_permission_denied')
         return this.deps.actions.propose({ kind: 'user', workspaceId: binding.workspaceId }, binding, action, request.params.requestId, request.params.params)
       }
       case 'actions.receipts':

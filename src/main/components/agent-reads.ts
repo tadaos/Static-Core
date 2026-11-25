@@ -28,7 +28,7 @@ export type ComponentReadsDeps = {
   // v1.3: the router's inbox (its live connections, listening state and limits).
   messages: Pick<ComponentInbox, 'send' | 'status'>
   // v2 V2: the proposals and the live decision action:<key> of this binding's (component, hash, workspace).
-  actions?: Pick<ComponentActions, 'propose' | 'status' | 'receipts'>
+  actions?: Pick<ComponentActions, 'propose' | 'status' | 'receipts' | 'grants'>
   permits?: (binding: ComponentBinding, capability: string) => boolean
 }
 // v1.3: the labels of the sender's own card (never from the arguments); identity is the actor's agentId.
@@ -103,13 +103,13 @@ export class ComponentReads {
   // exact instance and generation, kind card: a studio preview is never a target), then the live manifest's
   // declaration, the user's decision action:<key> for this hash, and the typed params. Records a pending proposal;
   // nothing is sent.
-  act(actor: ComponentReadActor, name: string, input: unknown): ComponentActResult {
+  act(actor: ComponentReadActor, name: string, input: unknown) {
     const parsed = ComponentActInput.parse(input)
     const { card } = this.exact(actor, parsed)
     if (!this.deps.actions || !this.deps.permits) throw new Error('component_permission_denied')
     const action = (card.actions ?? []).find(each => each.key === parsed.action)
     if (!action) throw new Error('component_action_unknown')
-    if (!this.deps.permits(card.binding, `action:${action.key}`)) throw new Error('component_permission_denied')
+    if (!this.deps.permits(card.binding, `action:${action.key}`) && !this.deps.actions.grants.allowsProposal(card.binding, action, 'agent')) throw new Error('component_permission_denied')
     return this.deps.actions.propose({ kind: 'agent', ...actor, name }, card.binding, action, parsed.requestId, parsed.params)
   }
   // v2 V3: the receipt of the actor's own requestId (stcore component act --status), any state.
