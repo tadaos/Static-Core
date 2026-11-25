@@ -1,5 +1,5 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { renderNoteMarkdown, toggleTask } from './note-markdown'
+import { imageDataUrl, renderNoteMarkdown, toggleTask, type NoteImages, type NoteImageState } from './note-markdown'
 import type { NodeProps } from '@xyflow/react'
 import type { DesktopApi } from '../../../packages/protocol'
 import { api } from '../api'
@@ -69,7 +69,25 @@ export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBod
     const why = { sender: 'pedido fora da janela principal', url: 'endereço não permitido', 'open-failed': 'o sistema não abriu o navegador' } as const
     api.openNoteLink(url).then(result => setMessage(result.ok ? '' : `Link não aberto: ${why[result.reason]}.`), error => setMessage(`Link não aberto: ${String(error)}`))
   }
-  const rendered = useMemo(() => mode === 'read' ? renderNoteMarkdown(text, offset => toggle(text, revision, offset), openLink) : null, [mode, text, revision])
+  // K5: images shown on demand live only here, by URL; they are gone on reload and never enter the layout.
+  const [images, setImages] = useState<ReadonlyMap<string, NoteImageState>>(new Map())
+  const setImage = (url: string, state: NoteImageState | null) => setImages(previous => { const next = new Map(previous); if (state) next.set(url, state); else next.delete(url); return next })
+  const imageReasons: Record<string, string> = {
+    sender: 'pedido fora da janela principal', url: 'endereço não permitido', busy: 'outra imagem está sendo buscada; tente de novo',
+    destination: 'destino não permitido (rede local ou privada)', redirect: 'o servidor redirecionou', http: 'o servidor recusou',
+    type: 'não é PNG, JPEG, GIF ou WebP', size: 'imagem acima de 5 MiB', timeout: 'tempo esgotado (15 s)', network: 'falha de rede',
+  }
+  const noteImages: NoteImages = {
+    state: url => images.get(url),
+    hide: url => setImage(url, null),
+    show: url => {
+      setImage(url, { loading: true })
+      api.loadNoteImage(url).then(
+        result => setImage(url, result.ok ? (imageDataUrl(result.dataUrl) ? { dataUrl: result.dataUrl } : { error: 'Não exibida: resposta inválida.' }) : { error: `Não exibida: ${imageReasons[result.reason] ?? result.reason}.` }),
+        error => setImage(url, { error: `Não exibida: ${String(error)}` }))
+    },
+  }
+  const rendered = useMemo(() => mode === 'read' ? renderNoteMarkdown(text, offset => toggle(text, revision, offset), openLink, noteImages) : null, [mode, text, revision, images])
   const toRead = () => { save(); setMode('read') }
   const toEdit = () => { caretToEnd.current = true; setMode('edit') }
   const adopt = (content: string, next: number) => {

@@ -13,7 +13,11 @@ class Budget extends Error {}
 
 // K3: onToggle(offset) receives the offset of the '[' of that item's marker in `text` as given (CRLF and all).
 // K4: onOpenLink(href) receives the token's destination exactly, only for https:// links.
-export function renderNoteMarkdown(text: string, onToggle?: (offset: number) => void, onOpenLink?: (href: string) => void): ReactNode {
+// K5: the card's in-memory image state, by URL (never in the layout).
+export type NoteImageState = { loading?: boolean; dataUrl?: string; error?: string }
+export type NoteImages = { state(url: string): NoteImageState | undefined; show(url: string): void; hide(url: string): void }
+export const imageDataUrl = (value: unknown): value is string => typeof value === 'string' && /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]*={0,2}$/.test(value)
+export function renderNoteMarkdown(text: string, onToggle?: (offset: number) => void, onOpenLink?: (href: string) => void, images?: NoteImages): ReactNode {
   if (text.length > MAX_NOTE_CHARS || tableBound(text) > MAX_NODES) return plain(text)
   try {
     const tokens = marked.lexer(text, { gfm: true })
@@ -40,7 +44,20 @@ export function renderNoteMarkdown(text: string, onToggle?: (offset: number) => 
             onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); onOpenLink(href) } }}>
             {inline(link.tokens, depth + 1)} <small>({href})</small></span>
         }
-        case 'image': { const image = token as Tokens.Image; return <span className="note-md-image">imagem: {decodeEntities(image.text)} ({image.href})</span> }
+        case 'image': {
+          // K5: text by default. An https image gets Exibir (only with images); the <img> src is only the data URL the
+          // main process returned, and only of an allowed type; the note's URL never goes into src.
+          const image = token as Tokens.Image, alt = decodeEntities(image.text), href = image.href
+          const label = <span className="note-md-image">imagem: {alt} ({href})</span>
+          if (!images || !href.startsWith('https://')) return label
+          const state = images.state(href), dataUrl = state?.dataUrl
+          return <span className="note-md-figure">{label}{' '}
+            {dataUrl && imageDataUrl(dataUrl)
+              ? <><button type="button" className="nodrag note-md-show" onClick={() => images.hide(href)}>Ocultar</button><img className="note-md-img" src={dataUrl} alt={alt}/></>
+              : <button type="button" className="nodrag note-md-show" disabled={state?.loading} onClick={() => images.show(href)}>{state?.loading ? 'Buscando…' : 'Exibir'}</button>}
+            {state?.error && <small className="note-md-image-error" role="status"> {state.error}</small>}
+          </span>
+        }
         case 'checkbox': {
           // Clickable only when its marker was located in the original text; otherwise it only shows its state.
           const checked = Boolean((token as Tokens.Checkbox).checked), offset = offsets?.get(token)

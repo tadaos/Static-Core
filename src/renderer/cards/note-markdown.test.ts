@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createElement, Fragment } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { marked } from 'marked'
-import { decodeEntities, MAX_DEPTH, MAX_NODES, MAX_NOTE_CHARS, renderNoteMarkdown, tableBound, taskMarkers, toggleTask } from './note-markdown'
+import { decodeEntities, MAX_DEPTH, MAX_NODES, MAX_NOTE_CHARS, renderNoteMarkdown, tableBound, taskMarkers, toggleTask, imageDataUrl, type NoteImages, type NoteImageState } from './note-markdown'
 
 const html = (text: string) => renderToStaticMarkup(createElement(Fragment, null, renderNoteMarkdown(text)))
 const ALLOWED = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'ul', 'ol', 'li', 'input', 'blockquote', 'pre', 'code', 'em', 'strong', 'del', 'hr', 'br', 'div', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'span', 'small'])
@@ -62,6 +62,29 @@ describe('renderNoteMarkdown', () => {
     link.props.onClick(event({ ctrlKey: true }))
     link.props.onKeyDown(event({ ctrlKey: true, key: 'Enter' }))
     expect(opened).toEqual(['https://ok.example/a%20b', 'https://ok.example/a%20b'])
+  })
+  it('K5: Exibir only for https images with the callback; src is only an allowed data URL, never the note URL', () => {
+    const states = new Map<string, NoteImageState>()
+    const shown: string[] = []
+    const images: NoteImages = { state: url => states.get(url), show: url => shown.push(url), hide: url => states.delete(url) }
+    const markup = (text: string, withImages = true) => renderToStaticMarkup(createElement(Fragment, null, renderNoteMarkdown(text, undefined, undefined, withImages ? images : undefined)))
+    const many = '![a](http://x.example/a.png) ![b](data:image/png;base64,AAAA) ![c](./rel.png) ![d](//host/d.png) ![e](https://ok.example/e.png)'
+    expect(markup(many, false)).not.toContain('Exibir')
+    expect(markup(many).match(/>Exibir</g)?.length).toBe(1)
+    expect(markup(many)).not.toMatch(/<img|src=/)
+    const png = 'data:image/png;base64,iVBORw0KGgo='
+    states.set('https://ok.example/e.png', { dataUrl: png })
+    const out = markup('![gato](https://ok.example/e.png)')
+    expect(out).toContain(`<img class="note-md-img" src="${png}" alt="gato"/>`)
+    expect(out).toContain('>Ocultar<')
+    expect([...out.matchAll(/src="([^"]*)"/g)].map(match => match[1])).toEqual([png])
+    for (const bad of ['data:image/svg+xml;base64,PHN2Zz4=', 'data:text/html;base64,PGI+', 'https://ok.example/e.png', 'data:image/png,raw', 'data:image/png;base64,AA"onerror=x']) {
+      expect(imageDataUrl(bad)).toBe(false)
+      states.set('https://ok.example/e.png', { dataUrl: bad })
+      expect(markup('![gato](https://ok.example/e.png)')).not.toMatch(/<img|src=/)
+    }
+    states.set('https://ok.example/e.png', { error: 'Não exibida: tempo esgotado (15 s).' })
+    expect(markup('![gato](https://ok.example/e.png)')).toContain('tempo esgotado')
   })
   it('turns an image into text, with no element that loads it', () => {
     const out = html('![gato](https://example.com/g.png)')

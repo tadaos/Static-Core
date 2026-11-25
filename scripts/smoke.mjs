@@ -296,7 +296,7 @@ try {
   // K3: a task box in Ler flips only its marker, through the same save (revision +1), and the CLI reads [x].
   await activate('Plano do dia')
   await noteReader.dblclick()
-  await noteEditor.fill('ação 🙂 persistida\n\n- [ ] tarefa\n\n[site](https://example.com/nota?k=1)')
+  await noteEditor.fill('ação 🙂 persistida\n\n- [ ] tarefa\n\n[site](https://example.com/nota?k=1)\n\n![pixel](https://smoke.invalid/p.png)')
   await noteEditor.press('Escape')
   await page.locator('.card.note .card-state', { hasText: 'r2' }).waitFor()
   await noteReader.getByRole('checkbox', { name: 'Marcar item da lista' }).click()
@@ -317,6 +317,21 @@ try {
   if ((await opened()).length) throw new Error('Clique simples abriu link')
   await noteLink.click({ modifiers: ['Control'] })
   await until('Ctrl+clique abriu o link pelo main', async () => (await opened()).includes('https://example.com/nota?k=1'))
+  // K5: Exibir goes through loadNoteImage; the main's handler is replaced by a fake that answers a 1×1 PNG without any
+  // network (and the host is .invalid, so even the real one could not reach anything). The <img> src is the data URL.
+  const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
+  await application.evaluate(({ ipcMain }, pixel) => {
+    globalThis.__smokeImages = []
+    ipcMain.removeHandler('note:load-image')
+    ipcMain.handle('note:load-image', async (_event, url) => { globalThis.__smokeImages.push(url); return { ok: true, dataUrl: pixel } })
+  }, pixel)
+  await noteReader.getByRole('button', { name: 'Exibir', exact: true }).click()
+  await noteReader.locator('img.note-md-img[alt=pixel]').waitFor()
+  if (await noteReader.locator('img.note-md-img').getAttribute('src') !== pixel) throw new Error('src da imagem não é o data URL devolvido')
+  if (JSON.stringify(await application.evaluate(() => globalThis.__smokeImages)) !== JSON.stringify(['https://smoke.invalid/p.png'])) throw new Error('Exibir não passou pelo main')
+  await noteReader.getByRole('button', { name: 'Ocultar', exact: true }).click()
+  await noteReader.getByRole('button', { name: 'Exibir', exact: true }).waitFor()
+  if (await noteReader.locator('img').count()) throw new Error('Ocultar deixou a imagem')
   // The edge above was saved behind the renderer's back; switching the note's mode saved the renderer's layout over it.
   await setEdges([{ id: edge.id, source: edge.terminal, target: edge.note }])
   await page.evaluate(async ({ id, note }) => { await window.stcore.input(id, `$r = stcore note read ${note} 2>&1; 'TASK_' + ([string]$r -match '- \\[x\\] tarefa')\r`) }, { id, note: edge.note })
