@@ -80,6 +80,11 @@ button, select, input { font: inherit; color: inherit }
 .wr-row select, .wr-row textarea { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--stcore-bg); border: 1px solid var(--stcore-border); border-radius: var(--stcore-radius); padding: 3px 6px }
 .wr-row textarea { resize: vertical }
 .wr-cl { margin: 4px 0 0; font-weight: 600 }
+.wr-check { display: flex; flex-direction: column; gap: 4px }
+.wr-cm { border-left: 2px solid var(--stcore-border); padding-left: 6px; display: flex; flex-direction: column; gap: 2px }
+.wr-cm p { margin: 0 } .wr-cm-t { white-space: pre-wrap; overflow-wrap: anywhere }
+.wr-clist { display: flex; flex-direction: column; gap: 3px; padding-left: 4px }
+.wr-item > .wr-row { flex: 1; align-items: center }
 .wr-item { display: flex; justify-content: space-between; gap: 6px; align-items: center } .wr-item.done span { color: var(--stcore-muted) }
 .wr-rc { margin: 0; padding-left: 16px; color: var(--stcore-muted) } .wr-rc .rc-confirmed { color: var(--stcore-accent) } .wr-rc .rc-rejected, .wr-rc .rc-failed_unsent, .wr-rc .rc-failed { color: var(--stcore-danger) } .wr-rc .rc-uncertain { color: var(--stcore-warn) }
 /* v3 W4: editing, create, drag, archive/undo and delete (still through the host's band until W2) */

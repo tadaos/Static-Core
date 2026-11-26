@@ -39,6 +39,9 @@ export function ActionGrantsSection({ workspaceId, nodeId, proof, disabled }: { 
             <button type="button" disabled={off || !batch.length} onClick={() => void edit(actor, true, { kind: 'actions', keys: batch })}>Permitir todas</button>
             <button type="button" disabled={off || !revoke.length} onClick={() => void edit(actor, false, { kind: 'actions', keys: revoke })}>Revogar todas</button>
           </div>
+          {/* W5: 23 actions per column made the tab long; the list folds (Permitir todas stays above it). */}
+          <details className="action-grants-more">
+          <summary>Ações uma a uma ({view.actions.filter(action => action.allowed[actor]).length} de {view.actions.length} ligadas)</summary>
           <ul className="action-grants-list">
             {view.actions.map(action => {
               const state = actionState(view, action.key, actor), on = action.allowed[actor]
@@ -53,6 +56,7 @@ export function ActionGrantsSection({ workspaceId, nodeId, proof, disabled }: { 
               </li>
             })}
           </ul>
+          </details>
           {hasDestructive(view) && <label className="action-grants-danger">
             <input type="checkbox" checked={view.destructive[actor]} disabled={off}
               onChange={event => void edit(actor, event.target.checked, { kind: 'destructive' })}/>

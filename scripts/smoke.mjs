@@ -1906,8 +1906,8 @@ try {
   await trelloCard.locator('.card-hint', { hasText: 'pede acesso a' }).getByRole('button', { name: 'Revisar', exact: true }).click()
   const trelloGrants = page.getByRole('dialog', { name: 'Componente: Trello Smoke' })
   for (const capability of [`Rede: ${fixtureOrigin}`, 'Abrir links: https://trello.com', 'Chave: Trello', 'Ação: move', 'Entregar a agentes', 'Anexar a notas', 'Armazenamento']) {
-    // v3: the panel is long now (every action and Agir sem perguntar); a DOM click avoids the scroll container.
-    await trelloGrants.getByRole('group', { name: capability, exact: true }).getByRole('button', { name: 'Permitir', exact: true }).evaluate(node => node.click())
+    // v3 W5: the panel scrolls inside the dialog (min-height:0 on the grid row); a real click, as a user would.
+    await trelloGrants.getByRole('group', { name: capability, exact: true }).getByRole('button', { name: 'Permitir', exact: true }).click()
     await trelloGrants.getByRole('group', { name: capability, exact: true }).getByRole('button', { name: 'Permitir', exact: true, pressed: true }).waitFor()
   }
   await trelloGrants.getByRole('button', { name: 'Concluir', exact: true }).click()

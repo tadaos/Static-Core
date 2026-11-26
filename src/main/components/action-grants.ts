@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { actionScopes, type ActionGrantEdit, type ActionGrantView, type ComponentAction, type ComponentActionScope, type ComponentBinding } from '../../../packages/protocol/components'
+import { actionScopes, type ActionGrantEdit, type ActionGrantView, type ComponentAction, type ComponentActionScope, type ComponentBinding, type ComponentDecisionKey } from '../../../packages/protocol/components'
 
 export function ownField(value: unknown, field: string): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, field)) return undefined
@@ -23,6 +23,20 @@ export class ActionGrants {
   private signature(b: ComponentBinding, action: ComponentAction) {
     const values = actionScopes(action).map(scope => this.expected(b, scope))
     return values.length && values.every(value => value !== null) ? hash([action, values]) : null
+  }
+  bindManifest(b: ComponentBinding) {
+    this.db.prepare('DELETE FROM component_action_intents WHERE workspace_id=? AND node_id=? AND (component_id<>? OR manifest_hash<>?)').run(...tuple(b))
+  }
+  revokeCapability(key: ComponentDecisionKey) {
+    const args = [key.workspaceId, key.componentId, key.manifestHash]
+    const scope = 'workspace_id=? AND component_id=? AND manifest_hash=?'
+    if (key.capability.startsWith('action:')) {
+      args.push(key.capability.slice(7))
+      this.db.prepare(`DELETE FROM component_action_intents WHERE ${scope} AND action_key=?`).run(...args)
+      this.db.prepare(`DELETE FROM component_action_grants WHERE ${scope} AND action_key=?`).run(...args)
+    } else if (key.capability === 'storage' || /^(secret|http):/.test(key.capability)) {
+      this.db.prepare(`DELETE FROM component_action_intents WHERE ${scope}`).run(...args)
+    }
   }
   private has(b: ComponentBinding, actor: ActionGrantEdit['actor'], key: string, signature: string | null) {
     return signature !== null && !!this.db.prepare(`SELECT 1 FROM component_action_grants WHERE ${whereNode} AND actor_kind=? AND action_key=? AND scope_hash=?`).get(...tuple(b), actor, key, signature)
@@ -85,7 +99,10 @@ export class ActionGrants {
         if (!switchOnly && !action) throw new Error('component_action_unknown')
         if (switchOnly && edit.allowed && !declarations.some(a => riskOf(a) === 'destructive')) throw new Error('component_action_unknown')
         const args = [...tuple(b), edit.actor, key]
-        if (!edit.allowed) this.db.prepare(`DELETE FROM component_action_grants WHERE ${whereNode} AND actor_kind=? AND action_key=?`).run(...args)
+        if (!edit.allowed) {
+          this.db.prepare(`DELETE FROM component_action_intents WHERE ${whereNode} AND actor_kind=? AND action_key=?`).run(...args)
+          this.db.prepare(`DELETE FROM component_action_grants WHERE ${whereNode} AND actor_kind=? AND action_key=?`).run(...args)
+        }
         else {
           const signature = switchOnly ? b.manifestHash : this.signature(b, action!)
           if (!signature) throw new Error('component_action_scope_denied')

@@ -202,9 +202,17 @@
         { key: 'archive', params: { id: card, closed: 'true' } }, { key: 'unarchive', params: { id: card, closed: 'false' } },
         { key: 'delete', does: 'exclui sem volta (prefira archive)', params: { id: card } },
         { key: 'comment', params: { id: card, text: 'até 4 KiB' } },
-        { key: 'checkItem', params: { id: card, idCheckItem: 'task.<id>.checklists[].items[].id', state: 'complete | incomplete' } }
+        { key: 'commentEdit', does: 'só comentário do dono do token', params: { id: card, idAction: 'task.<id>.comments[].id', text: 'novo texto' } },
+        { key: 'commentDelete', does: 'exclui sem volta; só do dono do token', params: { id: card, idAction: 'task.<id>.comments[].id' } },
+        { key: 'checkItem', params: { id: card, idCheckItem: 'task.<id>.checklists[].items[].id', state: 'complete | incomplete' } },
+        { key: 'checklistCreate', params: { idCard: card, name: 'nome' } },
+        { key: 'checklistRename', params: { idChecklist: 'task.<id>.checklists[].id', name: 'nome' } },
+        { key: 'checklistDelete', does: 'exclui sem volta', params: { idChecklist: 'task.<id>.checklists[].id' } },
+        { key: 'itemCreate', params: { idChecklist: 'task.<id>.checklists[].id', name: 'item', pos: 'opcional' } },
+        { key: 'itemRename', params: { id: card, idCheckItem: 'item', name: 'novo texto' } },
+        { key: 'itemDelete', does: 'exclui sem volta', params: { idChecklist: 'checklist do item', idCheckItem: 'item' } }
       ],
-      note: 'Com a concessão do usuário a escrita sai direto; sem ela, cada pedido espera a faixa. delete sempre pede a faixa, a menos que o usuário ligue Excluir sem perguntar. Só cartões do quadro escolhido. Repetir o mesmo --request-id devolve o mesmo recibo; não repita um uncertain ou rejected sem conferir o quadro.'
+      note: 'Com a concessão do usuário a escrita sai direto; sem ela, cada pedido espera a faixa. As exclusões (delete, commentDelete, checklistDelete, itemDelete) sempre pedem a faixa, a menos que o usuário ligue Excluir sem perguntar. Só cartões do quadro escolhido. Repetir o mesmo --request-id devolve o mesmo recibo; não repita um uncertain ou rejected sem conferir o quadro.'
     }
   }
 
@@ -247,7 +255,7 @@
     return pages.map((tasks, n) => ({ source: 'trello', revision, board: board.id, total: ordered.length, page: n, pages: pages.length, truncated: pages.length > 1, next: n + 1 < pages.length ? n + 1 : null, tasks }))
   }
   const CARD_QUERY = 'fields=name,desc,idList,due,dueComplete,shortUrl&checklists=all&checklist_fields=name&checkItem_fields=name,state'
-    + '&actions=commentCard&actions_limit=5&action_fields=data,date&action_memberCreator_fields=fullName'
+    + '&actions=commentCard&actions_limit=5&action_fields=data,date,idMemberCreator&action_memberCreator_fields=fullName'
   const cardPath = cardId => '/1/cards/' + encodeURIComponent(cardId) + '?' + CARD_QUERY
   // task.<id>: the board's view of the card plus its description (≤8 KiB), checklists and last 5 comments, shrunk until
   // it fits BUDGET.task (comments first, then checklist items, then the description).
@@ -255,10 +263,12 @@
     const lists = new Map(board.lists.map(list => [list.id, list.name]))
     const json = detail && typeof detail === 'object' ? detail : {}
     const checklists = (Array.isArray(json.checklists) ? json.checklists : []).slice(0, 10).map(list => ({
+      ...(list && id(list.id) ? { id: list.id } : {}),
       name: cut(str(list && list.name, 200), 120),
       items: (Array.isArray(list && list.checkItems) ? list.checkItems : []).slice(0, 50).map(item => ({ ...(item && id(item.id) ? { id: item.id } : {}), name: cut(str(item && item.name, 300), 200), done: !!item && item.state === 'complete' }))
     }))
     const comments = (Array.isArray(json.actions) ? json.actions : []).slice(0, 5).map(action => ({
+      ...(action && id(action.id) ? { id: action.id } : {}),
       by: cut(str(action && action.memberCreator && action.memberCreator.fullName, 120), 80), at: str(action && action.date, 40), text: cut(str(action && action.data && action.data.text, 4000), 1000)
     }))
     let value = { ...indexEntry(card, lists), source: 'trello', url: card.url, description: cut(typeof json.desc === 'string' ? json.desc : card.desc, 8192), checklists, comments, attachments: card.attachments, sampledAt }

@@ -84,16 +84,22 @@ describe('trello component', () => {
     expect(manifest.secrets![0]).toMatchObject({ methods: ['GET'], replaces: ['trelloWrite'] })
     expect(manifest.secrets![0].fields!.map(field => field.help?.url)).toEqual(['https://trello.com/power-ups/admin', 'https://trello.com/1/authorize?expiration=never&scope=read,write&response_type=token&key={apiKey}&name=staticCore'])
     expect(JSON.stringify(manifest)).not.toContain('somente leitura')
-    expect(manifest.actions!.map(action => `${action.key} ${action.method} ${action.path}`)).toEqual(["create POST /1/cards", "rename PUT /1/cards/{id}", "desc PUT /1/cards/{id}", "due PUT /1/cards/{id}", "dueComplete PUT /1/cards/{id}", "labelAdd POST /1/cards/{id}/idLabels", "labelRemove DELETE /1/cards/{id}/idLabels/{idLabel}", "memberAdd POST /1/cards/{id}/idMembers", "memberRemove DELETE /1/cards/{id}/idMembers/{idMember}", "move PUT /1/cards/{id}", "archive PUT /1/cards/{id}", "unarchive PUT /1/cards/{id}", "delete DELETE /1/cards/{id}", "comment POST /1/cards/{id}/actions/comments", "checkItem PUT /1/cards/{id}/checkItem/{idCheckItem}"])
+    expect(manifest.actions!.map(action => `${action.key} ${action.method} ${action.path}`)).toEqual(["create POST /1/cards", "rename PUT /1/cards/{id}", "desc PUT /1/cards/{id}", "due PUT /1/cards/{id}", "dueComplete PUT /1/cards/{id}", "labelAdd POST /1/cards/{id}/idLabels", "labelRemove DELETE /1/cards/{id}/idLabels/{idLabel}", "memberAdd POST /1/cards/{id}/idMembers", "memberRemove DELETE /1/cards/{id}/idMembers/{idMember}", "move PUT /1/cards/{id}", "archive PUT /1/cards/{id}", "unarchive PUT /1/cards/{id}", "delete DELETE /1/cards/{id}", "comment POST /1/cards/{id}/actions/comments", "checkItem PUT /1/cards/{id}/checkItem/{idCheckItem}",
+      "commentEdit PUT /1/cards/{id}/actions/{idAction}/comments", "commentDelete DELETE /1/cards/{id}/actions/{idAction}/comments", "checklistCreate POST /1/checklists", "checklistRename PUT /1/checklists/{idChecklist}", "checklistDelete DELETE /1/checklists/{idChecklist}",
+      "itemCreate POST /1/checklists/{idChecklist}/checkItems", "itemRename PUT /1/cards/{id}/checkItem/{idCheckItem}", "itemDelete DELETE /1/checklists/{idChecklist}/checkItems/{idCheckItem}"])
     // W4: every write is checked against the saved board (create by its list); only delete is destructive.
     const cardScope = { path: "/1/cards/{id}", field: "idBoard", storageKey: "board", storageField: "id" }, listScope = { path: "/1/lists/{idList}", field: "idBoard", storageKey: "board", storageField: "id" }
-    for (const action of manifest.actions!) expect(action.scope).toEqual(action.key === "create" ? listScope : action.key === "move" ? [cardScope, listScope] : cardScope)
+    for (const action of manifest.actions!.slice(0, 15)) expect(action.scope).toEqual(action.key === "create" ? listScope : action.key === "move" ? [cardScope, listScope] : cardScope)
+    // W5: every action is scoped; a comment is also checked against its author (the saved member).
+    const mineScope = { path: "/1/actions/{idAction}", field: "idMemberCreator", storageKey: "me", storageField: "id" }
+    for (const action of manifest.actions!) expect([action.scope].flat().every(scope => scope && scope.field === "idBoard" || JSON.stringify(scope) === JSON.stringify(mineScope))).toBe(true)
+    for (const key of ["commentEdit", "commentDelete"]) expect(manifest.actions!.find(action => action.key === key)!.scope).toEqual([cardScope, mineScope])
     // The wire name: the caller passes labelId/memberId, Trello gets value in the body.
     expect(["labelAdd", "memberAdd"].map(key => Object.values(manifest.actions!.find(action => action.key === key)!.params).find(param => param.name === "value")?.in)).toEqual(["body", "body"])
-    expect(manifest.actions!.filter(action => action.returns === "json").map(action => action.key)).toEqual(["create"])
+    expect(manifest.actions!.filter(action => action.returns === "json").map(action => action.key)).toEqual(["create", "checklistCreate", "itemCreate"])
     // A DELETE that only unlinks (label, member) is declared write; without it the host would read DELETE as destructive.
     expect(manifest.actions!.filter(action => action.method === "DELETE" && action.risk !== "destructive").map(action => [action.key, action.risk])).toEqual([["labelRemove", "write"], ["memberRemove", "write"]])
-    expect(manifest.actions!.filter(action => action.risk === "destructive").map(action => action.key)).toEqual(["delete"])
+    expect(manifest.actions!.filter(action => action.risk === "destructive").map(action => action.key)).toEqual(["delete", "commentDelete", "checklistDelete", "itemDelete"])
     expect(manifest.actions!.find(action => action.key === 'checkItem')!.params.state).toMatchObject({ type: 'enum', options: ['complete', 'incomplete'] })
     const model = M as unknown as { actionsValue(write: unknown): Record<string, unknown>, receiptText(receipt: unknown): string, bytes(value: unknown): number, BUDGET: Record<string, number> }
     expect(model.actionsValue({ set: true, allowed: true })).toMatchObject({ available: true })

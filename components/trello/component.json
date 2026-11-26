@@ -457,6 +457,115 @@
         "storageKey": "board",
         "storageField": "id"
       }
+    },
+    {
+      "key": "commentEdit",
+      "label": "Editar comentário",
+      "method": "PUT",
+      "origin": "https://api.trello.com",
+      "path": "/1/cards/{id}/actions/{idAction}/comments",
+      "params": {
+        "id": { "type": "id", "label": "Cartão" },
+        "idAction": { "type": "id", "label": "Comentário" },
+        "text": { "type": "text", "label": "Comentário", "max": 4096, "in": "query" }
+      },
+      "scope": [
+        { "path": "/1/cards/{id}", "field": "idBoard", "storageKey": "board", "storageField": "id" },
+        { "path": "/1/actions/{idAction}", "field": "idMemberCreator", "storageKey": "me", "storageField": "id" }
+      ]
+    },
+    {
+      "key": "commentDelete",
+      "label": "Excluir comentário",
+      "method": "DELETE",
+      "origin": "https://api.trello.com",
+      "path": "/1/cards/{id}/actions/{idAction}/comments",
+      "risk": "destructive",
+      "params": {
+        "id": { "type": "id", "label": "Cartão" },
+        "idAction": { "type": "id", "label": "Comentário" }
+      },
+      "scope": [
+        { "path": "/1/cards/{id}", "field": "idBoard", "storageKey": "board", "storageField": "id" },
+        { "path": "/1/actions/{idAction}", "field": "idMemberCreator", "storageKey": "me", "storageField": "id" }
+      ]
+    },
+    {
+      "key": "checklistCreate",
+      "label": "Criar checklist",
+      "method": "POST",
+      "origin": "https://api.trello.com",
+      "path": "/1/checklists",
+      "params": {
+        "idCard": { "type": "id", "label": "Cartão", "in": "query" },
+        "name": { "type": "text", "label": "Nome", "max": 512 }
+      },
+      "scope": { "path": "/1/cards/{idCard}", "field": "idBoard", "storageKey": "board", "storageField": "id" },
+      "returns": "json"
+    },
+    {
+      "key": "checklistRename",
+      "label": "Renomear checklist",
+      "method": "PUT",
+      "origin": "https://api.trello.com",
+      "path": "/1/checklists/{idChecklist}",
+      "params": {
+        "idChecklist": { "type": "id", "label": "Checklist" },
+        "name": { "type": "text", "label": "Nome", "max": 512 }
+      },
+      "scope": { "path": "/1/checklists/{idChecklist}", "field": "idBoard", "storageKey": "board", "storageField": "id" }
+    },
+    {
+      "key": "checklistDelete",
+      "label": "Excluir checklist",
+      "method": "DELETE",
+      "origin": "https://api.trello.com",
+      "path": "/1/checklists/{idChecklist}",
+      "risk": "destructive",
+      "params": {
+        "idChecklist": { "type": "id", "label": "Checklist" }
+      },
+      "scope": { "path": "/1/checklists/{idChecklist}", "field": "idBoard", "storageKey": "board", "storageField": "id" }
+    },
+    {
+      "key": "itemCreate",
+      "label": "Criar item de checklist",
+      "method": "POST",
+      "origin": "https://api.trello.com",
+      "path": "/1/checklists/{idChecklist}/checkItems",
+      "params": {
+        "idChecklist": { "type": "id", "label": "Checklist" },
+        "name": { "type": "text", "label": "Item", "max": 512 },
+        "pos": { "type": "position", "label": "Posição", "optional": true }
+      },
+      "scope": { "path": "/1/checklists/{idChecklist}", "field": "idBoard", "storageKey": "board", "storageField": "id" },
+      "returns": "json"
+    },
+    {
+      "key": "itemRename",
+      "label": "Renomear item de checklist",
+      "method": "PUT",
+      "origin": "https://api.trello.com",
+      "path": "/1/cards/{id}/checkItem/{idCheckItem}",
+      "params": {
+        "id": { "type": "id", "label": "Cartão" },
+        "idCheckItem": { "type": "id", "label": "Item" },
+        "name": { "type": "text", "label": "Item", "max": 512 }
+      },
+      "scope": { "path": "/1/cards/{id}", "field": "idBoard", "storageKey": "board", "storageField": "id" }
+    },
+    {
+      "key": "itemDelete",
+      "label": "Excluir item de checklist",
+      "method": "DELETE",
+      "origin": "https://api.trello.com",
+      "path": "/1/checklists/{idChecklist}/checkItems/{idCheckItem}",
+      "risk": "destructive",
+      "params": {
+        "idChecklist": { "type": "id", "label": "Checklist" },
+        "idCheckItem": { "type": "id", "label": "Item" }
+      },
+      "scope": { "path": "/1/checklists/{idChecklist}", "field": "idBoard", "storageKey": "board", "storageField": "id" }
     }
   ],
   "exposes": [

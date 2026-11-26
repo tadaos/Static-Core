@@ -95,6 +95,7 @@ describe('W3 one key: http.request is limited to the declared methods', () => {
     const call = (method: string) => s.http.request(s.binding, ComponentHttpInput.parse({ url: `${origin}/x`, method, ...(method === 'GET' ? {} : { body: '{}' }) }))
     expect(JSON.parse((await call('GET')).body)).toEqual({ authorization: 'Bearer tok' })
     expect(received).toBe(1)
+    await expect(s.http.request(s.binding, ComponentHttpInput.parse({ url: origin + '/x?%5Fmethod=PUT' }))).rejects.toThrow('component_http_denied')
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) await expect(call(method), method).rejects.toThrow('component_http_denied')
     expect(received).toBe(1)
     expect(executorSecret(s.manifest.secrets, origin)?.key).toBe('trello')
@@ -104,6 +105,17 @@ describe('W3 one key: http.request is limited to the declared methods', () => {
     const s = setup(origin, {})
     expect(JSON.parse((await s.http.request(s.binding, ComponentHttpInput.parse({ url: `${origin}/x`, method: 'POST', body: '{}' }))).body)).toEqual({ authorization: 'Bearer tok' })
     expect(executorSecret(s.manifest.secrets, origin)).toBeUndefined()
+  })
+  it('checks the effective method before following a same-origin redirect', async () => {
+    const received: string[] = []
+    const origin = await serve((request, response) => {
+      received.push(request.method!)
+      if (request.url === '/start') response.writeHead(303, { location: '/finish' })
+      response.end()
+    })
+    const s = setup(origin, { methods: ['POST'] })
+    await expect(s.http.request(s.binding, ComponentHttpInput.parse({ url: origin + '/start', method: 'POST' }))).rejects.toThrow('component_http_denied')
+    expect(received).toEqual(['POST'])
   })
 })
 
@@ -155,6 +167,23 @@ describe('W3 preset: intent per action and actor, granted once when the scope is
     storage.board = { id: 'b1' }
     expect(grants.settle(other, declarations)).toEqual({ granted: 0, intended: 0 })
     expect(db.prepare('SELECT COUNT(*) AS n FROM component_action_grants').get()).toMatchObject({ n: 0 })
+  })
+  it('revoking before board selection cancels only that actor’s intent', () => {
+    const { binding, storage, grants } = build()
+    grants.intend(binding, declarations)
+    grants.edit(binding, declarations, { revision: grants.list(binding, declarations).revision, actor: 'agent', allowed: false, change: { kind: 'actions', keys: ['rename'] } })
+    storage.board = { id: 'b1' }
+    expect(grants.settle(binding, declarations).granted).toBe(1)
+    expect(grants.permits(binding, rename, 'agent')).toBe(false)
+  })
+  it.each(['action:rename', 'storage', 'secret:trello', 'http:https://api.trello.com', 'manifest'])('discards pending consent on %s', capability => {
+    const { binding, storage, grants } = build()
+    grants.intend(binding, declarations)
+    if (capability === 'manifest') grants.bindManifest({ ...binding, manifestHash: 'b'.repeat(64) })
+    else grants.revokeCapability(ComponentDecisionKey.parse({ workspaceId: binding.workspaceId, componentId: binding.componentId, manifestHash: binding.manifestHash, capability }))
+    grants.bindManifest(binding)
+    storage.board = { id: 'b1' }
+    expect(grants.settle(binding, declarations)).toEqual({ granted: 0, intended: 0 })
   })
 })
 

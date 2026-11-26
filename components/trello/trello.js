@@ -29,7 +29,9 @@ const S = {
   // second click, the archived card the footer offers to undo and the card being dragged.
   adding: null, edits: new Map(), confirmDelete: null, undo: null, dragging: null, focus: null
 }
-const UNDO_MS = 8000, CONFIRM_MS = 4000
+const UNDO_MS = 8000, CONFIRM_MS = 4000, ME_KEY = 'me'
+// v3 W5: actions that change what the detail shows (comments, checklists): a confirmed one re-reads that card's detail.
+const DETAIL_KEYS = new Set(['comment', 'commentEdit', 'commentDelete', 'checkItem', 'checklistCreate', 'checklistRename', 'checklistDelete', 'itemCreate', 'itemRename', 'itemDelete'])
 // v3 W3: one key reads (http.request, GET only) and writes (the host's executor, declared actions only).
 const WRITE_SECRET = SECRET
 let timer = null
@@ -89,6 +91,9 @@ async function load(reason) {
       void get(M.ME_PATH).then(result => {
         const answer = M.classify(result)
         S.me = answer.kind === 'ok' && answer.json && typeof answer.json.id === 'string' && /^[a-zA-Z0-9]{1,64}$/.test(answer.json.id) ? answer.json.id : ''
+        // v3 W5: the token's member id also goes to storage ('me'): the host checks a comment's author against it before
+        // editing or deleting one (the scope of commentEdit/commentDelete).
+        if (S.me) void Promise.resolve().then(() => window.staticcore.storage.set(ME_KEY, { id: S.me })).catch(() => {})
         if (S.me && epoch === A.epoch) { void A.setMe(S.me); render() }
       }, () => { S.me = null })
     }
@@ -203,6 +208,9 @@ function render() {
   $('refresh').disabled = refreshDisabled()
   renderFilters()
   const body = $('body')
+  // v3 W5: a render (a receipt, a re-read) rebuilds the body; the field being edited keeps its focus and caret. It is
+  // found again by its card and its label (drafts keep its text).
+  const held = heldFocus(body)
   body.replaceChildren()
   body.dataset.phase = S.phase
   if (S.picker) body.append(pickerView())
@@ -216,10 +224,24 @@ function render() {
   stale.hidden = !(S.stale && board)
   stale.textContent = S.stale && board ? 'desatualizado: ' + S.stale + (S.nextAt ? ' Nova tentativa às ' + M.clock(S.nextAt) + '.' : '') : ''
   $('note').textContent = S.note
+  if (held) restoreFocus(body, held)
   if (S.focus && board && board.cards.some(card => card.id === S.focus)) { const head = body.querySelector('.tc[data-card="' + S.focus + '"] .tc-h'); S.focus = null; if (head) { head.focus(); head.scrollIntoView({ block: 'nearest' }) } }
   $('mode').textContent = canWrite() ? 'escrita' : 'somente leitura'
   undoView()
   $('exposed').textContent = exposedText()
+}
+function heldFocus(body) {
+  const active = document.activeElement
+  if (!active || !body.contains(active) || !/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) || !active.getAttribute('aria-label')) return null
+  const card = active.closest('[data-card]')
+  const text = active.tagName !== 'SELECT' && typeof active.selectionStart === 'number'
+  return { tag: active.tagName, label: active.getAttribute('aria-label'), card: card ? card.dataset.card : null, start: text ? active.selectionStart : null, end: text ? active.selectionEnd : null }
+}
+function restoreFocus(body, held) {
+  const found = [...body.querySelectorAll(held.tag.toLowerCase())].find(node => node.getAttribute('aria-label') === held.label && ((node.closest('[data-card]') || {}).dataset || {}).card === (held.card ?? undefined))
+  if (!found || found.disabled) return
+  found.focus({ preventScroll: true })
+  if (held.start !== null) try { const end = found.value.length; found.setSelectionRange(Math.min(held.start, end), Math.min(held.end, end)) } catch { /* a type without a caret */ }
 }
 // Only what the bridge confirmed; the host gives the count of terminal cards linked to this card, never who.
 function exposedText() {
@@ -385,6 +407,7 @@ function settle(receipt) {
   if (mine && mine.key === 'archive') { S.undo = { cardId: mine.cardId, name: mine.name, until: Date.now() + UNDO_MS }; setTimeout(() => { if (S.undo && Date.now() >= S.undo.until) { S.undo = null; render() } }, UNDO_MS + 50) }
   const created = mine && mine.key === 'create' && receipt.body && typeof receipt.body.id === 'string' && /^[a-zA-Z0-9]{1,64}$/.test(receipt.body.id) ? receipt.body.id : null
   if (created) { S.open.add(created); S.focus = created }
+  if (mine && DETAIL_KEYS.has(mine.key) && S.checklists.has(mine.cardId)) { const card = S.board && S.board.cards.find(c => c.id === mine.cardId); if (card) void loadChecklist(card, true) }
   return true
 }
 function receipts(list) {
@@ -394,17 +417,25 @@ function receipts(list) {
   if (confirmed) void load('action')
   render()
 }
-async function loadChecklist(card) {
-  S.checklists.set(card.id, { loading: true }); render()
+// The card's detail read on demand: checklists (with their ids) and the last comments (id, author). quiet: a re-read
+// after a confirmed action keeps showing the old detail until the new one arrives.
+async function loadChecklist(card, quiet) {
+  if (!quiet || !S.checklists.get(card.id) || !S.checklists.get(card.id).lists) { S.checklists.set(card.id, { loading: true }); render() }
   let result
   try { result = await get(M.cardPath(card.id)) } catch (error) { S.checklists.set(card.id, { error: code(error) || 'falhou' }); render(); return }
   const answer = M.classify(result)
   if (answer.kind !== 'ok') { S.checklists.set(card.id, { error: 'não foi possível ler (' + answer.kind + ')' }); render(); return }
-  const lists = (Array.isArray(answer.json && answer.json.checklists) ? answer.json.checklists : []).slice(0, 10).map(list => ({
-    name: String(list && list.name || '').slice(0, 120),
-    items: (Array.isArray(list && list.checkItems) ? list.checkItems : []).slice(0, 50).filter(item => item && /^[a-zA-Z0-9]{1,64}$/.test(item.id)).map(item => ({ id: item.id, name: String(item.name || '').slice(0, 200), done: item.state === 'complete' }))
+  const valid = value => typeof value === 'string' && /^[a-zA-Z0-9]{1,64}$/.test(value)
+  const lists = (Array.isArray(answer.json && answer.json.checklists) ? answer.json.checklists : []).slice(0, 10).filter(list => list && valid(list.id)).map(list => ({
+    id: list.id, name: String(list.name || '').slice(0, 120),
+    items: (Array.isArray(list.checkItems) ? list.checkItems : []).slice(0, 50).filter(item => item && valid(item.id)).map(item => ({ id: item.id, name: String(item.name || '').slice(0, 200), done: item.state === 'complete' }))
   }))
-  S.checklists.set(card.id, { lists }); render()
+  const comments = (Array.isArray(answer.json && answer.json.actions) ? answer.json.actions : []).slice(0, 5).filter(action => action && valid(action.id)).map(action => ({
+    id: action.id, byId: valid(action.idMemberCreator) ? action.idMemberCreator : '',
+    by: String(action.memberCreator && action.memberCreator.fullName || '').slice(0, 80), at: String(action.date || '').slice(0, 40),
+    text: String(action.data && action.data.text || '').slice(0, 4000)
+  }))
+  S.checklists.set(card.id, { lists, comments }); render()
 }
 // v2 V5: Entregar a… lists the agents linked to this card (the host's targets: label and idle/busy, opaque ids),
 // pins the task (its detail is exposed) and asks the host to send the fixed text; the host's band approves it.
@@ -524,25 +555,7 @@ function writeView(card) {
   const send = el('button', 'btn', 'Comentar'); send.type = 'button'; send.disabled = disabled
   send.addEventListener('click', () => { const value = text.value.trim(); if (!value) return; S.drafts.delete(card.id); void propose(card, 'comment', { id: card.id, text: value }, 'comentar') })
   comment.append(text, send)
-  // Checklist: read on demand; each item asks for an explicit state (never a toggle).
-  const check = el('div', 'wr-check')
-  const state = S.checklists.get(card.id)
-  if (!state) { const read = el('button', 'btn', 'Ver checklist'); read.type = 'button'; read.addEventListener('click', () => void loadChecklist(card)); check.append(read) }
-  else if (state.loading) check.append(el('p', 'mu', 'Lendo checklist…'))
-  else if (state.error) check.append(el('p', 'mu', 'Checklist: ' + state.error))
-  else if (!state.lists.some(list => list.items.length)) check.append(el('p', 'mu', 'Sem itens de checklist.'))
-  else for (const list of state.lists) {
-    if (!list.items.length) continue
-    check.append(el('p', 'wr-cl', list.name || 'Checklist'))
-    for (const entry of list.items) {
-      const row = el('div', 'wr-item' + (entry.done ? ' done' : ''))
-      row.append(el('span', '', (entry.done ? '☑ ' : '☐ ') + entry.name))
-      const toggle = el('button', 'btn', entry.done ? 'Desmarcar' : 'Marcar'); toggle.type = 'button'; toggle.disabled = disabled
-      toggle.addEventListener('click', () => void propose(card, 'checkItem', { id: card.id, idCheckItem: entry.id, state: entry.done ? 'incomplete' : 'complete' }, (entry.done ? 'desmarcar ' : 'marcar ') + entry.name))
-      row.append(toggle); check.append(row)
-    }
-  }
-  box.append(editView(card, disabled), move, comment, check, dangerView(card, disabled))
+  box.append(editView(card, disabled), move, comment, detailView(card, disabled), dangerView(card, disabled))
   // This card's receipts (the user's own proposals; newest first).
   const mine = [...S.mine].filter(([, value]) => value.cardId === card.id).reverse().slice(0, 4)
   if (mine.length) {
@@ -624,22 +637,96 @@ function toggles(card, disabled, title, items, current, kind, labelOf) {
   return row
 }
 // Arquivar (desfaz pelo rodapé) e excluir (segundo clique em até 4 s; ação destrutiva).
+// v3 W5: a permanent deletion asks one more click ("Confirmar exclusão", 4 s), keyed by what it deletes.
+function confirmButton(key, label, title, disabled, run) {
+  const asking = !!S.confirmDelete && S.confirmDelete.key === key && Date.now() < S.confirmDelete.until
+  const button = el('button', 'btn bad-b' + (asking ? ' on' : ''), asking ? 'Confirmar exclusão' : label); button.type = 'button'; button.disabled = disabled
+  button.title = title
+  button.addEventListener('click', () => {
+    if (!asking) {
+      S.confirmDelete = { key, until: Date.now() + CONFIRM_MS }
+      setTimeout(() => { if (S.confirmDelete && S.confirmDelete.key === key && Date.now() >= S.confirmDelete.until) { S.confirmDelete = null; render() } }, CONFIRM_MS + 50)
+      render(); return
+    }
+    S.confirmDelete = null
+    run()
+  })
+  return button
+}
+// A text field with a draft that survives re-renders; Enter (or the button) saves, Esc drops the draft.
+function textEdit(card, field, value, label, button, disabled, save) {
+  const row = el('div', 'wr-row')
+  const input = el('input'); input.type = 'text'; input.maxLength = 500; input.setAttribute('aria-label', label); input.disabled = disabled
+  input.value = draft(card, field, value)
+  input.addEventListener('input', () => setDraft(card, field, input.value))
+  const run = () => { const next = input.value.trim(); if (!next || next === value) return; dropDraft(card, field); save(next) }
+  input.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); run() } else if (event.key === 'Escape') { event.stopPropagation(); dropDraft(card, field); render() } })
+  const go = el('button', 'btn', button); go.type = 'button'; go.disabled = disabled; go.addEventListener('click', run)
+  row.append(input, go)
+  return row
+}
+// Comments and checklists, read on demand: the user's own comments can be edited and deleted; checklists and their items
+// created, renamed, marked and deleted. Each change is one proposal; a confirmed one re-reads the detail.
+function detailView(card, disabled) {
+  const box = el('div', 'wr-check')
+  const state = S.checklists.get(card.id)
+  if (!state) { const read = el('button', 'btn', 'Ver checklists e comentários'); read.type = 'button'; read.addEventListener('click', () => void loadChecklist(card)); box.append(read); return box }
+  if (state.loading) { box.append(el('p', 'mu', 'Lendo checklists e comentários…')); return box }
+  if (state.error) { box.append(el('p', 'mu', 'Detalhe: ' + state.error)); return box }
+  // Comments (last 5).
+  box.append(el('p', 'wr-cl', 'Comentários'))
+  if (!state.comments.length) box.append(el('p', 'mu', 'Sem comentários.'))
+  for (const entry of state.comments) {
+    const item = el('div', 'wr-cm')
+    item.append(el('p', 'mu', (entry.by || 'alguém') + (entry.at ? ' · ' + M.clock(new Date(entry.at).getTime()) : '')))
+    const own = !!S.me && entry.byId === S.me
+    if (own && draft(card, 'cm:' + entry.id, null) !== null) {
+      const text = el('textarea'); text.setAttribute('aria-label', 'Editar comentário'); text.maxLength = 4000; text.rows = 2; text.disabled = disabled
+      text.value = draft(card, 'cm:' + entry.id, entry.text)
+      text.addEventListener('input', () => setDraft(card, 'cm:' + entry.id, text.value))
+      const save = el('button', 'btn', 'Salvar comentário'); save.type = 'button'; save.disabled = disabled
+      save.addEventListener('click', () => { const value = text.value.trim(); if (!value) return; dropDraft(card, 'cm:' + entry.id); if (value !== entry.text) void propose(card, 'commentEdit', { id: card.id, idAction: entry.id, text: value }, 'editar comentário'); else render() })
+      const cancel = el('button', 'btn', 'Cancelar'); cancel.type = 'button'; cancel.addEventListener('click', () => { dropDraft(card, 'cm:' + entry.id); render() })
+      const row = el('div', 'wr-row'); row.append(text, save, cancel); item.append(row)
+    } else item.append(el('p', 'wr-cm-t', entry.text))
+    if (own && draft(card, 'cm:' + entry.id, null) === null) {
+      const row = el('div', 'wr-row')
+      const edit = el('button', 'btn', 'Editar'); edit.type = 'button'; edit.disabled = disabled; edit.setAttribute('aria-label', 'Editar comentário de ' + (entry.by || 'você'))
+      edit.addEventListener('click', () => { setDraft(card, 'cm:' + entry.id, entry.text); render() })
+      row.append(edit, confirmButton('cm:' + entry.id, 'Excluir…', 'Exclui o comentário no Trello sem volta', disabled, () => void propose(card, 'commentDelete', { id: card.id, idAction: entry.id }, 'excluir comentário')))
+      item.append(row)
+    }
+    box.append(item)
+  }
+  // Checklists.
+  box.append(el('p', 'wr-cl', 'Checklists'))
+  if (!state.lists.length) box.append(el('p', 'mu', 'Sem checklists.'))
+  for (const list of state.lists) {
+    const group = el('div', 'wr-clist'); group.dataset.checklist = list.id
+    const head = textEdit(card, 'cl:' + list.id, list.name, 'Nome da checklist', 'Renomear', disabled, name => void propose(card, 'checklistRename', { idChecklist: list.id, name }, 'renomear checklist ' + name))
+    head.append(confirmButton('cl:' + list.id, 'Excluir…', 'Exclui a checklist e os itens dela sem volta', disabled, () => void propose(card, 'checklistDelete', { idChecklist: list.id }, 'excluir checklist ' + list.name)))
+    group.append(head)
+    for (const entry of list.items) {
+      const row = el('div', 'wr-item' + (entry.done ? ' done' : ''))
+      const toggle = el('button', 'btn', entry.done ? 'Desmarcar' : 'Marcar'); toggle.type = 'button'; toggle.disabled = disabled
+      toggle.addEventListener('click', () => void propose(card, 'checkItem', { id: card.id, idCheckItem: entry.id, state: entry.done ? 'incomplete' : 'complete' }, (entry.done ? 'desmarcar ' : 'marcar ') + entry.name))
+      const name = textEdit(card, 'it:' + entry.id, entry.name, 'Item ' + entry.name, 'Renomear', disabled, value => void propose(card, 'itemRename', { id: card.id, idCheckItem: entry.id, name: value }, 'renomear item ' + value))
+      name.prepend(el('span', '', entry.done ? '☑' : '☐'))
+      name.append(toggle, confirmButton('it:' + entry.id, 'Excluir…', 'Exclui o item sem volta', disabled, () => void propose(card, 'itemDelete', { idChecklist: list.id, idCheckItem: entry.id }, 'excluir item ' + entry.name)))
+      row.append(name); group.append(row)
+    }
+    group.append(textEdit(card, 'new-it:' + list.id, '', 'Novo item em ' + (list.name || 'checklist'), 'Adicionar item', disabled, value => { dropDraft(card, 'new-it:' + list.id); void propose(card, 'itemCreate', { idChecklist: list.id, name: value, pos: 'bottom' }, 'novo item ' + value) }))
+    box.append(group)
+  }
+  if (state.lists.length < 10) box.append(textEdit(card, 'new-cl', '', 'Nova checklist', 'Criar checklist', disabled, name => void propose(card, 'checklistCreate', { idCard: card.id, name }, 'criar checklist ' + name)))
+  return box
+}
 function dangerView(card, disabled) {
   const row = el('div', 'wr-row dz')
   const archive = el('button', 'btn', 'Arquivar'); archive.type = 'button'; archive.disabled = disabled
   archive.addEventListener('click', () => void propose(card, 'archive', { id: card.id, closed: 'true' }, 'arquivar'))
-  const asking = !!S.confirmDelete && S.confirmDelete.cardId === card.id && Date.now() < S.confirmDelete.until
-  const remove = el('button', 'btn bad-b' + (asking ? ' on' : ''), asking ? 'Confirmar exclusão' : 'Excluir…'); remove.type = 'button'; remove.disabled = disabled
-  remove.title = 'Exclui o cartão no Trello sem volta (arquivar pode ser desfeito)'
-  remove.addEventListener('click', () => {
-    if (!asking) {
-      S.confirmDelete = { cardId: card.id, until: Date.now() + CONFIRM_MS }
-      setTimeout(() => { if (S.confirmDelete && S.confirmDelete.cardId === card.id && Date.now() >= S.confirmDelete.until) { S.confirmDelete = null; render() } }, CONFIRM_MS + 50)
-      render(); return
-    }
-    S.confirmDelete = null
-    void propose(card, 'delete', { id: card.id }, 'excluir definitivamente')
-  })
+  const asking = !!S.confirmDelete && S.confirmDelete.key === 'card:' + card.id && Date.now() < S.confirmDelete.until
+  const remove = confirmButton('card:' + card.id, 'Excluir…', 'Exclui o cartão no Trello sem volta (arquivar pode ser desfeito)', disabled, () => void propose(card, 'delete', { id: card.id }, 'excluir definitivamente'))
   row.append(archive, remove)
   if (asking) row.append(el('span', 'bad', 'sem volta'))
   return row

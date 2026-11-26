@@ -126,6 +126,11 @@ export class ComponentHttp {
         // dropped for the rest of the chain.
         if (url.origin !== initialOrigin) for (const secret of injected) delete headers[secret.inject.header.toLowerCase()]
         if (!stillAllowed()) throw new Error('component_permission_denied')
+        for (const secret of injected) {
+          if (!secret.methods || !Object.hasOwn(headers, secret.inject.header.toLowerCase())) continue
+          const overridesMethod = [...url.searchParams.keys()].some(key => /^(?:_?method|httpMethod|x-http-method-override)$/i.test(key))
+          if (!secret.methods.includes(method) || overridesMethod) throw new Error('component_http_denied')
+        }
         mayHaveActed = true
         const response = await this.deps.fetch(url.href, { method, headers, body, redirect: 'manual', credentials: 'omit', signal, cache: 'no-store', referrerPolicy: 'no-referrer' })
         if (signal.aborted) {

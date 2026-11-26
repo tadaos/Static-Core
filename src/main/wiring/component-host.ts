@@ -193,10 +193,7 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
     decisions.onChange(key => router.decisionChanged(key)),
     // v2 V3: any decision change re-checks that workspace's pending proposals (the same check runs before a send).
     decisions.onChange(key => {
-      if (key.capability.startsWith('action:') && !decisions.permits(key)) {
-        store.db.prepare('DELETE FROM component_action_grants WHERE workspace_id=? AND component_id=? AND manifest_hash=? AND action_key=?')
-          .run(key.workspaceId, key.componentId, key.manifestHash, key.capability.slice(7))
-      }
+      if (!decisions.permits(key)) actions.grants.revokeCapability(key)
       actions.recheck(key.workspaceId)
     }),
     // §6.4 §10: revoking secret:<key>, or changing/removing the key, ends the calls in flight carrying it.

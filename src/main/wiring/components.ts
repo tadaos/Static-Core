@@ -218,6 +218,7 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     if (card) expected.add(card.instance)
     let reservation
     try { reservation = bridge.reserve(target.workspaceId, target.nodeId, pkg, window.webContents.id) } finally { if (card) expected.delete(card.instance) }
+    host.actions.grants.bindManifest(reservation.binding)
     if (card) { card.instance = reservation.binding.instance; card.componentId = target.componentId }
     else {
       const entry = { instance: reservation.binding.instance, componentId: target.componentId, workspaceId: target.workspaceId, nodeId: target.nodeId, stop: () => {} }
