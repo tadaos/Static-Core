@@ -71,10 +71,11 @@ function Zoom({ minimap, onMinimap }: { minimap: boolean; onMinimap(shown: boole
     <ControlButton className="zoom-map" title={minimap ? 'Ocultar minimapa' : 'Mostrar minimapa'} aria-pressed={minimap} onClick={() => onMinimap(!minimap)}>mapa</ControlButton>
   </Controls>
 }
-export function Canvas(props: { layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area, preset?: Preset): void }) {
+const LINK_FLASH = 1800
+export function Canvas(props: { workspace: string; layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area, preset?: Preset): void }) {
   return <ReactFlowProvider><Flow {...props}/></ReactFlowProvider>
 }
-function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area, preset?: Preset): void }) {
+function Flow({ workspace, layout, onChange, connect, create }: { workspace: string; layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area, preset?: Preset): void }) {
   const [tool, setTool] = useState<ToolKind | null>(null)
   const [active, setActive] = useState<string | null>(null)
   // Maximizar (plano-maximizar-card): the card risen over the canvas, in memory only, never saved. `maximizedRef` is
@@ -90,11 +91,28 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
   // card ids for the edges.
   const [busy, setBusy] = useState<Record<string, { agent: string | null; pairs: readonly string[] }>>({})
   const report = useCallback((card: string, agent: string | null, pairs: readonly string[]) => setBusy(current => current[card]?.agent === agent && (current[card]?.pairs ?? []).join() === pairs.join() ? current : { ...current, [card]: { agent, pairs } }), [])
+  // L2: main's link activity (one event per message on a connection, ids of nodes or cards' sessions) lights the pair
+  // for 1.8 s, renewed by the next; only this workspace's. Kept as 'from>to' in session ids, like the Filas' pairs.
+  const [flashed, setFlashed] = useState<readonly string[]>([])
+  const nodesNow = useRef(layout.nodes)
+  nodesNow.current = layout.nodes
+  useEffect(() => {
+    const timers = new Map<string, ReturnType<typeof setTimeout>>()
+    const sessionFor = (id: string) => { const node = nodesNow.current.find(node => node.id === id); return node ? String(node.data.sessionId ?? node.id) : id }
+    const stop = api.onLinkActivity?.(event => {
+      if (event.workspace !== workspace) return
+      const key = `${sessionFor(event.from)}>${sessionFor(event.to)}`
+      clearTimeout(timers.get(key))
+      timers.set(key, setTimeout(() => { timers.delete(key); setFlashed(current => current.filter(other => other !== key)) }, LINK_FLASH))
+      setFlashed(current => current.includes(key) ? current : [...current, key])
+    })
+    return () => { stop?.(); for (const timer of timers.values()) clearTimeout(timer); setFlashed([]) }
+  }, [workspace])
   const activity = useMemo(() => {
     const cardOf = new Map(Object.entries(busy).flatMap(([card, { agent }]) => agent ? [[agent, card] as const] : []))
     const normalize = (id: string) => cardOf.get(id) ?? id
-    return { live: new Set(Object.values(busy).flatMap(({ pairs }) => pairs.map(pair => pair.split('>').map(normalize).join('>')))), report }
-  }, [busy, report])
+    return { live: new Set([...Object.values(busy).flatMap(({ pairs }) => pairs.map(pair => pair.split('>').map(normalize).join('>'))), ...flashed]), report }
+  }, [busy, report, flashed])
   useEffect(() => {
     // The canvas's Esc: a maximized card is restored first (and stays active), the next Esc lets it go.
     const leave = (event: KeyboardEvent) => {
@@ -270,7 +288,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
   // and connects through the canvas's own path (connect, with the Portal's confirmation). Gone while maximized.
   const linking = grid && maximized === null
   const titleOf = (nodeId: string) => String(layout.nodes.find(node => node.id === nodeId)?.data.title ?? 'Card')
-  const links = useMemo(() => linking ? gridLinks(layout.edges, cells) : [], [linking, layout.edges, cells])
+  const links = useMemo(() => linking ? gridLinks(layout.edges, cells, all) : [], [linking, layout.edges, cells, all])
   const tags = useMemo(() => linking ? (nodeId: string) => cells[nodeId] ? linkTags(layout.edges, nodeId, titleOf) : [] : null, [linking, layout.edges, layout.nodes, cells])
   const [sending, setSending] = useState<string | null>(null)
   const sendFrom = sending !== null && linking && cells[sending] ? sending : null
@@ -282,6 +300,8 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     return () => window.removeEventListener('keydown', escape, true)
   }, [sendFrom])
   const sessionOf = (nodeId: string) => String(layout.nodes.find(node => node.id === nodeId)?.data.sessionId ?? nodeId)
+  // L2: the two cards of a lit link wear an accent outline while it lasts (its ends read even when not neighbours).
+  const lit = new Set(links.flatMap(link => busyPair(activity.live, sessionOf(link.source), sessionOf(link.target)) ? [link.source, link.target] : []))
   // G6: a cell chosen by keys or the palette: its card becomes the active one and takes the focus (a terminal its
   // typing, by its own activation); an empty one is selected.
   const selectCell = (cellId: string) => {
@@ -319,7 +339,7 @@ function Flow({ layout, onChange, connect, create }: { layout: Layout; onChange(
     const cell = cells[n.id]
     // Off the grid, a card stays mounted but out of sight (its terminal or page goes on, like a hidden workspace's).
     if (!cell) return { ...shown, draggable: false, className: 'off-grid' }
-    return { ...shown, position: { x: cell.x, y: cell.y }, width: cell.width, height: cell.height, draggable: false, className: 'sized in-grid' }
+    return { ...shown, position: { x: cell.x, y: cell.y }, width: cell.width, height: cell.height, draggable: false, className: lit.has(n.id) ? 'sized in-grid link-lit' : 'sized in-grid' }
   }
   // Maximized: that card takes the central rectangle at zoom 1, above the backdrop (zIndex on the node: React Flow
   // writes it inline); the others stay mounted and alive but inert. The saved place and size are never touched.
@@ -495,8 +515,9 @@ function GridViewport({ identity }: { identity: boolean }) {
   }, [identity])
   return null
 }
-// G5: the grid's links, over the cards at zoom 1 (screen coordinates), never taking the pointer. At rest a discreet
-// grey line with a dot at each end; lit and flowing (the canvas's language) while a request travels on it.
+// G5/L2: the grid's links, under the cards at zoom 1 (screen coordinates), along the gaps, never taking the pointer.
+// At rest all but invisible (the header tags tell the connection); lit, flowing and glowing in the gap while a request
+// or a message travels on it.
 function GridLinks({ links, width, height, sessionOf }: { links: GridLink[]; width: number; height: number; sessionOf(nodeId: string): string }) {
   const { live } = useContext(ActivityContext)
   if (!links.length) return null
@@ -504,7 +525,6 @@ function GridLinks({ links, width, height, sessionOf }: { links: GridLink[]; wid
     const busy = busyPair(live, sessionOf(link.source), sessionOf(link.target))
     return <g key={link.id} className="grid-link" data-source={link.source} data-target={link.target}>
       <path className={`react-flow__edge-path edge-line${busy ? ' on' : ''}`} d={link.path}/>
-      {link.ends.map((end, index) => <circle key={index} className={`edge-end${busy ? ' on' : ''}`} cx={end.x} cy={end.y} r={3.5}/>)}
     </g>
   })}</svg>
 }
@@ -519,7 +539,7 @@ function GridSend({ from, targets, width, height, domNode, onPick }: { from: Rec
   }, [domNode])
   const start = { x: from.x + from.width / 2, y: from.y + from.height / 2 }
   return <>
-    {pointer && <svg className="grid-links" width={width} height={height} aria-hidden="true"><path className="grid-send-line" d={`M${start.x} ${start.y}L${pointer.x} ${pointer.y}`}/></svg>}
+    {pointer && <svg className="grid-links grid-send" width={width} height={height} aria-hidden="true"><path className="grid-send-line" d={`M${start.x} ${start.y}L${pointer.x} ${pointer.y}`}/></svg>}
     {targets.map(target => <button key={target.id} className="grid-send-target nodrag nopan" style={{ left: target.x, top: target.y, width: target.width, height: target.height }}
       aria-label={`Enviar para ${target.title}`} onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); onPick(target.nodeId) }}>{target.title}</button>)}
   </>

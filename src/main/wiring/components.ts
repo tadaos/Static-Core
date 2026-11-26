@@ -100,6 +100,7 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     exposed: host.router.exposed,
     live: liveAgent(core, launches),
     connected: (agentId, nodeId) => core.requests.connected(agentId, nodeId),
+    linkActivity: core.linkActivity,
     // v1.3: component.send posts through the router's live connection (kind card only). ComponentReads calls send only
     // after the edge check, so the open dialog's Mensagens recebidas (messageFeed) sees only connected agents' messages,
     // delivered or refused; the outcome is recorded after the inbox has decided, nothing changes on the way.
@@ -162,7 +163,10 @@ export function wireComponents(core: Core, launches: Launches, services: Service
         const saved = store.db.prepare('SELECT content,revision FROM notes WHERE workspace_id=? AND id=?').get(binding.workspaceId, recipient) as { content: string, revision: number } | undefined
         return saved ?? { content: '', revision: 0 }
       },
-      save: (content, revision) => { store.saveNote(binding.workspaceId, recipient, content, revision) }
+      save: (content, revision) => {
+        store.saveNote(binding.workspaceId, recipient, content, revision)
+        core.noteAppendActivity(binding.workspaceId, binding.nodeId, recipient)
+      }
     }, text),
     // The renderer's bands and counter get the workspace's pending proposals (exact params: host only, never the
     // iframe); the component gets its own receipts (on('actions')).

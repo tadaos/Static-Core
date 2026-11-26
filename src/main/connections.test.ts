@@ -1,14 +1,16 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { Store } from './store'
 import { Requests } from './requests'
 import { SessionRegistry } from './session-registry'
 import { edgeConnections } from './connections'
 import { sessionServices } from './session-services'
+import { Dispatcher } from './dispatcher'
+import { coalesceLinkActivity } from './link-activity'
 
 const terminal = (id: string, sessionId: string) => ({ id, type: 'terminal', schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title: id.slice(-4), sessionId } })
 
-it('a connection is the whole permission: edges of the saved layout, either direction, for sessions and nodes alike', () => {
+it('authorizes saved edges and reports successful note RPCs using layout node IDs', async () => {
   const store = new Store(':memory:'), registry = new SessionRegistry('pipe'), requests = new Requests(store.db)
   const workspace = store.create('p', process.cwd()), other = store.create('q', process.cwd())
   const a = registry.create(workspace.id, 'pwsh'), b = registry.create(workspace.id, 'codex'), c = registry.create(workspace.id, 'claude'), elsewhere = registry.create(other.id, 'codex')
@@ -19,7 +21,7 @@ it('a connection is the whole permission: edges of the saved layout, either dire
   }
   store.saveLayout(workspace.id, layout)
   store.saveLayout(other.id, { nodes: [terminal(FOREIGN, elsewhere.id)], edges: [{ id: 'x', source: FOREIGN, target: FOREIGN }] })
-  const { connected } = edgeConnections(store, registry)
+  const { connected, resolve } = edgeConnections(store, registry)
   requests.connections = connected
   try {
     // Terminals, both ways; the note regardless of the edge's direction; the Portal only from the card linked to it.
@@ -44,6 +46,28 @@ it('a connection is the whole permission: edges of the saved layout, either dire
     const services = sessionServices(store, requests, () => [])
     expect(services(a, 'note.read', { noteId: NOTE })).toEqual({ content: '', revision: 0 })
     expect(() => services(b, 'note.read', { noteId: NOTE })).toThrow('No connection to note')
+    let time = 0
+    const send = vi.fn(), emit = coalesceLinkActivity(send, () => time)
+    requests.linkActivity = (from, to) => {
+      const edge = resolve(from, to)
+      if (edge) emit(edge)
+    }
+    const dispatcher = new Dispatcher(registry, requests, {}, services, () => [{ nodeId: NOTE, title: 'Nota', type: 'note' }])
+    await expect(dispatcher.rpc(b, 'note.read', { noteId: 'Nota' })).rejects.toThrow('No connection to note')
+    await expect(dispatcher.rpc(invocation, 'note.edit', { noteId: 'Nota', old: 'missing', new: 'value' })).rejects.toThrow('old text not found')
+    expect(send).not.toHaveBeenCalled()
+    await expect(dispatcher.rpc(invocation, 'note.read', { noteId: 'Nota' })).resolves.toEqual({ content: '', revision: 0 })
+    expect(send.mock.calls).toEqual([[{ workspace: workspace.id, from: A, to: NOTE }]])
+    const request = requests.send(invocation.id, b.id, 'prompt')
+    expect(send).toHaveBeenCalledTimes(1)
+    requests.delivery.transition(request.id, 'prepare')
+    requests.delivery.transition(request.id, 'write')
+    requests.delivery.transition(request.id, 'confirm')
+    expect(send).toHaveBeenLastCalledWith({ workspace: workspace.id, from: A, to: B })
+    time = 400
+    await dispatcher.rpc(b, 'reply', { requestId: request.id, result: 'answer' })
+    expect(send).toHaveBeenLastCalledWith({ workspace: workspace.id, from: B, to: A })
+    expect(send).toHaveBeenCalledTimes(3)
     // A layout save takes effect at once; a closed workspace connects nothing.
     store.saveLayout(workspace.id, { ...layout, edges: layout.edges.filter(edge => edge.id !== 'ab') })
     expect(connected(a.id, b.id)).toBe(false); expect(connected(a.id, NOTE)).toBe(true)

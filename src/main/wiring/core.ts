@@ -12,6 +12,8 @@ import { instancePipe } from '../pipe'
 import { releaseClaudeLaunch } from '../claude-launch'
 import { migrateLayout, migrateTitles } from '../card-data'
 import { edgeConnections } from '../connections'
+import { coalesceLinkActivity, type ReportLinkActivity } from '../link-activity'
+import type { LinkActivity } from '../../../packages/protocol'
 import type { AgentCommand } from '../agent-invocation'
 import type { LaunchBaseline } from '../delivery/host'
 import type { Environment } from './environment'
@@ -57,7 +59,21 @@ export function createCore(env: Environment) {
   const pipeName = transport.pipe
   const registry = new SessionRegistry(pipeName)
   // A connection between two cards is the whole permission (5.34): every request check reads the saved layout.
-  requests.connections = edgeConnections(store, registry).connected
+  const connections = edgeConnections(store, registry)
+  requests.connections = connections.connected
+  // This window owns the workspaces in this store. Resolve to layout nodes so invocations share their card's limit.
+  const emitActivity = coalesceLinkActivity(event => window.webContents.send('link:activity', event))
+  const reportActivity = (resolve: () => LinkActivity | undefined) => {
+    if (state.shuttingDown || window.isDestroyed() || window.webContents.isDestroyed()) return
+    try {
+      const edge = resolve()
+      if (edge) emitActivity(edge)
+    } catch { /* Activity feedback must not change the result of an operation. */ }
+  }
+  const linkActivity: ReportLinkActivity = (from, to) => reportActivity(() => connections.resolve(from, to))
+  // The append path already resolves the current note target against the component's edges.
+  const noteAppendActivity = (workspace: string, from: string, to: string) => reportActivity(() => ({ workspace, from, to }))
+  requests.linkActivity = linkActivity
   const terminals = new Terminals(event => { if (!window.isDestroyed()) window.webContents.send('terminal:event', event) }, id => {
     if (state.shuttingDown) return
     requests.targetExited(id)
@@ -88,6 +104,6 @@ export function createCore(env: Environment) {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Origem IPC recusada')
     return handler(...args)
   })
-  return { env, runtimeDir, store, requests, bootCards, window, noteCards, state, links, id, pipeName, transport, registry, terminals, shellPrompts, roleList, agentCommands, shellCwds, launchedProviders, handle }
+  return { env, runtimeDir, store, requests, bootCards, window, noteCards, state, links, linkActivity, noteAppendActivity, id, pipeName, transport, registry, terminals, shellPrompts, roleList, agentCommands, shellCwds, launchedProviders, handle }
 }
 export type Core = ReturnType<typeof createCore>

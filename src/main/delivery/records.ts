@@ -71,6 +71,7 @@ export class DeliveryRecords {
     const outcome=next.state==='unknown'?'unknown':next.state==='failed'?'failed':late?'pending':row.outcome
     if(late)next.reason=next.reason??'late_enter'
     this.db.prepare('UPDATE agent_requests SET delivery_phase=?,delivery_state=?,reason=?,outcome=?,attempt_id=COALESCE(attempt_id,?),attempted_at=COALESCE(attempted_at,?),confirmation=CASE WHEN ? THEN ? ELSE confirmation END WHERE id=?').run(next.state,legacy,next.reason,outcome,event==='prepare'?randomUUID():null,event==='write'?Date.now():null,event==='confirm'?1:0,JSON.stringify({ source: 'screen', at: Date.now() }),id)
+    if (next.state === 'confirmed' && row.delivery_phase !== 'confirmed') this.requests.linkActivity?.(row.origin, row.target)
     return this.requests.get(id)
   }
   snapshot(row:Request): DeliveryQueueSnapshot['requests'][number] {

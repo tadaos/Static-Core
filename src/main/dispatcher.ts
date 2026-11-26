@@ -542,6 +542,7 @@ export class Dispatcher {
     if (this.host?.attempting(cardId) || ids.some(id => this.shellAttempts.has(id)) || pty.prefilling || unresolved) throw new Error('delivery_in_flight: a delivery to the target is in course or unresolved; nothing was written')
     if (pty.lastTypedAt !== null && (raw.now?.() ?? performance.now()) - pty.lastTypedAt < RAW_HUMAN_QUIET_MS) throw new Error('human_control: the user typed in the target card in the last 2 s; nothing was written')
     raw.write(peer.id, keys)
+    this.requests.linkActivity?.(session.id, peer.id)
     const bytes = Buffer.byteLength(keys), confirmed = rows.find(r => r.outcome === 'pending' && r.delivery_phase === 'confirmed')
     console.log(`[raw] origin=${session.id} target=${peer.id} bytes=${bytes}${confirmed ? ` requestId=${confirmed.id}` : ''}`)
     if (confirmed) this.interventions.set(confirmed.id, [...(this.interventions.get(confirmed.id) ?? []), { origin: session.id, target: peer.id, bytes, at: Date.now() }])
@@ -616,10 +617,12 @@ export class Dispatcher {
       const parsed = PortalCommandInput.parse(input)
       const node = this.names?.(session.workspaceId).find(node => node.nodeId === parsed.portalId && node.type === 'portal')
       if (!node) throw new Error('portal_not_found')
-      return this.portal.broker.execute({ workspaceId: session.workspaceId, agentId: session.id, generation: session.generation, name: this.cardName(session, session.id) }, {
+      const result = await this.portal.broker.execute({ workspaceId: session.workspaceId, agentId: session.id, generation: session.generation, name: this.cardName(session, session.id) }, {
         binding: { workspaceId: session.workspaceId, portalId: parsed.portalId, instance: parsed.instance, generation: parsed.generation },
         operation: parsed.operation
       })
+      if (result.ok) this.requests.linkActivity?.(session.id, parsed.portalId)
+      return result
     }
     if (method === 'component.list') {
       z.object({}).strict().parse(input ?? {})
@@ -670,6 +673,7 @@ export class Dispatcher {
       try { row = binding?this.requests.delivery.send(session.id,binding,p.body,p.requestId,p.askBack):this.requests.send(session.id, p.target, p.body, p.requestId,p.askBack) }
       catch(error) { if(error instanceof Error && error.message==='Cards não conectados') throw this.missingAsk(session,p.target); throw error }
       const askBack = reverse && this.requests.get(reverse.id).reason === 'ask_back' && this.requests.get(reverse.id).outcome === 'replied' ? reverse.id : undefined
+      if (askBack) this.requests.linkActivity?.(session.id, p.target)
       void this.pump(p.target); return { ...this.waitingRow(this.requests.get(row.id)), ...(askBack ? { askBack } : {}) }
     }
     if (method === 'status') {
@@ -681,7 +685,9 @@ export class Dispatcher {
       if(peer.workspaceId!==session.workspaceId)throw new Error('Target unavailable')
       if(peer.id!==session.id && !this.requests.connected(session.id,target))throw this.missingAsk(session,target)
       if(!this.services) throw new Error('Terminal diagnostics unavailable')
-      return this.services(session,method,{target})
+      const result = await this.services(session,method,{target})
+      if (peer.id !== session.id) this.requests.linkActivity?.(session.id, target)
+      return result
     }
     if (method === 'raw') return this.raw(session, input)
     if (method === 'terminal.create') {
@@ -715,9 +721,12 @@ export class Dispatcher {
       // 5.62: a name that is no note of the workspace is 404 by the name asked; an ambiguous one says so.
       try { noteId=this.resolve(session,p.noteId,'note') } catch(error) { if(error instanceof Error && error.message.startsWith('Ambiguous')) throw error; throw new Error(`Note "${p.noteId}" not found`) }
       if(!this.requests.connected(session.id,noteId)) throw new Error(`No connection to note "${p.noteId}". Connect to it first in the canvas.`)
-      input={...p,noteId}
+      if (!this.services) throw new Error('Unknown RPC method')
+      const result = await this.services(session, method, { ...p, noteId })
+      if (method !== 'note.delete') this.requests.linkActivity?.(session.id, noteId)
+      return result
     }
-    if (['note.read','note.write','note.edit','note.delete','note.create','notify','role.show','role.set'].includes(method) && this.services) return this.services(session,method,input)
+    if (['note.create','notify','role.show','role.set'].includes(method) && this.services) return this.services(session,method,input)
     throw new Error('Unknown RPC method')
   }
 }

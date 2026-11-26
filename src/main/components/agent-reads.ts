@@ -6,6 +6,7 @@ import { z } from 'zod'
 import type { ComponentExposed } from './exposed'
 import type { ComponentInbox } from './messages'
 import type { ComponentActions } from './actions'
+import type { ReportLinkActivity } from '../link-activity'
 
 // v1.2 §13 (plan decision 5): what an agent reads of the components its card is connected to. Only live card instances
 // (never a preview: it has no node) whose node is in the current layout of the agent's own, open workspace; the actor
@@ -25,6 +26,7 @@ export type ComponentReadsDeps = {
   exposed: Pick<ComponentExposed, 'snapshot'>
   live(actor: ComponentReadActor): boolean
   connected(agentId: string, nodeId: string): boolean
+  linkActivity?: ReportLinkActivity
   // v1.3: the router's inbox (its live connections, listening state and limits).
   messages: Pick<ComponentInbox, 'send' | 'status'>
   // v2 V2: the proposals and the live decision action:<key> of this binding's (component, hash, workspace).
@@ -97,7 +99,9 @@ export class ComponentReads {
   send(actor: ComponentReadActor, label: ComponentSendLabel, input: unknown): ComponentSendResult {
     const parsed = ComponentSendInput.parse(input)
     const { card } = this.exact(actor, parsed)
-    return this.deps.messages.send(card.binding, 'card', { agentId: actor.agentId, name: label.name, provider: label.provider }, { kind: parsed.kind, data: parsed.data })
+    const result = this.deps.messages.send(card.binding, 'card', { agentId: actor.agentId, name: label.name, provider: label.provider }, { kind: parsed.kind, data: parsed.data })
+    this.deps.linkActivity?.(actor.agentId, card.binding.nodeId)
+    return result
   }
   // v2 V2 (§6.4 §21): stcore component act. The read's authorization first (live actor and generation, edge, node,
   // exact instance and generation, kind card: a studio preview is never a target), then the live manifest's
@@ -110,7 +114,9 @@ export class ComponentReads {
     const action = (card.actions ?? []).find(each => each.key === parsed.action)
     if (!action) throw new Error('component_action_unknown')
     if (!this.deps.permits(card.binding, `action:${action.key}`) && !this.deps.actions.grants.allowsProposal(card.binding, action, 'agent')) throw new Error('component_permission_denied')
-    return this.deps.actions.propose({ kind: 'agent', ...actor, name }, card.binding, action, parsed.requestId, parsed.params)
+    const result = this.deps.actions.propose({ kind: 'agent', ...actor, name }, card.binding, action, parsed.requestId, parsed.params)
+    this.deps.linkActivity?.(actor.agentId, card.binding.nodeId)
+    return result
   }
   // v2 V3: the receipt of the actor's own requestId (stcore component act --status), any state.
   actStatus(actor: ComponentReadActor, input: unknown): ComponentActResult {
@@ -148,6 +154,7 @@ export class ComponentReads {
     // Measured as the CLI prints it (--json): the escaped serialization, envelope included. Escaping turns each C1 or
     // format character into six bytes, so a state within the instance limits can exceed this once escaped.
     if (Buffer.byteLength(componentSafeText(JSON.stringify(result))) > COMPONENT_READ_RESPONSE_BYTES) throw new Error(TOO_LARGE)
+    this.deps.linkActivity?.(actor.agentId, binding.nodeId)
     return result
   }
 }

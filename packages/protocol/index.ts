@@ -130,6 +130,8 @@ export const CardAreaSchema = z.object({ x: z.number().finite(), y: z.number().f
 export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number } | { sessionId: string; reported: ProgramStatus | null }
 export * from './note-link'
 export * from './note-image'
+export type LinkActivity = { workspace: string; from: string; to: string }
+
 export interface DesktopApi {
   loadNoteImage(url: string): Promise<import('./note-image').NoteImageResult>
   openNoteLink(url: string): Promise<import('./note-link').NoteLinkResult>
@@ -338,6 +340,7 @@ export interface DesktopApi {
   credentialsDelete(ref: string): Promise<void>
   onPortalProgress(callback: (progress: PortalProgress) => void): () => void
   onPortalDeactivate(callback: (node: PortalNode) => void): () => void
+  onLinkActivity(listener: (event: LinkActivity) => void): () => void
   // Dev only (6.2): whether this run may collect a real delivery fixture (an unpackaged run with a writable checkout),
   // the sanitized capture of a card's agent screen, and its save once the user confirmed that preview.
   captureAvailable(): Promise<boolean>

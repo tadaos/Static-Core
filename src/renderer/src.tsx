@@ -315,7 +315,7 @@ function App() {
       const { context, connect, create } = scoped(workspace.id)
       return <div key={workspace.id} className="workspace-canvas" hidden={workspace.id !== active}>
         <Context.Provider value={context}>
-          <Canvas layout={workspace.layout} onChange={layout => updateIn(workspace.id, layout)} connect={connect} create={create}/>
+          <Canvas workspace={workspace.id} layout={workspace.layout} onChange={layout => updateIn(workspace.id, layout)} connect={connect} create={create}/>
           {options?.workspaceId === workspace.id && workspace.id === active && <CardOptions target={options} workspaceCwd={workspace.cwd} layouts={layouts} warn={setError} onClose={() => setOptions(null)}/>}
           <div className="canvas-hint">Cards conectados interagem livremente; remova a conexão em Conexões, no menu do card</div>
         </Context.Provider>

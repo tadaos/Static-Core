@@ -121,6 +121,11 @@ const api: DesktopApi = {
   onComponentEscape: callback => { const listener = (_event: unknown, node: Parameters<typeof callback>[0]) => callback(node); ipcRenderer.on('component:escape', listener); return () => ipcRenderer.removeListener('component:escape', listener) },
   onPortalProgress: callback => { const listener = (_event: unknown, progress: PortalProgress) => callback(progress); ipcRenderer.on('portal:progress', listener); return () => ipcRenderer.removeListener('portal:progress', listener) },
   onPortalDeactivate: callback => { const listener = (_event: unknown, node: PortalNode) => callback(node); ipcRenderer.on('portal:deactivate', listener); return () => ipcRenderer.removeListener('portal:deactivate', listener) },
+  onLinkActivity: callback => {
+    const listener = (_event: unknown, activity: Parameters<typeof callback>[0]) => callback(activity)
+    ipcRenderer.on('link:activity', listener)
+    return () => ipcRenderer.removeListener('link:activity', listener)
+  },
   captureAvailable: () => ipcRenderer.invoke('delivery:capture:available'),
   captureDelivery: input => ipcRenderer.invoke('delivery:capture', input),
   saveDeliveryCapture: input => ipcRenderer.invoke('delivery:capture:save', input),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { facingAnchor, facingCurve, gridLinks, linkTags, neighbor } from './grid'
+import { facingAnchor, facingCurve, gridLinks, gutterRoute, linkTags, neighbor, roundedPath } from './grid'
 
 describe('G6 neighbor', () => {
   // 1+2: a tall left cell, two stacked on the right; plus, under everything, a full-width empty cell.
@@ -351,12 +351,47 @@ describe('G5 links', () => {
     expect(far.path).toBe('M100 50C300 50 400 50 600 50')
     expect(facingCurve(left, below).path).toBe('M50 100C50 180 50 220 50 300')
   })
-  it('draws only edges whose two cards hold a cell, and follows the cells given', () => {
+  it('draws only edges whose two cards hold a cell (a card off the grid draws none)', () => {
     const edges = [{ id: 'e1', source: 'a', target: 'b' }, { id: 'e2', source: 'a', target: 'out' }, { id: 'e3', source: 'a', target: 'a' }]
-    const links = gridLinks(edges, { a: left, b: right })
-    expect(links.map(link => link.id)).toEqual(['e1'])
-    expect(links[0].ends).toEqual([{ x: 100, y: 50 }, { x: 200, y: 50 }])
-    expect(gridLinks(edges, { a: left, b: below })[0].ends).toEqual([{ x: 50, y: 100 }, { x: 50, y: 300 }])
+    expect(gridLinks(edges, { a: left, b: right }).map(link => link.id)).toEqual(['e1'])
+  })
+  // L2: a 2×2 grid, 100 px cells 8 px apart: A B / C D.
+  const A = { x: 0, y: 0, width: 100, height: 100 }, B = { x: 108, y: 0, width: 100, height: 100 }, C = { x: 0, y: 108, width: 100, height: 100 }, D = { x: 108, y: 108, width: 100, height: 100 }
+  const four = [A, B, C, D]
+  it('runs side by side neighbours along the gap they share', () => {
+    expect(gutterRoute(A, B, four)).toEqual([{ x: 104, y: 0 }, { x: 104, y: 100 }])
+    const link = gridLinks([{ id: 'e', source: 'a', target: 'b' }], { a: A, b: B }, four)[0]
+    expect(link.path).toBe('M104 0L104 100')
+  })
+  it('runs neighbours above and below along the gap they share', () => {
+    expect(gutterRoute(A, C, four)).toEqual([{ x: 0, y: 104 }, { x: 100, y: 104 }])
+    // A tall cell beside two: only the shared stretch.
+    const tall = { x: 108, y: 0, width: 100, height: 208 }
+    expect(gutterRoute(C, tall, [A, C, tall])).toEqual([{ x: 104, y: 108 }, { x: 104, y: 208 }])
+  })
+  it('goes around between cells that are not neighbours, never over a cell', () => {
+    const route = gutterRoute(A, D, four)!
+    expect(route.length).toBeGreaterThan(1)
+    // Each stretch is on a gap line (or the outer margin), and crosses no cell's inside.
+    const inside = (r: typeof A, x: number, y: number) => x > r.x && x < r.x + r.width && y > r.y && y < r.y + r.height
+    for (let k = 1; k < route.length; k++) {
+      const p = route[k - 1], q = route[k]
+      expect(p.x === q.x || p.y === q.y).toBe(true)
+      for (let t = 0; t <= 20; t++) { const x = p.x + (q.x - p.x) * t / 20, y = p.y + (q.y - p.y) * t / 20; expect(four.some(r => inside(r, x, y))).toBe(false) }
+    }
+    // Three in a row: from the first to the third along the outer margin or the gaps, not through the middle one.
+    const row = [{ x: 0, y: 0, width: 100, height: 100 }, { x: 108, y: 0, width: 100, height: 100 }, { x: 216, y: 0, width: 100, height: 100 }]
+    const around = gutterRoute(row[0], row[2], row)!
+    expect(around[0].x).toBe(104)
+    expect(around[around.length - 1].x).toBe(212)
+    expect(around.slice(1, -1).every(point => point.y === -2 || point.y === 102)).toBe(true)
+    expect(gridLinks([{ id: 'e', source: 'a', target: 'c' }], { a: row[0], c: row[2] }, row)[0].path).toMatch(/^M104 (-2|102)L212 (-2|102)$/)
+    // Diagonal cells meet at one crossing: beside A to it, then beside D.
+    expect(gutterRoute(A, D, four)).toEqual([{ x: 104, y: 50 }, { x: 104, y: 104 }, { x: 158, y: 104 }])
+  })
+  it('rounds the corners, never past half of a side', () => {
+    expect(roundedPath([{ x: 0, y: 0 }, { x: 0, y: 20 }, { x: 20, y: 20 }])).toBe('M0 0L0 16Q0 20 4 20L20 20')
+    expect(roundedPath([{ x: 0, y: 0 }, { x: 0, y: 2 }, { x: 20, y: 2 }])).toBe('M0 0L0 1Q0 2 1 2L20 2')
   })
   it('tags a header with at most two others, then +n, the title naming each', () => {
     const title = (nodeId: string) => nodeId.toUpperCase()

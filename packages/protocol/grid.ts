@@ -397,12 +397,102 @@ export function facingCurve(a: Rect, b: Rect) {
   return { path: `M${p.x} ${p.y}C${c1x} ${c1y} ${c2x} ${c2y} ${q.x} ${q.y}`, p, q, labelX: (p.x + 3 * c1x + 3 * c2x + q.x) / 8, labelY: (p.y + 3 * c1y + 3 * c2y + q.y) / 8 }
 }
 type Edge = { id: string; source: string; target: string }
-export type GridLink = { id: string; source: string; target: string; path: string; ends: [{ x: number; y: number }, { x: number; y: number }] }
-// One curve per edge whose two cards both hold a cell (a card off the grid draws none), from the cells in use.
-export function gridLinks(edges: readonly Edge[], cells: Readonly<Record<string, Rect>>): GridLink[] {
+type Point = { x: number; y: number }
+export type GridLink = { id: string; source: string; target: string; path: string; ends: [Point, Point] }
+// L2: in the grid a link runs only along the gaps (their middle; past the outer cells, the 4 px margin's middle), never
+// over a card. Two cells side by side (or one above the other): the stretch of gap they share. Any other two: the
+// shortest way along the mesh of gaps (every cell is an obstacle, empty ones included) from the ring around one to the
+// ring around the other, a turn costing a little extra so the way stays plain. Pure; null when there is no way.
+export function gutterRoute(a: Rect, b: Rect, rects: readonly Rect[], gap = 8): Point[] | null {
+  const near = gap * 1.5
+  const across = b.x > a.x + a.width ? [a, b] : a.x > b.x + b.width ? [b, a] : null
+  if (across && across[1].x - (across[0].x + across[0].width) <= near) {
+    const top = Math.max(a.y, b.y), bottom = Math.min(a.y + a.height, b.y + b.height), x = (across[0].x + across[0].width + across[1].x) / 2
+    if (bottom > top) return [{ x, y: top }, { x, y: bottom }]
+  }
+  const stacked = b.y > a.y + a.height ? [a, b] : a.y > b.y + b.height ? [b, a] : null
+  if (stacked && stacked[1].y - (stacked[0].y + stacked[0].height) <= near) {
+    const left = Math.max(a.x, b.x), right = Math.min(a.x + a.width, b.x + b.width), y = (stacked[0].y + stacked[0].height + stacked[1].y) / 2
+    if (right > left) return [{ x: left, y }, { x: right, y }]
+  }
+  const all = [...rects, a, b]
+  const minX = Math.min(...all.map(r => r.x)), maxX = Math.max(...all.map(r => r.x + r.width))
+  const minY = Math.min(...all.map(r => r.y)), maxY = Math.max(...all.map(r => r.y + r.height))
+  const half = gap / 2, margin = gap / 4
+  const lineX = (v: number) => v < minX ? minX - margin : v > maxX ? maxX + margin : v
+  const lineY = (v: number) => v < minY ? minY - margin : v > maxY ? maxY + margin : v
+  const ring = (r: Rect) => ({ x0: lineX(r.x - half), x1: lineX(r.x + r.width + half), y0: lineY(r.y - half), y1: lineY(r.y + r.height + half) })
+  const xs = [...new Set(all.flatMap(r => { const g = ring(r); return [g.x0, g.x1] }))].sort((p, q) => p - q)
+  const ys = [...new Set(all.flatMap(r => { const g = ring(r); return [g.y0, g.y1] }))].sort((p, q) => p - q)
+  // A stretch of a line is open when it crosses no cell's inside.
+  const openV = (x: number, y0: number, y1: number) => !all.some(r => x > r.x && x < r.x + r.width && Math.min(y0, y1) < r.y + r.height && Math.max(y0, y1) > r.y)
+  const openH = (y: number, x0: number, x1: number) => !all.some(r => y > r.y && y < r.y + r.height && Math.min(x0, x1) < r.x + r.width && Math.max(x0, x1) > r.x)
+  const onRing = (r: Rect, x: number, y: number) => { const g = ring(r); return ((x === g.x0 || x === g.x1) && y >= g.y0 && y <= g.y1) || ((y === g.y0 || y === g.y1) && x >= g.x0 && x <= g.x1) }
+  const W = xs.length, H = ys.length, BEND = gap * 2
+  // State: point × the axis it was reached along (0 across, 1 down); Dijkstra on a small binary heap.
+  const dist = new Float64Array(W * H * 2).fill(Infinity), from = new Int32Array(W * H * 2).fill(-1)
+  const heap: [number, number][] = []
+  const push = (d: number, s: number) => {
+    heap.push([d, s])
+    for (let i = heap.length - 1; i > 0;) { const p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p }
+  }
+  const pop = () => {
+    const top = heap[0], last = heap.pop()!
+    if (heap.length) {
+      heap[0] = last
+      for (let i = 0; ;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m }
+    }
+    return top
+  }
+  for (let i = 0; i < W; i++) for (let j = 0; j < H; j++) if (onRing(a, xs[i], ys[j])) for (const axis of [0, 1]) { const s = (j * W + i) * 2 + axis; dist[s] = 0; push(0, s) }
+  let end = -1
+  while (heap.length) {
+    const [d, s] = pop()
+    if (d > dist[s]) continue
+    const axis = s & 1, p = s >> 1, i = p % W, j = (p - i) / W
+    if (onRing(b, xs[i], ys[j])) { end = s; break }
+    const step = (ni: number, nj: number, nAxis: number) => {
+      if (ni < 0 || nj < 0 || ni >= W || nj >= H) return
+      if (nAxis === 0 ? !openH(ys[j], xs[i], xs[ni]) : !openV(xs[i], ys[j], ys[nj])) return
+      const nd = d + Math.abs(xs[ni] - xs[i]) + Math.abs(ys[nj] - ys[j]) + (nAxis === axis ? 0 : BEND), ns = (nj * W + ni) * 2 + nAxis
+      if (nd < dist[ns]) { dist[ns] = nd; from[ns] = s; push(nd, ns) }
+    }
+    step(i - 1, j, 0); step(i + 1, j, 0); step(i, j - 1, 1); step(i, j + 1, 1)
+  }
+  if (end < 0) return null
+  // Cells meeting only at a crossing of gaps (diagonal): along the gap beside one to the crossing, then beside the other.
+  const besideOf = (r: Rect, at: Point): Point => at.x < r.x || at.x > r.x + r.width ? { x: at.x, y: r.y + r.height / 2 } : { x: r.x + r.width / 2, y: at.y }
+  if (from[end] < 0) {
+    const p = end >> 1, i = p % W, at = { x: xs[i], y: ys[(p - i) / W] }, first = besideOf(a, at)
+    return [first, at, first.x === at.x ? { x: b.x + b.width / 2, y: at.y } : { x: at.x, y: b.y + b.height / 2 }]
+  }
+  const points: Point[] = []
+  for (let s = end; s >= 0; s = from[s]) { const p = s >> 1, i = p % W, point = { x: xs[i], y: ys[(p - i) / W] }; if (!points.length || points[0].x !== point.x || points[0].y !== point.y) points.unshift(point) }
+  // Only the turns are kept.
+  return points.filter((point, k) => k === 0 || k === points.length - 1 || !((points[k - 1].x === point.x && point.x === points[k + 1].x) || (points[k - 1].y === point.y && point.y === points[k + 1].y)))
+}
+// The polyline as a path, each corner rounded by up to `radius` (never past half of either side).
+export function roundedPath(points: readonly Point[], radius = 4): string {
+  if (!points.length) return ''
+  let path = `M${points[0].x} ${points[0].y}`
+  for (let k = 1; k < points.length - 1; k++) {
+    const p = points[k - 1], c = points[k], n = points[k + 1]
+    const r = Math.min(radius, Math.hypot(c.x - p.x, c.y - p.y) / 2, Math.hypot(n.x - c.x, n.y - c.y) / 2)
+    const toward = (q: Point) => { const length = Math.hypot(q.x - c.x, q.y - c.y) || 1; return { x: c.x + (q.x - c.x) / length * r, y: c.y + (q.y - c.y) / length * r } }
+    const before = toward(p), after = toward(n)
+    path += `L${before.x} ${before.y}Q${c.x} ${c.y} ${after.x} ${after.y}`
+  }
+  const last = points[points.length - 1]
+  return points.length > 1 ? `${path}L${last.x} ${last.y}` : path
+}
+// One route per edge whose two cards both hold a cell (a card off the grid draws none), from the cells in use; `rects`
+// are every cell of the grid (empty ones too): the obstacles and the gaps' mesh. No way found: the facing curve.
+export function gridLinks(edges: readonly Edge[], cells: Readonly<Record<string, Rect>>, rects: readonly Rect[] = Object.values(cells), gap = 8): GridLink[] {
   return edges.flatMap(edge => {
     const a = cells[edge.source], b = cells[edge.target]
     if (!a || !b || edge.source === edge.target) return []
+    const route = gutterRoute(a, b, rects, gap)
+    if (route && route.length > 1) return [{ id: edge.id, source: edge.source, target: edge.target, path: roundedPath(route), ends: [route[0], route[route.length - 1]] }]
     const curve = facingCurve(a, b)
     return [{ id: edge.id, source: edge.source, target: edge.target, path: curve.path, ends: [{ x: curve.p.x, y: curve.p.y }, { x: curve.q.x, y: curve.q.y }] }]
   })

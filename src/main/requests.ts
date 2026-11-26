@@ -60,6 +60,7 @@ export class Requests {
   // another card (a session id or a node id) are linked by an edge of the saved layout, in either direction. Main
   // installs the layout-backed check (connections.ts); without one, everything is connected.
   connections: (origin: string, target: string) => boolean = (origin, target) => origin !== target
+  linkActivity?: import('./link-activity').ReportLinkActivity
   connected(origin: string, target: string) { return origin !== target && this.connections(origin, target) }
   send(origin: string, target: string, body: string, id: string = randomUUID(), askBack = false) {
     if (typeof body !== 'string' || !/^[\w-]{8,80}$/.test(id)) throw new Error('Pedido inválido')
@@ -113,6 +114,7 @@ export class Requests {
     const resolved=row.resolution || row.operator_resolved_at
     if(!resolved)this.db.prepare("UPDATE agent_requests SET delivery_phase='confirmed',confirmation=? WHERE id=?").run(JSON.stringify({source:'hook',at:Date.now(),turnId:turn}),id)
     this.db.prepare("UPDATE agent_requests SET delivery_state='submitted',turn=? WHERE id=?").run(turn, id)
+    if (!resolved && row.delivery_phase !== 'confirmed') this.linkActivity?.(row.origin, row.target)
     return true
   }
   stop(target: string, turn: string, candidate: string) {
@@ -128,8 +130,10 @@ export class Requests {
       result = bytes.subarray(0, end).toString('utf8') + marker
     }
     // An explicit reply/cancel/deadline during inspection wins this compare-and-set.
-    this.db.prepare("UPDATE agent_requests SET outcome='replied',result=?,reason=? WHERE id=? AND outcome='pending' AND delivery_phase='confirmed' AND result IS NULL AND resolution IS NULL AND operator_resolved_at IS NULL").run(result, SCREEN_REPLY_REASON, id)
-    return this.get(id)
+    const update = this.db.prepare("UPDATE agent_requests SET outcome='replied',result=?,reason=? WHERE id=? AND outcome='pending' AND delivery_phase='confirmed' AND result IS NULL AND resolution IS NULL AND operator_resolved_at IS NULL").run(result, SCREEN_REPLY_REASON, id)
+    const row = this.get(id)
+    if (update.changes) this.linkActivity?.(row.target, row.origin)
+    return row
   }
   stopScreenReply(id: string, reason: ScreenReplyStopReason) {
     this.db.prepare("UPDATE agent_requests SET outcome='unknown',reason=? WHERE id=? AND outcome='pending' AND delivery_phase='confirmed'").run(ScreenReplyStopReason.parse(reason), id)
@@ -145,6 +149,7 @@ export class Requests {
     if (row.reason === SCREEN_REPLY_REASON) {
       if (row.late_result !== null && row.late_result !== result) throw new Error('Resposta tardia conflitante')
       this.db.prepare('UPDATE agent_requests SET late_result=? WHERE id=?').run(result, id)
+      if (row.late_result === null) this.linkActivity?.(actor, row.origin)
       return this.get(id)
     }
     if (row.result !== null) { if (row.result !== result) throw new Error('Resposta conflitante'); return row }
@@ -152,6 +157,7 @@ export class Requests {
       if (row.late_result !== null && row.late_result !== result) throw new Error('Resposta tardia conflitante')
       this.db.prepare('UPDATE agent_requests SET late_result=? WHERE id=?').run(result, id)
     } else this.db.prepare("UPDATE agent_requests SET outcome='replied',result=?,reason=? WHERE id=?").run(result, row.outcome === 'unknown' || row.client_deadline_at ? 'late_reply' : null, id)
+    if (row.late_result === null) this.linkActivity?.(actor, row.origin)
     return this.get(id)
   }
   expire(id: string) { this.db.prepare("UPDATE agent_requests SET outcome=CASE WHEN delivery_state='queued' OR delivery_phase='confirmed' THEN 'pending' ELSE 'unknown' END,delivery_phase=CASE WHEN delivery_phase IN ('attempting','attempted') THEN 'unknown' ELSE delivery_phase END,reason='client_deadline',client_deadline_at=COALESCE(client_deadline_at,?) WHERE id=? AND outcome='pending'").run(Date.now(),id); return this.get(id) }
