@@ -5,6 +5,8 @@ import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } fr
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
 import type { ActionGrantEdit, ActionGrantView, ComponentPresetResult, ComponentActionsView, ComponentActResult, ComponentBinding, ComponentCardSummary, ComponentSwitchResult,ComponentChanged, ComponentExposedView, ComponentHandshake, ComponentMessagesSeen, ComponentMissing, ComponentConfigChanged, ComponentSecretsState, StudioPreviewExposed, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewDraftResult, StudioPreviewLogEvent } from './components'
 import type { HookDiagnostics } from './hook-diagnostics'
+import type { FileOpenInput, FileRef, FileReserveViewInput, FileState, FileViewBinding, FileViewCommandInput, FileViewNotification, FileViewReservation } from './file'
+import { FileNodeData } from './file'
 export * from './invocations'
 export * from './delivery'
 export * from './auto-resume'
@@ -12,6 +14,7 @@ export * from './delivery-capture'
 export * from './hook-diagnostics'
 export * from './card-names'
 export * from './portal'
+export * from './file'
 export * from './grid'
 import { GridSchema } from './grid'
 export const PROTOCOL_VERSION = 1
@@ -31,6 +34,8 @@ export const NodeSchema = z.object({
   width: z.number().finite().min(1).max(20000).optional(), height: z.number().finite().min(1).max(20000).optional(),
   data: z.object({ title: z.string().max(200), content: z.string().max(65536).optional(), revision: z.number().int().nonnegative().optional(), sessionId: z.string().uuid().optional() }).passthrough()
 })
+export const FileNodeSchema = NodeSchema.extend({ type: z.literal('file'), data: FileNodeData })
+export type FileNode = z.infer<typeof FileNodeSchema>
 // Grid mode (B1, plano §4.6): the workspace's view, saved with its layout (absent = the canvas). The grid itself is
 // Layout.grid (plano-modo-grade G1: a tree of cells, ./grid), next to the canvas positions, which it never changes.
 // Legacy, read only by migrate: view.split and each card's data.grid (GridDataSchema).
@@ -202,6 +207,18 @@ export interface DesktopApi {
   // Retomar automação after DevTools closed (portal_debugger_detached).
   portalInterrupt(node: PortalNode): Promise<void>
   portalRecover(node: PortalNode): Promise<void>
+  fileOpen(input: FileOpenInput): Promise<{ node: FileNode; state: FileState } | null>
+  fileState(ref: FileRef): Promise<FileState | null>
+  onFileChanged(callback: (state: FileState) => void): () => void
+  fileRefresh(ref: FileRef): Promise<FileState>
+  fileLocate(ref: FileRef): Promise<FileState | null>
+  fileOpenExternal(ref: FileRef): Promise<void>
+  fileShowInFolder(ref: FileRef): Promise<void>
+  fileRemove(ref: FileRef): Promise<void>
+  fileReserveView(input: FileReserveViewInput): Promise<FileViewReservation>
+  fileReleaseView(binding: FileViewBinding): Promise<void>
+  fileViewCommand(input: FileViewCommandInput): Promise<void>
+  onFileViewEvent(callback: (message: FileViewNotification) => void): () => void
   // Custom components (§6.4, B2): the installed packages (error: a package refused, listed but not offered), a card's
   // reserved instance (its iframe's src), the handshake's two steps through main (hello for the iframe's ready, then
   // its echo; main transfers the port to the preload), and the card's end. Events: a package that changed (files: the

@@ -6,17 +6,13 @@ import { CardTitle } from '../card-title'
 import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
 import type { MenuEntry } from '../menus/ContextMenu'
 import { CardHeader, Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
+import { attachInTurn } from './attach-queue'
 
 type Attach = Awaited<ReturnType<DesktopApi['portalCreate']>>
 const clean = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
-// One <webview> attaches at a time (§6.3): main pairs each attach with the reservation it is waiting for, so the next
-// card mounts its element only once the previous one's progress said attached (or destroyed).
-let attaching: Promise<unknown> = Promise.resolve()
-function oneAtATime(task: () => Promise<void>): Promise<void> {
-  const run = attaching.then(task, task)
-  attaching = run.catch(() => {})
-  return run
-}
+// One <webview> attaches at a time (§6.3), Portals and Arquivos in the same turn (attach-queue): the next card mounts
+// its element only once this one's progress said attached (or destroyed).
+const oneAtATime = attachInTurn
 // Main's progress is ordered by (epoch, seq) per card, across its instances; an older event is ignored.
 const newer = (event: PortalProgress, known: PortalProgress | null) => !known || event.epoch > known.epoch || (event.epoch === known.epoch && event.seq > known.seq)
 const ERRORS: Partial<Record<PortalErrorCode, string>> = {

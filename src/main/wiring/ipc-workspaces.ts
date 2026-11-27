@@ -5,14 +5,16 @@ import { LayoutSchema, WorkspaceNameSchema } from '../../../packages/protocol'
 import { isDirectory } from '../presets'
 import { keepComponentIdentity } from '../components/switch'
 import { settleTitles } from '../card-data'
+import { reconcileFileCards } from '../files/records'
 import type { AutoResume } from '../auto-resume'
 import type { Core } from './core'
 import type { Launches } from './launches'
 import type { Edges } from './portal'
 import type { CardSync } from './card-sync'
+import type { FileWiring } from './files'
 
 // Workspaces (A4) and the layout saves; the live terminals by workspace (the sidebar's indicator).
-export function wireWorkspaces(core: Core, launches: Launches, { interruptPortals }: Edges, cards: CardSync, autoResume: () => AutoResume) {
+export function wireWorkspaces(core: Core, launches: Launches, { interruptPortals }: Edges, cards: CardSync, autoResume: () => AutoResume, files?: FileWiring) {
   const { store, window, links, id, registry, terminals, handle } = core
   const { closing, launching } = launches
   // Every workspace, the closed ones too (the renderer's "Fechados" list).
@@ -24,7 +26,7 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
     const folder = result.filePaths[0], same = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() === resolve(folder).toLowerCase() : resolve(path) === resolve(folder)
     const known = store.list().find(workspace => same(workspace.cwd))
     if (!known) return store.create(basename(folder), folder)
-    if (known.closed) store.setClosed(known.id, false)
+    if (known.closed) { store.setClosed(known.id, false); files?.activate(known.id) }
     return store.workspace(known.id)
   })
   // A4: the workspace's name and cwd (its modal). The cwd is where its new terminals start (a card's own cwd wins);
@@ -59,17 +61,24 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
       const left = running().length
       if (left) throw new Error(`${left === 1 ? '1 terminal não encerrou' : `${left} terminais não encerraram`}: o projeto continua aberto; tente Fechar de novo`)
       store.setClosed(workspaceId, true)
+      files?.deactivate(workspaceId)
       links.componentEvent(workspaceId, 'workspace')
     } finally { closing.delete(workspaceId); publishLive() }
   })
-  handle('workspace:reopen', workspace => { const workspaceId = id.parse(workspace); store.setClosed(workspaceId, false); return store.workspace(workspaceId) })
+  handle('workspace:reopen', workspace => {
+    const workspaceId = id.parse(workspace)
+    store.setClosed(workspaceId, false)
+    files?.activate(workspaceId)
+    return store.workspace(workspaceId)
+  })
   // Remover: only a closed workspace, confirmed by typing its name.
-  handle('workspace:remove', (workspace, typed) => {
+  handle('workspace:remove', async (workspace, typed) => {
     const workspaceId = id.parse(workspace), { name, closed } = store.workspace(workspaceId)
     if (!closed) throw new Error('Feche o projeto antes de removê-lo')
     if (z.string().parse(typed).trim() !== name) throw new Error('Digite o nome do projeto para confirmar')
     interruptPortals(workspaceId)
-    store.remove(workspaceId)
+    if (files) await files.removeWorkspace(workspaceId)
+    else store.remove(workspaceId)
     links.componentEvent(workspaceId, 'workspace')
   })
   // Live terminals by workspace (the sidebar's indicator), sent when a terminal starts or ends.
@@ -93,7 +102,7 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
       if (parsed.nodes.some(other => other.id === node.id)) pending.delete(node.id)
       else parsed.nodes.push(node)
     }
-    const final = core.noteCards.reconcile(workspaceId, parsed)
+    const final = reconcileFileCards(saved, core.noteCards.reconcile(workspaceId, parsed))
     // The title is main's (plano-nomes-unicos): a saved node keeps its own, a new one is made unique.
     const titles = settleTitles(final, saved, sent)
     const canonical = store.saveLayout(workspaceId, cards.withProviderIds(workspaceId, final))

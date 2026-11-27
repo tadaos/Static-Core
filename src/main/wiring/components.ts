@@ -25,9 +25,6 @@ import type { Services } from './dispatcher'
 import { liveAgent } from './portal'
 import { ComponentReads } from '../components/agent-reads'
 
-// Before the app is ready: stcore-component is a standard, secure scheme with fetch and CORS (never bypassCSP).
-export function registerComponentScheme() { protocol.registerSchemesAsPrivileged([componentScheme]) }
-
 // The theme a component gets in /__sdk/theme.css (§6.4 §6): the renderer's --sc-* tokens (C1), resolved to colors
 // because the iframe has no access to the host's custom properties.
 const theme = componentTheme.tokens

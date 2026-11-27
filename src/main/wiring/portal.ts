@@ -5,6 +5,7 @@ import { PortalInterruptInput, type PortalBinding } from '../../../packages/prot
 import { PortalViews } from '../portal/views'
 import { PortalBroker } from '../portal/broker'
 import { PortalNavigation } from '../portal/navigation'
+import type { WebviewAttach } from '../webview-attach'
 import type { Core } from './core'
 import type { Launches } from './launches'
 import type { Services } from './dispatcher'
@@ -22,13 +23,14 @@ const samePortal =(a: PortalBinding, b: PortalBinding) => a.workspaceId === b.wo
 
 // Portal cards (§6.3). An agent drives a Portal while its card is connected to the Portal's (5.34): no grant, no
 // confirmation; the edge is the permission.
-export function wirePortalAndEdges(core: Core, launches: Launches, { dispatcher }: Services) {
+export function wirePortalAndEdges(core: Core, launches: Launches, { dispatcher }: Services, attach: WebviewAttach) {
   const { store, requests, window, registry, handle } = core
   // Portal cards (§6.3, B3.3a): PortalViews owns each card's <webview> guest (attach token, partition per workspace,
   // navigation policy). Only a Portal node of an open workspace's saved layout gets one; data.url is main's, written
   // as each navigation commits. Local network: localhost yes, private addresses only by a workspace policy (none yet).
   const portalNode = (workspace: unknown, node: unknown) => PortalNode.parse({ workspaceId: workspace, portalId: node })
   const portals = new PortalViews({
+    attach,
     embedder: window.webContents,
     ownsNode: node => { try { const workspace = store.workspace(node.workspaceId); return !workspace.closed && workspace.layout.nodes.some(each => each.id === node.portalId && each.type === 'portal') } catch { return false } },
     sessionForPartition: partition => session.fromPartition(partition),

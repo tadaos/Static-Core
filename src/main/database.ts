@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { migrateDelivery } from './delivery/states'
 export function migrate(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as {user_version:number}).user_version
-  if(version>14) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
+  if(version>15) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
   db.exec('PRAGMA foreign_keys=ON')
   if(version<5) migrateV5(db)
   // v6 (A4): a closed workspace keeps its data, off the sidebar and the boot.
@@ -84,6 +84,24 @@ export function migrate(db: DatabaseSync) {
     try {
       db.exec(`CREATE TABLE IF NOT EXISTS component_action_intents(workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,node_id TEXT NOT NULL,component_id TEXT NOT NULL,manifest_hash TEXT NOT NULL,actor_kind TEXT NOT NULL,action_key TEXT NOT NULL,PRIMARY KEY(workspace_id,node_id,component_id,manifest_hash,actor_kind,action_key));
         PRAGMA user_version=14; COMMIT;`)
+    } catch (error) { db.exec('ROLLBACK'); throw error }
+  }
+  if (version < 15) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS file_cards(
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        node_id TEXT NOT NULL,
+        source_path TEXT NOT NULL,
+        format TEXT NOT NULL CHECK(format IN ('pdf','txt')),
+        revision TEXT,
+        fingerprint TEXT,
+        bytes INTEGER,
+        verified INTEGER CHECK(verified IN (0,1)),
+        CHECK((revision IS NULL AND fingerprint IS NULL AND bytes IS NULL AND verified IS NULL) OR
+              (revision IS NOT NULL AND fingerprint IS NOT NULL AND bytes IS NOT NULL AND verified IS NOT NULL)),
+        PRIMARY KEY(workspace_id,node_id)
+      ); PRAGMA user_version=15; COMMIT;`)
     } catch (error) { db.exec('ROLLBACK'); throw error }
   }
 }

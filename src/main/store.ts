@@ -87,7 +87,7 @@ export class Store {
   // cards that are saved. Its rev guards it: a save without a grid (an older writer) or with another rev than the saved
   // one (a stale snapshot) keeps the saved grid (reconciled with the cards received) and is not `accepted`; an accepted
   // change of the grid takes rev + 1. The canonical layout is returned (the renderer settles its grid on it).
-  saveLayout(id: string, input: Layout): Layout & { gridAccepted: boolean } {
+  saveLayout(id: string, input: Layout, publish = true): Layout & { gridAccepted: boolean } {
     const parsed = LayoutSchema.parse(input)
     const row = this.db.prepare('SELECT layout FROM workspaces WHERE id=?').get(id) as { layout: string } | undefined
     const stored = row ? LayoutSchema.safeParse(JSON.parse(row.layout)) : undefined, saved = stored?.success ? stored.data.grid : undefined
@@ -98,10 +98,13 @@ export class Store {
     // Notes live in their own CAS records; layout saves never overwrite text.
     for (const node of layout.nodes) if (node.type === 'note') { delete node.data.content; delete node.data.revision }
     if (!this.db.prepare('UPDATE workspaces SET layout=? WHERE id=?').run(JSON.stringify(layout), id).changes) throw new Error('Workspace inexistente')
+    if (publish) this.publishLayout(id)
+    return { ...layout, gridAccepted: accepted }
+  }
+  publishLayout(id: string): void {
     for (const listener of this.layoutListeners) {
       try { listener(id) } catch { /* A saved layout must not appear to fail because a view closed. */ }
     }
-    return { ...layout, gridAccepted: accepted }
   }
   saveNote(workspace: string, id: string, content: string, revision: number) {
     if (content.length > 65_536) throw new Error('A nota excede o limite de 65.536 unidades UTF-16')

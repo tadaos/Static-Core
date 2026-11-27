@@ -1,0 +1,33 @@
+@import '../renderer/tokens.css';
+/* The File card's viewer page: the app's default tokens (the guest has no access to the user's theme), pages on the
+   card's sunken background, the text layer as pdf.js lays it out (copied from pdfjs-dist/web/pdf_viewer.css). */
+html,body{margin:0;height:100%;background:var(--sc-sunken);color:var(--sc-text);font:13px var(--sc-sans);overflow:hidden}
+body{display:flex;flex-direction:column}
+#view{flex:1;min-height:0;display:flex}
+#notice{margin:0;padding:6px 10px;background:color-mix(in srgb,var(--sc-pending) 12%,var(--sc-bg));border-bottom:1px solid color-mix(in srgb,var(--sc-pending) 45%,var(--sc-bg));color:var(--sc-pending);font-size:12px;flex-shrink:0}
+.scroller{flex:1;overflow:auto;position:relative}
+.sheet{position:relative;margin:0 auto}
+.sheet.pdf .page{position:absolute;left:50%;transform:translateX(-50%);background:#fff;box-shadow:0 0 0 1px var(--sc-line),0 2px 8px rgb(0 0 0/.35)}
+.sheet.pdf .page canvas{display:block}
+.sheet.pdf .page.failed::after{content:'Não foi possível desenhar esta página.';position:absolute;inset:0;display:grid;place-items:center;color:#555;font-size:12px}
+.hit{background:color-mix(in srgb,var(--sc-accent) 55%,transparent);color:inherit;border-radius:2px}
+.textLayer .hit{color:transparent;background:rgb(230 217 76/.45)}
+
+/* TXT: numbered, fixed-height lines, no wrapping. */
+.sheet.txt{margin:0;font:var(--font) var(--sc-mono);line-height:var(--line);min-width:100%}
+.sheet.txt .line{position:absolute;left:0;right:0;height:var(--line);display:flex;white-space:pre}
+.sheet.txt .line.target{background:var(--sc-accent-soft)}
+.sheet.txt .no{position:sticky;left:0;flex:0 0 var(--gutter);padding-right:1ch;box-sizing:border-box;text-align:right;color:var(--sc-muted);background:var(--sc-surface);border-right:1px solid var(--sc-line);user-select:none}
+.sheet.txt .tx{padding-left:1ch}
+.sheet.txt .cut{color:var(--sc-muted);user-select:none}
+
+.textLayer{color-scheme:only light;position:absolute;text-align:initial;inset:0;overflow:clip;opacity:1;line-height:1;letter-spacing:normal;word-spacing:normal;text-size-adjust:none;forced-color-adjust:none;transform-origin:0 0;caret-color:CanvasText;z-index:0;--min-font-size:1;--text-scale-factor:calc(var(--total-scale-factor) * var(--min-font-size));--min-font-size-inv:calc(1 / var(--min-font-size))}
+.textLayer :is(span,br){color:transparent;position:absolute;white-space:pre;cursor:text;transform-origin:0% 0%;user-select:text}
+.textLayer > :not(.markedContent),.textLayer .markedContent span:not(.markedContent){z-index:1;--font-height:0;font-size:calc(var(--text-scale-factor) * var(--font-height));--scale-x:1;--rotate:0deg;transform:rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv))}
+.textLayer .markedContent{display:contents}
+.textLayer span[role="img"]{user-select:none;cursor:default}
+.textLayer ::selection{background:rgb(0 0 255/.25);background:color-mix(in srgb,AccentColor,transparent 50%);color:transparent}
+.textLayer br::selection{background:transparent}
+.textLayer .endOfContent{display:block;position:absolute;inset:100% 0 0;z-index:0;cursor:default;user-select:none}
+.textLayer.selecting .endOfContent{top:0}
+.textLayer mark.hit{position:static}

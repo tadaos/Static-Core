@@ -1,0 +1,152 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdtemp, open, readdir, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it, vi } from 'vitest'
+import { FILE_MAX_BYTES, FileState } from '../../../packages/protocol/file'
+import { Store } from '../store'
+import { inspectLocal, localPath, selectedSource } from './paths'
+import { FileRecords, reconcileFileCards } from './records'
+import { FileCards } from './service'
+import { FileSnapshots } from './snapshots'
+import { WindowsFileCopy, type FileCopyHelper } from './windows-copy'
+
+const hash = (value: string) => createHash('sha256').update(value).digest('hex')
+const fallback = () => ({ close: vi.fn(), run: vi.fn<FileCopyHelper['run']>().mockResolvedValue('unavailable') })
+
+async function fixture(helper = fallback()) {
+  const root = await mkdtemp(join(tmpdir(), 'stcore-files-'))
+  const cache = join(root, 'cache'), store = new Store(':memory:')
+  const workspace = store.create('P', root)
+  const records = new FileRecords(store)
+  const snapshots = new FileSnapshots(cache, helper, records.list())
+  const changed = vi.fn(), revoke = vi.fn()
+  const cards = new FileCards({ records, snapshots, helper, changed, revoke, open: id => !store.workspace(id).closed })
+  const source = join(root, 'notas.txt')
+  await writeFile(source, 'primeira versão')
+  const create = (path = source) => {
+    const result = cards.create({ workspaceId: workspace.id, position: { x: 1, y: 2 } }, selectedSource(path))
+    return { ...result, ref: { workspaceId: workspace.id, nodeId: result.node.id } }
+  }
+  const dispose = async () => { cards.close(); store.close(); await rm(root, { recursive: true, force: true, maxRetries: 3 }) }
+  return { store, workspace, records, source, root, cache, snapshots, cards, create, dispose, changed, revoke, helper }
+}
+
+it('keeps main-owned nodes and removes their associations and edges despite delayed layout saves', async () => {
+  const f = await fixture()
+  try {
+    const { store, workspace, records, cards } = f
+    const base = store.workspace(workspace.id).layout
+    const { node, ref } = f.create()
+    await cards.refresh(ref)
+    const saved = store.workspace(workspace.id).layout
+    expect(reconcileFileCards(saved, base).nodes).toEqual(saved.nodes)
+    const altered = { ...node, position: { x: 88, y: 20 }, type: 'portal', data: { title: 'stale', format: 'pdf', source_path: 'injected' } }
+    const fake = { ...node, id: randomUUID() }
+    const edge = { id: 'fake', source: node.id, target: fake.id }
+    const next = reconcileFileCards(saved, { nodes: [altered, fake], edges: [edge] })
+    expect(next.nodes).toEqual([{ ...node, position: altered.position }])
+    expect(next.edges).toEqual([])
+    store.saveLayout(workspace.id, next)
+    expect(records.get(ref)).toMatchObject({ source_path: f.source, revision: hash('primeira versão') })
+    await cards.remove(ref)
+    expect(records.get(ref)).toBeUndefined()
+    expect(reconcileFileCards(store.workspace(workspace.id).layout, saved).nodes).toEqual([])
+    expect(await readdir(f.cache)).toEqual([])
+    const second = f.create()
+    await cards.refresh(second.ref)
+    store.setClosed(workspace.id, true)
+    cards.deactivate(workspace.id)
+    const rows = records.list(workspace.id)
+    store.remove(workspace.id)
+    await cards.cleanupWorkspace(workspace.id, rows)
+    expect(records.list()).toEqual([])
+    expect(await readdir(f.cache)).toEqual([])
+  } finally { await f.dispose() }
+})
+
+it('publishes a hash, detects changes in the parent directory and retains the last snapshot on failure', async () => {
+  const f = await fixture()
+  try {
+    const { ref, state: initial } = f.create()
+    expect(initial).toMatchObject({ status: 'capturing', revision: null })
+    const first = FileState.parse(await f.cards.refresh(ref))
+    expect(first).toMatchObject({ status: 'unverified', revision: { hash: hash('primeira versão'), verified: false } })
+    const archived = first.revision!
+    const published = await f.snapshots.open(ref, archived.hash, archived.bytes)
+    try { expect(await published.readFile('utf8')).toBe('primeira versão') } finally { await published.close() }
+    await writeFile(f.source, 'segunda versão')
+    await vi.waitFor(() => expect(f.cards.state(ref)).toMatchObject({ status: 'changed', revision: archived }), { timeout: 3000 })
+    f.helper.run.mockResolvedValueOnce('busy').mockResolvedValueOnce('busy').mockResolvedValueOnce('busy')
+    expect(await f.cards.refresh(ref)).toMatchObject({ status: 'busy', revision: archived })
+    const second = await f.cards.refresh(ref)
+    expect(second).toMatchObject({ status: 'unverified', revision: { hash: hash('segunda versão') } })
+    expect(second.seq).toBeGreaterThan(first.seq)
+    expect(await readdir(f.cache)).toHaveLength(1)
+    await rename(f.source, join(f.root, 'movido.txt'))
+    f.cards.revalidate()
+    await vi.waitFor(() => expect(f.cards.state(ref)).toMatchObject({ status: 'missing', revision: second.revision }))
+    expect(await f.cards.refresh(ref)).toMatchObject({ status: 'missing', revision: second.revision })
+    expect(f.revoke).toHaveBeenCalledWith(ref)
+  } finally { await f.dispose() }
+})
+
+it('locates only after confirmation, changes format, and rejects a capture that finishes after closing', async () => {
+  const f = await fixture()
+  try {
+    const { ref } = f.create()
+    const first = await f.cards.refresh(ref)
+    const other = join(f.root, 'outro.pdf')
+    await writeFile(other, 'outra revisão')
+    const pick = async () => selectedSource(other)
+    const cancel = vi.fn(async () => false)
+    expect(await f.cards.locate(ref, pick, cancel)).toBeNull()
+    expect(cancel).toHaveBeenCalledWith('outro.pdf', 'different')
+    expect(f.records.get(ref)).toMatchObject({ source_path: f.source, revision: first.revision?.hash })
+    expect(await f.cards.locate(ref, pick, async () => true)).toMatchObject({ format: 'pdf', name: 'outro.pdf', revision: { hash: hash('outra revisão') } })
+    expect(f.store.workspace(ref.workspaceId).layout.nodes[0].data).toEqual({ title: 'notas.txt', format: 'pdf' })
+    const pending = f.cards.locate(ref, async () => selectedSource(f.source), async () => {
+      f.store.setClosed(ref.workspaceId, true)
+      f.cards.deactivate(ref.workspaceId)
+      return true
+    })
+    await expect(pending).rejects.toThrow('file_not_found')
+    expect(f.cards.state(ref)).toBeNull()
+    expect(f.records.get(ref)?.source_path).toBe(other)
+    expect(await readdir(f.cache)).toHaveLength(1)
+  } finally { await f.dispose() }
+})
+
+it('validates Windows literals and ancestors, and rejects large input before copying', async () => {
+  expect(localPath('D:/Dados/A.TXT', 'win32')).toBe('D:\\Dados\\A.TXT')
+  for (const path of ['\\\\server\\share\\a.txt', '\\\\?\\C:\\a.txt', '\\\\.\\C:\\a.txt', 'C:a.txt', 'C:\\a.txt:stream',
+    'C:\\a\\..\\a.txt', 'C:\\a.\\a.txt', 'C:\\COM¹.txt', 'C:\\con .pdf']) expect(() => localPath(path, 'win32')).toThrow('denied')
+  const f = await fixture()
+  try {
+    const alias = join(f.root, 'alias')
+    await symlink(f.root, alias, 'junction')
+    await expect(inspectLocal(join(alias, 'notas.txt'))).rejects.toThrow('denied')
+    await truncate(f.source, FILE_MAX_BYTES + 1)
+    const { ref } = f.create()
+    expect(await f.cards.refresh(ref)).toMatchObject({ status: 'too_large', revision: null })
+    expect(f.helper.run).not.toHaveBeenCalled()
+  } finally { await f.dispose() }
+})
+
+it.runIf(process.platform === 'win32')('copies through the persistent Windows helper and refuses an open writer', async () => {
+  const helper = new WindowsFileCopy()
+  const root = await mkdtemp(join(tmpdir(), 'stcore-copy-'))
+  const source = join(root, 'edição.txt'), target = join(root, 'cópia.stage')
+  const signal = new AbortController().signal
+  try {
+    await writeFile(source, 'texto correto')
+    expect(await helper.run(source, null, FILE_MAX_BYTES, signal)).toBe('ok')
+    const writer = await open(source, 'r+')
+    try { expect(await helper.run(source, target, FILE_MAX_BYTES, signal)).toBe('busy') }
+    finally { await writer.close() }
+    expect(await helper.run(source, target, FILE_MAX_BYTES, signal)).toBe('ok')
+    const copy = await open(target, 'r')
+    try { expect(await copy.readFile('utf8')).toBe('texto correto') }
+    finally { await copy.close() }
+  } finally { helper.close(); await rm(root, { recursive: true, force: true, maxRetries: 3 }) }
+}, 20000)

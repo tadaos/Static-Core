@@ -212,6 +212,15 @@ function App() {
       const node: CanvasNode = { id: crypto.randomUUID(), type: 'portal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title: freeName(layout, 'Portal') } }
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
     }
+    // A File (plano-arquivos F1, contrato 6.6) is main's from the start: its picker chooses the file (no path comes back
+    // here), main saves node and association together and also announces the card (canvas:card); whichever arrives
+    // first adds it, the other finds it there. Cancelling the picker creates nothing.
+    const addFile = async (area: Area) => {
+      await layouts.settled()
+      const created = await api.fileOpen({ workspaceId, position: { x: area.x, y: area.y }, width: area.width, height: area.height })
+      if (!created) return
+      replaceWorkspaces(rows => rows.map(w => w.id !== workspaceId || w.layout.nodes.some(node => node.id === created.node.id) ? w : { ...w, layout: { ...w.layout, nodes: [...w.layout.nodes, created.node] } }))
+    }
     // A custom component (§6.4) is drawn the same way, named after its manifest; its package gives it its page.
     const addComponent = async (componentId: string, area: Area) => {
       const listed = (await api.componentsList().catch(() => [])).find(item => item.id === componentId)
@@ -229,8 +238,9 @@ function App() {
     // main's, chosen again in its bar); a component its package.
     const duplicate = async (nodeId: string) => {
       const layout = layouts.get(workspaceId), node = layout?.nodes.find(item => item.id === nodeId)
-      if (!layout || !node) return
-      const measured = document.querySelector<HTMLElement>(`.react-flow__node[data-id="${nodeId}"]`)
+      // A File's association is main's (contrato 6.6): never copied here; its card offers no Duplicar.
+      if (!layout || !node || node.type === 'file') return
+      const measured =document.querySelector<HTMLElement>(`.react-flow__node[data-id="${nodeId}"]`)
       const width = node.width ?? measured?.offsetWidth ?? 420, height = node.height ?? measured?.offsetHeight ?? 250
       const area = { x: node.position.x + width + 24, y: node.position.y, width, height }
       // Automatic name: the origin's own, numbered " #N" ("X #2" → "X #3"); main has the last word (title/titles).
@@ -284,6 +294,7 @@ function App() {
     const create = (tool: string, area: Area, preset?: Preset) => {
       if (tool.startsWith('component:')) return void addComponent(tool.slice('component:'.length), area)
       if (tool === 'terminal' && preset) return void addPreset(preset, area).catch(error => setError(String(error)))
+      if (tool === 'file') return void addFile(area).catch(error => setError(ipcMessage(error)))
       return tool === 'note' ? addNote(area) : tool === 'portal' ? addPortal(area) : setOptions({ workspaceId, area })
     }
     return { context, connect, create }

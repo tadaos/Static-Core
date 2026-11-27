@@ -1,24 +1,22 @@
-import { randomBytes } from 'node:crypto'
 import { closeSync, mkdirSync, openSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
-import type { DownloadItem, Session, WebContents, WebPreferences } from 'electron'
+import type { DownloadItem, Session, WebContents } from 'electron'
 import { PortalAttachResult, PortalBounds, PortalErrorCode, PortalHistoryInput, PortalNavigateInput, PortalNode, type PortalBinding, type PortalDownload } from '../../../packages/protocol/portal'
 import { PortalLifecycle, type PortalInvalidation } from './lifecycle'
 import { PortalNavigation, persistedPortalUrl, publicPortalUrl } from './navigation'
+import { WebviewAttach } from '../webview-attach'
 
 type Entry = {
   binding: PortalBinding
   initialUrl?: string
   origin?: string
   guest?: WebContents
-  session?: Session
   visible: boolean
   active: boolean
   revision: number
   navigationRevision: number
   dispose: Array<() => void>
 }
-type Ticket = { entry: Entry; expires: number }
 export type PortalViewsDependencies = {
   embedder: Pick<WebContents, 'id' | 'on' | 'removeListener' | 'focus'>
   ownsNode(node: PortalNode): boolean
@@ -26,6 +24,7 @@ export type PortalViewsDependencies = {
   navigation: PortalNavigation
   lifecycle?: PortalLifecycle
   now?: () => number
+  attach?: WebviewAttach
   deactivate(node: PortalNode): void
   persistUrl(node: PortalNode, url: string): void
   // D51c: the folder a Portal's downloads are saved to, without a save dialog. Absent, downloads are denied.
@@ -60,18 +59,14 @@ function reserve(dir: string, name: string): string {
 export class PortalViews {
   readonly lifecycle: PortalLifecycle
   private entries = new Map<string, Entry>()
-  private tokens = new Map<string, Ticket>()
   private sessions = new Map<Session, { workspaceId: string; dispose: () => void }>()
   // The last downloads of each Portal card, across its instances (D51c).
   private saved = new Map<string, PortalDownload[]>()
-  private attaching?: Entry
   private closing = false
-  private now: () => number
+  private attach: WebviewAttach
   constructor(private deps: PortalViewsDependencies) {
     this.lifecycle = deps.lifecycle ?? new PortalLifecycle()
-    this.now = deps.now ?? Date.now
-    deps.embedder.on('will-attach-webview', this.willAttach)
-    deps.embedder.on('did-attach-webview', this.didAttach)
+    this.attach = deps.attach ?? new WebviewAttach(deps.embedder, deps.now)
     deps.embedder.on('destroyed', this.close)
   }
   create(input: PortalNode, initialUrl?: string) {
@@ -81,76 +76,33 @@ export class PortalViews {
     if (initialUrl !== undefined) PortalNavigateInput.parse({ ...node, url: initialUrl })
     const previous = this.entries.get(nodeKey(node))
     if (previous) this.destroy(previous.binding)
-    for (const [token, ticket] of this.tokens) {
-      if (ticket.expires <= this.now()) {
-        this.tokens.delete(token)
-        this.destroy(ticket.entry.binding)
-      }
-    }
-    if (this.tokens.size >= 100) throw new Error('portal_limit_exceeded')
     const binding = this.lifecycle.create(node)
     const entry: Entry = { binding, initialUrl, visible: false, active: false, revision: -1, navigationRevision: 0, dispose: [] }
     this.entries.set(nodeKey(node), entry)
-    const token = randomBytes(32).toString('hex')
-    this.tokens.set(token, { entry, expires: this.now() + 30000 })
-    return PortalAttachResult.parse({ binding, token, src: `about:blank#stcore-portal-${token}`, partition: partitionFor(node) })
+    const partition = partitionFor(node)
+    try {
+      const { token, src, cancel } = this.attach.reserve('portal', {
+        partition,
+        current: () => this.current(entry),
+        prepare: () => {
+          const session = this.deps.sessionForPartition(partition)
+          this.configureSession(session, node.workspaceId)
+          return session
+        },
+        attached: guest => this.didAttach(entry, guest),
+        rejected: () => this.destroy(entry.binding)
+      })
+      entry.dispose.push(cancel)
+      return PortalAttachResult.parse({ binding, token, src, partition })
+    } catch (error) {
+      this.destroy(entry.binding)
+      throw error
+    }
   }
   private current(entry: Entry): boolean {
     return !this.closing && this.entries.get(nodeKey(entry.binding)) === entry && this.deps.ownsNode(entry.binding)
   }
-  private willAttach = (event: { preventDefault(): void }, preferences: WebPreferences, params: Record<string, string>): void => {
-    const match = /^about:blank#stcore-portal-([a-f0-9]{64})$/.exec(params.src ?? '')
-    const ticket = match ? this.tokens.get(match[1]) : undefined
-    if (match) this.tokens.delete(match[1])
-    if (!ticket || ticket.expires <= this.now() || !this.current(ticket.entry) || this.attaching) {
-      event.preventDefault()
-      if (ticket) this.destroy(ticket.entry.binding)
-      return
-    }
-    const entry = ticket.entry
-    let session: Session
-    try {
-      session = this.deps.sessionForPartition(partitionFor(entry.binding))
-      this.configureSession(session, entry.binding.workspaceId)
-    } catch {
-      event.preventDefault()
-      this.destroy(entry.binding)
-      return
-    }
-    delete preferences.preload
-    delete preferences.additionalArguments
-    delete params.preload
-    delete params.allowpopups
-    params.src = 'about:blank'
-    params.partition = partitionFor(entry.binding)
-    Object.assign(preferences, {
-      partition: params.partition,
-      session,
-      nodeIntegration: false,
-      nodeIntegrationInWorker: false,
-      nodeIntegrationInSubFrames: false,
-      contextIsolation: true,
-      sandbox: true,
-      webSecurity: true,
-      allowRunningInsecureContent: false,
-      webviewTag: false,
-      devTools: false,
-      navigateOnDragDrop: false,
-      backgroundThrottling: false
-    })
-    entry.session = session
-    // Embedder must serialize pending webviews until attached/destroyed progress.
-    // Never reuse this unpaired slot: did-attach carries no reservation token.
-    this.attaching = entry
-  }
-  private didAttach = (_event: unknown, guest: WebContents): void => {
-    const entry = this.attaching
-    this.attaching = undefined
-    if (!entry || !this.current(entry) || guest.session !== entry.session) {
-      guest.close()
-      if (entry) this.destroy(entry.binding)
-      return
-    }
+  private didAttach(entry: Entry, guest: WebContents): void {
     entry.guest = guest
     guest.setBackgroundThrottling(false)
     this.guardGuest(entry, guest)
@@ -406,9 +358,6 @@ export class PortalViews {
     const entry = this.entries.get(nodeKey(binding))
     if (!entry || entry.binding.instance !== binding.instance || entry.binding.generation !== binding.generation) return
     this.entries.delete(nodeKey(binding))
-    for (const [token, ticket] of this.tokens) {
-      if (ticket.entry === entry) this.tokens.delete(token)
-    }
     for (const dispose of entry.dispose.splice(0)) dispose()
     this.lifecycle.destroy(entry.binding)
     if (entry.guest && !entry.guest.isDestroyed()) entry.guest.close()
@@ -417,9 +366,7 @@ export class PortalViews {
     if (this.closing) return
     this.closing = true
     for (const entry of [...this.entries.values()]) this.destroy(entry.binding)
-    this.tokens.clear()
-    this.deps.embedder.removeListener('will-attach-webview', this.willAttach)
-    this.deps.embedder.removeListener('did-attach-webview', this.didAttach)
+    if (!this.deps.attach) this.attach.close()
     this.deps.embedder.removeListener('destroyed', this.close)
     for (const { dispose } of this.sessions.values()) dispose()
     this.sessions.clear()

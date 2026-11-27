@@ -4,6 +4,29 @@ const electron=vi.hoisted(()=>({contextBridge:{exposeInMainWorld:vi.fn()},ipcRen
 vi.mock('electron',()=>electron)
 import './index'
 
+it('forwards File commands and subscribes to the two typed event channels', async () => {
+  const api = electron.contextBridge.exposeInMainWorld.mock.calls.find(call => call[0] === 'stcore')![1] as DesktopApi
+  const ref = { workspaceId: 'workspace', nodeId: 'file' }
+  const binding = { ...ref, viewId: 'view', generation: 1, revision: 'hash' }
+  await api.fileReserveView({ ...ref, revision: binding.revision })
+  expect(electron.ipcRenderer.invoke).toHaveBeenLastCalledWith('file:reserve-view', { ...ref, revision: binding.revision })
+  const input = { binding, command: { type: 'goTo' as const, page: 3 } }
+  await api.fileViewCommand(input)
+  expect(electron.ipcRenderer.invoke).toHaveBeenLastCalledWith('file:view-command', input)
+  for (const [channel, subscribe, value] of [
+    ['file:changed', api.onFileChanged, { ...ref, status: 'changed' }],
+    ['file:view-event', api.onFileViewEvent, { binding, event: { type: 'ready' } }]
+  ] as const) {
+    const callback = vi.fn(), stop = subscribe(callback)
+    const listener = electron.ipcRenderer.on.mock.calls.at(-1)![1]
+    expect(electron.ipcRenderer.on).toHaveBeenLastCalledWith(channel, listener)
+    listener({}, value)
+    expect(callback).toHaveBeenCalledWith(value)
+    stop()
+    expect(electron.ipcRenderer.removeListener).toHaveBeenLastCalledWith(channel, listener)
+  }
+})
+
 it('forwards the live permission proof and revision for action grants', async () => {
   const api = electron.contextBridge.exposeInMainWorld.mock.calls.find(call => call[0] === 'stcore')![1] as DesktopApi
   const proof = { componentId: 'demo', manifestHash: 'a'.repeat(64), instance: 'instance', generation: 1 }

@@ -1,4 +1,4 @@
-import { app } from 'electron'
+import { app, protocol } from 'electron'
 import type { AutoResume } from './auto-resume'
 import { configureInstance } from './wiring/environment'
 import { createCore } from './wiring/core'
@@ -16,7 +16,11 @@ import { loadPresets } from './presets'
 import { wireBoot } from './wiring/boot'
 import { wireDelivery } from './wiring/ipc-delivery'
 import { wireShutdown } from './wiring/shutdown'
-import { registerComponentScheme, wireComponents } from './wiring/components'
+import { wireComponents } from './wiring/components'
+import { componentScheme } from './components/protocol'
+import { fileScheme } from './files/views'
+import { wireFiles } from './wiring/files'
+import { WebviewAttach } from './webview-attach'
 
 // The main process, composed in the order its parts must exist (each module's comments say why):
 // 1. the store, migrated before any launch, with the boot's cards taken; the window; the registry; the terminals and
@@ -30,18 +34,20 @@ import { registerComponentScheme, wireComponents } from './wiring/components'
 //    before the app is ready), and last the ordered shutdown and the load.
 // A module that needs a later one gets it through core.links or a getter, read only at run time.
 const env = configureInstance()
-registerComponentScheme()
+protocol.registerSchemesAsPrivileged([componentScheme, fileScheme])
 if (!app.requestSingleInstanceLock()) app.quit()
 else void app.whenReady().then(() => {
   const core = createCore(env)
   const launches = createLaunches(core)
   const services = createDispatcher(core, launches)
-  const edges = wirePortalAndEdges(core, launches, services)
+  const attach = new WebviewAttach(core.window.webContents)
+  const edges = wirePortalAndEdges(core, launches, services, attach)
+  const files = wireFiles(core, launches, attach)
   const cards = wireCardSync(core, launches)
   let autoResume: AutoResume | undefined
   const boot = () => autoResume!
   const pipe = startPipeServer(core, launches, services, cards, boot)
-  const { creating } = wireWorkspaces(core, launches, edges, cards, boot)
+  const { creating } = wireWorkspaces(core, launches, edges, cards, boot, files)
   wireNoteLink(core.window)
   wireNoteImage(core.window)
   const { reopen, createTerminal } = wireTerminals(core, launches, cards, creating, boot)
@@ -49,6 +55,6 @@ else void app.whenReady().then(() => {
   autoResume = wireBoot(core, launches, services, reopen)
   wireDelivery(core, services, pipe)
   const components = wireComponents(core, launches, services)
-  wireShutdown(core, launches, services, autoResume, pipe, components)
+  wireShutdown(core, launches, services, autoResume, pipe, { close() { files.close(); components.close() } })
 })
 app.on('window-all-closed', () => app.quit())

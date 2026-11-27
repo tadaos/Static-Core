@@ -1,0 +1,299 @@
+import { watch, type FSWatcher } from 'node:fs'
+import { basename, dirname } from 'node:path'
+import type { FileOpenInput, FileRef, FileState, FileStatus } from '../../../packages/protocol/file'
+import { FileProblem, fileProblem, fingerprint, inspectLocal, inspectSource } from './paths'
+import { fileKey, type FileRecord, type FileRecords, type SavedFile } from './records'
+import type { FileSnapshots } from './snapshots'
+import type { FileCopyHelper } from './windows-copy'
+
+type Stage = Awaited<ReturnType<FileSnapshots['capture']>>
+type Entry = {
+  ref: FileRef
+  record: FileRecord
+  status: FileStatus
+  state: FileState
+  abort: AbortController
+  watcher?: FSWatcher
+  debounce?: NodeJS.Timeout
+  verifying?: Promise<void>
+  refresh?: Promise<FileState>
+  locating: boolean
+}
+type Dependencies = {
+  records: FileRecords
+  snapshots: FileSnapshots
+  helper: FileCopyHelper
+  open(workspaceId: string): boolean
+  changed(state: FileState): void
+  revoke(ref: FileRef): void
+}
+
+export class FileCards {
+  private entries = new Map<string, Entry>()
+  private sequence = 0
+  private closed = false
+
+  constructor(private deps: Dependencies) {}
+
+  create(input: FileOpenInput, source: SavedFile) {
+    this.requireWorkspace(input.workspaceId)
+    const node = this.deps.records.create(input, source)
+    const ref = { workspaceId: input.workspaceId, nodeId: node.id }
+    const entry = this.require(ref)
+    return { node, state: entry.state }
+  }
+
+  state(ref: FileRef): FileState | null {
+    return this.entry(ref)?.state ?? null
+  }
+
+  activate(workspaceId: string): void {
+    if (!this.workspaceOpen(workspaceId)) return
+    for (const row of this.deps.records.list(workspaceId)) this.entry({ workspaceId, nodeId: row.node_id })
+  }
+
+  private entry(ref: FileRef): Entry | undefined {
+    if (!this.workspaceOpen(ref.workspaceId)) return
+    const key = fileKey(ref)
+    const existing = this.entries.get(key)
+    if (existing) return existing
+    const record = this.deps.records.get(ref)
+    if (!record) return
+    const status = record.revision ? 'changed' : 'capturing'
+    const entry: Entry = { ref, record, status, state: this.buildState(ref, record, status), abort: new AbortController(), locating: false }
+    this.entries.set(key, entry)
+    this.arm(entry)
+    if (record.revision) this.verify(entry)
+    else void this.refresh(ref).catch(() => {})
+    return entry
+  }
+
+  refresh(ref: FileRef): Promise<FileState> {
+    const entry = this.require(ref)
+    if (entry.refresh) return entry.refresh
+    if (entry.locating) throw new Error('file_not_ready')
+    this.setStatus(entry, 'capturing')
+    entry.refresh = (entry.verifying ?? Promise.resolve()).then(() => this.capture(entry)).finally(() => {
+      entry.refresh = undefined
+      this.arm(entry)
+    })
+    return entry.refresh
+  }
+
+  private async capture(entry: Entry): Promise<FileState> {
+    let stage: Stage | undefined
+    try {
+      const source = entry.record
+      stage = await this.deps.snapshots.capture(source.source_path, entry.abort.signal)
+      await this.publish(entry, source, stage, false)
+    } catch (error) {
+      this.requireCurrent(entry)
+      this.setStatus(entry, fileProblem(error).status)
+    } finally {
+      if (stage) await this.deps.snapshots.discard(stage)
+    }
+    return entry.state
+  }
+
+  async locate(ref: FileRef, pick: () => Promise<SavedFile | null>, confirm: (name: string, comparison: 'same' | 'different' | 'unknown') => Promise<boolean>): Promise<FileState | null> {
+    const entry = this.require(ref)
+    if (entry.locating || entry.refresh) throw new Error('file_not_ready')
+    entry.locating = true
+    let stage: Stage | undefined
+    try {
+      const selected = await pick()
+      this.requireCurrent(entry)
+      if (!selected) return null
+      stage = await this.deps.snapshots.capture(selected.source_path, entry.abort.signal).catch(error => {
+        this.requireCurrent(entry)
+        throw locateError(fileProblem(error))
+      })
+      const previous = entry.record.revision
+      const comparison = previous === null ? 'unknown' : previous === stage.hash ? 'same' : 'different'
+      const confirmed = await confirm(basename(selected.source_path), comparison)
+      this.requireCurrent(entry)
+      if (!confirmed) return null
+      try {
+        if (await this.deps.snapshots.inspect(selected.source_path, entry.abort.signal, true) !== stage.fingerprint)
+          throw new Error('file_not_ready')
+        await this.publish(entry, selected, stage, true)
+      } catch (error) {
+        this.requireCurrent(entry)
+        throw locateError(fileProblem(error))
+      }
+      return entry.state
+    } finally {
+      if (stage) await this.deps.snapshots.discard(stage)
+      entry.locating = false
+      this.arm(entry)
+      this.verify(entry)
+    }
+  }
+
+  private async publish(entry: Entry, source: SavedFile, stage: Stage, locate: boolean): Promise<void> {
+    const previous = entry.record
+    this.requireCurrent(entry)
+    const created = await this.deps.snapshots.install(entry.ref, stage)
+    try {
+      if (fingerprint(await inspectSource(source.source_path)) !== stage.fingerprint) throw new FileProblem('busy')
+      this.requireCurrent(entry)
+      this.deps.records.publish(entry.ref, source, stage, locate)
+    } catch (error) {
+      if (created) await this.deps.snapshots.remove(entry.ref, stage.hash)
+      throw error
+    }
+    entry.record = { source_path: source.source_path, format: source.format, revision: stage.hash, fingerprint: stage.fingerprint, bytes: stage.bytes, verified: Number(stage.verified) }
+    if (stage.hash !== previous.revision || source.format !== previous.format) this.deps.revoke(entry.ref)
+    if (source.source_path !== previous.source_path) this.disarm(entry)
+    this.setStatus(entry, stage.verified ? 'ready' : 'unverified', true)
+    if (stage.hash !== previous.revision) await this.deps.snapshots.remove(entry.ref, previous.revision)
+  }
+
+  snapshot(ref: FileRef, hash: string): { bytes: number; format: SavedFile['format'] } | undefined {
+    if (!this.workspaceOpen(ref.workspaceId)) return
+    const record = this.entries.get(fileKey(ref))?.record
+    if (record?.revision === hash && record.bytes !== null) return { bytes: record.bytes, format: record.format }
+  }
+
+  async externalPath(ref: FileRef): Promise<string> {
+    const entry = this.require(ref), record = entry.record
+    try { await this.deps.snapshots.inspect(record.source_path, entry.abort.signal, false) }
+    catch {
+      this.requireCurrent(entry)
+      throw new Error('file_invalid_path')
+    }
+    this.requireCurrent(entry)
+    if (entry.record.source_path !== record.source_path) throw new Error('file_not_ready')
+    return record.source_path
+  }
+
+  revalidate(): void {
+    for (const entry of this.entries.values()) {
+      this.arm(entry)
+      this.verify(entry)
+    }
+  }
+
+  private verify(entry: Entry): void {
+    if (!this.current(entry) || entry.refresh || entry.locating || entry.verifying) return
+    const record = entry.record
+    entry.verifying = (async () => {
+      if (record.revision && record.bytes !== null) {
+        try { await (await this.deps.snapshots.open(entry.ref, record.revision, record.bytes)).close() }
+        catch {
+          if (!this.canVerify(entry, record)) return
+          this.deps.records.clearRevision(entry.ref)
+          entry.record = { ...record, revision: null, bytes: null, verified: null, fingerprint: null }
+          this.deps.revoke(entry.ref)
+          this.setStatus(entry, 'error', true)
+          await this.deps.snapshots.remove(entry.ref, record.revision)
+          return
+        }
+      }
+      let status: FileStatus
+      try {
+        const current = await this.deps.snapshots.inspect(record.source_path, entry.abort.signal, true)
+        status = record.fingerprint === current ? record.verified ? 'ready' : 'unverified' : 'changed'
+      } catch (error) { status = fileProblem(error).status }
+      if (this.canVerify(entry, record)) this.setStatus(entry, status)
+    })().catch(() => {}).finally(() => { entry.verifying = undefined })
+  }
+
+  private canVerify(entry: Entry, record: FileRecord): boolean {
+    return this.current(entry) && entry.record === record && !entry.refresh && !entry.locating
+  }
+
+  private arm(entry: Entry): void {
+    if (!this.current(entry) || entry.watcher) return
+    const source = entry.record.source_path
+    const parent = dirname(source), name = basename(source).toLowerCase()
+    void inspectLocal(parent, true).then(() => {
+      if (!this.current(entry) || source !== entry.record.source_path || entry.watcher) return
+      const watcher = watch(parent, { persistent: false }, (_event, leaf) => {
+        if (leaf && leaf.toLowerCase() !== name) return
+        clearTimeout(entry.debounce)
+        entry.debounce = setTimeout(() => this.verify(entry), 200)
+      })
+      entry.watcher = watcher
+      watcher.on('error', () => {
+        if (entry.watcher === watcher) this.disarm(entry)
+        this.verify(entry)
+      })
+    }).catch(() => {})
+  }
+
+  private disarm(entry: Entry): void {
+    entry.watcher?.close()
+    entry.watcher = undefined
+    clearTimeout(entry.debounce)
+  }
+
+  private dispose(entry: Entry): void {
+    this.entries.delete(fileKey(entry.ref))
+    entry.abort.abort()
+    this.disarm(entry)
+    this.deps.revoke(entry.ref)
+  }
+
+  async remove(ref: FileRef): Promise<void> {
+    const entry = this.require(ref)
+    this.deps.records.remove(ref)
+    this.dispose(entry)
+    await this.deps.snapshots.remove(ref, entry.record.revision)
+  }
+
+  deactivate(workspaceId: string): void {
+    for (const entry of this.entries.values()) if (entry.ref.workspaceId === workspaceId) this.dispose(entry)
+  }
+
+  async cleanupWorkspace(workspaceId: string, rows: ReturnType<FileRecords['list']>): Promise<void> {
+    this.deactivate(workspaceId)
+    await Promise.all(rows.map(row => this.deps.snapshots.remove({ workspaceId, nodeId: row.node_id }, row.revision)))
+  }
+
+  close(): void {
+    this.closed = true
+    for (const entry of this.entries.values()) this.dispose(entry)
+    this.deps.helper.close()
+  }
+
+  requireWorkspace(workspaceId: string): void {
+    if (!this.workspaceOpen(workspaceId)) throw new Error('file_not_found')
+  }
+
+  private workspaceOpen(workspaceId: string): boolean {
+    return !this.closed && this.deps.open(workspaceId)
+  }
+
+  private require(ref: FileRef): Entry {
+    const entry = this.entry(ref)
+    if (!entry) throw new Error('file_not_found')
+    return entry
+  }
+
+  private current(entry: Entry): boolean {
+    return this.entries.get(fileKey(entry.ref)) === entry && this.workspaceOpen(entry.ref.workspaceId)
+  }
+
+  private requireCurrent(entry: Entry): void {
+    if (!this.current(entry)) throw new Error('file_not_found')
+  }
+
+  private buildState(ref: FileRef, record: FileRecord, status: FileStatus): FileState {
+    return { ...ref, seq: ++this.sequence, status, name: basename(record.source_path), format: record.format,
+      revision: record.revision && record.bytes !== null ? { hash: record.revision, bytes: record.bytes, verified: record.verified === 1 } : null }
+  }
+
+  private setStatus(entry: Entry, status: FileStatus, force = false): void {
+    if (entry.status === status && !force) return
+    entry.status = status
+    entry.state = this.buildState(entry.ref, entry.record, status)
+    this.deps.changed(entry.state)
+  }
+}
+
+function locateError(problem: FileProblem): Error {
+  if (problem.status === 'denied' || problem.status === 'missing') return new Error('file_invalid_path')
+  if (problem.status === 'too_large') return new Error('file_limit_exceeded')
+  return new Error('file_not_ready')
+}

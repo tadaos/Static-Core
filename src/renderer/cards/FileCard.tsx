@@ -1,0 +1,183 @@
+import { useContext, useEffect, useRef, useState } from 'react'
+import type { NodeProps } from '@xyflow/react'
+import type { FileState, FileViewBinding, FileViewCommand, FileViewEvent, FileViewReservation } from '../../../packages/protocol/file'
+import { stepZoom } from '../../file-viewer/layout'
+import { api } from '../api'
+import { CardTitle } from '../card-title'
+import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
+import type { MenuEntry } from '../menus/ContextMenu'
+import { attachInTurn } from './attach-queue'
+import { CardHeader, Context, Ports, Shield, useDropTarget, type CardBodyProps } from './context'
+import { ACTION_LABEL, STATUS, newerState, previewProblem, revisionLabel, unitName, zoomLabel, type FileAction, type PreviewError } from './file-state'
+
+const clean = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+const ATTACH_TIMEOUT = 35000
+type Results = Extract<FileViewEvent, { type: 'searchResults' }>
+
+// A File card (plano-arquivos, F1; contrato 6.6): a PDF or TXT of the machine, shown read-only from the snapshot main
+// captured. The file is main's: its path never reaches the renderer, the card only names it and asks main to refresh,
+// open it in its application, reveal it or locate it again. The preview is an isolated <webview> without preload,
+// attached like the Portal (one at a time in the window) from a reservation of the current revision; a new revision,
+// a dead preview or Recarregar prévia take a new reservation. Zoom, search and page are this card's: they go to the
+// page as commands through main, and the page answers with events (page/total, results, selection).
+export function FileBody({ id, data, dropTarget, ports, active = true }: CardBodyProps) {
+  const context = useContext(Context)
+  const workspaceId = context.workspace
+  const ref = { workspaceId, nodeId: id }
+  const [state, setState] = useState<FileState | null>(null)
+  const known = useRef<FileState | null>(null)
+  useEffect(() => {
+    known.current = null
+    const accept = (event: FileState) => {
+      if (event.workspaceId !== workspaceId || event.nodeId !== id || !newerState(event, known.current)) return
+      known.current = event; setState(event)
+    }
+    // Subscribed before asking, so an event in between is not lost (the larger seq wins).
+    const off = api.onFileChanged(accept)
+    void context.settled?.().then(() => api.fileState({ workspaceId, nodeId: id })).then(current => { if (current) accept(current) }, () => {})
+    return off
+  }, [workspaceId, id])
+  const format = state?.format ?? (data.format === 'txt' ? 'txt' : 'pdf')
+  const hash = state?.revision?.hash ?? null
+
+  // The preview's reservation, one per mounted revision; replaced when the hash changes or the preview is reloaded.
+  const [reservation, setReservation] = useState<FileViewReservation | null>(null)
+  const binding = useRef<FileViewBinding | null>(null)
+  const attached = useRef<(() => void) | null>(null)
+  const [attempt, setAttempt] = useState(0), [stalled, setStalled] = useState(false)
+  const [ready, setReady] = useState(false), [problem, setProblem] = useState<PreviewError | null>(null)
+  useEffect(() => {
+    if (!hash) return
+    let alive = true, mine: FileViewBinding | null = null
+    setStalled(false); setProblem(null); setReady(false)
+    void attachInTurn(async () => {
+      if (!alive) return
+      const result = await api.fileReserveView({ workspaceId, nodeId: id, revision: hash })
+      mine = result.binding
+      if (!alive) { await api.fileReleaseView(result.binding).catch(() => {}); return }
+      binding.current = result.binding
+      // The next card's attach waits for this element's did-attach (or the timeout, after which this one is released).
+      const done = new Promise<boolean>(resolve => { attached.current = () => resolve(true); setTimeout(() => resolve(false), ATTACH_TIMEOUT) })
+      setReservation(result)
+      if (!await done && alive) { await api.fileReleaseView(result.binding).catch(() => {}); if (alive) { binding.current = null; setReservation(null); setStalled(true) } }
+    }).catch(error => { if (alive) context.error(clean(error)) })
+    return () => {
+      alive = false; attached.current?.(); attached.current = null
+      if (binding.current === mine) binding.current = null
+      setReservation(null)
+      if (mine) void api.fileReleaseView(mine).catch(() => {})
+    }
+  }, [workspaceId, id, hash, attempt])
+  const reload = () => setAttempt(value => value + 1)
+
+  // The page's side: zoom, search and position. Commands to a stale view mean a new reservation.
+  const [scale, setScale] = useState(1)
+  const [query, setQuery] = useState(''), [results, setResults] = useState<Results | null>(null), [showResults, setShowResults] = useState(false)
+  const [position, setPosition] = useState<{ page: number; total: number } | null>(null), [typedPage, setTypedPage] = useState<string | null>(null)
+  const [selected, setSelected] = useState(0)
+  const command = (next: FileViewCommand) => {
+    const current = binding.current
+    if (!current) return
+    void api.fileViewCommand({ binding: current, command: next }).catch(error => { if (/file_stale_view/.test(clean(error))) reload() })
+  }
+  const sent = useRef({ scale: 1, query: '' }); sent.current = { scale, query }
+  useEffect(() => api.onFileViewEvent(({ binding: from, event }) => {
+    const current = binding.current
+    if (!current || from.viewId !== current.viewId || from.generation !== current.generation) return
+    if (event.type === 'ready') {
+      setReady(true); setProblem(null)
+      // A new page starts at 100% with no search: it gets this card's.
+      if (sent.current.scale !== 1) command({ type: 'zoom', scale: sent.current.scale })
+      if (sent.current.query.trim()) command({ type: 'search', query: sent.current.query })
+    } else if (event.type === 'error') setProblem(event.code)
+    else if (event.type === 'pages') setPosition({ page: event.page, total: event.total })
+    else if (event.type === 'searchResults') setResults(event)
+    else if (event.type === 'selection') setSelected(event.text.length)
+  }), [])
+  useEffect(() => { setResults(null); setPosition(null); setSelected(0) }, [reservation?.binding.viewId])
+  // The webview's element tells when it attached: the next card may then attach its own.
+  const view = useRef<HTMLWebViewElement>(null)
+  useEffect(() => {
+    const element = view.current
+    if (!element) return
+    const done = () => { attached.current?.(); attached.current = null }
+    element.addEventListener('did-attach', done)
+    return () => element.removeEventListener('did-attach', done)
+  }, [reservation])
+  useEffect(() => { if (!active) view.current?.blur() }, [active])
+
+  const zoom = (next: number) => { setScale(next); command({ type: 'zoom', scale: next }) }
+  const searchTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const search = (text: string, now = false) => {
+    setQuery(text)
+    clearTimeout(searchTimer.current)
+    if (!text.trim()) { setResults(null); setShowResults(false) }
+    searchTimer.current = setTimeout(() => command({ type: 'search', query: text.slice(0, 512) }), now ? 0 : 300)
+  }
+  const goTo = (page: number) => { if (Number.isInteger(page) && page >= 1) command({ type: 'goTo', page: position ? Math.min(page, position.total) : page }) }
+
+  const fail = (error: unknown) => context.error(clean(error))
+  const act = (action: FileAction | 'reload') => {
+    if (action === 'reload') return reload()
+    const run = { refresh: api.fileRefresh, locate: api.fileLocate, openExternal: api.fileOpenExternal, showInFolder: api.fileShowInFolder }[action]
+    void (run(ref) as Promise<unknown>).catch(fail)
+  }
+  const end = { label: 'Remover' as const, confirm: true, run: () => void api.fileRemove(ref).then(() => context.remove(id), fail) }
+  const [renaming, setRenaming] = useState(false)
+  const menu = useCardMenu({ id, title: String(data.title), end, onRename: () => setRenaming(true), duplicable: false })
+  const entries: MenuEntry[] = (['refresh', 'openExternal', 'showInFolder', 'locate'] as const).map(action => ({ label: ACTION_LABEL[action], onSelect: () => act(action) }))
+
+  const status = state ? STATUS[state.status] : null
+  const tone = !state ? 'progress' : problem && previewProblem(problem, format).action === 'openExternal' ? 'error' : status!.tone
+  const preview = problem ? previewProblem(problem, format) : null
+  const unit = unitName(format)
+  return <article className={`card file${dropTarget ? ' drop-target' : ''}`} onContextMenu={event => menu.show(event, entries)}>
+    {menu.element}
+    <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)} duplicable={false}/>
+    <CardHeader id={id} title={String(data.title)}><span className="card-icon" aria-hidden>▤</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
+      <small className="card-state file-status" title={state?.name}><i className={`state-dot tone-${tone}`} aria-hidden/>{state ? status!.word : 'abrindo'}</small></CardHeader>
+    <div className="file-bar nodrag nokey" role="toolbar" aria-label={`Prévia de ${String(data.title)}`}>
+      <span className="file-group">
+        <button type="button" aria-label="Diminuir zoom" title="Diminuir zoom" disabled={!ready} onClick={() => zoom(stepZoom(scale, -1))}>−</button>
+        <button type="button" className="file-zoom" aria-label="Zoom 100%" title="Voltar a 100%" disabled={!ready} onClick={() => zoom(1)}>{zoomLabel(scale)}</button>
+        <button type="button" aria-label="Aumentar zoom" title="Aumentar zoom" disabled={!ready} onClick={() => zoom(stepZoom(scale, 1))}>+</button>
+      </span>
+      <span className="file-group">
+        <button type="button" aria-label={`${unit} anterior`} disabled={!ready || !position || position.page <= 1} onClick={() => position && goTo(position.page - 1)}>‹</button>
+        <input className="file-page" aria-label={unit} disabled={!ready} inputMode="numeric" value={typedPage ?? String(position?.page ?? '')}
+          onChange={event => setTypedPage(event.target.value.replace(/\D/g, ''))} onBlur={() => setTypedPage(null)}
+          onKeyDown={event => { if (event.key === 'Enter') { goTo(Number(typedPage)); setTypedPage(null) } else if (event.key === 'Escape') setTypedPage(null) }}/>
+        <small className="file-total">/ {position?.total ?? '–'}</small>
+        <button type="button" aria-label={`Próxima ${unit.toLowerCase()}`} disabled={!ready || !position || position.page >= position.total} onClick={() => position && goTo(position.page + 1)}>›</button>
+      </span>
+      <span className="file-group file-search">
+        <input type="search" aria-label="Buscar no arquivo" placeholder="Buscar" spellCheck={false} disabled={!ready} value={query} maxLength={512}
+          onChange={event => search(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { search(query, true); if (results?.matches.length) setShowResults(true) } else if (event.key === 'Escape') search('', true) }}/>
+        {results && <button type="button" className="file-count" aria-expanded={showResults} aria-label="Resultados da busca" title="Mostrar a lista de resultados" onClick={() => setShowResults(value => !value)}>
+          {results.matches.length ? `${results.matches.length}${results.truncated ? '+' : ''}` : 'nenhum'}</button>}
+      </span>
+      <span className="file-group file-actions">
+        <button type="button" title="Capturar o último salvamento do arquivo" onClick={() => act('refresh')} disabled={state?.status === 'capturing'}>Atualizar</button>
+        <button type="button" title="Abre o original no aplicativo padrão (fora do isolamento da prévia)" onClick={() => act('openExternal')} disabled={!state}>Abrir no aplicativo</button>
+        <button type="button" title="Mostra o original no Explorador de Arquivos" onClick={() => act('showInFolder')} disabled={!state}>Mostrar na pasta</button>
+        <button type="button" title="Escolher onde o arquivo está agora" onClick={() => act('locate')}>Localizar…</button>
+      </span>
+    </div>
+    {status?.hint && <p className="card-hint file-hint" role="status">{status.hint}{status.actions.map(action => <button key={action} className="nodrag" onClick={() => act(action)}>{ACTION_LABEL[action]}</button>)}</p>}
+    {preview && <p className="card-hint file-hint" role="status">{preview.text}<button className="nodrag" onClick={() => act(preview.action)}>{preview.action === 'reload' ? 'Recarregar prévia' : ACTION_LABEL.openExternal}</button></p>}
+    {stalled && <p className="card-hint file-hint" role="status">A prévia não abriu.<button className="nodrag" onClick={reload}>Tentar de novo</button></p>}
+    {ports}<div className="card-body nodrag nowheel">
+      {reservation && <webview key={reservation.binding.viewId} ref={view} className="file-view" partition={reservation.partition} src={reservation.src}/>}
+      {!hash && <p className="file-empty">{state ? (status?.hint ?? 'Sem prévia ainda.') : 'Abrindo o arquivo…'}</p>}
+      {showResults && results && <aside className="file-results nowheel" aria-label="Resultados da busca">
+        <header><span>{results.matches.length ? `${results.matches.length}${results.truncated ? ' primeiros' : ''} resultados` : 'Nenhum resultado'}</span><button type="button" aria-label="Fechar resultados" onClick={() => setShowResults(false)}>✕</button></header>
+        <ol>{results.matches.map((match, index) => <li key={index}><button type="button" onClick={() => goTo(match.page)}><small>{unit} {match.page}</small>{match.text}</button></li>)}</ol>
+      </aside>}
+      <Shield active={active}/>
+    </div>
+    <footer className="card-foot"><span title={state?.name}>{state?.name ?? String(data.title)}</span><span>{selected ? `${selected} caracteres selecionados · ` : ''}{revisionLabel(state?.revision ?? null)}{state?.revision && !state.revision.verified ? ' · não confirmada' : ''}</span></footer>
+  </article>
+}
+export function FileNode({ id, data, selected }: NodeProps) {
+  return <FileBody id={id} data={data} dropTarget={useDropTarget(id)} ports={<Ports/>} active={selected}/>
+}
