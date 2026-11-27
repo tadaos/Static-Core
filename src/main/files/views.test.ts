@@ -39,6 +39,7 @@ it('routes one Portal and two Arquivo tickets and binds requests and viewer mess
   const aPath = join(root, 'a.txt'), bPath = join(root, 'b.pdf')
   const bytes = { [revA]: aPath, [revB]: bPath }
   const notify = vi.fn()
+  let colors = { accent: '#3ddc84', accent2: '#8affc1', bg: '#060b08' }, themeChanged = () => {}
   const views = new FileViews({
     attach: gate, assetRoot: root,
     session: partition => {
@@ -49,7 +50,8 @@ it('routes one Portal and two Arquivo tickets and binds requests and viewer mess
     snapshot: (ref, hash) => ref.nodeId === a.nodeId && hash === revA ? { bytes: 3, format: 'txt' } :
       ref.nodeId === b.nodeId && hash === revB ? { bytes: 3, format: 'pdf' } : undefined,
     open: (_ref, hash) => open(bytes[hash], 'r'),
-    emit: notify
+    emit: notify,
+    theme: { colors: () => colors, onChange: listener => { themeChanged = listener; return () => {} } }
   })
   const will = (src: string) => {
     const event = { preventDefault: vi.fn() }
@@ -112,6 +114,22 @@ it('routes one Portal and two Arquivo tickets and binds requests and viewer mess
     expect(notify).toHaveBeenCalledWith({ binding: ticketA.binding, event: { type: 'ready' } })
     await views.command({ binding: ticketA.binding, command: { type: 'search', query: 'a"\\\n' } })
     expect(guestA.mainFrame.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining(JSON.stringify({ type: 'search', query: 'a"\\\n' })))
+    // F1b: the theme is in the page's query from the start, and a change reaches only the ready previews.
+    expect(new URL(guestA.mainFrame.url).searchParams.get('accent')).toBe('#3ddc84')
+    expect(new URL(guestB.mainFrame.url).searchParams.get('bg')).toBe('#060b08')
+    colors = { accent: '#ff3e9d', accent2: '#38e1ff', bg: '#0b0914' }
+    themeChanged()
+    await Promise.resolve()
+    expect(guestA.mainFrame.executeJavaScript).toHaveBeenLastCalledWith(expect.stringContaining(JSON.stringify({ type: 'theme', ...colors })))
+    expect(guestB.mainFrame.executeJavaScript).not.toHaveBeenCalled()
+    // B loaded with the old colors in its URL: on ready it gets the current theme.
+    guestB.emit('console-message', { frame: guestB.mainFrame, message: ready })
+    await Promise.resolve()
+    expect(guestB.mainFrame.executeJavaScript).toHaveBeenCalledWith(expect.stringContaining(JSON.stringify({ type: 'theme', ...colors })))
+    colors = { accent: 'red;x', accent2: '#38e1ff', bg: '#0b0914' }
+    const calls = guestA.mainFrame.executeJavaScript.mock.calls.length
+    themeChanged()
+    expect(guestA.mainFrame.executeJavaScript.mock.calls.length).toBe(calls)
     views.release(ticketA.binding)
     expect(guestA.destroyed).toBe(true)
     expect(guestB.destroyed).toBe(false)

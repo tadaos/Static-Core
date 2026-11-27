@@ -17,6 +17,8 @@ import type { PortalBroker } from './portal/broker'
 import type { PortalLifecycle } from './portal/lifecycle'
 import { publicPortalUrl } from './portal/navigation'
 import type { ComponentReads } from './components/agent-reads'
+import type { FileAgentReads } from './files/agent-reads'
+import { fileCliError } from '../../packages/protocol/file'
 import { performance } from 'node:perf_hooks'
 import { RAW_INPUT_MAX, decodeRawKeys } from './raw-keys'
 export type TuiDelivery = {
@@ -93,6 +95,10 @@ export class Dispatcher {
   useComponents(reads: ComponentReads): void {
     if (this.components) throw new Error('components_already_started')
     this.components = reads
+  }
+  private files?: FileAgentReads
+  useFiles(reads: FileAgentReads): void {
+    this.files = reads
   }
   // plano-migracao T: `stcore terminal create` (main's terminal-create); wired once the renderer's IPC exists.
   private terminalCreate?: TerminalCreateService
@@ -600,6 +606,10 @@ export class Dispatcher {
     }
     if (method === 'hook.event') return this.hook(session, input)
     if (method === 'list') return this.listing(session)
+    if (method === 'file.list' || method === 'file.info' || method === 'file.read') {
+      const actor = { workspaceId: session.workspaceId, agentId: session.id, generation: session.generation }
+      return this.files?.run(actor, method, input) ?? fileCliError('file_failed')
+    }
     if (method === 'portal.list') {
       return (this.names?.(session.workspaceId) ?? []).filter(node => node.type === 'portal').flatMap(node => {
         try {

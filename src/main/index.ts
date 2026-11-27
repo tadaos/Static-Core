@@ -19,6 +19,7 @@ import { wireShutdown } from './wiring/shutdown'
 import { wireComponents } from './wiring/components'
 import { componentScheme } from './components/protocol'
 import { fileScheme } from './files/views'
+import { extractorScheme } from './files/extractor'
 import { wireFiles } from './wiring/files'
 import { WebviewAttach } from './webview-attach'
 
@@ -34,7 +35,7 @@ import { WebviewAttach } from './webview-attach'
 //    before the app is ready), and last the ordered shutdown and the load.
 // A module that needs a later one gets it through core.links or a getter, read only at run time.
 const env = configureInstance()
-protocol.registerSchemesAsPrivileged([componentScheme, fileScheme])
+protocol.registerSchemesAsPrivileged([componentScheme, fileScheme, extractorScheme])
 if (!app.requestSingleInstanceLock()) app.quit()
 else void app.whenReady().then(() => {
   const core = createCore(env)
@@ -43,6 +44,7 @@ else void app.whenReady().then(() => {
   const attach = new WebviewAttach(core.window.webContents)
   const edges = wirePortalAndEdges(core, launches, services, attach)
   const files = wireFiles(core, launches, attach)
+  services.dispatcher.useFiles(files.reads)
   const cards = wireCardSync(core, launches)
   let autoResume: AutoResume | undefined
   const boot = () => autoResume!

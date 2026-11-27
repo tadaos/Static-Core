@@ -37,5 +37,10 @@ export function formatBytes(bytes: number): string {
 // The revision as the footer shows it: the hash's first 8 characters and the size.
 export const revisionLabel = (revision: FileState['revision']) => revision ? `rev. ${revision.hash.slice(0, 8)} · ${formatBytes(revision.bytes)}` : 'sem prévia'
 export const zoomLabel = (scale: number) => `${Math.round(scale * 100)}%`
+// What the preview's reservation depends on: a new hash or a new format (Localizar can change the format with the same
+// bytes, and main revokes the old view then) takes a new one. Null while there is no revision.
+export const previewKey = (hash: string | null, format: FileState['format']) => hash ? `${format}:${hash}` : null
+// The next hit from `current` when going through the list with Enter (Shift+Enter goes back), wrapping around.
+export const stepMatch = (current: number, count: number, direction: 1 | -1) => count ? (current < 0 ? (direction > 0 ? 0 : count - 1) : (current + direction + count) % count) : -1
 // What a unit is called in the bar (a PDF has pages, a TXT lines).
 export const unitName = (format: FileState['format'], plural = false) => format === 'pdf' ? (plural ? 'páginas' : 'Página') : (plural ? 'linhas' : 'Linha')

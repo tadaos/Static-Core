@@ -2,49 +2,60 @@
 // are at ../revision (this view's and generation's snapshot), commands arrive as a window event and every event leaves
 // as a console line. Commands that come while the document loads wait for it, the last of each kind winning.
 import './viewer.css'
-import { COMMAND_EVENT, emit, parseCommand, searchResults, selection } from './host'
+import { applyTheme, COMMAND_EVENT, emit, parseCommand, searchResults, selection, themeFromQuery } from './host'
 import { decodeText } from './text-decode'
 import { TxtView } from './txt-view'
-import type { DocumentView, ViewError } from './view'
+import type { DocumentView, ViewError, ViewReport } from './view'
 import type { FileViewCommand } from '../../packages/protocol/file'
 
 const root = document.getElementById('view')!
 const notice = document.getElementById('notice')!
+const params = new URLSearchParams(location.search)
+// The user's theme from the first paint (main puts it in the query, F1b); later changes come as theme commands.
+const initialTheme = themeFromQuery(params)
+if (initialTheme) applyTheme(document.documentElement, initialTheme)
 let view: DocumentView | null = null
-const waiting = new Map<FileViewCommand['type'], FileViewCommand>()
+// Commands waiting for the document, the last of each slot winning (zoom and fit share the scale's).
+type Slot = 'scale' | 'goTo' | 'search'
+const waiting = new Map<Slot, FileViewCommand>()
 let searchSeq = 0
 
 function run(command: FileViewCommand) {
-  if (!view) { waiting.set(command.type, command); return }
-  if (command.type === 'zoom') view.zoom(command.scale)
-  else if (command.type === 'goTo') view.goTo(command.page)
-  else {
-    const seq = ++searchSeq, current = view
-    void current.search(command.query).then(matches => { if (seq === searchSeq) emit(searchResults(matches)) }, () => {})
+  if (command.type === 'theme') return applyTheme(document.documentElement, command)
+  if (!view) { waiting.set(command.type === 'zoom' || command.type === 'fit' ? 'scale' : command.type, command); return }
+  switch (command.type) {
+    case 'zoom': return view.zoom(command.scale)
+    case 'fit': return view.fit()
+    case 'goTo': return view.goTo(command.page, command.match)
+    case 'search': {
+      const seq = ++searchSeq, current = view
+      void current.search(command.query).then(matches => { if (seq === searchSeq) emit(searchResults(matches)) }, () => {})
+    }
   }
 }
 window.addEventListener(COMMAND_EVENT, event => { const command = parseCommand((event as CustomEvent).detail); if (command) run(command) })
 
-const pages = (page: number, total: number) => emit({ type: 'pages', page, total })
+const report: ViewReport = { pages: (page, total) => emit({ type: 'pages', page, total }), zoom: (scale, fit) => emit({ type: 'zoom', scale, fit }) }
 const say = (text: string) => { notice.textContent = text; notice.hidden = false }
 
 async function load() {
-  const format = new URLSearchParams(location.search).get('format')
+  const format = params.get('format')
   let bytes: ArrayBuffer
   try {
     const response = await fetch(new URL('../revision', location.href))
     if (!response.ok) throw new Error(String(response.status))
     bytes = await response.arrayBuffer()
   } catch { return fail('load_failed') }
-  if (format === 'txt') view = new TxtView(decodeText(new Uint8Array(bytes)).lines, root, { pages })
+  if (format === 'txt') view = new TxtView(decodeText(new Uint8Array(bytes)).lines, root, report)
   else if (format === 'pdf') {
     try {
       const { openPdf } = await import('./pdf-view')
-      view = await openPdf(bytes, root, { pages, noText: () => say('Este PDF não tem texto selecionável (provavelmente digitalizado): dá para ver as páginas, mas não buscar nem copiar o texto.') })
+      // A scanned PDF (no text on any page): the card says so in its band (F1b), the page only shows it.
+      view = await openPdf(bytes, root, { ...report, noText: () => emit({ type: 'noText' }) })
     } catch (error) { return fail(typeof error === 'string' ? error as ViewError : 'load_failed') }
   } else return fail('invalid_document')
   emit({ type: 'ready' })
-  for (const type of ['zoom', 'goTo', 'search'] as const) { const command = waiting.get(type); if (command) run(command) }
+  for (const slot of ['scale', 'goTo', 'search'] as const) { const command = waiting.get(slot); if (command) run(command) }
   waiting.clear()
 }
 const MESSAGES: Record<ViewError, string> = {

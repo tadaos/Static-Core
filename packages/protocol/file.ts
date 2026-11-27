@@ -25,6 +25,50 @@ export const FileState = FileRef.extend({
   revision: z.object({ hash: FileHash, bytes: z.number().int().min(0).max(FILE_MAX_BYTES), verified: z.boolean() }).strict().nullable()
 }).strict()
 export type FileState = z.infer<typeof FileState>
+export const FILE_CLI_BYTES = 64 * 1024
+export const FILE_EXTRACT_UNITS = 100_000
+export const FILE_EXTRACT_TEXT_BYTES = 8 * 1024 * 1024
+export const FILE_EXTRACT_SLICE_CHARS = 32 * 1024
+export const FILE_RETRY_AFTER_MS = 500
+
+const fileTarget = z.string().min(1).max(200)
+const fileStart = z.number().int().min(1).max(FILE_EXTRACT_UNITS)
+const fileLimit = z.number().int().min(1).max(100)
+export const FileCliInfo = z.object({ target: fileTarget }).strict()
+export const FileCliRead = z.union([
+  FileCliInfo.extend({ from: fileStart.optional(), limit: fileLimit.optional() }),
+  FileCliInfo.extend({ cursor: z.string().min(1).max(512) })
+])
+export const FileReadQuery = z.object({ from: fileStart, offset: z.number().int().min(0).max(FILE_EXTRACT_TEXT_BYTES), limit: fileLimit }).strict()
+export type FileReadQuery = z.infer<typeof FileReadQuery>
+export type FileCliMethod = 'file.list' | 'file.info' | 'file.read'
+export type FileCliCard = Pick<FileState, 'nodeId' | 'format' | 'status' | 'revision'> & { title: string }
+export type FileReadItem = { anchor: { unit: 'page' | 'line'; number: number; offset: number; quote: string }; text: string }
+export const FileExtractionError = z.enum(['file_invalid_document', 'file_password_required', 'file_limit_exceeded', 'file_extraction_failed', 'file_extraction_timeout'])
+export type FileExtractionError = z.infer<typeof FileExtractionError>
+export const FileExtractSlice = z.union([
+  z.object({ error: FileExtractionError }).strict(),
+  z.object({
+    done: z.boolean(),
+    fragments: z.array(z.object({ text: z.string().max(FILE_EXTRACT_SLICE_CHARS), end: z.boolean() }).strict()).max(128)
+  }).strict().refine(slice => slice.fragments.reduce((size, fragment) => size + fragment.text.length, 0) <= FILE_EXTRACT_SLICE_CHARS)
+])
+export type FileExtractSlice = z.infer<typeof FileExtractSlice>
+export type FileCliError = FileExtractionError | 'file_invalid_arguments' | 'file_unauthorized' | 'file_transport' |
+  'file_not_connected' | 'file_ambiguous' | 'file_not_ready' | 'file_invalid_cursor' | 'file_stale_cursor' |
+  'file_range_invalid' | 'file_queue_full' | 'file_failed'
+export type FileCliResult = { untrusted: true } & (
+  | { ok: false; error: FileCliError; candidates?: Pick<FileCliCard, 'nodeId' | 'title'>[] }
+  | { ok: true; files: FileCliCard[] }
+  | { ok: true; file: FileCliCard }
+  | { ok: true; status: 'processing'; revision: string | null; retry_after_ms: number }
+  | { ok: true; status: 'ready' | 'no_text'; revision: string; total: number; items: FileReadItem[]; truncated: boolean; cursor: string | null }
+)
+
+export const fileCliError = (error: FileCliError): FileCliResult => ({ ok: false, untrusted: true, error })
+export const fileCliJson = (value: FileCliResult): string =>
+  JSON.stringify(value).replace(/[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0')) + '\n'
+
 export const FileReserveViewInput = FileRef.extend({ revision: FileHash }).strict()
 export type FileReserveViewInput = z.infer<typeof FileReserveViewInput>
 export const FileViewBinding = FileReserveViewInput.extend({ viewId: z.string().uuid(), generation: z.number().int().positive() }).strict()
@@ -35,10 +79,14 @@ export const FileViewReservation = z.object({
 }).strict()
 export type FileViewReservation = z.infer<typeof FileViewReservation>
 const page = z.number().int().positive()
+// F1b: the preview's theme colors, plain #rrggbb only (they land in CSS custom properties of the guest).
+export const FILE_VIEW_COLOR = z.string().regex(/^#[0-9a-f]{6}$/i)
 export const FileViewCommand = z.discriminatedUnion('type', [
   z.object({ type: z.literal('zoom'), scale: z.number().min(0.25).max(5) }).strict(),
   z.object({ type: z.literal('search'), query: z.string().max(512) }).strict(),
-  z.object({ type: z.literal('goTo'), page }).strict()
+  z.object({ type: z.literal('goTo'), page, match: z.number().int().min(0).max(99).optional() }).strict(),
+  z.object({ type: z.literal('fit') }).strict(),
+  z.object({ type: z.literal('theme'), accent: FILE_VIEW_COLOR, accent2: FILE_VIEW_COLOR, bg: FILE_VIEW_COLOR }).strict()
 ])
 export type FileViewCommand = z.infer<typeof FileViewCommand>
 export const FileViewCommandInput = z.object({ binding: FileViewBinding, command: FileViewCommand }).strict()
@@ -48,7 +96,9 @@ export const FileViewEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('error'), code: z.enum(['load_failed', 'invalid_document', 'password_required', 'renderer_gone']) }).strict(),
   z.object({ type: z.literal('selection'), text: z.string().max(8192), page: page.nullable() }).strict(),
   z.object({ type: z.literal('pages'), page, total: page }).strict(),
-  z.object({ type: z.literal('searchResults'), matches: z.array(z.object({ page, text: z.string().max(240) }).strict()).max(100), truncated: z.boolean() }).strict()
+  z.object({ type: z.literal('searchResults'), matches: z.array(z.object({ page, text: z.string().max(240) }).strict()).max(100), truncated: z.boolean() }).strict(),
+  z.object({ type: z.literal('zoom'), scale: z.number().min(0.25).max(5), fit: z.boolean() }).strict(),
+  z.object({ type: z.literal('noText') }).strict()
 ])
 export type FileViewEvent = z.infer<typeof FileViewEvent>
 export type FileViewNotification = { binding: FileViewBinding; event: FileViewEvent }

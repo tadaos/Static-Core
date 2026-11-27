@@ -16,8 +16,24 @@ export function parseCommand(detail: unknown): FileViewCommand | null {
   const row = detail as Record<string, unknown>
   if (row.type === 'zoom' && typeof row.scale === 'number' && row.scale >= MIN_SCALE && row.scale <= MAX_SCALE) return { type: 'zoom', scale: row.scale }
   if (row.type === 'search' && typeof row.query === 'string' && row.query.length <= MAX_QUERY) return { type: 'search', query: row.query }
-  if (row.type === 'goTo' && Number.isInteger(row.page) && (row.page as number) >= 1) return { type: 'goTo', page: row.page as number }
+  if (row.type === 'goTo' && Number.isInteger(row.page) && (row.page as number) >= 1) {
+    if (row.match === undefined) return { type: 'goTo', page: row.page as number }
+    if (Number.isInteger(row.match) && (row.match as number) >= 0 && (row.match as number) < MAX_RESULTS) return { type: 'goTo', page: row.page as number, match: row.match as number }
+    return null
+  }
+  if (row.type === 'fit') return { type: 'fit' }
+  if (row.type === 'theme' && [row.accent, row.accent2, row.bg].every(color => typeof color === 'string' && COLOR.test(color)))
+    return { type: 'theme', accent: row.accent as string, accent2: row.accent2 as string, bg: row.bg as string }
   return null
+}
+const COLOR = /^#[0-9a-f]{6}$/i
+// The user's theme as main passed it in the page's query (F1b), or null when a color is missing or not #rrggbb.
+export function themeFromQuery(params: URLSearchParams): Extract<FileViewCommand, { type: 'theme' }> | null {
+  return parseCommand({ type: 'theme', accent: params.get('accent'), accent2: params.get('accent2'), bg: params.get('bg') }) as Extract<FileViewCommand, { type: 'theme' }> | null
+}
+// The three theme colors on the page's root: tokens.css derives every other --sc-* from them.
+export function applyTheme(root: HTMLElement, theme: Extract<FileViewCommand, { type: 'theme' }>): void {
+  root.style.setProperty('--sc-accent', theme.accent); root.style.setProperty('--sc-accent2', theme.accent2); root.style.setProperty('--sc-bg', theme.bg)
 }
 
 export function emit(event: FileViewEvent): void { console.log(EVENT_PREFIX + JSON.stringify(event)) }

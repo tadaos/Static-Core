@@ -5,9 +5,10 @@ import { Readable } from 'node:stream'
 import type { Session, WebContents } from 'electron'
 import {
   FILE_VIEW_COMMAND_EVENT, FILE_VIEW_EVENT_MAX_BYTES, FILE_VIEW_EVENT_PREFIX,
-  FileViewEvent, type FileRef, type FileReserveViewInput, type FileViewBinding,
+  FileViewCommand, FileViewEvent, type FileRef, type FileReserveViewInput, type FileViewBinding,
   type FileViewCommandInput, type FileViewNotification, type FileViewReservation
 } from '../../../packages/protocol/file'
+import { componentTheme } from '../components/theme'
 import type { WebviewAttach } from '../webview-attach'
 import { fileKey } from './records'
 import type { FileCards } from './service'
@@ -46,14 +47,35 @@ type Dependencies = {
   snapshot: FileCards['snapshot']
   open: FileSnapshots['open']
   emit(notification: FileViewNotification): void
+  // F1b: the user's theme for the preview (validated colors), and its changes. Defaults to the components' theme.
+  theme?: { colors(): ThemeColors; onChange(listener: () => void): () => void }
 }
+type ThemeColors = { accent: string; accent2: string; bg: string }
 const forbid = () => new Response(null, { status: 403 })
+const defaultTheme = {
+  colors: (): ThemeColors => { const tokens = componentTheme.tokens(); return { accent: tokens['--stcore-accent'], accent2: tokens['--stcore-accent2'], bg: tokens['--stcore-bg'] } },
+  onChange: (listener: () => void) => componentTheme.onChange(listener)
+}
 
 export class FileViews {
   private entries = new Map<string, Entry>()
   private generation = 0
+  private theme: NonNullable<Dependencies['theme']>
 
-  constructor(private deps: Dependencies) {}
+  constructor(private deps: Dependencies) {
+    this.theme = deps.theme ?? defaultTheme
+    // A theme change reaches the open previews as a command (the first paint already had it in the URL).
+    this.theme.onChange(() => {
+      const parsed = FileViewCommand.safeParse({ type: 'theme', ...this.theme.colors() })
+      if (!parsed.success) return
+      for (const entry of this.entries.values()) if (entry.ready) void this.dispatch(entry, parsed.data).catch(() => {})
+    })
+  }
+  private themeQuery(): string {
+    const colors = this.theme.colors()
+    if (!FileViewCommand.safeParse({ type: 'theme', ...colors }).success) return ''
+    return '&accent=' + encodeURIComponent(colors.accent) + '&accent2=' + encodeURIComponent(colors.accent2) + '&bg=' + encodeURIComponent(colors.bg)
+  }
 
   reserve({ workspaceId, nodeId, revision: hash }: FileReserveViewInput): FileViewReservation {
     const ref = { workspaceId, nodeId }
@@ -63,7 +85,7 @@ export class FileViews {
     const binding = { ...ref, revision: hash, viewId: randomUUID(), generation: ++this.generation }
     const partition = 'stcore-file-' + binding.viewId
     const base = fileScheme.scheme + '://v-' + binding.viewId + '/g' + binding.generation + '/'
-    const entry: Entry = { binding, revision, base, url: base + 'viewer/index.html?format=' + revision.format, abort: new AbortController(), ready: false }
+    const entry: Entry = { binding, revision, base, url: base + 'viewer/index.html?format=' + revision.format + this.themeQuery(), abort: new AbortController(), ready: false }
     this.entries.set(fileKey(ref), entry)
     try {
       const { src, cancel } = this.deps.attach.reserve('file', {
@@ -98,6 +120,10 @@ export class FileViews {
   async command({ binding, command }: FileViewCommandInput): Promise<void> {
     const entry = this.get(binding)
     if (!entry || !this.current(entry)) throw new Error('file_stale_view')
+    return this.dispatch(entry, command)
+  }
+
+  private async dispatch(entry: Entry, command: FileViewCommand): Promise<void> {
     const guest = entry.guest
     if (!guest || !entry.ready || guest.isDestroyed() || guest.mainFrame.url !== entry.url) throw new Error('file_not_ready')
     const js = 'void window.dispatchEvent(new CustomEvent(' + JSON.stringify(FILE_VIEW_COMMAND_EVENT) + ', { detail: ' + JSON.stringify(command) + ' }))'
@@ -172,7 +198,14 @@ export class FileViews {
       const parsed = FileViewEvent.safeParse(JSON.parse(message.slice(FILE_VIEW_EVENT_PREFIX.length)))
       if (!parsed.success) return
       const event = parsed.data
-      if (event.type === 'ready') entry.ready = true
+      if (event.type === 'ready') {
+        entry.ready = true
+        // A theme change while the page loaded did not reach it: it gets the current one now.
+        if (!entry.url.endsWith(this.themeQuery())) {
+          const theme = FileViewCommand.safeParse({ type: 'theme', ...this.theme.colors() })
+          if (theme.success) void this.dispatch(entry, theme.data).catch(() => {})
+        }
+      }
       if (event.type === 'ready' || event.type === 'error') clearTimeout(entry.timer)
       this.deps.emit({ binding: entry.binding, event })
     } catch { /* Untrusted guest data. */ }

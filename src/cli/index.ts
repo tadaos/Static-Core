@@ -7,6 +7,7 @@ import { errorExitCode } from './errors'
 import { commandHelp } from './help'
 import { runAgent } from './agent'
 import { debugTransport } from './debug'
+import { runFileCli } from './file'
 async function main() {
   const argv = process.argv.slice(2)
   const help=commandHelp(argv)
@@ -21,6 +22,12 @@ async function main() {
     await runHook(argv[1] ?? '',direct); process.stdout.write('', () => process.exit(0)); return
   }
   const credentials = hookCredentials(process.env)
+  if (argv[0] === 'file') {
+    const result = await runFileCli(argv.slice(1), credentials, rpcCall)
+    process.stdout.write(result.output)
+    process.exitCode = result.exitCode
+    return
+  }
   if (!credentials) throw new Error('No valid staticCore session credentials in environment')
   if (argv[0] === 'agent') { process.exitCode = await runAgent(argv.slice(1), credentials); return }
   const readStdin = async () => {

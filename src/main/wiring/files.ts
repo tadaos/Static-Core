@@ -4,17 +4,25 @@ import { FileOpenInput, FileRef, FileReserveViewInput, FileViewBinding, FileView
 import { selectedSource } from '../files/paths'
 import { FileRecords } from '../files/records'
 import { FileCards } from '../files/service'
+import { FileAgentReads } from '../files/agent-reads'
+import { FileExtractor } from '../files/extractor'
+import { FileJobs } from '../files/jobs'
 import { FileSnapshots } from '../files/snapshots'
 import { FileViews } from '../files/views'
 import { WindowsFileCopy } from '../files/windows-copy'
 import type { WebviewAttach } from '../webview-attach'
 import type { Core } from './core'
 import type { Launches } from './launches'
+import { liveAgent } from './portal'
 
-export function wireFiles({ handle, store, window, state, links }: Core, { closing }: Launches, attach: WebviewAttach) {
+export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach) {
+  const { handle, store, window, state, links, requests } = core
+  const { closing } = launches
+  const live = liveAgent(core, launches)
   const records = new FileRecords(store)
   const helper = new WindowsFileCopy()
   const snapshots = new FileSnapshots(join(app.getPath('userData'), 'file-snapshots'), helper, records.list())
+  const jobs = new FileJobs(new FileExtractor(join(__dirname, '../file-extractor'), (ref, hash, bytes) => snapshots.open(ref, hash, bytes)))
   const send = (channel: string, value: unknown) => {
     if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(channel, value)
   }
@@ -25,7 +33,7 @@ export function wireFiles({ handle, store, window, state, links }: Core, { closi
       try { return !store.workspace(workspaceId).closed } catch { return false }
     },
     changed: value => send('file:changed', value),
-    revoke: ref => views.revoke(ref)
+    revoke: ref => { jobs.revoke(ref); views.revoke(ref) }
   })
   const views = new FileViews({
     attach, session: partition => session.fromPartition(partition, { cache: false }),
@@ -33,6 +41,15 @@ export function wireFiles({ handle, store, window, state, links }: Core, { closi
     snapshot: (ref, hash) => cards.snapshot(ref, hash),
     open: (ref, hash, bytes) => snapshots.open(ref, hash, bytes),
     emit: value => send('file:view-event', value)
+  })
+  const reads = new FileAgentReads({
+    nodes: workspaceId => store.workspace(workspaceId).layout.nodes.flatMap(node =>
+      node.type === 'file' ? [{ nodeId: node.id, title: node.data.title }] : []),
+    state: ref => cards.state(ref),
+    revision: (ref, hash) => cards.extractRevision(ref, hash),
+    live: actor => !state.shuttingDown && live(actor),
+    connected: (agentId, nodeId) => requests.connected(agentId, nodeId),
+    jobs
   })
   const pick = async (workspaceId: string, title: string) => {
     const result = await dialog.showOpenDialog(window, {
@@ -87,6 +104,7 @@ export function wireFiles({ handle, store, window, state, links }: Core, { closi
   window.on('focus', () => cards.revalidate())
   for (const workspace of store.list()) if (!workspace.closed) cards.activate(workspace.id)
   return {
+    reads,
     activate: (workspaceId: string) => cards.activate(workspaceId),
     deactivate: (workspaceId: string) => cards.deactivate(workspaceId),
     async removeWorkspace(workspaceId: string) {
@@ -94,7 +112,7 @@ export function wireFiles({ handle, store, window, state, links }: Core, { closi
       store.remove(workspaceId)
       await cards.cleanupWorkspace(workspaceId, rows)
     },
-    close() { cards.close(); views.close() }
+    close() { jobs.close(); cards.close(); views.close() }
   }
 }
 export type FileWiring = ReturnType<typeof wireFiles>

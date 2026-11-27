@@ -1,0 +1,161 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import {
+  FILE_CLI_BYTES, FILE_RETRY_AFTER_MS, FileCliInfo, FileCliRead, FileReadQuery, fileCliError, fileCliJson,
+  type FileCliCard, type FileCliMethod, type FileCliResult, type FileReadItem
+} from '../../../packages/protocol/file'
+import type { FileRef, FileState } from '../../../packages/protocol/file'
+import type { ExtractionRevision, ExtractedText } from './extractor'
+import type { FileJobs } from './jobs'
+
+type Actor = { workspaceId: string; agentId: string; generation: number }
+type Node = Pick<FileCliCard, 'nodeId' | 'title'>
+type Dependencies = {
+  nodes(workspaceId: string): Node[]
+  state(ref: FileRef): FileState | null
+  revision(ref: FileRef, hash: string): ExtractionRevision | undefined
+  live(actor: Actor): boolean
+  connected(agentId: string, nodeId: string): boolean
+  jobs: Pick<FileJobs, 'read'>
+}
+const defaultLimit = 20
+const fits = (value: FileCliResult) => Buffer.byteLength(fileCliJson(value), 'utf8') <= FILE_CLI_BYTES
+const processing = (revision: string | null): FileCliResult =>
+  ({ ok: true, untrusted: true, status: 'processing', revision, retry_after_ms: FILE_RETRY_AFTER_MS })
+
+export class FileAgentReads {
+  private secret = randomBytes(32)
+
+  constructor(private deps: Dependencies) {}
+
+  run(actor: Actor, method: FileCliMethod, input: unknown): FileCliResult {
+    try {
+      if (!this.deps.live(actor)) return fileCliError('file_unauthorized')
+      const result = this.execute(actor, method, input)
+      if (!this.deps.live(actor)) return fileCliError('file_unauthorized')
+      return fits(result) ? result : fileCliError('file_limit_exceeded')
+    } catch { return fileCliError('file_failed') }
+  }
+
+  private execute(actor: Actor, method: FileCliMethod, input: unknown): FileCliResult {
+    const linked = (nodeId: string) => this.deps.connected(actor.agentId, nodeId)
+    const nodes = this.deps.nodes(actor.workspaceId).filter(node => linked(node.nodeId))
+    if (method === 'file.list') {
+      if (input === null || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length)
+        return fileCliError('file_invalid_arguments')
+      const files = nodes.flatMap(node => {
+        const state = this.deps.state({ workspaceId: actor.workspaceId, nodeId: node.nodeId })
+        return state && linked(node.nodeId) ? [publicCard(node, state)] : []
+      })
+      return { ok: true, untrusted: true, files }
+    }
+    const read = method === 'file.read' ? FileCliRead.safeParse(input) : undefined
+    const parsed = read ?? FileCliInfo.safeParse(input)
+    if (!parsed.success) return fileCliError('file_invalid_arguments')
+    const { target } = parsed.data
+    const byId = nodes.find(node => node.nodeId === target.toLowerCase())
+    const matches = byId ? [byId] : nodes.filter(node => node.title === target)
+    const node = matches[0]
+    if (!node) return fileCliError('file_not_connected')
+    if (matches.length > 1) return { ok: false, untrusted: true, error: 'file_ambiguous', candidates: matches.filter(match => linked(match.nodeId)) }
+    const ref = { workspaceId: actor.workspaceId, nodeId: node.nodeId }
+    const state = this.deps.state(ref)
+    if (!state || !linked(node.nodeId)) return fileCliError('file_not_connected')
+    if (!read?.success) return { ok: true, untrusted: true, file: publicCard(node, state) }
+
+    const request = read.data
+    const hash = state.revision?.hash
+    const revision = hash && this.deps.revision(ref, hash)
+    if (!revision) {
+      if ('cursor' in request) return fileCliError('file_stale_cursor')
+      return state.status === 'capturing' ? processing(null) : fileCliError('file_not_ready')
+    }
+    const binding = [revision.workspaceId, revision.nodeId, revision.generation, revision.hash].join(':')
+    let query: FileReadQuery
+    if ('cursor' in request) {
+      const [bound, decoded] = this.decode(request.cursor)
+      if (!decoded) return fileCliError('file_invalid_cursor')
+      if (bound !== binding) return fileCliError('file_stale_cursor')
+      query = decoded
+    } else {
+      query = {
+        from: 'from' in request ? request.from ?? 1 : 1,
+        offset: 0,
+        limit: 'limit' in request ? request.limit ?? defaultLimit : defaultLimit
+      }
+    }
+    const current = () => this.deps.revision(ref, revision.hash)?.generation === revision.generation
+    const wanted = () => this.deps.live(actor) && linked(node.nodeId)
+    const outcome = this.deps.jobs.read(revision, actor.agentId + ':' + actor.generation, wanted, current)
+    const result = outcome === 'processing' ? processing(revision.hash) : outcome === 'full' ? fileCliError('file_queue_full')
+      : 'error' in outcome ? fileCliError(outcome.error)
+        : readPage(revision, outcome.document, query, next => this.encode(binding, next))
+    if (!wanted()) return fileCliError('file_not_connected')
+    if (!current()) return fileCliError('cursor' in request ? 'file_stale_cursor' : 'file_not_ready')
+    return result
+  }
+
+  private mac(payload: string): Buffer {
+    return createHmac('sha256', this.secret).update(payload).digest()
+  }
+
+  private encode(binding: string, query: FileReadQuery): string {
+    const payload = Buffer.from(JSON.stringify([binding, query])).toString('base64url')
+    return payload + '.' + this.mac(payload).toString('hex')
+  }
+
+  private decode(cursor: string): [string?, FileReadQuery?] {
+    if (!/^[\w-]+\.[0-9a-f]{64}$/.test(cursor)) return []
+    const [payload, signature] = cursor.split('.')
+    if (!timingSafeEqual(this.mac(payload), Buffer.from(signature, 'hex'))) return []
+    const [binding, raw] = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+    const query = FileReadQuery.safeParse(raw)
+    return query.success ? [binding, query.data] : []
+  }
+}
+
+function publicCard(node: Node, { format, status, revision }: FileState): FileCliCard {
+  return { nodeId: node.nodeId, title: node.title, format, status, revision }
+}
+
+function safeEnd(text: string, offset: number, end: number): number {
+  const last = text.charCodeAt(end - 1), next = text.charCodeAt(end)
+  return end > offset && last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff ? end - 1 : end
+}
+
+function readPage(revision: ExtractionRevision, doc: ExtractedText, query: FileReadQuery, cursor: (query: FileReadQuery) => string): FileCliResult {
+  const total = doc.units.length, isPdf = revision.format === 'pdf'
+  const items: FileReadItem[] = []
+  const base = { ok: true, untrusted: true, revision: revision.hash, total, items } as const
+  if (isPdf && doc.noText) return { ...base, status: 'no_text', cursor: null, truncated: false }
+  if (query.from > Math.max(1, total)) return fileCliError('file_range_invalid')
+  const page = (from: number, offset: number, truncated: boolean): FileCliResult => ({
+    ...base, status: 'ready', truncated, cursor: from <= total ? cursor({ ...query, from, offset }) : null
+  })
+  const stop = Math.min(query.from + query.limit, total + 1)
+  for (let number = query.from; number < stop; number++) {
+    const text = doc.units[number - 1], offset = number === query.from ? query.offset : 0
+    const item = (end: number): FileReadItem => ({
+      anchor: { unit: isPdf ? 'page' : 'line', number, offset, quote: text.slice(offset, safeEnd(text, offset, Math.min(offset + 160, end))) },
+      text: text.slice(offset, end)
+    })
+    if (text.length - offset <= FILE_CLI_BYTES) {
+      items.push(item(text.length))
+      // Reserve byte space for the truncation flag if another item will be attempted.
+      if (fits(page(number + 1, 0, false))) continue
+      items.pop()
+    }
+    let low = offset + 1, high = Math.min(text.length - 1, offset + FILE_CLI_BYTES), best = offset
+    while (low <= high) {
+      const middle = (low + high) >>> 1
+      const end = safeEnd(text, offset, middle)
+      items.push(item(end))
+      const fitsPrefix = fits(page(number, end, true))
+      items.pop()
+      if (fitsPrefix) { best = end; low = middle + 1 }
+      else high = middle - 1
+    }
+    if (best > offset) items.push(item(best))
+    return page(number, best, true)
+  }
+  return page(stop, 0, false)
+}

@@ -9,6 +9,7 @@ import type { FileCopyHelper } from './windows-copy'
 type Stage = Awaited<ReturnType<FileSnapshots['capture']>>
 type Entry = {
   ref: FileRef
+  generation: number
   record: FileRecord
   status: FileStatus
   state: FileState
@@ -31,6 +32,7 @@ type Dependencies = {
 export class FileCards {
   private entries = new Map<string, Entry>()
   private sequence = 0
+  private generation = 0
   private closed = false
 
   constructor(private deps: Dependencies) {}
@@ -60,7 +62,7 @@ export class FileCards {
     const record = this.deps.records.get(ref)
     if (!record) return
     const status = record.revision ? 'changed' : 'capturing'
-    const entry: Entry = { ref, record, status, state: this.buildState(ref, record, status), abort: new AbortController(), locating: false }
+    const entry: Entry = { ref, record, generation: ++this.generation, status, state: this.buildState(ref, record, status), abort: new AbortController(), locating: false }
     this.entries.set(key, entry)
     this.arm(entry)
     if (record.revision) this.verify(entry)
@@ -143,16 +145,23 @@ export class FileCards {
       throw error
     }
     entry.record = { source_path: source.source_path, format: source.format, revision: stage.hash, fingerprint: stage.fingerprint, bytes: stage.bytes, verified: Number(stage.verified) }
-    if (stage.hash !== previous.revision || source.format !== previous.format) this.deps.revoke(entry.ref)
+    if (stage.hash !== previous.revision || source.format !== previous.format) this.revokeRevision(entry)
     if (source.source_path !== previous.source_path) this.disarm(entry)
     this.setStatus(entry, stage.verified ? 'ready' : 'unverified', true)
     if (stage.hash !== previous.revision) await this.deps.snapshots.remove(entry.ref, previous.revision)
   }
 
   snapshot(ref: FileRef, hash: string): { bytes: number; format: SavedFile['format'] } | undefined {
+    const revision = this.extractRevision(ref, hash)
+    if (revision) return { bytes: revision.bytes, format: revision.format }
+  }
+
+  extractRevision(ref: FileRef, hash: string) {
     if (!this.workspaceOpen(ref.workspaceId)) return
-    const record = this.entries.get(fileKey(ref))?.record
-    if (record?.revision === hash && record.bytes !== null) return { bytes: record.bytes, format: record.format }
+    const entry = this.entries.get(fileKey(ref))
+    const record = entry?.record
+    if (entry && record?.revision === hash && record.bytes !== null)
+      return { ...ref, hash, bytes: record.bytes, format: record.format, generation: entry.generation }
   }
 
   async externalPath(ref: FileRef): Promise<string> {
@@ -184,7 +193,7 @@ export class FileCards {
           if (!this.canVerify(entry, record)) return
           this.deps.records.clearRevision(entry.ref)
           entry.record = { ...record, revision: null, bytes: null, verified: null, fingerprint: null }
-          this.deps.revoke(entry.ref)
+          this.revokeRevision(entry)
           this.setStatus(entry, 'error', true)
           await this.deps.snapshots.remove(entry.ref, record.revision)
           return
@@ -232,6 +241,11 @@ export class FileCards {
     this.entries.delete(fileKey(entry.ref))
     entry.abort.abort()
     this.disarm(entry)
+    this.deps.revoke(entry.ref)
+  }
+
+  private revokeRevision(entry: Entry): void {
+    entry.generation = ++this.generation
     this.deps.revoke(entry.ref)
   }
 

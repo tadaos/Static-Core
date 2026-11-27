@@ -1,7 +1,7 @@
 // A TXT in the File card's viewer: read-only, numbered lines, no wrapping (a line is a line, as the agent's line
 // numbers will say). Only the lines near the visible area are in the DOM, so a 50 MiB log scrolls like a small one.
 import { findMatches, type Match } from './search'
-import type { DocumentView } from './view'
+import type { DocumentView, ViewReport } from './view'
 
 const LINE = 20, FONT = 13, OVERSCAN = 40
 // A line longer than this shows cut (with …); the search still covers all of it.
@@ -17,6 +17,9 @@ export function lineRange(scrollTop: number, viewport: number, lineHeight: numbe
 export class TxtView implements DocumentView {
   private scale = 1
   private matches: Match[] = []
+  private current = -1
+  private fitting = true
+  private lastZoom = ''
   private byLine = new Map<number, Match[]>()
   private frame: number | null = null
   private drawn: [number, number] = [0, -1]
@@ -24,7 +27,7 @@ export class TxtView implements DocumentView {
   private readonly scroller: HTMLDivElement
   private readonly sheet: HTMLDivElement
   private readonly longest: number
-  constructor(private readonly lines: string[], root: HTMLElement, private readonly report: { pages(line: number, total: number): void }) {
+  constructor(private readonly lines: string[], root: HTMLElement, private readonly report: ViewReport) {
     this.scroller = Object.assign(document.createElement('div'), { className: 'scroller' })
     this.sheet = Object.assign(document.createElement('div'), { className: 'sheet txt' })
     this.scroller.append(this.sheet)
@@ -33,6 +36,7 @@ export class TxtView implements DocumentView {
     this.scroller.addEventListener('scroll', () => this.schedule(), { passive: true })
     new ResizeObserver(() => this.schedule()).observe(this.scroller)
     this.layout()
+    this.apply(1)
   }
   get total() { return Math.max(1, this.lines.length) }
   private get lineHeight() { return Math.round(LINE * this.scale) }
@@ -77,7 +81,7 @@ export class TxtView implements DocumentView {
       for (const hit of hits) {
         if (hit.start >= shown.length) break
         if (hit.start > at) text.append(shown.slice(at, hit.start))
-        text.append(Object.assign(document.createElement('mark'), { className: 'hit', textContent: shown.slice(Math.max(at, hit.start), Math.min(shown.length, hit.end)) }))
+        text.append(Object.assign(document.createElement('mark'), { className: hit === this.matches[this.current] ? 'hit current' : 'hit', textContent: shown.slice(Math.max(at, hit.start), Math.min(shown.length, hit.end)) }))
         at = Math.max(at, Math.min(shown.length, hit.end))
       }
       if (at < shown.length) text.append(shown.slice(at))
@@ -87,16 +91,40 @@ export class TxtView implements DocumentView {
     return row
   }
   zoom(scale: number) {
-    if (scale === this.scale) return
-    const line = this.scroller.scrollTop / this.lineHeight
-    this.scale = scale
-    this.layout()
-    this.scroller.scrollTop = line * this.lineHeight
+    this.fitting = false
+    this.apply(scale)
   }
-  goTo(line: number) {
+  // Lines do not wrap, so a TXT "fitted to the width" is its 100%.
+  fit() {
+    this.fitting = true
+    this.apply(1)
+  }
+  private apply(scale: number) {
+    if (scale !== this.scale) {
+      const line = this.scroller.scrollTop / this.lineHeight
+      this.scale = scale
+      this.layout()
+      this.scroller.scrollTop = line * this.lineHeight
+    }
+    const key = `${this.scale}:${this.fitting}`
+    if (key !== this.lastZoom) { this.lastZoom = key; this.report.zoom(this.scale, this.fitting) }
+  }
+  goTo(line: number, match?: number) {
+    if (match !== undefined && this.matches[match]) return this.toCurrent(match)
     const index = Math.min(this.total, Math.max(1, line)) - 1
     this.scroller.scrollTop = Math.max(0, index * this.lineHeight - this.scroller.clientHeight / 3)
     this.flash(index)
+  }
+  // The hit as the current one: its line in view, redrawn with the mark, and the mark scrolled in sideways if needed.
+  private toCurrent(match: number) {
+    this.current = match
+    const index = this.matches[match].unit
+    const top = index * this.lineHeight
+    if (top < this.scroller.scrollTop || top > this.scroller.scrollTop + this.scroller.clientHeight - this.lineHeight)
+      this.scroller.scrollTop = Math.max(0, top - this.scroller.clientHeight / 3)
+    this.drawn = [0, -1]
+    this.update()
+    this.sheet.querySelector('mark.hit.current')?.scrollIntoView({ block: 'nearest', inline: 'center' })
   }
   private flash(index: number) {
     requestAnimationFrame(() => {
@@ -108,13 +136,10 @@ export class TxtView implements DocumentView {
     this.matches = findMatches(this.lines, query, 5000)
     this.byLine = new Map()
     for (const match of this.matches) this.byLine.set(match.unit, [...(this.byLine.get(match.unit) ?? []), match])
+    this.current = this.matches.length ? 0 : -1
     this.drawn = [0, -1]
     this.update()
-    const first = this.matches[0]
-    if (first) {
-      const top = first.unit * this.lineHeight
-      if (top < this.scroller.scrollTop || top > this.scroller.scrollTop + this.scroller.clientHeight - this.lineHeight) this.goTo(first.unit + 1)
-    }
+    if (this.matches[0]) this.toCurrent(0)
     return this.matches
   }
   pageOf(node: Node | null): number | null {

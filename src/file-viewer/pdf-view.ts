@@ -5,21 +5,20 @@
 import { getDocument, GlobalWorkerOptions, InvalidPDFException, PasswordException, RenderingCancelledException, TextLayer, type PDFDocumentProxy, type PDFPageProxy, type RenderTask } from 'pdfjs-dist'
 import type { TextContent, TextItem } from 'pdfjs-dist/types/src/display/api'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
-import { stack, pageAt, visibleRange, type Size } from './layout'
+import { CSS_UNITS, fitScale, stack, pageAt, visibleRange, type Size } from './layout'
 import { findMatches, type Match } from './search'
-import type { DocumentView, ViewError } from './view'
+import type { DocumentView, ViewError, ViewReport } from './view'
 
 GlobalWorkerOptions.workerSrc = workerUrl
-// CSS pixels per PDF point at 100% (the size the page has on paper, as pdf.js's own viewer).
-const CSS_UNITS = 96 / 72
 // A canvas never above this many pixels (zoomed-in large pages draw at a lower resolution instead of failing).
 const MAX_PIXELS = 16_777_216
 const HIGHLIGHT_LIMIT = 5000
 
 type Slot = { element: HTMLDivElement; drawn: number; task: RenderTask | null; layer: TextLayer | null; token: number }
 type PageText = { text: string; starts: number[]; lengths: number[] }
+type Report = ViewReport & { noText(): void }
 
-export async function openPdf(data: ArrayBuffer, root: HTMLElement, report: { pages(page: number, total: number): void; noText(): void }): Promise<DocumentView> {
+export async function openPdf(data: ArrayBuffer, root: HTMLElement, report: Report): Promise<DocumentView> {
   const assets = new URL('pdfjs/', location.href).href
   const task = getDocument({
     data: new Uint8Array(data), cMapUrl: `${assets}cmaps/`, cMapPacked: true, standardFontDataUrl: `${assets}standard_fonts/`,
@@ -46,18 +45,27 @@ class PdfView implements DocumentView {
   private contents: (TextContent | null)[] = []
   private textsDone: Promise<void> = Promise.resolve()
   private matches: Match[] = []
+  private current = -1
+  private reveal = false
   private query = ''
   private frame: number | null = null
   private lastReported = ''
+  private lastZoom = ''
+  private fitting = false
+  private fitTimer: ReturnType<typeof setTimeout> | undefined
   private readonly scroller: HTMLDivElement
   private readonly sheet: HTMLDivElement
-  constructor(private readonly doc: PDFDocumentProxy, root: HTMLElement, private readonly report: { pages(page: number, total: number): void; noText(): void }) {
+  constructor(private readonly doc: PDFDocumentProxy, root: HTMLElement, private readonly report: Report) {
     this.scroller = Object.assign(document.createElement('div'), { className: 'scroller' })
     this.sheet = Object.assign(document.createElement('div'), { className: 'sheet pdf' })
     this.scroller.append(this.sheet)
     root.replaceChildren(this.scroller)
     this.scroller.addEventListener('scroll', () => this.schedule(), { passive: true })
-    new ResizeObserver(() => this.schedule()).observe(this.scroller)
+    // Resizing the card (or maximizing it, or the grid) refits while fitted; debounced, since a zoom redraws every page.
+    new ResizeObserver(() => {
+      this.schedule()
+      if (this.fitting) { clearTimeout(this.fitTimer); this.fitTimer = setTimeout(() => this.refit(), 100) }
+    }).observe(this.scroller)
   }
   get total() { return this.doc.numPages }
 
@@ -73,6 +81,8 @@ class PdfView implements DocumentView {
       return { element, drawn: 0, task: null, layer: null, token: 0 }
     })
     this.layout()
+    // A document opens fitted to the width (the card may then ask for its own zoom).
+    this.fitting = true; this.refit()
     this.textsDone = this.readPages()
     return this
   }
@@ -89,7 +99,7 @@ class PdfView implements DocumentView {
       this.texts[index] = pageText(content)
       if (this.texts[index]!.text.trim()) any = true
     }
-    if (changed) this.relayout()
+    if (changed) { this.relayout(); this.refit() }
     if (!any) this.report.noText()
   }
 
@@ -98,10 +108,10 @@ class PdfView implements DocumentView {
     const { tops, total } = stack(this.sizes, css)
     this.tops = tops; this.heights = this.sizes.map(size => Math.round(size.height * css))
     this.sheet.style.height = `${total}px`
-    this.sheet.style.width = `${Math.max(...this.sizes.map(size => Math.round(size.width * css))) + 24}px`
+    this.sheet.style.width = `${Math.max(...this.sizes.map(size => Math.floor(size.width * css))) + 24}px`
     this.slots.forEach((slot, index) => {
       const style = slot.element.style
-      style.top = `${tops[index]}px`; style.width = `${Math.round(this.sizes[index].width * css)}px`; style.height = `${this.heights[index]}px`
+      style.top = `${tops[index]}px`; style.width = `${Math.floor(this.sizes[index].width * css)}px`; style.height = `${this.heights[index]}px`
       // The text layer's sizes are pdf.js CSS math over these (setLayerDimensions); without them it collapses.
       style.setProperty('--scale-factor', String(css)); style.setProperty('--user-unit', '1'); style.setProperty('--total-scale-factor', String(css))
       style.setProperty('--scale-round-x', '1px'); style.setProperty('--scale-round-y', '1px')
@@ -166,6 +176,22 @@ class PdfView implements DocumentView {
     try { await slot.layer.render() } catch { return }
     if (token !== slot.token) return
     this.mark(index)
+    if (this.reveal && this.matches[this.current]?.unit === index) this.showCurrent()
+  }
+  // The current hit centered in view, once its page is drawn (virtualized pages draw only near the visible area).
+  private showCurrent() {
+    const mark = this.slots[this.matches[this.current]?.unit]?.element.querySelector('mark.hit.current')
+    if (!mark) return
+    this.reveal = false
+    mark.scrollIntoView({ block: 'center', inline: 'center' })
+  }
+  private toCurrent() {
+    const hit = this.matches[this.current]
+    if (!hit) return
+    this.slots.forEach((slot, index) => { if (slot.layer) this.mark(index) })
+    this.reveal = true
+    if (this.slots[hit.unit].layer) this.showCurrent()
+    if (this.reveal) this.scroller.scrollTop = this.tops[hit.unit] - 6
   }
   // The hits on one drawn page, marked in its text layer (each item's span holds exactly its string).
   private mark(index: number) {
@@ -173,6 +199,7 @@ class PdfView implements DocumentView {
     if (!layer || !text) return
     const divs = layer.textDivs, strings = layer.textContentItemsStr
     divs.forEach((div, item) => { if (div.firstElementChild) div.textContent = strings[item] })
+    const current = this.matches[this.current]
     const hits = this.matches.filter(match => match.unit === index)
     if (!hits.length) return
     divs.forEach((div, item) => {
@@ -184,7 +211,7 @@ class PdfView implements DocumentView {
       for (const hit of inside) {
         const from = Math.max(0, hit.start - start), to = Math.min(string.length, hit.end - start)
         if (from > at) parts.push(document.createTextNode(string.slice(at, from)))
-        parts.push(Object.assign(document.createElement('mark'), { className: 'hit', textContent: string.slice(Math.max(from, at), to) }))
+        parts.push(Object.assign(document.createElement('mark'), { className: hit === current ? 'hit current' : 'hit', textContent: string.slice(Math.max(from, at), to) }))
         at = Math.max(at, to)
       }
       if (at < string.length) parts.push(document.createTextNode(string.slice(at)))
@@ -193,14 +220,31 @@ class PdfView implements DocumentView {
   }
 
   zoom(scale: number) {
-    if (scale === this.scale) return
-    const anchor = this.anchor()
-    this.scale = scale
-    for (const slot of this.slots) this.clear(slot)
-    this.layout()
-    this.scroller.scrollTop = this.tops[anchor.page] + anchor.fraction * this.heights[anchor.page]
+    this.fitting = false
+    this.apply(scale)
   }
-  goTo(page: number) {
+  fit() {
+    this.fitting = true
+    this.refit()
+  }
+  // While fitted: the scale that fits the widest page to the scroller (not while the page is hidden, width ~0).
+  private refit() {
+    if (!this.fitting || this.scroller.clientWidth < 48) return
+    this.apply(fitScale(this.sizes, this.scroller.clientWidth))
+  }
+  private apply(scale: number) {
+    if (scale !== this.scale) {
+      const anchor = this.anchor()
+      this.scale = scale
+      for (const slot of this.slots) this.clear(slot)
+      this.layout()
+      this.scroller.scrollTop = this.tops[anchor.page] + anchor.fraction * this.heights[anchor.page]
+    }
+    const key = `${this.scale}:${this.fitting}`
+    if (key !== this.lastZoom) { this.lastZoom = key; this.report.zoom(this.scale, this.fitting) }
+  }
+  goTo(page: number, match?: number) {
+    if (match !== undefined && this.matches[match]) { this.current = match; return this.toCurrent() }
     const index = Math.min(this.total, Math.max(1, page)) - 1
     this.scroller.scrollTop = this.tops[index] - 6
   }
@@ -209,10 +253,12 @@ class PdfView implements DocumentView {
     await this.textsDone
     if (query !== this.query) return []
     this.matches = findMatches(this.texts.map(text => text?.text ?? ''), query, HIGHLIGHT_LIMIT)
+    this.current = this.matches.length ? 0 : -1
+    this.reveal = false
     this.slots.forEach((slot, index) => { if (slot.layer) this.mark(index) })
     if (this.matches[0]) {
       const index = this.matches[0].unit
-      if (this.tops[index] > this.scroller.scrollTop + this.scroller.clientHeight || this.tops[index] + this.heights[index] < this.scroller.scrollTop) this.goTo(index + 1)
+      if (this.tops[index] > this.scroller.scrollTop + this.scroller.clientHeight || this.tops[index] + this.heights[index] < this.scroller.scrollTop) this.toCurrent()
     }
     return this.matches
   }

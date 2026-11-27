@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { findMatches, fold } from './search'
-import { fitWidth, pageAt, stack, stepZoom, visibleRange } from './layout'
+import { CSS_UNITS, fitScale, fitWidth, pageAt, stack, stepZoom, visibleRange } from './layout'
 import { decodeText, splitLines } from './text-decode'
 import { lineRange } from './txt-view'
 
@@ -47,6 +47,13 @@ describe('layout', () => {
     expect(stepZoom(0.25, -1)).toBe(0.25)
   })
   it('fits the widest page to the width', () => { expect(fitWidth(sizes, 824, 12)).toBe(1) })
+  it('fits PDF points in CSS pixels and never overflows the width', () => {
+    const a4 = [{ width: 595.28, height: 841.89 }]
+    const scale = fitScale(a4, 460)
+    expect(scale).toBeCloseTo((460 - 24) / (595.28 * CSS_UNITS), 2)
+    expect(Math.floor(595.28 * CSS_UNITS * scale) + 24).toBeLessThanOrEqual(460)
+    expect(fitScale(a4, 10)).toBe(0.25)
+  })
 })
 
 describe('txt lines', () => {

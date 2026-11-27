@@ -8,7 +8,7 @@ import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
 import type { MenuEntry } from '../menus/ContextMenu'
 import { attachInTurn } from './attach-queue'
 import { CardHeader, Context, Ports, Shield, useDropTarget, type CardBodyProps } from './context'
-import { ACTION_LABEL, STATUS, newerState, previewProblem, revisionLabel, unitName, zoomLabel, type FileAction, type PreviewError } from './file-state'
+import { ACTION_LABEL, STATUS, newerState, previewKey, previewProblem, revisionLabel, stepMatch, unitName, zoomLabel, type FileAction, type PreviewError } from './file-state'
 
 const clean = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 const ATTACH_TIMEOUT = 35000
@@ -39,15 +39,16 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
   }, [workspaceId, id])
   const format = state?.format ?? (data.format === 'txt' ? 'txt' : 'pdf')
   const hash = state?.revision?.hash ?? null
+  const key = previewKey(hash, format)
 
-  // The preview's reservation, one per mounted revision; replaced when the hash changes or the preview is reloaded.
+  // The preview's reservation, one per mounted revision and format; replaced when either changes or on reload.
   const [reservation, setReservation] = useState<FileViewReservation | null>(null)
   const binding = useRef<FileViewBinding | null>(null)
   const attached = useRef<(() => void) | null>(null)
   const [attempt, setAttempt] = useState(0), [stalled, setStalled] = useState(false)
   const [ready, setReady] = useState(false), [problem, setProblem] = useState<PreviewError | null>(null)
   useEffect(() => {
-    if (!hash) return
+    if (!key || !hash) return
     let alive = true, mine: FileViewBinding | null = null
     setStalled(false); setProblem(null); setReady(false)
     void attachInTurn(async () => {
@@ -67,7 +68,7 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
       setReservation(null)
       if (mine) void api.fileReleaseView(mine).catch(() => {})
     }
-  }, [workspaceId, id, hash, attempt])
+  }, [workspaceId, id, key, attempt])
   const reload = () => setAttempt(value => value + 1)
 
   // The page's side: zoom, search and position. Commands to a stale view mean a new reservation.
@@ -75,26 +76,34 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
   const [query, setQuery] = useState(''), [results, setResults] = useState<Results | null>(null), [showResults, setShowResults] = useState(false)
   const [position, setPosition] = useState<{ page: number; total: number } | null>(null), [typedPage, setTypedPage] = useState<string | null>(null)
   const [selected, setSelected] = useState(0)
+  // Fitted to the width until the reader picks a zoom (the page refits on every resize while fitted); the scale shown
+  // is the one the page reports.
+  const [fitting, setFitting] = useState(true)
+  const [noText, setNoText] = useState(false)
+  const [hit, setHit] = useState(-1)
+  const searched = useRef('')
   const command = (next: FileViewCommand) => {
     const current = binding.current
     if (!current) return
     void api.fileViewCommand({ binding: current, command: next }).catch(error => { if (/file_stale_view/.test(clean(error))) reload() })
   }
-  const sent = useRef({ scale: 1, query: '' }); sent.current = { scale, query }
+  const sent = useRef({ scale: 1, query: '', fitting: true }); sent.current = { scale, query, fitting }
   useEffect(() => api.onFileViewEvent(({ binding: from, event }) => {
     const current = binding.current
     if (!current || from.viewId !== current.viewId || from.generation !== current.generation) return
     if (event.type === 'ready') {
       setReady(true); setProblem(null)
-      // A new page starts at 100% with no search: it gets this card's.
-      if (sent.current.scale !== 1) command({ type: 'zoom', scale: sent.current.scale })
-      if (sent.current.query.trim()) command({ type: 'search', query: sent.current.query })
+      // A new page opens fitted with no search: it gets this card's zoom and search.
+      command(sent.current.fitting ? { type: 'fit' } : { type: 'zoom', scale: sent.current.scale })
+      if (sent.current.query.trim()) { searched.current = sent.current.query; command({ type: 'search', query: sent.current.query }) }
     } else if (event.type === 'error') setProblem(event.code)
     else if (event.type === 'pages') setPosition({ page: event.page, total: event.total })
-    else if (event.type === 'searchResults') setResults(event)
+    else if (event.type === 'searchResults') { setResults(event); setHit(event.matches.length ? 0 : -1) }
     else if (event.type === 'selection') setSelected(event.text.length)
+    else if (event.type === 'zoom') setScale(event.scale)
+    else if (event.type === 'noText') setNoText(true)
   }), [])
-  useEffect(() => { setResults(null); setPosition(null); setSelected(0) }, [reservation?.binding.viewId])
+  useEffect(() => { setResults(null); setPosition(null); setSelected(0); setNoText(false); setHit(-1) }, [reservation?.binding.viewId])
   // The webview's element tells when it attached: the next card may then attach its own.
   const view = useRef<HTMLWebViewElement>(null)
   useEffect(() => {
@@ -106,15 +115,27 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
   }, [reservation])
   useEffect(() => { if (!active) view.current?.blur() }, [active])
 
-  const zoom = (next: number) => { setScale(next); command({ type: 'zoom', scale: next }) }
+  const zoom = (next: number) => { setFitting(false); setScale(next); command({ type: 'zoom', scale: next }) }
+  const fit = () => { setFitting(true); command({ type: 'fit' }) }
   const searchTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const search = (text: string, now = false) => {
     setQuery(text)
     clearTimeout(searchTimer.current)
-    if (!text.trim()) { setResults(null); setShowResults(false) }
-    searchTimer.current = setTimeout(() => command({ type: 'search', query: text.slice(0, 512) }), now ? 0 : 300)
+    if (!text.trim()) { setResults(null); setShowResults(false); setHit(-1) }
+    searchTimer.current = setTimeout(() => { searched.current = text; command({ type: 'search', query: text.slice(0, 512) }) }, now ? 0 : 300)
   }
   const goTo = (page: number) => { if (Number.isInteger(page) && page >= 1) command({ type: 'goTo', page: position ? Math.min(page, position.total) : page }) }
+  // A hit of the list (its index in the page's results): the page scrolls to it and marks it as the current one.
+  const goToMatch = (index: number) => {
+    const match = results?.matches[index]
+    if (!match) return
+    setHit(index); command({ type: 'goTo', page: match.page, match: index })
+  }
+  // Enter searches what was typed; on the same text it goes to the next hit (Shift+Enter, the previous one).
+  const enter = (back: boolean) => {
+    if (query !== searched.current || !results) return search(query, true)
+    if (results.matches.length) goToMatch(stepMatch(hit, results.matches.length, back ? -1 : 1))
+  }
 
   const fail = (error: unknown) => context.error(clean(error))
   const act = (action: FileAction | 'reload') => {
@@ -141,6 +162,7 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
         <button type="button" aria-label="Diminuir zoom" title="Diminuir zoom" disabled={!ready} onClick={() => zoom(stepZoom(scale, -1))}>−</button>
         <button type="button" className="file-zoom" aria-label="Zoom 100%" title="Voltar a 100%" disabled={!ready} onClick={() => zoom(1)}>{zoomLabel(scale)}</button>
         <button type="button" aria-label="Aumentar zoom" title="Aumentar zoom" disabled={!ready} onClick={() => zoom(stepZoom(scale, 1))}>+</button>
+        <button type="button" className={`file-fit${fitting ? ' on' : ''}`} aria-label="Ajustar à largura" aria-pressed={fitting} title="Ajustar à largura (acompanha o tamanho do card)" disabled={!ready} onClick={fit}>↔</button>
       </span>
       <span className="file-group">
         <button type="button" aria-label={`${unit} anterior`} disabled={!ready || !position || position.page <= 1} onClick={() => position && goTo(position.page - 1)}>‹</button>
@@ -152,9 +174,9 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
       </span>
       <span className="file-group file-search">
         <input type="search" aria-label="Buscar no arquivo" placeholder="Buscar" spellCheck={false} disabled={!ready} value={query} maxLength={512}
-          onChange={event => search(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { search(query, true); if (results?.matches.length) setShowResults(true) } else if (event.key === 'Escape') search('', true) }}/>
-        {results && <button type="button" className="file-count" aria-expanded={showResults} aria-label="Resultados da busca" title="Mostrar a lista de resultados" onClick={() => setShowResults(value => !value)}>
-          {results.matches.length ? `${results.matches.length}${results.truncated ? '+' : ''}` : 'nenhum'}</button>}
+          onChange={event => search(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') enter(event.shiftKey); else if (event.key === 'Escape') search('', true) }}/>
+        {results && <button type="button" className="file-count" aria-expanded={showResults} aria-label="Resultados da busca" title="Mostrar a lista de resultados (Enter vai ao próximo)" onClick={() => setShowResults(value => !value)}>
+          {results.matches.length ? `${hit >= 0 ? `${hit + 1}/` : ''}${results.matches.length}${results.truncated ? '+' : ''}` : 'nenhum'}</button>}
       </span>
       <span className="file-group file-actions">
         <button type="button" title="Capturar o último salvamento do arquivo" onClick={() => act('refresh')} disabled={state?.status === 'capturing'}>Atualizar</button>
@@ -166,12 +188,13 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
     {status?.hint && <p className="card-hint file-hint" role="status">{status.hint}{status.actions.map(action => <button key={action} className="nodrag" onClick={() => act(action)}>{ACTION_LABEL[action]}</button>)}</p>}
     {preview && <p className="card-hint file-hint" role="status">{preview.text}<button className="nodrag" onClick={() => act(preview.action)}>{preview.action === 'reload' ? 'Recarregar prévia' : ACTION_LABEL.openExternal}</button></p>}
     {stalled && <p className="card-hint file-hint" role="status">A prévia não abriu.<button className="nodrag" onClick={reload}>Tentar de novo</button></p>}
+    {noText && !preview && <p className="card-hint file-hint file-notext" role="status" title="Nenhuma página tem texto: dá para ver as páginas, mas não buscar nem copiar o texto.">Sem texto (digitalizado)</p>}
     {ports}<div className="card-body nodrag nowheel">
       {reservation && <webview key={reservation.binding.viewId} ref={view} className="file-view" partition={reservation.partition} src={reservation.src}/>}
       {!hash && <p className="file-empty">{state ? (status?.hint ?? 'Sem prévia ainda.') : 'Abrindo o arquivo…'}</p>}
       {showResults && results && <aside className="file-results nowheel" aria-label="Resultados da busca">
         <header><span>{results.matches.length ? `${results.matches.length}${results.truncated ? ' primeiros' : ''} resultados` : 'Nenhum resultado'}</span><button type="button" aria-label="Fechar resultados" onClick={() => setShowResults(false)}>✕</button></header>
-        <ol>{results.matches.map((match, index) => <li key={index}><button type="button" onClick={() => goTo(match.page)}><small>{unit} {match.page}</small>{match.text}</button></li>)}</ol>
+        <ol>{results.matches.map((match, index) => <li key={index}><button type="button" className={index === hit ? 'current' : undefined} aria-current={index === hit || undefined} onClick={() => goToMatch(index)}><small>{unit} {match.page}</small>{match.text}</button></li>)}</ol>
       </aside>}
       <Shield active={active}/>
     </div>

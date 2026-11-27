@@ -837,11 +837,19 @@ try {
   await until('PDF com 2 páginas', async () => (await pdfCard.locator('.file-total').innerText()).includes('2'))
   await until('PDF desenhado com camada de texto', async () => (await guests("document.querySelectorAll('.page canvas').length > 0 && document.querySelector('.textLayer span') !== null")).includes(true), 20000)
   if (!(await pdfCard.locator('footer').innerText()).includes('rev. ')) throw new Error('Card de Arquivo sem revisão no rodapé')
+  // F1b: opens fitted to the width (an A4 in a 440 px card is below 100%, no sideways scroll) and in the user's theme.
+  await until('PDF ajustado à largura', async () => (await pdfCard.locator('.file-zoom').innerText()) !== '100%' && await pdfCard.getByRole('button', { name: 'Ajustar à largura' }).getAttribute('aria-pressed') === 'true')
+  if (!(await guests("(s => s && s.scrollWidth <= s.clientWidth)(document.querySelector('.scroller'))")).includes(true)) throw new Error('PDF ajustado ainda rola para o lado')
+  const appAccent = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sc-accent').trim().toLowerCase())
+  if (!(await guests("getComputedStyle(document.documentElement).getPropertyValue('--sc-accent').trim().toLowerCase()")).includes(appAccent)) throw new Error(`Prévia fora do tema do app (${appAccent})`)
+  await pdfCard.getByRole('button', { name: 'Zoom 100%', exact: true }).click()
+  await until('zoom do PDF a 100%', async () => (await pdfCard.locator('.file-zoom').innerText()) === '100%')
   await pdfCard.getByRole('button', { name: 'Aumentar zoom', exact: true }).click()
   await until('zoom do PDF a 110%', async () => (await pdfCard.locator('.file-zoom').innerText()) === '110%')
+  if (await pdfCard.getByRole('button', { name: 'Ajustar à largura' }).getAttribute('aria-pressed') !== 'false') throw new Error('Zoom manual não saiu do ajuste à largura')
   await pdfCard.getByRole('searchbox', { name: 'Buscar no arquivo' }).fill('ALVO')
   await pdfCard.getByRole('searchbox', { name: 'Buscar no arquivo' }).press('Enter')
-  await until('busca no PDF achou 2', async () => (await pdfCard.getByRole('button', { name: 'Resultados da busca' }).innerText().catch(() => '')) === '2')
+  await until('busca no PDF achou 2', async () => (await pdfCard.getByRole('button', { name: 'Resultados da busca' }).innerText().catch(() => '')) === '1/2')
   await until('marcas da busca no PDF', async () => (await guests("document.querySelectorAll('.textLayer mark.hit').length")).some(count => count >= 1), 15000)
   // The list is inside the body, under the shield while the card is not the active one.
   const activateFile = async card => { const cover = card.locator('.card-shield'); if (await cover.count()) await cover.click() }
@@ -851,19 +859,28 @@ try {
   const results = pdfCard.getByRole('complementary', { name: 'Resultados da busca' })
   await results.getByRole('button').filter({ hasText: 'Página 2' }).click()
   await until('resultado levou à página 2', async () => (await pdfCard.getByRole('textbox', { name: 'Página', exact: true }).inputValue()) === '2')
+  await until('acerto atual destacado na página 2', async () => (await guests("document.querySelector('.textLayer mark.hit.current')?.closest('.page')?.dataset.page ?? null")).includes('2'), 15000)
+  if ((await pdfCard.getByRole('button', { name: 'Resultados da busca' }).innerText()) !== '2/2') throw new Error('Contador da busca não acompanhou o acerto atual')
+  // Back to fitted: maximizing refits to the bigger body, restoring refits back.
+  await pdfCard.getByRole('button', { name: 'Ajustar à largura' }).click()
+  await until('PDF de novo ajustado', async () => await pdfCard.getByRole('button', { name: 'Ajustar à largura' }).getAttribute('aria-pressed') === 'true' && (await pdfCard.locator('.file-zoom').innerText()) !== '110%')
+  const fittedSmall = parseInt(await pdfCard.locator('.file-zoom').innerText())
   // Maximized, the preview fills the card's body and keeps its pages; Restaurar puts it back.
   await pdfCard.getByRole('button', { name: 'Maximizar contrato.pdf', exact: true }).click()
   await page.waitForTimeout(400)
   const filled = await pdfCard.evaluate(card => { const body = card.querySelector('.card-body').getBoundingClientRect(), view = card.querySelector('webview').getBoundingClientRect(); return Math.abs(view.width - body.width) < 2 && Math.abs(view.height - body.height) < 2 && body.width > 600 })
   if (!filled) throw new Error('Prévia do Arquivo não preencheu o card maximizado')
   await until('PDF maximizado continua desenhado', async () => (await guests("document.querySelectorAll('.page canvas').length")).some(count => count > 0))
+  await until('PDF reajustado ao maximizar', async () => parseInt(await pdfCard.locator('.file-zoom').innerText()) > fittedSmall)
   await pdfCard.getByRole('button', { name: 'Restaurar contrato.pdf', exact: true }).click()
+  await until('PDF reajustado ao restaurar', async () => parseInt(await pdfCard.locator('.file-zoom').innerText()) === fittedSmall)
   // A second File (TXT) beside the first and the Portal: each attaches in its turn, both stay alive.
   const txtCard = await openFile('notas.txt', 300, 320, 440, 260)
   await until('TXT com 300 linhas', async () => (await txtCard.locator('.file-total').innerText()).includes('300'))
   await until('TXT numerado e virtualizado', async () => (await guests("document.querySelector('.sheet.txt') ? document.querySelectorAll('.line').length : null")).some(count => count > 0 && count < 300))
   await txtCard.getByRole('searchbox', { name: 'Buscar no arquivo' }).fill('acao')
-  await until('busca no TXT ignora acento', async () => (await txtCard.getByRole('button', { name: 'Resultados da busca' }).innerText().catch(() => '')) === '1')
+  await until('busca no TXT ignora acento', async () => (await txtCard.getByRole('button', { name: 'Resultados da busca' }).innerText().catch(() => '')) === '1/1')
+  await until('acerto atual marcado no TXT', async () => (await guests("document.querySelector('.sheet.txt mark.hit.current')?.textContent ?? null")).includes('Ação'))
   await txtCard.getByRole('textbox', { name: 'Linha', exact: true }).fill('250')
   await txtCard.getByRole('textbox', { name: 'Linha', exact: true }).press('Enter')
   await until('TXT foi à linha 250', async () => Number(await txtCard.getByRole('textbox', { name: 'Linha', exact: true }).inputValue()) >= 200)
@@ -880,7 +897,7 @@ try {
   if (!(await guests("document.querySelectorAll('.page canvas').length")).some(count => count > 0)) throw new Error('Remover o TXT derrubou a prévia do PDF')
   await removeFile(pdfCard, 'contrato.pdf')
   const scannedCard = await openFile('digitalizado.pdf', 40, 80, 440, 440)
-  await until('PDF sem texto avisado', async () => (await guests("document.getElementById('notice').hidden ? '' : document.getElementById('notice').textContent")).some(text => text?.includes('não tem texto')), 20000)
+  await until('PDF sem texto avisado no card', async () => (await scannedCard.locator('.file-notext').innerText().catch(() => '')).includes('Sem texto (digitalizado)'), 20000)
   await removeFile(scannedCard, 'digitalizado.pdf')
   await page.waitForTimeout(500)
   const leftFiles = await page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id).layout.nodes.filter(node => node.type === 'file').length, projectB.id)
@@ -1260,6 +1277,86 @@ try {
   const inherited = await portalCommand('read')
   if (inherited.status !== 0 || inherited.json?.ok !== true) throw new Error('Um novo agente no mesmo card não herdou o Portal: ' + JSON.stringify(inherited))
   await until('terminal de B de volta ao tamanho do canvas', async () => (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).cols === canvasB.cols)
+  // Arquivo F2: the same fake agent reads snapshots over the real CLI and pipe.
+  {
+    const workspaceId = projectB.id
+    await application.evaluate(({ app, BrowserWindow, dialog }, paths) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [paths.shift()] })
+      const canvas = BrowserWindow.getAllWindows()[0].webContents.getOSProcessId()
+      const extractorWindows = []
+      const observe = (_event, child) => {
+        const contents = child.webContents
+        contents.once('did-finish-load', () => {
+          if (contents.getURL().startsWith('stcore-extract://'))
+            extractorWindows.push({ process: contents.getOSProcessId(), canvas, visible: child.isVisible(), persistent: contents.session.isPersistent() })
+        })
+      }
+      app.on('browser-window-created', observe)
+      globalThis.smokeExtractorWindows = extractorWindows
+      globalThis.smokeStopExtractorObserver = () => app.removeListener('browser-window-created', observe)
+    }, [pdfFile, txtFile, scannedFile])
+    const open = () => page.evaluate(workspaceId => window.stcore.fileOpen({ workspaceId, position: { x: 3000, y: 3000 } }), workspaceId)
+    const files = []
+    try {
+      for (let index = 0; index < 3; index++) files.push((await open()).node)
+      const [pdf, txt, scanned] = files
+      const unlinked = await agentRun(['file', 'read', pdf.id])
+      if (unlinked.status !== 3 || unlinked.json?.error !== 'file_not_connected') throw new Error('F2: leu PDF sem aresta')
+      await page.evaluate(async ({ workspaceId, terminal, files }) => {
+        const { layout } = (await window.stcore.workspaces()).find(w => w.id === workspaceId)
+        const edges = files.map(source => ({ id: 'file-smoke-' + source, source, target: terminal }))
+        await window.stcore.saveLayout(workspaceId, { ...layout, edges: [...layout.edges, ...edges] })
+      }, { workspaceId, terminal: terminalB.id, files: files.map(file => file.id) })
+      const listed = await agentRun(['file', 'list'])
+      if (listed.status !== 0 || listed.json?.files?.length !== 3 || !listed.json.files.some(file => file.nodeId === txt.id))
+        throw new Error('F2: lista de arquivos ligados: ' + JSON.stringify(listed))
+      const info = await agentRun(['file', 'info', pdf.id])
+      if (info.status !== 0 || info.json?.file?.title !== pdf.data.title || Object.hasOwn(info.json.file, 'source_path'))
+        throw new Error('F2: info: ' + JSON.stringify(info))
+      const initial = await agentRun(['file', 'read', pdf.data.title, '--limit', '1'])
+      if (initial.status !== 0 || initial.json?.status !== 'processing' || !(initial.json.retry_after_ms > 0))
+        throw new Error('F2: o primeiro read deve anunciar processing: ' + JSON.stringify(initial))
+      await page.waitForTimeout(initial.json.retry_after_ms)
+      const read = async (card, ...options) => {
+        const args = ['file', 'read', card, ...options]
+        let result
+        await until('extração para CLI de ' + card, async () => {
+          result = await agentRun(args)
+          if (result.status !== 0) throw new Error('F2: ' + JSON.stringify(result))
+          if (result.json?.status !== 'processing') return true
+          await new Promise(resolve => setTimeout(resolve, result.json.retry_after_ms))
+          return false
+        }, 25000)
+        if (!result.json?.untrusted || Buffer.byteLength(result.stdout, 'utf8') > 65536 ||
+          result.stdout.includes(JSON.stringify(directory).slice(1, -1))) throw new Error('F2: envelope de leitura inválido')
+        return result.json
+      }
+      const pageOne = await read(pdf.data.title, '--limit', '1')
+      const pageTwo = await read(pdf.id, '--cursor', pageOne.cursor)
+      if (!pageOne.items?.[0]?.anchor.quote.includes('Contrato de teste') || pageOne.items[0].anchor.unit !== 'page' ||
+        pageTwo.items?.[0]?.anchor.number !== 2 || !pageTwo.items[0].text.includes('pagina dois') ||
+        pageOne.revision !== pageTwo.revision) throw new Error('F2: paginação PDF: ' + JSON.stringify({ pageOne, pageTwo }))
+      const line = await read(txt.id, '--from', '2', '--limit', '1')
+      if (line.items?.[0]?.text !== 'Ação com alvo' || line.items[0].anchor.unit !== 'line' || line.items[0].anchor.number !== 2)
+        throw new Error('F2: linhas do TXT: ' + JSON.stringify(line))
+      if ((await read(scanned.id)).status !== 'no_text') throw new Error('F2: PDF digitalizado sem estado próprio')
+      const extractors = await application.evaluate(() => globalThis.smokeExtractorWindows)
+      if (extractors.length !== 3 || extractors.some(entry => !entry.process || entry.process === entry.canvas || entry.visible || entry.persistent))
+        throw new Error('F2: isolamento das janelas de extração: ' + JSON.stringify(extractors))
+      await page.evaluate(async ({ workspaceId, nodeId }) => {
+        const { layout } = (await window.stcore.workspaces()).find(w => w.id === workspaceId)
+        await window.stcore.saveLayout(workspaceId, { ...layout, edges: layout.edges.filter(edge => edge.id !== 'file-smoke-' + nodeId) })
+      }, { workspaceId, nodeId: pdf.id })
+      const revoked = await agentRun(['file', 'read', pdf.id, '--cursor', pageOne.cursor])
+      if (revoked.status !== 3 || revoked.json?.error !== 'file_not_connected') throw new Error('F2: cursor liberou texto após remover a aresta')
+    } finally {
+      await application.evaluate(({ dialog }) => {
+        globalThis.smokeStopExtractorObserver()
+        dialog.showOpenDialog = globalThis.smokeOpenDialog
+      })
+      for (const file of files) await page.evaluate(ref => window.stcore.fileRemove(ref), { workspaceId, nodeId: file.id })
+    }
+  }
   // B2 part 1: the user's "Smoke" component (Olá's files), installed in this run's components folder, is created from the menu; its
   // page (sandboxed iframe, CSP from the protocol, SDK at /__sdk/v1.js) completes the handshake through main and gets
   // its port; a change to one of its files reloads it as a new instance, connected again. No CSP violation is logged.
@@ -2289,5 +2386,5 @@ try {
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close(); fixture.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'File cards (Arquivo F1): a text PDF and a TXT from main\'s picker beside the Portal, each in an isolated preview (canvas + text layer, numbered virtualized lines), zoom, accent-folding search with its result list going to the page, line navigation, a PDF without text says so, no Duplicar, Remover through main stays removed','grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, granted on connecting with no dialog, band, Interromper revokes, new agent in the same card inherits (B3.3b, 5.30b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight, credential manager from the menu creates, lists and deletes a profile without showing the token, credential chosen and unselected (Nenhuma) for jira (B2 part 2)', 'studio: Novo componente from the Olá template, preview connected with settings and theme.get, console relay, CodeMirror typing + Ctrl+S reloads the preview, preview CSP blocks an outside fetch and its self-navigation is refused (same instance, revoked), export by IPC, import under another id through the review screen, closing ends the preview (T8)', 'component exposes (E4): Olá exposes contador and saudacao, the agent connected by an edge reads them with stcore component list/read (text, --json envelope untrusted:true, --key, stcore list section), component_not_connected revealing nothing without the edge and after removing it, Recarregar clears and the old binding fails (component_document_changed), the studio preview is never listed', 'component messages (Mensagens M4, §14): the connected agent sends text by name (shown by Olá) and --data {contador:7} by binding (read back by component read), a parallel burst gets component_limit_exceeded without the payload, the old binding after Recarregar is component_document_changed, the studio preview takes Enviar mensagem de teste (from Teste) and never a CLI send, no edge is component_not_connected, a manifest without messages is component_not_accepting and declared without on(message) is component_not_listening', 'card indicators (Acabamentos A1, §15): none without an edge, expose and messages buttons (counts only) with it, opening the dialog on Agentes, gone when the edge is removed', 'switch card to the copy (C1): Editar duplicates Tarefas with origin, the studio notice, Usar cópia… and Voltar ao original in the card menu open new instances, the grant is not copied and the original keeps its own, an imported package drops origin (shown in the review) and is not offered as a copy', 'draft in the preview (B1/B2): Ctrl+Shift+Enter shows the unsaved file in the preview with the disk untouched, Ctrl+S clears the band, an invalid draft manifest blocks the preview and Ver última prévia válida resumes', 'unique card names (N3): two Shell presets are Terminal and Terminal #2, renaming to another card\'s name in other case is refused in the card and by card:rename, Duplicar Terminal #2 gives Terminal #3, two new notes are Nota and Nota #2, the numbered name in quotes reaches the right connected note (stcore note read / list) and the right Shell (stcore ask "Terminal #2" runs the line there and replies)', 'Trello (T2): creating the card opens Chaves for the required secret in parts, the host joins key and token into the header the fake API checks, board picked from the list, columns, plain-text title and description, overdue/checklist/member, meus filter, truncated answer keeps the board marked desatualizado, 401 stops with its state', 'Trello (T3/T4): Abrir no Trello through staticcore.open (fake opener), an unconnected agent gets component_not_connected, the connected one reads status/board/index, asks detail by component send and reads task.<id>, a bad id is a closed code in requests, losing access clears the expose', 'Trello (T5): queue has the user tasks by due date, after a board change and an agent refresh changes says moved and created, queue and the Minha fila view follow', 'Trello v2 V1: search folds accents and needs every word, the footer says N tarefas expostas a M terminais ligados with M from readers (0, then 1 after the edge)', 'Trello v2 V3: an agent proposes move by stcore component act, the host band over the card shows the action, PUT and built path and the params, Aprovar starts disabled, Esc denies with no request, Aprovar uma vez makes exactly one PUT with the write token (use actions) and the body, repeating the request id returns the confirmed receipt with no second PUT', 'Trello v2 V4: the factory manifest\'s write token in parts and actions; after the confirmed move the component re-reads the board and c1 is in Feito; a PUT by http.request with the one GET-only key is component_http_denied with nothing sent', 'Trello v2 V5: Entregar a… lists the linked agent card, the host band shows the destination and the fixed text (no description), after Aprovar it enters the agent\'s normal message queue with the Trello node as origin, the task is pinned and the badge says na fila de Criado', 'Trello v3 W3: one key for reading and writing, the factory preset refused for a user package', 'Trello v3 W2+W4: grants by the host API (stale revision refused), create from the list footer with no band (POST, idList in the query, exact body, the new card opened from the returned id), an agent move with no band after both scope GETs, a list of another board refused with nothing sent, archive and Desfazer (closed=true/false), delete asks the band without the switch (iframe and agent, Esc sends nothing) and goes straight with Excluir sem perguntar, revoked grants go back to the band', 'Trello v2 V6: Copiar para nota… lists the linked note, the band shows the note and the exact Markdown, the user edits the note during the wait, after Aprovar the block is appended at the end and the edit is kept, the badge says copiada', 'real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'File cards (Arquivo F1): a text PDF and a TXT from main\'s picker beside the Portal, each in an isolated preview (canvas + text layer, numbered virtualized lines), zoom, accent-folding search with its result list going to the page, line navigation, fitted to the width on open and refitted on maximize/restore until a manual zoom, the user\'s theme in the preview, the current hit marked and counted (n/N), a PDF without text says so in the card band (F1b), no Duplicar, Remover through main stays removed','File CLI (Arquivo F2): linked fake agent reads PDF by page, TXT by line, and a PDF without text, with processing, signed continuation, hidden isolated renderer and denial after edge removal', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, granted on connecting with no dialog, band, Interromper revokes, new agent in the same card inherits (B3.3b, 5.30b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight, credential manager from the menu creates, lists and deletes a profile without showing the token, credential chosen and unselected (Nenhuma) for jira (B2 part 2)', 'studio: Novo componente from the Olá template, preview connected with settings and theme.get, console relay, CodeMirror typing + Ctrl+S reloads the preview, preview CSP blocks an outside fetch and its self-navigation is refused (same instance, revoked), export by IPC, import under another id through the review screen, closing ends the preview (T8)', 'component exposes (E4): Olá exposes contador and saudacao, the agent connected by an edge reads them with stcore component list/read (text, --json envelope untrusted:true, --key, stcore list section), component_not_connected revealing nothing without the edge and after removing it, Recarregar clears and the old binding fails (component_document_changed), the studio preview is never listed', 'component messages (Mensagens M4, §14): the connected agent sends text by name (shown by Olá) and --data {contador:7} by binding (read back by component read), a parallel burst gets component_limit_exceeded without the payload, the old binding after Recarregar is component_document_changed, the studio preview takes Enviar mensagem de teste (from Teste) and never a CLI send, no edge is component_not_connected, a manifest without messages is component_not_accepting and declared without on(message) is component_not_listening', 'card indicators (Acabamentos A1, §15): none without an edge, expose and messages buttons (counts only) with it, opening the dialog on Agentes, gone when the edge is removed', 'switch card to the copy (C1): Editar duplicates Tarefas with origin, the studio notice, Usar cópia… and Voltar ao original in the card menu open new instances, the grant is not copied and the original keeps its own, an imported package drops origin (shown in the review) and is not offered as a copy', 'draft in the preview (B1/B2): Ctrl+Shift+Enter shows the unsaved file in the preview with the disk untouched, Ctrl+S clears the band, an invalid draft manifest blocks the preview and Ver última prévia válida resumes', 'unique card names (N3): two Shell presets are Terminal and Terminal #2, renaming to another card\'s name in other case is refused in the card and by card:rename, Duplicar Terminal #2 gives Terminal #3, two new notes are Nota and Nota #2, the numbered name in quotes reaches the right connected note (stcore note read / list) and the right Shell (stcore ask "Terminal #2" runs the line there and replies)', 'Trello (T2): creating the card opens Chaves for the required secret in parts, the host joins key and token into the header the fake API checks, board picked from the list, columns, plain-text title and description, overdue/checklist/member, meus filter, truncated answer keeps the board marked desatualizado, 401 stops with its state', 'Trello (T3/T4): Abrir no Trello through staticcore.open (fake opener), an unconnected agent gets component_not_connected, the connected one reads status/board/index, asks detail by component send and reads task.<id>, a bad id is a closed code in requests, losing access clears the expose', 'Trello (T5): queue has the user tasks by due date, after a board change and an agent refresh changes says moved and created, queue and the Minha fila view follow', 'Trello v2 V1: search folds accents and needs every word, the footer says N tarefas expostas a M terminais ligados with M from readers (0, then 1 after the edge)', 'Trello v2 V3: an agent proposes move by stcore component act, the host band over the card shows the action, PUT and built path and the params, Aprovar starts disabled, Esc denies with no request, Aprovar uma vez makes exactly one PUT with the write token (use actions) and the body, repeating the request id returns the confirmed receipt with no second PUT', 'Trello v2 V4: the factory manifest\'s write token in parts and actions; after the confirmed move the component re-reads the board and c1 is in Feito; a PUT by http.request with the one GET-only key is component_http_denied with nothing sent', 'Trello v2 V5: Entregar a… lists the linked agent card, the host band shows the destination and the fixed text (no description), after Aprovar it enters the agent\'s normal message queue with the Trello node as origin, the task is pinned and the badge says na fila de Criado', 'Trello v3 W3: one key for reading and writing, the factory preset refused for a user package', 'Trello v3 W2+W4: grants by the host API (stale revision refused), create from the list footer with no band (POST, idList in the query, exact body, the new card opened from the returned id), an agent move with no band after both scope GETs, a list of another board refused with nothing sent, archive and Desfazer (closed=true/false), delete asks the band without the switch (iframe and agent, Esc sends nothing) and goes straight with Excluir sem perguntar, revoked grants go back to the band', 'Trello v2 V6: Copiar para nota… lists the linked note, the band shows the note and the exact Markdown, the user edits the note during the wait, after Aprovar the block is appended at the end and the edit is kept, the badge says copiada', 'real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)

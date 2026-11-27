@@ -41,3 +41,10 @@ export function fitWidth(sizes: readonly Size[], available: number, gap = GAP): 
   const widest = Math.max(1, ...sizes.map(size => size.width))
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, (available - 2 * gap) / widest))
 }
+// CSS pixels per PDF point at 100% (the size the page has on paper, as pdf.js's own viewer).
+export const CSS_UNITS = 96 / 72
+// The fitted scale of PDF pages (sizes in points) for the scroller's width, a thousandth down so rounding never makes
+// the sheet wider than the scroller.
+export function fitScale(sizes: readonly Size[], width: number): number {
+  return Math.floor(fitWidth(sizes.map(size => ({ width: size.width * CSS_UNITS, height: size.height * CSS_UNITS })), width) * 1000) / 1000
+}
