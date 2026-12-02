@@ -33,13 +33,28 @@ export function localPath(raw: string, platform = process.platform): string {
   return raw
 }
 
+const officeExtensions = new Map([
+  ['doc', { format: 'docx', status: 'legacy_format' }],
+  ['ppt', { format: 'pptx', status: 'legacy_format' }],
+  ['docm', { format: 'docx', status: 'active_content' }],
+  ['pptm', { format: 'pptx', status: 'active_content' }]
+] as const)
+type OfficeExtension = 'doc' | 'ppt' | 'docm' | 'pptm'
+export const officeExtension = (path: string) => officeExtensions.get(extname(path).slice(1).toLowerCase() as OfficeExtension)
+
 export function selectedSource(raw: string) {
   let source_path: string
   try { source_path = localPath(raw) } catch { throw new Error('file_invalid_path') }
-  const format = FileFormat.safeParse(extname(source_path).slice(1).toLowerCase())
+  const format = FileFormat.safeParse(officeExtension(source_path)?.format ?? extname(source_path).slice(1).toLowerCase())
   if (!format.success) throw new Error('file_unsupported')
   if (basename(source_path).length > 255) throw new Error('file_invalid_path')
   return { source_path, format: format.data }
+}
+
+export async function validateSelection(raw: string): Promise<ReturnType<typeof selectedSource>> {
+  const source = selectedSource(raw)
+  try { await inspectLocal(source.source_path) } catch { throw new Error('file_invalid_path') }
+  return source
 }
 
 export async function inspectLocal(raw: string, directory = false): Promise<BigIntStats> {

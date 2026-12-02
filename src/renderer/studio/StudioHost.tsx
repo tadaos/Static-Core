@@ -54,7 +54,7 @@ export type ImportRequest = { kind: 'pick' } | { kind: 'file'; name: string; tex
 const IMPORT = 'stcore:import'
 export function openImport(request: ImportRequest = { kind: 'pick' }) { window.dispatchEvent(new CustomEvent<ImportRequest>(IMPORT, { detail: request })) }
 // A file dropped on the canvas: one .json within the raw limit, else why not.
-export async function importDropped(files: FileList) {
+export async function importDropped(files: ArrayLike<File>) {
   const file = files.length === 1 ? files[0] : null
   if (!file || !/\.json$/i.test(file.name)) return openImport({ kind: 'refused', message: 'Solte um único arquivo .json de componente (exportado pelo staticCore).' })
   if (file.size > STUDIO_IMPORT_BYTES) return openImport({ kind: 'refused', message: `${file.name}: passa de 24 MiB, o limite de importação.` })

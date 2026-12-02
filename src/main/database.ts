@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { migrateDelivery } from './delivery/states'
 export function migrate(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as {user_version:number}).user_version
-  if(version>15) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
+  if(version>16) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
   db.exec('PRAGMA foreign_keys=ON')
   if(version<5) migrateV5(db)
   // v6 (A4): a closed workspace keeps its data, off the sidebar and the boot.
@@ -86,14 +86,14 @@ export function migrate(db: DatabaseSync) {
         PRAGMA user_version=14; COMMIT;`)
     } catch (error) { db.exec('ROLLBACK'); throw error }
   }
-  if (version < 15) {
+  if (version < 16) {
     db.exec('BEGIN IMMEDIATE')
     try {
-      db.exec(`CREATE TABLE IF NOT EXISTS file_cards(
+      const columns = `(
         workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
         node_id TEXT NOT NULL,
         source_path TEXT NOT NULL,
-        format TEXT NOT NULL CHECK(format IN ('pdf','txt')),
+        format TEXT NOT NULL CHECK(format IN ('pdf','txt','docx','pptx')),
         revision TEXT,
         fingerprint TEXT,
         bytes INTEGER,
@@ -101,7 +101,15 @@ export function migrate(db: DatabaseSync) {
         CHECK((revision IS NULL AND fingerprint IS NULL AND bytes IS NULL AND verified IS NULL) OR
               (revision IS NOT NULL AND fingerprint IS NOT NULL AND bytes IS NOT NULL AND verified IS NOT NULL)),
         PRIMARY KEY(workspace_id,node_id)
-      ); PRAGMA user_version=15; COMMIT;`)
+      )`
+      const existing = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_cards'").get()
+      if (!existing) db.exec(`CREATE TABLE IF NOT EXISTS file_cards${columns};`)
+      else db.exec(`CREATE TABLE file_cards_v16${columns};
+        INSERT INTO file_cards_v16(workspace_id,node_id,source_path,format,revision,fingerprint,bytes,verified)
+          SELECT workspace_id,node_id,source_path,format,revision,fingerprint,bytes,verified FROM file_cards;
+        DROP TABLE file_cards;
+        ALTER TABLE file_cards_v16 RENAME TO file_cards;`)
+      db.exec('PRAGMA user_version=16; COMMIT;')
     } catch (error) { db.exec('ROLLBACK'); throw error }
   }
 }

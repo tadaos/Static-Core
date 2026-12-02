@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import type { DesktopApi, NoteChanged } from '../../packages/protocol'
-const electron=vi.hoisted(()=>({contextBridge:{exposeInMainWorld:vi.fn()},ipcRenderer:{on:vi.fn(),removeListener:vi.fn(),invoke:vi.fn()}}))
+const electron=vi.hoisted(()=>({contextBridge:{exposeInMainWorld:vi.fn()},ipcRenderer:{on:vi.fn(),removeListener:vi.fn(),invoke:vi.fn()},webUtils:{getPathForFile:vi.fn()}}))
 vi.mock('electron',()=>electron)
 import './index'
 
@@ -25,6 +25,19 @@ it('forwards File commands and subscribes to the two typed event channels', asyn
     stop()
     expect(electron.ipcRenderer.removeListener).toHaveBeenLastCalledWith(channel, listener)
   }
+})
+
+it('uses webUtils for a native drop and sends only the resolved path with card geometry', async () => {
+  const api = electron.contextBridge.exposeInMainWorld.mock.calls.find(call => call[0] === 'stcore')![1] as DesktopApi
+  const file = new File([], 'apresentação.pptx')
+  const path = 'C:/Teste/apresentação.pptx'
+  electron.webUtils.getPathForFile.mockReturnValueOnce(path).mockReturnValueOnce('')
+  expect(api.filePathForDrop(file)).toBe(path)
+  expect(electron.webUtils.getPathForFile).toHaveBeenCalledWith(file)
+  expect(api.filePathForDrop(file)).toBeNull()
+  const input = { workspaceId: 'workspace', position: { x: 8, y: 16 }, path }
+  await api.fileOpenDropped(input)
+  expect(electron.ipcRenderer.invoke).toHaveBeenLastCalledWith('file:open-dropped', input)
 })
 
 it('forwards the live permission proof and revision for action grants', async () => {

@@ -12,7 +12,8 @@ import type { FileSnapshots } from './snapshots'
 
 export const extractorScheme = { scheme: 'stcore-extract', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }
 export type ExtractionRevision = NonNullable<ReturnType<FileCards['extractRevision']>>
-export type ExtractedText = { units: string[]; bytes: number; noText: boolean }
+export type ExtractedText = { units: string[]; bytes: number; noText: boolean; anchors?: string[] }
+type OpenBytes = () => ReturnType<FileSnapshots['open']>
 export class ExtractionFailure extends Error {
   constructor(readonly code: FileExtractionError) { super(code) }
 }
@@ -38,11 +39,26 @@ async function within<T>(task: Promise<T>, signal: AbortSignal, ms: number): Pro
 
 export class FileExtractor {
   private partition?: Session
+  private serial: Promise<unknown> = Promise.resolve()
 
   constructor(private assetRoot: string, private open: FileSnapshots['open']) {}
 
-  // Called serially by FileJobs. A fresh origin and renderer are used for each immutable revision.
-  async extract(revision: ExtractionRevision, jobSignal: AbortSignal, current: () => boolean): Promise<ExtractedText> {
+  extract(revision: ExtractionRevision, signal: AbortSignal, current: () => boolean): Promise<ExtractedText> {
+    return this.enqueue(revision, signal, current, () => this.open(revision, revision.hash, revision.bytes))
+  }
+
+  async validate(revision: Pick<ExtractionRevision, 'format' | 'bytes'>, signal: AbortSignal, open: OpenBytes): Promise<void> {
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)])
+    await this.enqueue(revision, deadline, () => !deadline.aborted, open)
+  }
+
+  private enqueue(revision: Pick<ExtractionRevision, 'format' | 'bytes'>, signal: AbortSignal, current: () => boolean, open: OpenBytes): Promise<ExtractedText> {
+    const task = this.serial.then(() => this.run(revision, signal, current, open))
+    this.serial = task.catch(() => {})
+    return task
+  }
+
+  private async run(revision: Pick<ExtractionRevision, 'format' | 'bytes'>, jobSignal: AbortSignal, current: () => boolean, open: OpenBytes): Promise<ExtractedText> {
     jobSignal.throwIfAborted()
     const abort = new AbortController()
     const signal = AbortSignal.any([jobSignal, abort.signal])
@@ -51,7 +67,7 @@ export class FileExtractor {
     const base = extractorScheme.scheme + '://job-' + randomUUID() + '/'
     const url = base + 'extractor/index.html?format=' + revision.format
     const window = new BrowserWindow({
-      show: false, paintWhenInitiallyHidden: false,
+      show: false, focusable: false, paintWhenInitiallyHidden: false,
       webPreferences: {
         session: partition, sandbox: true, contextIsolation: true, nodeIntegration: false,
         nodeIntegrationInWorker: false, webSecurity: true, backgroundThrottling: false,
@@ -74,7 +90,7 @@ export class FileExtractor {
           : details.resourceType !== 'subFrame' && details.url.startsWith(base)
         callback({ cancel: !owned || !resource || !allowed() })
       })
-      partition.protocol.handle(extractorScheme.scheme, request => this.respond(request, base, url, revision, signal, allowed))
+      partition.protocol.handle(extractorScheme.scheme, request => this.respond(request, base, url, revision.bytes, open, signal, allowed))
       monitor = setInterval(() => {
         if (guest.isDestroyed()) return
         const pid = guest.getOSProcessId()
@@ -83,17 +99,22 @@ export class FileExtractor {
       }, 250)
       await within(guest.loadURL(url), signal, 8000)
       const units: string[] = []
+      const office = revision.format === 'docx' || revision.format === 'pptx'
+      const anchors: string[] = []
       let bytes = 0, noText = true, parts: string[] = []
       while (allowed() && guest.mainFrame.url === url) {
         const raw: unknown = await within(guest.mainFrame.executeJavaScript('window.stcoreExtractSlice()'), signal, 2500)
         if (!allowed() || guest.mainFrame.url !== url) break
-        if (typeof raw !== 'string' || Buffer.byteLength(raw) > FILE_EXTRACT_SLICE_CHARS * 6 + 8192)
+        if (typeof raw !== 'string' || Buffer.byteLength(raw) > FILE_EXTRACT_SLICE_CHARS * 6 + 16384)
           throw new ExtractionFailure('file_extraction_failed')
         const parsed = FileExtractSlice.safeParse(JSON.parse(raw))
         if (!parsed.success) throw new ExtractionFailure('file_extraction_failed')
         const slice = parsed.data
         if ('error' in slice) throw new ExtractionFailure(slice.error)
         for (const fragment of slice.fragments) {
+          if (fragment.anchor !== undefined && (!office || !fragment.end) ||
+            office && fragment.end && (!fragment.anchor || (revision.format === 'pptx') !== fragment.anchor.startsWith('slide:')))
+            throw new ExtractionFailure('file_extraction_failed')
           bytes += Buffer.byteLength(fragment.text, 'utf8')
           if (bytes > FILE_EXTRACT_TEXT_BYTES || units.length >= FILE_EXTRACT_UNITS)
             throw new ExtractionFailure('file_limit_exceeded')
@@ -102,11 +123,12 @@ export class FileExtractor {
             const unit = parts.join('')
             noText &&= !/\S/.test(unit)
             units.push(unit)
+            if (fragment.anchor) anchors.push(fragment.anchor)
             parts = []
           }
         }
         if (slice.done && parts.length === 0) {
-          return { units, bytes, noText }
+          return office ? { units, bytes, noText, anchors } : { units, bytes, noText }
         }
         if (slice.done || !slice.fragments.length) throw new ExtractionFailure('file_extraction_failed')
       }
@@ -139,7 +161,7 @@ export class FileExtractor {
     return isolated
   }
 
-  private async respond(request: Request, base: string, url: string, revision: ExtractionRevision, signal: AbortSignal, allowed: () => boolean): Promise<Response> {
+  private async respond(request: Request, base: string, url: string, bytes: number, open: OpenBytes, signal: AbortSignal, allowed: () => boolean): Promise<Response> {
     if (!allowed() || request.method !== 'GET' || !request.url.startsWith(base)) return deny()
     const headers = {
       'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': csp,
@@ -147,8 +169,7 @@ export class FileExtractor {
     }
     try {
       if (request.url === base + 'revision') {
-        const { bytes, hash } = revision
-        const handle = await this.open(revision, hash, bytes)
+        const handle = await open()
         if (!allowed()) { await handle.close(); return deny() }
         const dataHeaders = { ...headers, 'Content-Type': 'application/octet-stream', 'Content-Length': String(bytes) }
         if (!bytes) { await handle.close(); return new Response(null, { headers: dataHeaders }) }

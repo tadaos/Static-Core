@@ -22,6 +22,7 @@ export function parseCommand(detail: unknown): FileViewCommand | null {
     return null
   }
   if (row.type === 'fit') return { type: 'fit' }
+  if (row.type === 'wrap' && typeof row.on === 'boolean') return { type: 'wrap', on: row.on }
   if (row.type === 'theme' && [row.accent, row.accent2, row.bg].every(color => typeof color === 'string' && COLOR.test(color)))
     return { type: 'theme', accent: row.accent as string, accent2: row.accent2 as string, bg: row.bg as string }
   return null
@@ -40,8 +41,13 @@ export function emit(event: FileViewEvent): void { console.log(EVENT_PREFIX + JS
 
 // Matches (0-based units) as the event says them: 1-based like goTo, at most 100, each quote at most 240 characters
 // with the hit kept whole when it fits.
-export function searchResults(matches: readonly Match[], limit = MAX_RESULTS): Extract<FileViewEvent, { type: 'searchResults' }> {
-  return { type: 'searchResults', truncated: matches.length > limit, matches: matches.slice(0, limit).map(match => ({ page: match.unit + 1, text: snippet(match) })) }
+// A format whose search units are not its navigation units (DOCX tables, PPTX notes, F3) describes each hit itself.
+export type Describe = (match: Match) => { page: number; label?: string }
+export function searchResults(matches: readonly Match[], limit = MAX_RESULTS, describe?: Describe): Extract<FileViewEvent, { type: 'searchResults' }> {
+  return { type: 'searchResults', truncated: matches.length > limit, matches: matches.slice(0, limit).map(match => {
+    const place = describe?.(match) ?? { page: match.unit + 1 }
+    return place.label ? { page: place.page, text: snippet(match), label: place.label.slice(0, 40) } : { page: place.page, text: snippet(match) }
+  }) }
 }
 function snippet({ before, hit, after }: Match): string {
   const flatHit = hit.replace(/\s+/g, ' ')

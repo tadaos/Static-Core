@@ -108,7 +108,14 @@ export class FileSnapshots {
 
   async open(ref: FileRef, hash: string, bytes: number) {
     await this.initialized
-    const path = join(this.root, snapshotName(ref, hash))
+    return this.openPath(join(this.root, snapshotName(ref, hash)), bytes)
+  }
+
+  openStage(stage: Stage) {
+    return this.openPath(stage.path, stage.bytes)
+  }
+
+  private async openPath(path: string, bytes: number) {
     const before = await inspectLocal(path)
     const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
     try {

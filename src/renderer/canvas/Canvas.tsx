@@ -17,10 +17,12 @@ import { FileNode } from '../cards/FileCard'
 import { ComponentNode } from '../cards/ComponentCard'
 import { api } from '../api'
 import { importDropped } from '../studio/StudioHost'
+import { cascade, dropError, routeDrop, trackFileDrags } from './file-drop'
 import { ActivityContext, CapabilityEdge, busyPair } from './CapabilityEdge'
 
-const fileDrag = (event: { dataTransfer: DataTransfer; target: EventTarget }) =>
-  event.dataTransfer.types.includes('Files') && !(event.target instanceof Element && event.target.closest('.react-flow__node'))
+const osFiles = (event: { dataTransfer: DataTransfer }) => event.dataTransfer.types.includes('Files')
+const onCard = (event: { target: EventTarget }) => event.target instanceof Element && !!event.target.closest('.react-flow__node')
+const fileDrag = (event: { dataTransfer: DataTransfer; target: EventTarget }) => osFiles(event) && !onCard(event)
 function UnknownNode({ data }: NodeProps) { return <article className="card"><header>{String(data.title)}</header><p>Módulo indisponível. Configuração preservada.</p><Ports/></article> }
 // D9: every card resizes on the canvas from its edges and corners, down to its kind's minimum; the new size is saved
 // with the layout like a move. In the grid the size is the cell's, so the handles are off.
@@ -143,6 +145,36 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
     const lost = [...store.getState().nodeLookup.values()].filter(node => !node.hidden && !node.internals.handleBounds).map(node => node.id)
     if (lost.length) updateInternals(lost)
   })
+  // F3: documents dropped from the Explorer open as File cards through main (the renderer gets each path from the
+  // preload and sends it; main trusts none of it and validates it as it does the picker's); main announces each card
+  // (canvas:card). A single .json is still the
+  // component import. The hint over a card is moved by hand (dragover comes every few ms; no render for it).
+  const cardContext = useContext(Context)
+  const hint = useRef<HTMLDivElement>(null), hintTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const dropHint = (x: number | null, y?: number) => {
+    const element = hint.current
+    if (!element) return
+    clearTimeout(hintTimer.current)
+    if (x === null) { element.hidden = true; return }
+    element.hidden = false; element.style.left = `${x + 16}px`; element.style.top = `${(y ?? 0) + 16}px`
+    hintTimer.current = setTimeout(() => { element.hidden = true }, 300)
+  }
+  useEffect(() => trackFileDrags(), [])
+  const dropFiles = async (files: File[], at: { x: number; y: number }) => {
+    const route = routeDrop(files)
+    if (route.kind === 'import') return importDropped(files)
+    if (route.kind === 'refused') return cardContext.error(route.message)
+    if (route.refused.length) cardContext.error(`Não abrem no card de Arquivo: ${route.refused.join(', ')}.`)
+    if (route.extra) cardContext.error(`Só os ${route.open.length} primeiros arquivos foram abertos; solte os demais depois.`)
+    await cardContext.settled?.()
+    const size = DEFAULT_SIZE.file
+    for (const [index, file] of route.open.entries()) {
+      const path = api.filePathForDrop(file)
+      if (!path) { cardContext.error(`${file.name}: o arquivo não tem um caminho local.`); continue }
+      try { await api.fileOpenDropped({ workspaceId: workspace, position: cascade(at, index), width: size.width, height: size.height, path }) }
+      catch (error) { cardContext.error(`${file.name}: ${dropError(error)}`) }
+    }
+  }
   const paneMenu = useContextMenu()
   const openPane = (event: React.MouseEvent | MouseEvent) => {
     setActive(null)
@@ -157,7 +189,7 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
         } },
         { label: 'Nota', onSelect: () => create('note', area('note')) },
         { label: 'Portal', onSelect: () => create('portal', area('portal')) },
-        { label: 'Arquivo…', hint: 'PDF ou TXT da máquina', onSelect: () => create('file', area('file')) },
+        { label: 'Arquivo…', hint: 'PDF, TXT, Word ou PowerPoint da máquina', onSelect: () => create('file', area('file')) },
         { label: 'Componente', children: async () => (await api.componentsList().catch(() => [])).map(item => ({ label: item.name, onSelect: () => create(`component:${item.id}`, area('component')) })) }
       ] },
       'separator',
@@ -424,11 +456,21 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
     // translation on the pixel grid. Null when it already is, so the move this asks for does not ask for another.
     onMoveEnd={(_, viewport) => { if (fixed) return; const snapped = snapViewport(viewport, window.devicePixelRatio); if (snapped) void flow.setViewport(snapped) }}
     multiSelectionKeyCode={null} selectionKeyCode={null} onPaneClick={() => { setActive(null); selectEmpty(null) }} onPointerDownCapture={headerPress} className={[grid && 'grid-mode', maximized !== null && 'maximizing'].filter(Boolean).join(' ') || undefined}
-    // T7: a component file dropped on the canvas's empty area opens the import review. Only an OS file drag (the
-    // connection drag is React Flow's pointer events, not HTML drag and drop) and never over a card, whose body
-    // (a terminal, a note, a component's own page) keeps the drop to itself.
-    onDragOver={event => { if (!fileDrag(event)) return; event.preventDefault(); event.dataTransfer.dropEffect = 'copy' }}
-    onDrop={event => { if (!fileDrag(event)) return; event.preventDefault(); void importDropped(event.dataTransfer.files) }}
+    // T7 and F3: an OS file drag (the connection drag is React Flow's pointer events, not HTML drag and drop) dropped
+    // on the canvas's empty area is routed by extension: one .json opens the component import review, documents
+    // open as File cards at the drop point. Over a card nothing drops; a hint says to drop outside the cards.
+    onDragOver={event => {
+      if (!osFiles(event)) return
+      event.preventDefault()
+      if (onCard(event)) { event.dataTransfer.dropEffect = 'none'; dropHint(event.clientX, event.clientY); return }
+      dropHint(null); event.dataTransfer.dropEffect = 'copy'
+    }}
+    onDrop={event => {
+      if (!osFiles(event)) return
+      event.preventDefault(); dropHint(null)
+      if (!fileDrag(event)) return
+      void dropFiles(Array.from(event.dataTransfer.files), flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }))
+    }}
     onPaneContextMenu={event => { if (grid || tool) event.preventDefault(); else openPane(event) }}
     onKeyDownCapture={event => {
       // §11: the focused card itself (not a terminal or field inside it) moves by arrows, 8 px or 32 with Shift, and
@@ -475,6 +517,7 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
       onContextMenu={event => { event.preventDefault(); event.stopPropagation() }}
       onClick={event => { event.stopPropagation(); setMaximized(null) }}/></ViewportPortal>}
     <p className="sr-only" role="status" aria-live="polite">{announced}</p>
+    {createPortal(<div ref={hint} className="drop-hint" role="status" hidden>Solte fora dos cards para abrir o arquivo</div>, document.body)}
     {!fixed && <><Background gap={24} size={2} color="var(--sc-dot)"/><Zoom minimap={minimap} onMinimap={showMinimap}/>{minimap && <Minimap/>}</>}
     <Panel position="top-center" className="component-panel" inert={maximized !== null}><ComponentMenu tool={tool} disabled={false} choose={choose}/></Panel>
     {linking && <ViewportPortal><GridLinks links={links} width={width} height={height} sessionOf={sessionOf}/></ViewportPortal>}

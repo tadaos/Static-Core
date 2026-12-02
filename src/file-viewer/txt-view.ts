@@ -1,5 +1,6 @@
-// A TXT in the File card's viewer: read-only, numbered lines, no wrapping (a line is a line, as the agent's line
-// numbers will say). Only the lines near the visible area are in the DOM, so a 50 MiB log scrolls like a small one.
+// A TXT in the File card's viewer with "Quebrar linhas" off: read-only, numbered lines, no wrapping (a line is a line,
+// as the agent's line numbers say). Every line has the same height, so only the lines near the visible area are in
+// the DOM and a 50 MiB log scrolls like a small one. Wrapped (the default, F3) is txt-wrap.ts; txt-doc.ts switches.
 import { findMatches, type Match } from './search'
 import type { DocumentView, ViewReport } from './view'
 
@@ -27,7 +28,7 @@ export class TxtView implements DocumentView {
   private readonly scroller: HTMLDivElement
   private readonly sheet: HTMLDivElement
   private readonly longest: number
-  constructor(private readonly lines: string[], root: HTMLElement, private readonly report: ViewReport) {
+  constructor(private readonly lines: string[], root: HTMLElement, private readonly report: ViewReport, startLine = 1, scale = 1, fitting = true) {
     this.scroller = Object.assign(document.createElement('div'), { className: 'scroller' })
     this.sheet = Object.assign(document.createElement('div'), { className: 'sheet txt' })
     this.scroller.append(this.sheet)
@@ -36,9 +37,16 @@ export class TxtView implements DocumentView {
     this.scroller.addEventListener('scroll', () => this.schedule(), { passive: true })
     new ResizeObserver(() => this.schedule()).observe(this.scroller)
     this.layout()
-    this.apply(1)
+    this.fitting = fitting
+    this.apply(scale)
+    if (startLine > 1) this.scroller.scrollTop = (startLine - 1) * this.lineHeight
   }
   get total() { return Math.max(1, this.lines.length) }
+  get line() { return Math.min(this.total, Math.floor(this.scroller.scrollTop / this.lineHeight) + 1) }
+  get zoomState() { return { scale: this.scale, fitting: this.fitting } }
+  // Replaced by the wrapped view: its detached scroller's observers must not report a position any more.
+  private dead = false
+  destroy() { this.dead = true; if (this.frame !== null) cancelAnimationFrame(this.frame) }
   private get lineHeight() { return Math.round(LINE * this.scale) }
   private layout() {
     const digits = String(this.lines.length).length
@@ -52,7 +60,7 @@ export class TxtView implements DocumentView {
     this.schedule()
   }
   private schedule() {
-    if (this.frame !== null) return
+    if (this.frame !== null || this.dead) return
     this.frame = requestAnimationFrame(() => { this.frame = null; this.update() })
   }
   private update() {

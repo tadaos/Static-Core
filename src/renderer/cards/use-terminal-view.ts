@@ -84,12 +84,18 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
         const snapshot: Snapshot = await api.snapshot(sessionId)
         if (disposed) return
         await work
-        terminal.reset(); terminal.resize(snapshot.cols, snapshot.rows); await write(snapshot.data); seq = snapshot.seq
+        if (disposed) return
+        terminal.reset(); terminal.resize(snapshot.cols, snapshot.rows); await write(snapshot.data)
+        if (disposed) return
+        seq = snapshot.seq
         attached = true; setState(snapshot.exited ? 'Encerrado' : 'Ativo'); setEnded(snapshot.exited); setReported(snapshot.exited ? null : snapshot.reported ?? null)
         const pending = buffer; buffer = []; syncing = false
         for (const event of pending) consume(event)
         resize()
-      } catch { setState('Sessão de uma execução anterior'); setEnded(true) } finally { syncing = false }
+      } catch {
+        // The boot can replace a saved session while its snapshot request is still in flight.
+        if (!disposed) { setState('Sessão de uma execução anterior'); setEnded(true) }
+      } finally { syncing = false }
     }
     const unsubscribe = api.onTerminal(event => { if (event.sessionId === sessionId) { if (!attached) buffer.push(event); else consume(event) } })
     let resizeTimer: ReturnType<typeof setTimeout>

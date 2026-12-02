@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import {
-  FILE_CLI_BYTES, FILE_RETRY_AFTER_MS, FileCliInfo, FileCliRead, FileReadQuery, fileCliError, fileCliJson,
+  FILE_CLI_BYTES, FILE_RETRY_AFTER_MS, FileCliInfo, FileCliRead, FileReadQuery, fileCliError, fileCliJson, officeStatusErrors,
   type FileCliCard, type FileCliMethod, type FileCliResult, type FileReadItem
 } from '../../../packages/protocol/file'
 import type { FileRef, FileState } from '../../../packages/protocol/file'
@@ -67,6 +67,8 @@ export class FileAgentReads {
     const revision = hash && this.deps.revision(ref, hash)
     if (!revision) {
       if ('cursor' in request) return fileCliError('file_stale_cursor')
+      if (Object.hasOwn(officeStatusErrors, state.status))
+        return fileCliError(officeStatusErrors[state.status as keyof typeof officeStatusErrors])
       return state.status === 'capturing' ? processing(null) : fileCliError('file_not_ready')
     }
     const binding = [revision.workspaceId, revision.nodeId, revision.generation, revision.hash].join(':')
@@ -134,8 +136,11 @@ function readPage(revision: ExtractionRevision, doc: ExtractedText, query: FileR
   const stop = Math.min(query.from + query.limit, total + 1)
   for (let number = query.from; number < stop; number++) {
     const text = doc.units[number - 1], offset = number === query.from ? query.offset : 0
+    const path = doc.anchors?.[number - 1]
+    const unit = revision.format === 'pdf' ? 'page' : revision.format === 'txt' ? 'line'
+      : revision.format === 'pptx' ? 'slide' : path?.startsWith('table:') ? 'cell' : 'paragraph'
     const item = (end: number): FileReadItem => ({
-      anchor: { unit: isPdf ? 'page' : 'line', number, offset, quote: text.slice(offset, safeEnd(text, offset, Math.min(offset + 160, end))) },
+      anchor: { unit, number, offset, quote: text.slice(offset, safeEnd(text, offset, Math.min(offset + 160, end))), ...(path ? { path } : {}) },
       text: text.slice(offset, end)
     })
     if (text.length - offset <= FILE_CLI_BYTES) {

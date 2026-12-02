@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
+import { crc32 } from 'node:zlib'
 // B3.3a: the Portal's pages, from an ephemeral local server (no external network); hits count each page's loads.
 const hits = { '/': 0, '/b': 0, '/form': 0 }
 // B3.3b: a page an agent reads, types into and clicks.
@@ -97,6 +98,54 @@ const pdfFixture = pages => {
   body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map(at => `${String(at).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
   return Buffer.from(body, 'latin1')
 }
+// Arquivo F3: a stored (uncompressed) ZIP of the given parts, as an Office package is (generated here, never a user's
+// file). The extractor's reader checks sizes and CRC of every member.
+const zipStore = parts => {
+  const locals = [], centrals = []
+  let offset = 0
+  for (const [name, text] of Object.entries(parts)) {
+    const data = Buffer.from(text, 'utf8'), path = Buffer.from(name, 'utf8'), crc = crc32(data)
+    const local = Buffer.alloc(30); local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt32LE(crc, 14); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(path.length, 26)
+    const central = Buffer.alloc(46); central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6); central.writeUInt32LE(crc, 16); central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24); central.writeUInt16LE(path.length, 28); central.writeUInt32LE(offset, 42)
+    locals.push(local, path, data); centrals.push(central, path)
+    offset += 30 + path.length + data.length
+  }
+  const directory = Buffer.concat(centrals), end = Buffer.alloc(22), count = Object.keys(parts).length
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(count, 8); end.writeUInt16LE(count, 10); end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(offset, 16)
+  return Buffer.concat([...locals, directory, end])
+}
+const OOXML = 'http://schemas.openxmlformats.org', RELS = `${OOXML}/package/2006/relationships`, REL = `${OOXML}/officeDocument/2006/relationships`
+const relsXml = items => `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="${RELS}">${items.map(([id, type, target, external]) => `<Relationship Id="${id}" Type="${REL}/${type}" Target="${target}"${external ? ' TargetMode="External"' : ''}/>`).join('')}</Relationships>`
+const typesXml = overrides => `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="${OOXML}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${Object.entries(overrides).map(([part, type]) => `<Override PartName="${part}" ContentType="application/vnd.openxmlformats-officedocument.${type}+xml"/>`).join('')}</Types>`
+// A DOCX with a header, an external link, tracked changes (insertion and deletion), a table and an image linked from
+// outside the file: four body paragraphs (p:1–p:4) and table:1.
+const W = `xmlns:w="${OOXML}/wordprocessingml/2006/main" xmlns:r="${REL}"`
+const wp = runs => `<w:p>${runs}</w:p>`, wr = text => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`
+const docxFixture = () => zipStore({
+  '[Content_Types].xml': typesXml({ '/word/document.xml': 'wordprocessingml.document.main', '/word/header1.xml': 'wordprocessingml.header' }),
+  '_rels/.rels': relsXml([['r1', 'officeDocument', 'word/document.xml']]),
+  'word/_rels/document.xml.rels': relsXml([['rLink', 'hyperlink', 'https://example.com/destino', true], ['rImg', 'image', 'https://example.com/foto.png', true], ['rHdr', 'header', 'header1.xml']]),
+  'word/header1.xml': `<w:hdr ${W}>${wp(wr('Cabeçalho do contrato'))}</w:hdr>`,
+  'word/document.xml': `<w:document ${W}><w:body>${wp(wr('Relatório de teste'))}${wp(`<w:hyperlink r:id="rLink">${wr('site externo')}</w:hyperlink>`)}` +
+    wp(`${wr('Antes ')}<w:ins w:id="1" w:author="Ana" w:date="2026-11-27T10:00:00Z">${wr('trecho inserido')}</w:ins><w:del w:id="2" w:author="Ana" w:date="2026-11-27T10:00:00Z"><w:r><w:delText>trecho removido</w:delText></w:r></w:del>`) +
+    `<w:tbl><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4"/></w:tblBorders></w:tblPr><w:tr><w:tc>${wp(wr('Cadeira alvo'))}</w:tc><w:tc>${wp(wr('R$ 300'))}</w:tc></w:tr></w:tbl>` +
+    `${wp(wr('Depois da tabela'))}<w:sectPr><w:headerReference w:type="default" r:id="rHdr"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708"/></w:sectPr></w:body></w:document>`
+})
+// A PPTX whose order is not its file names: slide2.xml is the first slide (title placeholder, notes), slide1.xml the
+// second (hidden, title by shape name).
+const P = `xmlns:p="${OOXML}/presentationml/2006/main" xmlns:a="${OOXML}/drawingml/2006/main" xmlns:r="${REL}"`
+const sp = (text, ph, name = 'Forma') => `<p:sp><p:nvSpPr><p:cNvPr id="2" name="${name}"/><p:cNvSpPr/><p:nvPr>${ph ? `<p:ph ${ph}/>` : ''}</p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>`
+const tree = shapes => `<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${shapes}</p:spTree></p:cSld>`
+const pptxFixture = () => zipStore({
+  '[Content_Types].xml': typesXml({ '/ppt/presentation.xml': 'presentationml.presentation.main', '/ppt/slides/slide1.xml': 'presentationml.slide', '/ppt/slides/slide2.xml': 'presentationml.slide', '/ppt/notesSlides/notesSlide1.xml': 'presentationml.notesSlide' }),
+  '_rels/.rels': relsXml([['r1', 'officeDocument', 'ppt/presentation.xml']]),
+  'ppt/presentation.xml': `<p:presentation ${P}><p:sldIdLst><p:sldId id="256" r:id="rB"/><p:sldId id="257" r:id="rA"/></p:sldIdLst></p:presentation>`,
+  'ppt/_rels/presentation.xml.rels': relsXml([['rA', 'slide', 'slides/slide1.xml'], ['rB', 'slide', 'slides/slide2.xml']]),
+  'ppt/slides/slide2.xml': `<p:sld ${P}>${tree(sp('Abertura', 'type="ctrTitle"') + sp('Primeiro slide'))}</p:sld>`,
+  'ppt/slides/_rels/slide2.xml.rels': relsXml([['rN', 'notesSlide', '../notesSlides/notesSlide1.xml']]),
+  'ppt/notesSlides/notesSlide1.xml': `<p:notes ${P}>${tree(sp('imagem', 'type="sldImg"') + sp('nota secreta alvo', 'type="body" idx="1"'))}</p:notes>`,
+  'ppt/slides/slide1.xml': `<p:sld ${P} show="0">${tree(sp('Resumo', undefined, 'Título 2') + sp('Segundo slide'))}</p:sld>`
+})
 // B2: the factory components (Olá, Tarefas, Status do GitHub) come from the checkout's components folder. The user's
 // folder gets "Smoke", installed as a user would (a copy of Olá's files with its own manifest: storage and this
 // smoke's origin), and a package with a factory id, which must not shadow it.
@@ -243,7 +292,10 @@ try {
   await page.getByText('Ativo', { exact: true }).waitFor()
   const id =await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal').data.sessionId)
   // waitForFunction treats an async predicate's Promise as truthy; poll from Node instead.
+  let diagStep = ''
+  page.on('console', message => { if (message.text().includes('[grade]')) console.error('DIAG grade warn after step:', diagStep) })
   const until = async (label, predicate, timeout = 15000) => {
+    diagStep = label
     for (const start = Date.now(); Date.now() - start < timeout; await page.waitForTimeout(200)) if (await predicate()) return
     throw new Error(`Tempo esgotado: ${label}`)
   }
@@ -415,7 +467,7 @@ try {
   // §6.5 (A3): after an app restart the boot reopens every Terminal card through Reabrir's path; a Shell is back at its
   // prompt with nothing typed (skipped). The new session takes over the card; its edge stays as it was.
   await application.close()
-  application = await start(); page = await application.firstWindow(); page.on('pageerror', error => errors.push(String(error)))
+  application = await start(); page = await application.firstWindow(); page.on('pageerror', error => errors.push(String(error))); page.on('console', message => { if (message.text().includes('[grade]')) console.error('DIAG grade warn after step:', diagStep) })
   const boot = () => page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0]; return (await window.stcore.autoResumeState(workspace.id)).items })
   await until('Shell restaurado pelo boot', async () => (await boot()).some(item => item.state === 'skipped' && item.reason === 'empty'), 20000)
     .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await boot())}`) })
@@ -553,7 +605,7 @@ try {
   plantedLayout.nodes.push({ id: randomUUID(), type: 'terminal', schemaVersion: 1, position: { x: 900, y: 500 }, data: { title: 'Legado', program: 'codex', sessionId: randomUUID(), providerId: legacyConversation } })
   store.prepare('UPDATE workspaces SET layout=? WHERE id=?').run(JSON.stringify(plantedLayout), workspaceRow.id)
   store.close()
-  application = await start(); page = await application.firstWindow(); page.on('pageerror', error => errors.push(String(error)))
+  application = await start(); page = await application.firstWindow(); page.on('pageerror', error => errors.push(String(error))); page.on('console', message => { if (message.text().includes('[grade]')) console.error('DIAG grade warn after step:', diagStep) })
   if (savedTitles !== 'Plano do dia,Último nome') throw new Error('Layout não salvo antes do fechamento: ' + savedTitles)
   const restarted = new DatabaseSync(resolve(directory, 'workspace.sqlite'), { readOnly: true })
   const rows = restarted.prepare("SELECT delivery_state, outcome, reason FROM agent_requests WHERE body='x' ORDER BY delivery_state").all()
@@ -689,7 +741,10 @@ try {
   await until('startup pré-digitado no Terminal desenhado', async () => wasTyped('Claude', typedStartup))
     .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ line: await promptLine('Claude'), alert: await page.locator('[role=alert]').allInnerTexts() })}`) })
   await page.waitForTimeout(800)
-  if (!await wasTyped('Claude', typedStartup)) throw new Error('O startup rodou com STCORE_NO_AUTORUN: ' + await promptLine('Claude'))
+  // Not run: still after the last prompt with no line break. Only the typed text's end is required here: a fit in the
+  // meantime makes PSReadLine redraw the wrapped line from its cursor, and the line's start may read garbled in both the
+  // DOM rows and the PTY's stream (seen in the F3 close: "projde--modelopus…"); a run line would have a new prompt after it.
+  if (!await wasTyped('Claude', /^PS.*--modelopus--advisoropus/)) throw new Error('O startup rodou com STCORE_NO_AUTORUN: ' + await promptLine('Claude'))
   // A Shell runs nothing: its prompt stays bare.
   await choose('Terminal')
   await draw(480, 470, 300, 200)
@@ -814,18 +869,21 @@ try {
   const pdfFile = resolve(directory, 'contrato.pdf'), scannedFile = resolve(directory, 'digitalizado.pdf'), txtFile = resolve(directory, 'notas.txt')
   writeFileSync(pdfFile, pdfFixture([['Contrato de teste', 'pagina um com alvo'], ['pagina dois', 'outro alvo final']]))
   writeFileSync(scannedFile, pdfFixture([null]))
-  writeFileSync(txtFile, ['linha um', 'Ação com alvo', ...Array.from({ length: 298 }, (_, index) => `linha ${index + 3}`)].join('\r\n') + '\r\n')
+  // Line 3 is one long paragraph (F3: it wraps by default, with no sideways scroll).
+  writeFileSync(txtFile, ['linha um', 'Ação com alvo', 'linha 3 ' + Array.from({ length: 700 }, (_, index) => `palavra${index}`).join(' '), ...Array.from({ length: 297 }, (_, index) => `linha ${index + 4}`)].join('\r\n') + '\r\n')
+  const docxFile = resolve(directory, 'relatorio.docx'), pptxFile = resolve(directory, 'apresentacao.pptx'), docFile = resolve(directory, 'antigo.doc')
+  writeFileSync(docxFile, docxFixture()); writeFileSync(pptxFile, pptxFixture()); writeFileSync(docFile, Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0]))
   await application.evaluate(({ dialog }, paths) => {
     globalThis.smokeOpenDialog ??= dialog.showOpenDialog
     const queue = [...paths]
     dialog.showOpenDialog = async () => queue.length ? { canceled: false, filePaths: [queue.shift()] } : { canceled: true, filePaths: [] }
-  }, [pdfFile, txtFile, scannedFile])
+  }, [pdfFile, txtFile, scannedFile, docxFile, pptxFile, docFile])
   const fileCard = name => shown('.card.file').filter({ has: page.getByRole('button', { name: `Renomear ${name}`, exact: true }) })
   // What a preview guest shows (main's webContents of the stcore-file pages): read only, for the checks.
   const guests = script => application.evaluate(async ({ webContents }, script) => Promise.all(webContents.getAllWebContents()
     .filter(contents => contents.getType() === 'webview' && contents.getURL().startsWith('stcore-file://')).map(contents => contents.executeJavaScript(script).catch(() => null))), script)
   const openFile = async (name, x, y, width, height) => {
-    await choose('Arquivo (PDF, TXT)')
+    await choose('Arquivo (PDF, Word, PowerPoint, TXT)')
     await draw(x, y, width, height)
     const card = fileCard(name)
     await card.waitFor({ timeout: 15000 })
@@ -884,6 +942,18 @@ try {
   await txtCard.getByRole('textbox', { name: 'Linha', exact: true }).fill('250')
   await txtCard.getByRole('textbox', { name: 'Linha', exact: true }).press('Enter')
   await until('TXT foi à linha 250', async () => Number(await txtCard.getByRole('textbox', { name: 'Linha', exact: true }).inputValue()) >= 200)
+  // F3: long lines wrap by default (no sideways scroll, the number only on the line's first row); Quebrar linhas off
+  // gives one row per line again on the same line, and on brings the wrap back.
+  const txtScroll = () => guests("(s => s && document.querySelector('.sheet.txt') ? JSON.stringify({ wide: s.scrollWidth > s.clientWidth + 1, wrap: !!document.querySelector('.sheet.txt.wrap') }) : null)(document.querySelector('.scroller'))")
+  await until('TXT quebra linhas por padrão', async () => (await txtScroll()).includes(JSON.stringify({ wide: false, wrap: true })))
+  if (await txtCard.getByRole('button', { name: 'Quebrar linhas' }).getAttribute('aria-pressed') !== 'true') throw new Error('Quebrar linhas não vem ligado')
+  const lineBefore = Number(await txtCard.getByRole('textbox', { name: 'Linha', exact: true }).inputValue())
+  await txtCard.getByRole('button', { name: 'Quebrar linhas' }).click()
+  await until('TXT sem quebra rola para o lado', async () => (await txtScroll()).includes(JSON.stringify({ wide: true, wrap: false })))
+  await page.waitForTimeout(400)
+  if (Math.abs(Number(await txtCard.getByRole('textbox', { name: 'Linha', exact: true }).inputValue()) - lineBefore) > 3) throw new Error('Desligar a quebra mudou a linha da prévia')
+  await txtCard.getByRole('button', { name: 'Quebrar linhas' }).click()
+  await until('TXT volta a quebrar', async () => (await txtScroll()).includes(JSON.stringify({ wide: false, wrap: true })))
   if (!(await portal()).progress.attached) throw new Error('Abrir Arquivos desanexou o Portal')
   const removeFile = async (card, name) => {
     await card.locator('header .card-icon').click()
@@ -899,6 +969,72 @@ try {
   const scannedCard = await openFile('digitalizado.pdf', 40, 80, 440, 440)
   await until('PDF sem texto avisado no card', async () => (await scannedCard.locator('.file-notext').innerText().catch(() => '')).includes('Sem texto (digitalizado)'), 20000)
   await removeFile(scannedCard, 'digitalizado.pdf')
+  // F3: a DOCX (generated) in its approximate layout: the fixed notice, tracked changes visible, the link inert with
+  // its destination, the image linked from outside not loaded and said so, the header drawn; paragraphs are the
+  // units (p:N) and a hit in the table is listed as Tabela 1, marked as the current hit.
+  const docxCard = await openFile('relatorio.docx', 40, 80, 520, 520)
+  await until('DOCX com 4 parágrafos', async () => (await docxCard.locator('.file-total').innerText()).includes('4'))
+  if (!(await docxCard.locator('.file-format-notice').innerText()).includes('Visualização aproximada: a paginação pode diferir do Word')) throw new Error('DOCX sem o rótulo de visualização aproximada')
+  const docxPage = JSON.parse((await guests("document.querySelector('section.docx') ? JSON.stringify({ ins: document.querySelector('ins')?.textContent, del: document.querySelector('del')?.textContent, link: (a => a && [a.hasAttribute('href'), a.title])(document.querySelector('.inert-link')), notice: document.getElementById('notice').textContent, header: document.querySelector('section.docx > header')?.textContent ?? '' }) : null")).find(Boolean))
+  if (docxPage.ins !== 'trecho inserido' || docxPage.del !== 'trecho removido' || docxPage.link?.[0] !== false || !docxPage.link[1].includes('https://example.com/destino') ||
+    !docxPage.notice.includes('1 imagem vinculada') || !docxPage.header.includes('Cabeçalho do contrato')) throw new Error('Prévia do DOCX: ' + JSON.stringify(docxPage))
+  await docxCard.getByRole('searchbox', { name: 'Buscar no arquivo' }).fill('alvo')
+  await until('busca no DOCX', async () => (await docxCard.getByRole('button', { name: 'Resultados da busca' }).innerText().catch(() => '')) === '1/1')
+  await until('acerto atual no DOCX', async () => (await guests("CSS.highlights.get('stcore-current') ? [...CSS.highlights.get('stcore-current')][0]?.toString() : null")).includes('alvo'))
+  await activateFile(docxCard)
+  await docxCard.getByRole('button', { name: 'Resultados da busca' }).click()
+  await docxCard.getByRole('complementary', { name: 'Resultados da busca' }).getByRole('button').filter({ hasText: 'Tabela 1' }).waitFor()
+  await removeFile(docxCard, 'relatorio.docx')
+  // A PPTX as text and notes in the presentation's order (slide2.xml is Slide 1), the notice with Abrir no PowerPoint;
+  // a hit in the notes is labeled as such.
+  const pptxCard = await openFile('apresentacao.pptx', 40, 80, 520, 520)
+  await until('PPTX com 2 slides', async () => (await pptxCard.locator('.file-total').innerText()).includes('2'))
+  const pptxNotice = pptxCard.locator('.file-format-notice')
+  if (!(await pptxNotice.innerText()).includes('Somente texto e notas dos slides') || !await pptxNotice.getByRole('button', { name: 'Abrir no PowerPoint', exact: true }).count()) throw new Error('PPTX sem o aviso e Abrir no PowerPoint')
+  const slides = (await guests("[...document.querySelectorAll('.slide')].map(s => s.querySelector('.slide-title').textContent + (s.classList.contains('hidden-slide') ? ' (oculto)' : '') + (s.querySelector('.slide-notes') ? ' +notas' : '')).join('|')")).find(Boolean)
+  if (slides !== 'Abertura +notas|Resumo (oculto)') throw new Error('Slides do PPTX: ' + slides)
+  await pptxCard.getByRole('searchbox', { name: 'Buscar no arquivo' }).fill('secreta')
+  await until('busca nas notas do PPTX', async () => (await pptxCard.getByRole('button', { name: 'Resultados da busca' }).innerText().catch(() => '')) === '1/1')
+  await activateFile(pptxCard)
+  await pptxCard.getByRole('button', { name: 'Resultados da busca' }).click()
+  await pptxCard.getByRole('complementary', { name: 'Resultados da busca' }).getByRole('button').filter({ hasText: 'Slide 1 · notas' }).waitFor()
+  // Files dragged from the Explorer: over a card the canvas says to drop outside the cards; on the canvas a document
+  // goes to the File card's path (a File made in JavaScript has no path: said so), a spreadsheet is refused.
+  const pptxBox = await pptxCard.boundingBox()
+  const drag = (type, x, y, name) => page.evaluate(({ type, x, y, name }) => {
+    const data = new DataTransfer(); data.items.add(new File(['x'], name))
+    document.elementFromPoint(x, y).dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: data }))
+    // Each open project's canvas has its own hint: any shown one counts.
+    return !!document.querySelector('.drop-hint:not([hidden])')
+  }, { type, x, y, name })
+  // As a real drag: it enters the window first (the File preview then lets it through), then moves over the card.
+  await drag('dragenter', pptxBox.x + pptxBox.width / 2, pptxBox.y + 14, 'novo.docx')
+  const overCard = await drag('dragover', pptxBox.x + pptxBox.width / 2, pptxBox.y + 14, 'novo.docx')
+  if (!overCard) throw new Error('Arrastar sobre um card não avisou para soltar fora: ' + await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.outerHTML.slice(0, 200), { x: pptxBox.x + pptxBox.width / 2, y: pptxBox.y + 14 }))
+  // A point of the visible canvas's empty area (no card, no control over it).
+  const empty = await page.evaluate(() => {
+    const box = document.querySelector('.workspace-canvas:not([hidden]) .react-flow').getBoundingClientRect()
+    for (let y = box.bottom - 80; y > box.top + 80; y -= 40) for (let x = box.right - 80; x > box.left + 80; x -= 40) {
+      const at = document.elementFromPoint(x, y)
+      if (at?.classList.contains('react-flow__pane')) return { x, y }
+    }
+    return null
+  })
+  if (!empty) throw new Error('Sem área vazia no Canvas para soltar')
+  await drag('drop', empty.x, empty.y, 'novo.docx')
+  await until('arquivo solto sem caminho avisado', async () => (await page.getByText('novo.docx: o arquivo não tem um caminho local.').count()) > 0)
+  await drag('drop', empty.x, empty.y, 'Planilha.xlsx')
+  await until('planilha solta recusada', async () => (await page.getByText('Planilhas ainda não abrem no card de Arquivo', { exact: false }).count()) > 0)
+  // The alert bar pushes the canvas down: closed, so the next steps find the cards where they drew them.
+  await page.getByRole('alert').filter({ hasText: 'Planilhas ainda não abrem' }).getByRole('button', { name: 'Fechar', exact: true }).click()
+  await removeFile(pptxCard, 'apresentacao.pptx')
+  // A legacy .doc opens in its blocked state, with no preview and Abrir no aplicativo.
+  await choose('Arquivo (PDF, Word, PowerPoint, TXT)')
+  await draw(40, 80, 440, 300)
+  const docCard = fileCard('antigo.doc')
+  await until('DOC antigo bloqueado', async () => (await docCard.locator('.file-status').innerText().catch(() => '')).includes('formato antigo'), 20000)
+  if (await docCard.locator('webview').count() || !await docCard.locator('.file-hint').getByRole('button', { name: 'Abrir no aplicativo', exact: true }).count()) throw new Error('DOC antigo com prévia ou sem Abrir no aplicativo')
+  await removeFile(docCard, 'antigo.doc')
   await page.waitForTimeout(500)
   const leftFiles = await page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id).layout.nodes.filter(node => node.type === 'file').length, projectB.id)
   if (leftFiles) throw new Error('Card de Arquivo removido voltou ao layout')
@@ -1302,11 +1438,28 @@ try {
       const [pdf, txt, scanned] = files
       const unlinked = await agentRun(['file', 'read', pdf.id])
       if (unlinked.status !== 3 || unlinked.json?.error !== 'file_not_connected') throw new Error('F2: leu PDF sem aresta')
-      await page.evaluate(async ({ workspaceId, terminal, files }) => {
-        const { layout } = (await window.stcore.workspaces()).find(w => w.id === workspaceId)
-        const edges = files.map(source => ({ id: 'file-smoke-' + source, source, target: terminal }))
-        await window.stcore.saveLayout(workspaceId, { ...layout, edges: [...layout.edges, ...edges] })
-      }, { workspaceId, terminal: terminalB.id, files: files.map(file => file.id) })
+      // The edges are made as a user makes them (Conectar), so the renderer's layout has them. An edge saved straight
+      // to main is not in the renderer's layout, and its next save (the new File cards' first measure saves one) wrote
+      // over it: `file list` then saw no edge (F3 close, Fable's gate).
+      const fileEdge = nodeId => page.evaluate(async ({ workspaceId, terminal, nodeId }) => (await window.stcore.workspaces()).find(w => w.id === workspaceId).layout.edges
+        .some(edge => (edge.source === terminal && edge.target === nodeId) || (edge.source === nodeId && edge.target === terminal)), { workspaceId, terminal: terminalB.id, nodeId })
+      // Each link waits for the renderer to know the previous ones (its Conectar marks them "já ligado"), not only main:
+      // the renderer's own follow-up of the save (titles, grid) re-renders the toolbar after main has the edge.
+      const quoted = title => title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      for (const [index, file] of files.entries()) {
+        await activateB('Terminal')
+        const toolbar = actionsB('Terminal'), button = toolbar.getByRole('button', { name: 'Conectar', exact: true })
+        await button.click()
+        const fail = what => async error => { throw new Error(`F2: ${what}: ${error.message.split('\n')[0]} ` + JSON.stringify({
+          expanded: await button.getAttribute('aria-expanded').catch(String), items: await page.getByRole('menuitem').allInnerTexts(),
+          selected: await page.evaluate(() => [...document.querySelectorAll('.react-flow__node.selected')].map(node => node.getAttribute('data-id')))
+        })) }
+        await toolbar.getByRole('menu').waitFor({ timeout: 10000 }).catch(fail('Conectar não abriu'))
+        for (const linked of files.slice(0, index))
+          await toolbar.getByRole('menuitem', { name: new RegExp(`^${quoted(linked.data.title)}\\s*já ligado$`) }).waitFor({ timeout: 10000 }).catch(fail(`${linked.data.title} sem "já ligado"`))
+        await toolbar.getByRole('menuitem', { name: file.data.title, exact: true }).click({ timeout: 10000 }).catch(fail(`${file.data.title} fora do Conectar`))
+        await until(`F2: ${file.data.title} ligado ao Terminal`, () => fileEdge(file.id))
+      }
       const listed = await agentRun(['file', 'list'])
       if (listed.status !== 0 || listed.json?.files?.length !== 3 || !listed.json.files.some(file => file.nodeId === txt.id))
         throw new Error('F2: lista de arquivos ligados: ' + JSON.stringify(listed))
@@ -1343,10 +1496,12 @@ try {
       const extractors = await application.evaluate(() => globalThis.smokeExtractorWindows)
       if (extractors.length !== 3 || extractors.some(entry => !entry.process || entry.process === entry.canvas || entry.visible || entry.persistent))
         throw new Error('F2: isolamento das janelas de extração: ' + JSON.stringify(extractors))
-      await page.evaluate(async ({ workspaceId, nodeId }) => {
-        const { layout } = (await window.stcore.workspaces()).find(w => w.id === workspaceId)
-        await window.stcore.saveLayout(workspaceId, { ...layout, edges: layout.edges.filter(edge => edge.id !== 'file-smoke-' + nodeId) })
-      }, { workspaceId, nodeId: pdf.id })
+      // Removed as a user removes it (Conexões, Remover conexão): the renderer's next save must not bring it back.
+      await activateB('Terminal')
+      await actionsB('Terminal').getByRole('button', { name: 'Conexões', exact: true }).click()
+      await page.getByRole('menuitem', { name: new RegExp('^↔ ' + quoted(pdf.data.title)) }).click()
+      await page.getByRole('menuitem', { name: 'Remover conexão', exact: true }).click()
+      await until('F2: conexão do PDF removida', async () => !await fileEdge(pdf.id))
       const revoked = await agentRun(['file', 'read', pdf.id, '--cursor', pageOne.cursor])
       if (revoked.status !== 3 || revoked.json?.error !== 'file_not_connected') throw new Error('F2: cursor liberou texto após remover a aresta')
     } finally {
@@ -1782,7 +1937,12 @@ try {
   const tasksNode = async () => (await layoutB()).nodes.find(node => node.type === 'component' && node.data.title === 'Tarefas')
   const tasksAsks = tasksCard.locator('.card-hint').filter({ hasText: 'pede acesso a' })
   const tasksDialog = page.getByRole('dialog', { name: 'Componente: Tarefas' })
-  await tasksConnected.waitFor({ timeout: 20000 })
+  await tasksConnected.waitFor({ timeout: 20000 }).catch(async error => {
+    const cards = await shown('.card').evaluateAll(each => each.map(card => `${card.className}|${card.getAttribute('data-phase')}|${(card.textContent ?? '').slice(0, 90)}`))
+    const under = await page.evaluate(([x, y]) => document.elementsFromPoint(x, y).slice(0, 6).map(element => `${element.tagName}.${element.className}`), [pane.x + tasksAt.x, pane.y + tasksAt.y])
+    const tool = await page.evaluate(() => [document.querySelector('.component-panel')?.textContent, document.activeElement?.tagName + '.' + document.activeElement?.className, [...document.querySelectorAll('[role=alert],[role=dialog],[role=menu],.error')].map(element => (element.textContent ?? '').slice(0, 120))])
+    throw new Error(`Tarefas não conectou: ${error.message.split('\n')[0]} under=${JSON.stringify(under)} tool=${JSON.stringify(tool)} at=${JSON.stringify(tasksAt)} cards=${JSON.stringify(cards)} layout=${JSON.stringify((await layoutB()).nodes.map(node => [node.type, node.data?.title, node.position, node.width, node.height]))}`)
+  })
   await tasksAsks.filter({ hasText: 'Armazenamento' }).waitFor()
   await tasksAsks.getByRole('button', { name: 'Revisar', exact: true }).click()
   await tasksDialog.getByRole('group', { name: 'Armazenamento', exact: true }).getByRole('button', { name: 'Permitir', exact: true }).click()

@@ -1,7 +1,7 @@
 import { app, dialog, session, shell } from 'electron'
 import { join } from 'node:path'
-import { FileOpenInput, FileRef, FileReserveViewInput, FileViewBinding, FileViewCommandInput } from '../../../packages/protocol/file'
-import { selectedSource } from '../files/paths'
+import { FileDropInput, FileOpenInput, FileRef, FileReserveViewInput, FileViewBinding, FileViewCommandInput } from '../../../packages/protocol/file'
+import { validateSelection } from '../files/paths'
 import { FileRecords } from '../files/records'
 import { FileCards } from '../files/service'
 import { FileAgentReads } from '../files/agent-reads'
@@ -22,7 +22,8 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach)
   const records = new FileRecords(store)
   const helper = new WindowsFileCopy()
   const snapshots = new FileSnapshots(join(app.getPath('userData'), 'file-snapshots'), helper, records.list())
-  const jobs = new FileJobs(new FileExtractor(join(__dirname, '../file-extractor'), (ref, hash, bytes) => snapshots.open(ref, hash, bytes)))
+  const extractor = new FileExtractor(join(__dirname, '../file-extractor'), (ref, hash, bytes) => snapshots.open(ref, hash, bytes))
+  const jobs = new FileJobs(extractor)
   const send = (channel: string, value: unknown) => {
     if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(channel, value)
   }
@@ -32,6 +33,7 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach)
       if (state.shuttingDown || closing.has(workspaceId)) return false
       try { return !store.workspace(workspaceId).closed } catch { return false }
     },
+    validate: (format, stage, signal) => extractor.validate({ format, bytes: stage.bytes }, signal, () => snapshots.openStage(stage)),
     changed: value => send('file:changed', value),
     revoke: ref => { jobs.revoke(ref); views.revoke(ref) }
   })
@@ -55,19 +57,26 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach)
     const result = await dialog.showOpenDialog(window, {
       title, defaultPath: store.workspace(workspaceId).cwd,
       properties: ['openFile', 'dontAddToRecent'],
-      filters: [{ name: 'Arquivos PDF e Texto', extensions: ['pdf', 'txt'] }]
+      filters: [{ name: 'Arquivos compatíveis', extensions: ['pdf', 'txt', 'docx', 'pptx', 'doc', 'ppt', 'docm', 'pptm'] }]
     })
     const path = result.filePaths[0]
-    return result.canceled || !path ? null : selectedSource(path)
+    return result.canceled || !path ? null : validateSelection(path)
+  }
+  const create = (input: FileOpenInput, source: Awaited<ReturnType<typeof validateSelection>>) => {
+    const result = cards.create(input, source)
+    links.componentCards(input.workspaceId)
+    return result
   }
   handle('file:open', async raw => {
     const input = FileOpenInput.parse(raw)
     cards.requireWorkspace(input.workspaceId)
     const source = await pick(input.workspaceId, 'Abrir arquivo')
-    if (!source) return null
-    const result = cards.create(input, source)
-    links.componentCards(input.workspaceId)
-    return result
+    return source ? create(input, source) : null
+  })
+  handle('file:open-dropped', async raw => {
+    const { path, ...input } = FileDropInput.parse(raw)
+    cards.requireWorkspace(input.workspaceId)
+    return create(input, await validateSelection(path))
   })
   handle('file:state', raw => cards.state(FileRef.parse(raw)))
   handle('file:refresh', raw => cards.refresh(FileRef.parse(raw)))

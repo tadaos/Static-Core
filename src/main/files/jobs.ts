@@ -127,7 +127,8 @@ export class FileJobs {
 
   private remember(key: string, revision: ExtractionRevision, outcome: Outcome): void {
     // Account for UTF-16 storage and small strings/array slots, including blank lines.
-    const size = 'document' in outcome ? outcome.document.bytes * 2 + outcome.document.units.length * 40 : 0
+    const size = 'document' in outcome ? outcome.document.bytes * 2 + outcome.document.units.length * 40 +
+      (outcome.document.anchors?.reduce((sum, anchor) => sum + anchor.length * 2 + 40, 0) ?? 0) : 0
     const transient = 'error' in outcome && (outcome.error === 'file_extraction_timeout' || outcome.error === 'file_extraction_failed')
     this.cache.set(key, { revision, outcome, size, expires: transient ? performance.now() + 5000 : Infinity })
     let sizeTotal = [...this.cache.values()].reduce((sum, entry) => sum + entry.size, 0)

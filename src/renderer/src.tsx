@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { reconcile, sameGrid, settleGrid, type AutoResumeProgress, type CanvasNode, type Layout, type Preset, type Workspace } from '../../packages/protocol'
+import { leaves, reconcile, sameGrid, settleGrid, type AutoResumeProgress, type CanvasNode, type Layout, type Preset, type Workspace } from '../../packages/protocol'
 import { startupMessage } from './startup-message'
 import { api } from './api'
 import { freeName, ipcMessage, normalizeTitle, renamedData, type CardMenuItem } from './card-title'
 import { connectCards, linkTargets, reopenCard, removeCard, switchCard, type Layouts } from './card-actions'
+import { keepFiles } from './keep-files'
 import { cardsUsing } from './menus/component-switch'
 import { Context, type CardContext } from './cards/context'
 import { markFreshComponent } from './cards/component-fresh'
@@ -93,6 +94,7 @@ function App() {
   // 5.62: a note an agent created (`stcore note create`, linked to its card) or deleted; a Terminal an agent created
   // (`stcore terminal create`, plano-migracao T), its PTY already live: the card only attaches, as after Reabrir.
   // Main saved it already.
+  // A File card leaves this view only here (`removed`): a layout write never drops one (keepFiles, F3 close).
   useEffect(() => api.onCanvasCard?.(change => replaceWorkspaces(rows => rows.map(w => {
     if (w.id !== change.workspaceId) return w
     if ('removed' in change) return { ...w, layout: { ...w.layout, nodes: w.layout.nodes.filter(node => node.id !== change.removed), edges: w.layout.edges.filter(edge => edge.source !== change.removed && edge.target !== change.removed) } }
@@ -108,7 +110,8 @@ function App() {
     }).catch(error => setError(String(error)))
     return unsubscribe
   }, [])
-  const updateIn = (workspaceId: string, layout: Layout) => {
+  const updateIn = (workspaceId: string, sent: Layout) => {
+    const layout = keepFiles(sent, workspacesRef.current.find(w => w.id === workspaceId)?.layout)
     replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout } : w))
     saveQueue.current = saveQueue.current.catch(() => {}).then(async () => { const sending = withRev(workspaceId, withoutNoteText(layout)); return { sending, result: await api.saveLayout(workspaceId, sending) } }).then(({ sending, result }) => { applyTitles(workspaceId, result?.titles); adoptGrid(workspaceId, layout.grid, sending.grid?.rev, result) }).catch(error => setError(String(error)))
   }
@@ -128,12 +131,17 @@ function App() {
     if (accepted && sentRev !== undefined && sentRev !== saved.rev) { const chain = revs.current.get(workspaceId) ?? new Map<number, number>(); chain.set(sentRev, saved.rev); revs.current.set(workspaceId, chain) }
     const current = workspacesRef.current.find(w => w.id === workspaceId)?.layout
     if (!current) return
-    const settled = settleGrid(current.grid, sent, saved, accepted, retries.current.get(workspaceId) ?? 0)
+    // A refusal counts against the local edit only while main's grid holds the same cards: a card main itself opened
+    // or removed since (several files dropped at once, each moving the rev) is not another writer of the grid, and
+    // three of those in a row showed the "mudou em outro lugar" error with nothing lost (F3 close).
+    const cards = [...leaves(saved.root).flatMap(cell => cell.nodeId ?? []), ...saved.out].sort().join()
+    const before = retries.current.get(workspaceId), tried = before?.cards === cards ? before.count : 0
+    const settled = settleGrid(current.grid, sent, saved, accepted, tried)
     if (accepted) retries.current.delete(workspaceId)
     if (settled.retry) {
       // The local edit again, on main's rev and reconciled with the cards as they are now (main's new card goes in, a
       // removed one leaves), sent again.
-      retries.current.set(workspaceId, (retries.current.get(workspaceId) ?? 0) + 1)
+      retries.current.set(workspaceId, { count: tried + 1, cards })
       updateIn(workspaceId, reconcile({ ...current, grid: settled.grid }))
       return
     }
@@ -146,7 +154,7 @@ function App() {
     if (grid === current.grid || sameGrid(grid, current.grid)) return
     replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout: { ...w.layout, grid } } : w))
   }
-  const retries = useRef(new Map<string, number>())
+  const retries = useRef(new Map<string, { count: number; cards: string }>())
   // layout:save returns the titles main saved that differ from the ones sent (a new card renamed unique, an old save
   // that lost to a rename): applied over the CURRENT state, only to data.title, without another save.
   const applyTitles = (workspaceId: string, titles: Record<string, string> | undefined) => {

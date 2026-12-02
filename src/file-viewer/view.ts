@@ -9,6 +9,10 @@ export interface DocumentView {
   goTo(unit: number, match?: number): void
   search(query: string): Promise<Match[]>
   pageOf(node: Node | null): number | null
+  // TXT only (F3): long lines wrap at the width, on by default.
+  wrap?(on: boolean): void
+  // DOCX and PPTX (F3): the unit and label of a hit, when the hit's search unit is not a navigation unit.
+  describe?(match: Match): { page: number; label?: string }
 }
 export type ViewReport = { pages(unit: number, total: number): void; zoom(scale: number, fit: boolean): void }
-export type ViewError = 'load_failed' | 'invalid_document' | 'password_required'
+export type ViewError = 'load_failed' | 'invalid_document' | 'password_required' | 'limit_exceeded'

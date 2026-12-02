@@ -1,8 +1,8 @@
-import { FILE_EXTRACT_SLICE_CHARS, type FileExtractSlice, type FileFormat } from '../../packages/protocol/file'
+import { FILE_EXTRACT_SLICE_CHARS, FileExtractionError, FileFormat, type FileExtractSlice } from '../../packages/protocol/file'
 import { txt } from './text'
 
-type Fragment = { text: string; end: boolean }
-const format = new URL(location.href).searchParams.get('format')
+type Fragment = { text: string; end: boolean; anchor?: string }
+const format = FileFormat.safeParse(new URL(location.href).searchParams.get('format'))
 let source: AsyncGenerator<Fragment> | undefined
 let pending: Fragment | undefined
 
@@ -14,14 +14,19 @@ async function* extract(format: FileFormat): AsyncGenerator<Fragment> {
     yield* txt(bytes)
     return
   }
+  if (format === 'docx' || format === 'pptx') {
+    const { office } = await import('./office')
+    yield* office(bytes, format)
+    return
+  }
   const { pdf } = await import('./pdf')
   yield* pdf(bytes)
 }
 
 async function slice(): Promise<FileExtractSlice> {
   try {
-    if (format !== 'pdf' && format !== 'txt') return { error: 'file_invalid_document' }
-    source ??= extract(format)
+    if (!format.success) return { error: 'file_invalid_document' }
+    source ??= extract(format.data)
     const fragments: Fragment[] = []
     let size = 0
     while (fragments.length < 128 && size < FILE_EXTRACT_SLICE_CHARS) {
@@ -37,11 +42,8 @@ async function slice(): Promise<FileExtractSlice> {
     }
     return { done: false, fragments }
   } catch (error) {
-    switch (error instanceof Error ? error.message : '') {
-      case 'file_invalid_document': return { error: 'file_invalid_document' }
-      case 'file_password_required': return { error: 'file_password_required' }
-      default: return { error: 'file_extraction_failed' }
-    }
+    const code = FileExtractionError.safeParse(error instanceof Error ? error.message : undefined)
+    return { error: code.success ? code.data : 'file_extraction_failed' }
   }
 }
 

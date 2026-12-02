@@ -27,7 +27,7 @@ function fixture() {
     actor, reads, jobs, first, second, hidden, linked,
     read: (parameters: object = {}) => reads.run(actor, 'file.read', { target: first.nodeId, ...parameters }),
     info: (target: string) => reads.run(actor, 'file.info', { target }),
-    setDocument: (units: string[], noText = false) => { document = { units, bytes: 0, noText } },
+    setDocument: (units: string[], noText = false, anchors?: string[]) => { document = { units, bytes: 0, noText, anchors } },
     setFormat: (value: typeof format) => { format = value },
     revoke: () => { live = false },
     change: () => { hash = 'e'.repeat(64); generation++ },
@@ -108,6 +108,21 @@ it('reports a PDF with no text separately from an empty TXT', () => {
   f.setFormat('txt')
   f.setDocument([], true)
   expect(f.read()).toMatchObject({ ok: true, status: 'ready', total: 0, items: [] })
+})
+
+it('paginates Office units and keeps structural anchors on cursor continuation', () => {
+  const f = fixture()
+  f.setFormat('docx')
+  f.setDocument(['título', 'célula'], false, ['p:1', 'table:1/row:1/cell:1'])
+  const first = f.read({ limit: 1 })
+  expect(first).toMatchObject({ total: 2, items: [{ anchor: { unit: 'paragraph', path: 'p:1', number: 1 } }] })
+  if (!('cursor' in first) || !first.cursor) throw new Error('missing Office continuation')
+  expect(f.read({ cursor: first.cursor })).toMatchObject({
+    cursor: null, items: [{ text: 'célula', anchor: { unit: 'cell', path: 'table:1/row:1/cell:1', number: 2 } }]
+  })
+  f.setFormat('pptx')
+  f.setDocument(['abertura', 'slide\n\nNotas:\nfala'], false, ['slide:1', 'slide:2'])
+  expect(f.read({ from: 2 })).toMatchObject({ items: [{ text: 'slide\n\nNotas:\nfala', anchor: { unit: 'slide', path: 'slide:2' } }] })
 })
 
 const revision = (): ExtractionRevision => ({

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { FILE_MAX_BYTES, FileState } from '../../../packages/protocol/file'
 import { Store } from '../store'
-import { inspectLocal, localPath, selectedSource } from './paths'
+import { inspectLocal, localPath, selectedSource, validateSelection } from './paths'
 import { FileRecords, reconcileFileCards } from './records'
 import { FileCards } from './service'
 import { FileSnapshots } from './snapshots'
@@ -21,7 +21,8 @@ async function fixture(helper = fallback()) {
   const records = new FileRecords(store)
   const snapshots = new FileSnapshots(cache, helper, records.list())
   const changed = vi.fn(), revoke = vi.fn()
-  const cards = new FileCards({ records, snapshots, helper, changed, revoke, open: id => !store.workspace(id).closed })
+  const validate = vi.fn(async (_format: string, _stage: unknown, _signal: AbortSignal) => {})
+  const cards = new FileCards({ records, snapshots, helper, changed, revoke, validate, open: id => !store.workspace(id).closed })
   const source = join(root, 'notas.txt')
   await writeFile(source, 'primeira versão')
   const create = (path = source) => {
@@ -29,7 +30,7 @@ async function fixture(helper = fallback()) {
     return { ...result, ref: { workspaceId: workspace.id, nodeId: result.node.id } }
   }
   const dispose = async () => { cards.close(); store.close(); await rm(root, { recursive: true, force: true, maxRetries: 3 }) }
-  return { store, workspace, records, source, root, cache, snapshots, cards, create, dispose, changed, revoke, helper }
+  return { store, workspace, records, source, root, cache, snapshots, cards, create, dispose, changed, revoke, helper, validate }
 }
 
 it('keeps main-owned nodes and removes their associations and edges despite delayed layout saves', async () => {
@@ -126,10 +127,37 @@ it('validates Windows literals and ancestors, and rejects large input before cop
     const alias = join(f.root, 'alias')
     await symlink(f.root, alias, 'junction')
     await expect(inspectLocal(join(alias, 'notas.txt'))).rejects.toThrow('denied')
+    await expect(validateSelection(join(alias, 'notas.txt'))).rejects.toThrow('file_invalid_path')
+    await expect(validateSelection(join(f.root, 'missing.docx'))).rejects.toThrow('file_invalid_path')
+    await expect(validateSelection(join(f.root, 'not.xlsx'))).rejects.toThrow('file_unsupported')
     await truncate(f.source, FILE_MAX_BYTES + 1)
     const { ref } = f.create()
     expect(await f.cards.refresh(ref)).toMatchObject({ status: 'too_large', revision: null })
     expect(f.helper.run).not.toHaveBeenCalled()
+  } finally { await f.dispose() }
+})
+
+it('gates Office revisions before preview and revokes a published revision replaced by protected content', async () => {
+  const f = await fixture()
+  try {
+    const source = join(f.root, 'carta.DOCX')
+    await writeFile(source, 'valid fixture')
+    const { ref, state } = f.create(source)
+    expect(state).toMatchObject({ format: 'docx', status: 'capturing', revision: null })
+    const first = await f.cards.refresh(ref)
+    expect(first.revision?.hash).toBe(hash('valid fixture'))
+    expect(f.validate).toHaveBeenCalledWith('docx', expect.objectContaining({ hash: first.revision!.hash }), expect.any(AbortSignal))
+    await writeFile(source, 'protected fixture')
+    f.validate.mockRejectedValueOnce(new Error('file_protected_document'))
+    expect(await f.cards.refresh(ref)).toMatchObject({ status: 'protected_document', revision: null })
+    expect(f.cards.snapshot(ref, first.revision!.hash)).toBeUndefined()
+    expect(await readdir(f.cache)).toEqual([])
+    const legacy = join(f.root, 'legado.ppt')
+    await writeFile(legacy, 'legacy fixture')
+    expect(await f.cards.locate(ref, async () => validateSelection(legacy), async () => true))
+      .toMatchObject({ name: 'legado.ppt', format: 'pptx', status: 'legacy_format', revision: null })
+    expect(await f.cards.externalPath(ref)).toBe(legacy)
+    expect(f.validate).toHaveBeenCalledTimes(2)
   } finally { await f.dispose() }
 })
 

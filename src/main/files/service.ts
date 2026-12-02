@@ -1,7 +1,7 @@
 import { watch, type FSWatcher } from 'node:fs'
 import { basename, dirname } from 'node:path'
-import type { FileOpenInput, FileRef, FileState, FileStatus } from '../../../packages/protocol/file'
-import { FileProblem, fileProblem, fingerprint, inspectLocal, inspectSource } from './paths'
+import { officeStatusErrors, type FileOpenInput, type FileRef, type FileState, type FileStatus } from '../../../packages/protocol/file'
+import { FileProblem, fileProblem, fingerprint, inspectLocal, inspectSource, officeExtension } from './paths'
 import { fileKey, type FileRecord, type FileRecords, type SavedFile } from './records'
 import type { FileSnapshots } from './snapshots'
 import type { FileCopyHelper } from './windows-copy'
@@ -27,6 +27,7 @@ type Dependencies = {
   open(workspaceId: string): boolean
   changed(state: FileState): void
   revoke(ref: FileRef): void
+  validate(format: SavedFile['format'], stage: Stage, signal: AbortSignal): Promise<void>
 }
 
 export class FileCards {
@@ -61,11 +62,12 @@ export class FileCards {
     if (existing) return existing
     const record = this.deps.records.get(ref)
     if (!record) return
-    const status = record.revision ? 'changed' : 'capturing'
+    const blocked = officeExtension(record.source_path)?.status
+    const status = blocked ?? (record.revision ? 'changed' : 'capturing')
     const entry: Entry = { ref, record, generation: ++this.generation, status, state: this.buildState(ref, record, status), abort: new AbortController(), locating: false }
     this.entries.set(key, entry)
     this.arm(entry)
-    if (record.revision) this.verify(entry)
+    if (record.revision || blocked) this.verify(entry)
     else void this.refresh(ref).catch(() => {})
     return entry
   }
@@ -86,7 +88,7 @@ export class FileCards {
     let stage: Stage | undefined
     try {
       const source = entry.record
-      stage = await this.deps.snapshots.capture(source.source_path, entry.abort.signal)
+      if (!officeExtension(source.source_path)) stage = await this.deps.snapshots.capture(source.source_path, entry.abort.signal)
       await this.publish(entry, source, stage, false)
     } catch (error) {
       this.requireCurrent(entry)
@@ -106,17 +108,19 @@ export class FileCards {
       const selected = await pick()
       this.requireCurrent(entry)
       if (!selected) return null
-      stage = await this.deps.snapshots.capture(selected.source_path, entry.abort.signal).catch(error => {
-        this.requireCurrent(entry)
-        throw locateError(fileProblem(error))
-      })
+      if (!officeExtension(selected.source_path))
+        stage = await this.deps.snapshots.capture(selected.source_path, entry.abort.signal).catch(error => {
+          this.requireCurrent(entry)
+          throw locateError(fileProblem(error))
+        })
       const previous = entry.record.revision
-      const comparison = previous === null ? 'unknown' : previous === stage.hash ? 'same' : 'different'
+      const comparison = previous === null || !stage ? 'unknown' : previous === stage.hash ? 'same' : 'different'
       const confirmed = await confirm(basename(selected.source_path), comparison)
       this.requireCurrent(entry)
       if (!confirmed) return null
       try {
-        if (await this.deps.snapshots.inspect(selected.source_path, entry.abort.signal, true) !== stage.fingerprint)
+        const inspected = await this.deps.snapshots.inspect(selected.source_path, entry.abort.signal, !!stage)
+        if (stage && inspected !== stage.fingerprint)
           throw new Error('file_not_ready')
         await this.publish(entry, selected, stage, true)
       } catch (error) {
@@ -132,23 +136,38 @@ export class FileCards {
     }
   }
 
-  private async publish(entry: Entry, source: SavedFile, stage: Stage, locate: boolean): Promise<void> {
+  private async publish(entry: Entry, source: SavedFile, stage: Stage | undefined, locate: boolean): Promise<void> {
     const previous = entry.record
+    let blocked: keyof typeof officeStatusErrors | undefined = officeExtension(source.source_path)?.status
+    if ((source.format === 'docx' || source.format === 'pptx') && stage &&
+        (stage.hash !== previous.revision || source.format !== previous.format)) {
+      try { await this.deps.validate(source.format, stage, entry.abort.signal) }
+      catch (error) {
+        if (!(error instanceof Error)) throw error
+        blocked = (Object.keys(officeStatusErrors) as Array<keyof typeof officeStatusErrors>)
+          .find(status => officeStatusErrors[status] === error.message)
+        if (!blocked) throw error
+      }
+    }
     this.requireCurrent(entry)
-    const created = await this.deps.snapshots.install(entry.ref, stage)
+    const approved = blocked ? undefined : stage
+    const created = approved && await this.deps.snapshots.install(entry.ref, approved)
     try {
-      if (fingerprint(await inspectSource(source.source_path)) !== stage.fingerprint) throw new FileProblem('busy')
+      if (stage) {
+        if (fingerprint(await inspectSource(source.source_path)) !== stage.fingerprint) throw new FileProblem('busy')
+      } else await this.deps.snapshots.inspect(source.source_path, entry.abort.signal, false)
       this.requireCurrent(entry)
-      this.deps.records.publish(entry.ref, source, stage, locate)
+      this.deps.records.publish(entry.ref, source, approved ?? null, locate)
     } catch (error) {
-      if (created) await this.deps.snapshots.remove(entry.ref, stage.hash)
+      if (created && approved) await this.deps.snapshots.remove(entry.ref, approved.hash)
       throw error
     }
-    entry.record = { source_path: source.source_path, format: source.format, revision: stage.hash, fingerprint: stage.fingerprint, bytes: stage.bytes, verified: Number(stage.verified) }
-    if (stage.hash !== previous.revision || source.format !== previous.format) this.revokeRevision(entry)
+    entry.record = { source_path: source.source_path, format: source.format, revision: approved?.hash ?? null,
+      fingerprint: approved?.fingerprint ?? null, bytes: approved?.bytes ?? null, verified: approved ? Number(approved.verified) : null }
+    if (entry.record.revision !== previous.revision || source.format !== previous.format) this.revokeRevision(entry)
     if (source.source_path !== previous.source_path) this.disarm(entry)
-    this.setStatus(entry, stage.verified ? 'ready' : 'unverified', true)
-    if (stage.hash !== previous.revision) await this.deps.snapshots.remove(entry.ref, previous.revision)
+    this.setStatus(entry, blocked ?? (approved?.verified ? 'ready' : 'unverified'), true)
+    if (entry.record.revision !== previous.revision) await this.deps.snapshots.remove(entry.ref, previous.revision)
   }
 
   snapshot(ref: FileRef, hash: string): { bytes: number; format: SavedFile['format'] } | undefined {
@@ -201,8 +220,10 @@ export class FileCards {
       }
       let status: FileStatus
       try {
-        const current = await this.deps.snapshots.inspect(record.source_path, entry.abort.signal, true)
-        status = record.fingerprint === current ? record.verified ? 'ready' : 'unverified' : 'changed'
+        const blocked = officeExtension(record.source_path)?.status
+        const current = await this.deps.snapshots.inspect(record.source_path, entry.abort.signal, !blocked)
+        status = blocked ?? (Object.hasOwn(officeStatusErrors, entry.status) ? entry.status
+          : record.fingerprint === current ? record.verified ? 'ready' : 'unverified' : 'changed')
       } catch (error) { status = fileProblem(error).status }
       if (this.canVerify(entry, record)) this.setStatus(entry, status)
     })().catch(() => {}).finally(() => { entry.verifying = undefined })

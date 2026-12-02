@@ -5,7 +5,7 @@ import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } fr
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
 import type { ActionGrantEdit, ActionGrantView, ComponentPresetResult, ComponentActionsView, ComponentActResult, ComponentBinding, ComponentCardSummary, ComponentSwitchResult,ComponentChanged, ComponentExposedView, ComponentHandshake, ComponentMessagesSeen, ComponentMissing, ComponentConfigChanged, ComponentSecretsState, StudioPreviewExposed, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewDraftResult, StudioPreviewLogEvent } from './components'
 import type { HookDiagnostics } from './hook-diagnostics'
-import type { FileOpenInput, FileRef, FileReserveViewInput, FileState, FileViewBinding, FileViewCommandInput, FileViewNotification, FileViewReservation } from './file'
+import type { FileDropInput, FileOpenInput, FileRef, FileReserveViewInput, FileState, FileViewBinding, FileViewCommandInput, FileViewNotification, FileViewReservation } from './file'
 import { FileNodeData } from './file'
 export * from './invocations'
 export * from './delivery'
@@ -208,6 +208,8 @@ export interface DesktopApi {
   portalInterrupt(node: PortalNode): Promise<void>
   portalRecover(node: PortalNode): Promise<void>
   fileOpen(input: FileOpenInput): Promise<{ node: FileNode; state: FileState } | null>
+  filePathForDrop(file: File): string | null
+  fileOpenDropped(input: FileDropInput): Promise<{ node: FileNode; state: FileState }>
   fileState(ref: FileRef): Promise<FileState | null>
   onFileChanged(callback: (state: FileState) => void): () => void
   fileRefresh(ref: FileRef): Promise<FileState>

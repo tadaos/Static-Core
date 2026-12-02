@@ -4,7 +4,7 @@
 import './viewer.css'
 import { applyTheme, COMMAND_EVENT, emit, parseCommand, searchResults, selection, themeFromQuery } from './host'
 import { decodeText } from './text-decode'
-import { TxtView } from './txt-view'
+import { TxtDocument } from './txt-doc'
 import type { DocumentView, ViewError, ViewReport } from './view'
 import type { FileViewCommand } from '../../packages/protocol/file'
 
@@ -16,7 +16,7 @@ const initialTheme = themeFromQuery(params)
 if (initialTheme) applyTheme(document.documentElement, initialTheme)
 let view: DocumentView | null = null
 // Commands waiting for the document, the last of each slot winning (zoom and fit share the scale's).
-type Slot = 'scale' | 'goTo' | 'search'
+type Slot = 'wrap' | 'scale' | 'goTo' | 'search'
 const waiting = new Map<Slot, FileViewCommand>()
 let searchSeq = 0
 
@@ -27,9 +27,10 @@ function run(command: FileViewCommand) {
     case 'zoom': return view.zoom(command.scale)
     case 'fit': return view.fit()
     case 'goTo': return view.goTo(command.page, command.match)
+    case 'wrap': return view.wrap?.(command.on)
     case 'search': {
       const seq = ++searchSeq, current = view
-      void current.search(command.query).then(matches => { if (seq === searchSeq) emit(searchResults(matches)) }, () => {})
+      void current.search(command.query).then(matches => { if (seq === searchSeq) emit(searchResults(matches, undefined, current.describe?.bind(current))) }, () => {})
     }
   }
 }
@@ -46,8 +47,13 @@ async function load() {
     if (!response.ok) throw new Error(String(response.status))
     bytes = await response.arrayBuffer()
   } catch { return fail('load_failed') }
-  if (format === 'txt') view = new TxtView(decodeText(new Uint8Array(bytes)).lines, root, report)
-  else if (format === 'pdf') {
+  if (format === 'txt') view = new TxtDocument(decodeText(new Uint8Array(bytes)).lines, root, report)
+  else if (format === 'docx' || format === 'pptx') {
+    try {
+      // Office documents (F3): the viewer for each format loads only when it is the one shown.
+      view = format === 'docx' ? await (await import('./docx-view')).openDocx(bytes, root, report, say) : await (await import('./pptx-view')).openPptx(bytes, root, report)
+    } catch (error) { return fail(typeof error === 'string' ? error as ViewError : 'invalid_document') }
+  } else if (format === 'pdf') {
     try {
       const { openPdf } = await import('./pdf-view')
       // A scanned PDF (no text on any page): the card says so in its band (F1b), the page only shows it.
@@ -55,13 +61,14 @@ async function load() {
     } catch (error) { return fail(typeof error === 'string' ? error as ViewError : 'load_failed') }
   } else return fail('invalid_document')
   emit({ type: 'ready' })
-  for (const slot of ['scale', 'goTo', 'search'] as const) { const command = waiting.get(slot); if (command) run(command) }
+  for (const slot of ['wrap', 'scale', 'goTo', 'search'] as const) { const command = waiting.get(slot); if (command) run(command) }
   waiting.clear()
 }
 const MESSAGES: Record<ViewError, string> = {
   load_failed: 'Não foi possível carregar a prévia.',
   invalid_document: 'O arquivo não pôde ser lido: pode estar corrompido ou não ser do formato indicado.',
-  password_required: 'Este PDF está protegido por senha.'
+  password_required: 'Este arquivo está protegido por senha.',
+  limit_exceeded: 'O conteúdo compactado do arquivo passa dos limites da prévia.'
 }
 function fail(code: ViewError) {
   root.replaceChildren()

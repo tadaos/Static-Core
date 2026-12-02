@@ -47,11 +47,12 @@ export class FileRecords {
     return node
   }
 
-  publish(ref: FileRef, source: SavedFile, snapshot: FileSnapshot, locate: boolean): void {
+  publish(ref: FileRef, source: SavedFile, snapshot: FileSnapshot | null, locate: boolean): void {
     const { workspaceId, nodeId } = ref
     this.transaction(() => {
       const update = this.store.db.prepare('UPDATE file_cards SET source_path=?,format=?,revision=?,fingerprint=?,bytes=?,verified=? WHERE workspace_id=? AND node_id=?')
-      if (!update.run(source.source_path, source.format, snapshot.hash, snapshot.fingerprint, snapshot.bytes, Number(snapshot.verified), workspaceId, nodeId).changes)
+      if (!update.run(source.source_path, source.format, snapshot?.hash ?? null, snapshot?.fingerprint ?? null,
+        snapshot?.bytes ?? null, snapshot ? Number(snapshot.verified) : null, workspaceId, nodeId).changes)
         throw new Error('file_not_found')
       if (locate) {
         const { layout } = this.store.workspace(workspaceId)

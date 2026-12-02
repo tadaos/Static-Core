@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { NOTE_OPEN_LINK } from '../../packages/protocol/note-link'
 import { NOTE_LOAD_IMAGE } from '../../packages/protocol/note-image'
 import type { AutoResumeProgress, CanvasCardChanged, DesktopApi, NoteCardChanged, NoteChanged, PortalNode, PortalProgress, TerminalEvent } from '../../packages/protocol'
@@ -47,6 +47,8 @@ const api: DesktopApi = {
   portalInterrupt: node => ipcRenderer.invoke('portal:interrupt', node),
   portalRecover: node => ipcRenderer.invoke('portal:recover', node),
   fileOpen: input => ipcRenderer.invoke('file:open', input),
+  filePathForDrop: file => webUtils.getPathForFile(file) || null,
+  fileOpenDropped: input => ipcRenderer.invoke('file:open-dropped', input),
   fileState: ref => ipcRenderer.invoke('file:state', ref),
   fileRefresh: ref => ipcRenderer.invoke('file:refresh', ref),
   fileLocate: ref => ipcRenderer.invoke('file:locate', ref),
