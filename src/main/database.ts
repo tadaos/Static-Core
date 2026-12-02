@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { migrateDelivery } from './delivery/states'
 export function migrate(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as {user_version:number}).user_version
-  if(version>16) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
+  if(version>17) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
   db.exec('PRAGMA foreign_keys=ON')
   if(version<5) migrateV5(db)
   // v6 (A4): a closed workspace keeps its data, off the sidebar and the boot.
@@ -110,6 +110,12 @@ export function migrate(db: DatabaseSync) {
         DROP TABLE file_cards;
         ALTER TABLE file_cards_v16 RENAME TO file_cards;`)
       db.exec('PRAGMA user_version=16; COMMIT;')
+    } catch (error) { db.exec('ROLLBACK'); throw error }
+  }
+  if (version < 17) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.exec("ALTER TABLE file_cards ADD COLUMN proposals TEXT NOT NULL DEFAULT '[]'; PRAGMA user_version=17; COMMIT;")
     } catch (error) { db.exec('ROLLBACK'); throw error }
   }
 }

@@ -1,5 +1,5 @@
 import {
-  FILE_CLI_BYTES, FileCliInfo, FileCliRead, fileCliError, fileCliJson,
+  FILE_CLI_BYTES, FileCliInfo, FileCliPropose, FileCliRead, fileCliError, fileCliJson,
   type FileCliMethod, type FileCliResult
 } from '../../packages/protocol/file'
 import type { Credentials, rpcCall } from './client'
@@ -10,9 +10,15 @@ export type FileCliCall = (...args: Parameters<typeof rpcCall>) => Promise<FileC
 function request(args: string[]): { method: FileCliMethod; input: unknown } | undefined {
   const [verb, target, ...tail] = args
   if (verb === 'list' && args.length === 1) return { method: 'file.list', input: {} }
-  if (verb === 'info' && args.length === 2) {
+  if ((verb === 'info' || verb === 'copy') && args.length === 2) {
     const input = FileCliInfo.safeParse({ target })
-    if (input.success) return { method: 'file.info', input: input.data }
+    if (input.success) return { method: verb === 'copy' ? 'file.copy' : 'file.info', input: input.data }
+  }
+  if (verb === 'propose') {
+    const [path, flag, summary] = tail
+    if (tail.length !== 1 && !(tail.length === 3 && flag === '--summary')) return
+    const input = FileCliPropose.safeParse({ target, path, ...(summary === undefined ? {} : { summary }) })
+    if (input.success) return { method: 'file.propose', input: input.data }
   }
   if (verb !== 'read') return
   const input: Record<string, unknown> = { target }

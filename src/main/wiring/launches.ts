@@ -13,11 +13,13 @@ import { preferredRole } from '../session-services'
 import { installStcoreSkill } from '../primer'
 import { shellLaunch } from '../shell-launch'
 import { agentIdentity, rememberIdentity } from '../identity'
+import { prepareWorkRoot } from '../files/work-root'
 import type { Core } from './core'
 
 // The cards' startup commands (§6.1 §4), the agents typed in them (invocations, L4.4) and every PTY launch.
 export function createLaunches(core: Core) {
   const { env, runtimeDir, store, requests, state, links, registry, terminals, shellPrompts, roleList, agentCommands, shellCwds, launchedProviders } = core
+  const workRoot = (workspaceId: string) => prepareWorkRoot(app.getPath('userData'), workspaceId)
   // §6.1 §4: the cards' startup commands run with Enter, except under STCORE_NO_AUTORUN=1 (read once, here).
   // lifecycle: the raw-execution reservation of presets without hooks (§6.2 §7), its baseline the prompt the ticket
   // was typed at (never ticket.seq, which counts any output). Once it runs, the card's remembered edges bind to it.
@@ -64,7 +66,7 @@ export function createLaunches(core: Core) {
   const baselines = launchBaselines(terminals)
   registry.onRevoke(id => baselines.forget(id))
   const invocations = new Invocations(registry, requests, baselines.preparer(invocationPreparer({
-    runtimeDir, hookCommand: env.hookCommand, codexHooks, claudeHooks, skill: installStcoreSkill,
+    runtimeDir, hookCommand: env.hookCommand, codexHooks, claudeHooks, skill: installStcoreSkill, workRoot,
     role: (workspaceId, provider) => {
       const name = preferredRole(store, workspaceId, provider)
       const role = name ? roleList(workspaceId).find(role => role.name === name) : undefined
@@ -107,15 +109,16 @@ export function createLaunches(core: Core) {
     // succeeds they are released here.
     let prepared = false, registered = false
     try {
+      const root = program === 'pwsh' ? undefined : await workRoot(workspaceId)
       if (program === 'claude') {
         installStcoreSkill('claude')
-        const claude = await prepareClaudeLaunch({ sessionId, cwd: workspace.cwd, roleText: role?.instructions, dispatcherCommand: env.hookCommand('bash'), hooks: claudeHooks(), runtimeDir, resume })
+        const claude = await prepareClaudeLaunch({ sessionId, cwd: workspace.cwd, roleText: role?.instructions, dispatcherCommand: env.hookCommand('bash'), hooks: claudeHooks(), runtimeDir, resume, workRoot: root })
         prepared = true
         options = claude.args; launchEnv = claude.env; providerId = claude.providerId; version = claude.version
       } else if (program === 'codex') {
         // Only the role in developer_instructions (the stcore skill replaces the primer, D16); the card's hash stays the role's.
         installStcoreSkill('codex')
-        options = prepareCodexLaunch({ roleText: role?.instructions, dispatcherCommand: env.hookCommand('powershell'), hooks: codexHooks(), resume }).args
+        options = prepareCodexLaunch({ roleText: role?.instructions, dispatcherCommand: env.hookCommand('powershell'), hooks: codexHooks(), resume, workRoot: root }).args
         version = await detectCodexVersion()
       } else {
         // `claude`/`codex` typed in the card are functions that hand the invocation to `stcore agent` (L4.4).
@@ -128,6 +131,7 @@ export function createLaunches(core: Core) {
       // The registry entry exists before the spawn, so the session's first hook can already authenticate.
       const session = registry.create(workspace.id, program, { id: sessionId, providerId, version: version ?? undefined })
       rememberIdentity(session, program)
+      session.workRoot = root
       registered = true
       if (role) session.role = { name: role.name, hash: role.hash, source: role.source, path: role.path }
       const directory = program === 'pwsh' && cwd ? cwd : workspace.cwd

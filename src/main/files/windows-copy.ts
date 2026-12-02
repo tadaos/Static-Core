@@ -31,6 +31,9 @@ public static class LocalFileCapture {
   [DllImport("kernel32.dll", SetLastError=true)]
   private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out Info info);
 
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  private static extern bool MoveFileEx(string existing, string target, uint flags);
+
   private static Info Inspect(SafeFileHandle handle, bool directory) {
     Info info;
     if (!GetFileInformationByHandle(handle, out info)) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -65,13 +68,14 @@ public static class LocalFileCapture {
     }
   }
 
-  public static string Run(string source, string target, int limit) {
+  public static string Run(string source, string target, int limit, bool singleLink) {
     var parents = new List<SafeFileHandle>();
     try {
       PinParents(source, parents);
       if (!String.IsNullOrEmpty(target)) PinParents(target, parents);
       using (var handle = Open(source, false, String.IsNullOrEmpty(target))) {
         var original = Inspect(handle, false);
+        if (singleLink && original.Links != 1) return "denied";
         if (target == null || target.Length == 0) return "ok";
         if (original.SizeHigh != 0 || original.SizeLow > limit) return "too_large";
         using (var input = new FileStream(handle, FileAccess.Read))
@@ -104,6 +108,47 @@ public static class LocalFileCapture {
     } catch (Exception) { return "error"; }
     finally { for (int i = parents.Count - 1; i >= 0; i--) parents[i].Dispose(); }
   }
+
+  public static string Publish(string source, string temporary, string target, bool hasZone, string zone, int limit) {
+    var parents = new List<SafeFileHandle>();
+    bool created = false;
+    try {
+      PinParents(source, parents);
+      PinParents(target, parents);
+      if (Path.GetDirectoryName(temporary) != Path.GetDirectoryName(target)) return "denied";
+      using (var handle = Open(source, false)) {
+        var original = Inspect(handle, false);
+        if (original.SizeHigh != 0 || original.SizeLow > limit) return "too_large";
+        using (var input = new FileStream(handle, FileAccess.Read))
+        using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.Read)) {
+          created = true;
+          input.CopyTo(output);
+          output.Flush(true);
+          if (hasZone) {
+            using (var zoneHandle = CreateFile(temporary + ":Zone.Identifier", 0x40000000u, 0, IntPtr.Zero, 1, 0, IntPtr.Zero)) {
+              if (zoneHandle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+              using (var mark = new FileStream(zoneHandle, FileAccess.Write)) {
+                var bytes = Convert.FromBase64String(zone);
+                mark.Write(bytes, 0, bytes.Length);
+                mark.Flush(true);
+              }
+            }
+          }
+        }
+        // No replacement flag. The complete file and its streams appear together.
+        if (!MoveFileEx(temporary, target, 8u)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        created = false;
+      }
+      return "ok";
+    } catch (Win32Exception e) {
+      return e.NativeErrorCode == 80 || e.NativeErrorCode == 183 ? "exists"
+        : e.NativeErrorCode == 5 ? "denied" : "error";
+    } catch (Exception) { return "error"; }
+    finally {
+      if (created) try { File.Delete(temporary); } catch { }
+      for (int i = parents.Count - 1; i >= 0; i--) parents[i].Dispose();
+    }
+  }
 }
 '@
   [Console]::WriteLine('ready')
@@ -111,7 +156,12 @@ public static class LocalFileCapture {
 while ($null -ne ($line = [Console]::ReadLine())) {
   try {
     $request = ConvertFrom-Json -InputObject $line
-    [Console]::WriteLine([LocalFileCapture]::Run($request.source, $request.target, $request.limit))
+    if ($request.temporary) {
+      [Console]::WriteLine([LocalFileCapture]::Publish($request.source, $request.temporary, $request.target,
+        [bool]$request.hasZone, [string]$request.zone, $request.limit))
+    } else {
+      [Console]::WriteLine([LocalFileCapture]::Run($request.source, $request.target, $request.limit, [bool]$request.singleLink))
+    }
   } catch { [Console]::WriteLine('error') }
 }
 `
@@ -120,9 +170,11 @@ export type CopyResult = 'ok' | 'missing' | 'denied' | 'busy' | 'too_large' | 'e
 const results = new Set<string>(['ok', 'missing', 'denied', 'busy', 'too_large', 'error'])
 
 export interface FileCopyHelper {
-  run(source: string, target: string | null, limit: number, signal: AbortSignal): Promise<CopyResult>
+  run(source: string, target: string | null, limit: number, signal: AbortSignal, singleLink?: boolean): Promise<CopyResult>
   close(): void
 }
+type Request = { source: string; target: string | null; limit: number; singleLink?: boolean;
+  temporary?: string; hasZone?: boolean; zone?: string | null }
 
 export class WindowsFileCopy implements FileCopyHelper {
   private child?: ChildProcessWithoutNullStreams
@@ -132,13 +184,22 @@ export class WindowsFileCopy implements FileCopyHelper {
   private pending?: (line: string) => void
   private queue: Promise<unknown> = Promise.resolve()
 
-  run(source: string, target: string | null, limit: number, signal: AbortSignal): Promise<CopyResult> {
-    const run = this.queue.then(() => this.runOne(source, target, limit, signal))
+  run(source: string, target: string | null, limit: number, signal: AbortSignal, singleLink = false): Promise<CopyResult> {
+    return this.request({ source, target, limit, singleLink }, signal).then(answer =>
+      answer === 'unavailable' || results.has(answer) ? answer as CopyResult : 'error')
+  }
+
+  publish(source: string, temporary: string, target: string, zone: string | null, limit: number, signal: AbortSignal, current: () => void): Promise<string> {
+    return this.request({ source, temporary, target, limit, hasZone: zone !== null, zone }, signal, current)
+  }
+
+  private request(input: Request, signal: AbortSignal, current?: () => void): Promise<string> {
+    const run = this.queue.then(() => this.runOne(input, signal, current))
     this.queue = run.catch(() => {})
     return run
   }
 
-  private async runOne(source: string, target: string | null, limit: number, signal: AbortSignal): Promise<CopyResult> {
+  private async runOne(input: Request, signal: AbortSignal, current?: () => void): Promise<string> {
     signal.throwIfAborted()
     if (this.closed) throw new Error('file_not_found')
     if (process.platform !== 'win32' || this.unavailable) return 'unavailable'
@@ -165,9 +226,10 @@ export class WindowsFileCopy implements FileCopyHelper {
     }
     const child = this.child
     if (!child || !this.ready) return 'error'
-    const answer = await this.receive(signal, 5000, () => child.stdin.write(JSON.stringify({ source, target, limit }) + '\n'))
+    current?.()
+    const answer = await this.receive(signal, 5000, () => child.stdin.write(JSON.stringify(input) + '\n'))
     signal.throwIfAborted()
-    return results.has(answer) ? answer as CopyResult : 'error'
+    return answer
   }
 
   private receive(signal: AbortSignal, timeout: number, send?: () => void): Promise<string> {

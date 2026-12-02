@@ -17,6 +17,17 @@ export type FileOpenInput = z.infer<typeof FileOpenInput>
 export const FileDropInput = FileOpenInput.extend({ path: z.string().min(1).max(4096) })
 export type FileDropInput = z.infer<typeof FileDropInput>
 export const FileHash = z.string().regex(/^[a-f0-9]{64}$/)
+export const FileProposal = z.object({
+  id: z.string().uuid(), hash: FileHash, base: FileHash, bytes: z.number().int().min(0).max(FILE_MAX_BYTES),
+  format: z.enum(['txt', 'docx', 'pptx']), summary: z.string().max(1000),
+  author: z.object({ id: z.string().uuid(), name: z.string().max(200) }).strict(),
+  stale: z.boolean()
+}).strict()
+export type FileProposal = z.infer<typeof FileProposal>
+export const FileProposalInput = FileRef.extend({ proposalId: z.string().uuid() })
+export type FileProposalInput = z.infer<typeof FileProposalInput>
+export const FileSavedCopyInput = FileRef.extend({ receipt: z.string().uuid() })
+export type FileSavedCopyInput = z.infer<typeof FileSavedCopyInput>
 export const officeStatusErrors = {
   legacy_format: 'file_legacy_format',
   active_content: 'file_active_content',
@@ -33,7 +44,8 @@ export const FileState = FileRef.extend({
   name: z.string().min(1).max(255),
   format: FileFormat,
   status: FileStatus,
-  revision: z.object({ hash: FileHash, bytes: z.number().int().min(0).max(FILE_MAX_BYTES), verified: z.boolean() }).strict().nullable()
+  revision: z.object({ hash: FileHash, bytes: z.number().int().min(0).max(FILE_MAX_BYTES), verified: z.boolean() }).strict().nullable(),
+  proposals: FileProposal.array().optional()
 }).strict()
 export type FileState = z.infer<typeof FileState>
 export const FILE_CLI_BYTES = 64 * 1024
@@ -46,17 +58,18 @@ const fileTarget = z.string().min(1).max(200)
 const fileStart = z.number().int().min(1).max(FILE_EXTRACT_UNITS)
 const fileLimit = z.number().int().min(1).max(100)
 export const FileCliInfo = z.object({ target: fileTarget }).strict()
+export const FileCliPropose = FileCliInfo.extend({ path: z.string().min(1).max(4096), summary: z.string().max(1000).optional() })
 export const FileCliRead = z.union([
   FileCliInfo.extend({ from: fileStart.optional(), limit: fileLimit.optional() }),
   FileCliInfo.extend({ cursor: z.string().min(1).max(512) })
 ])
 export const FileReadQuery = z.object({ from: fileStart, offset: z.number().int().min(0).max(FILE_EXTRACT_TEXT_BYTES), limit: fileLimit }).strict()
 export type FileReadQuery = z.infer<typeof FileReadQuery>
-export type FileCliMethod = 'file.list' | 'file.info' | 'file.read'
+export type FileCliMethod = 'file.list' | 'file.info' | 'file.read' | 'file.copy' | 'file.propose'
 export type FileCliCard = Pick<FileState, 'nodeId' | 'format' | 'status' | 'revision'> & { title: string }
 export const FileOfficeAnchor = z.string().max(56).regex(/^(?:(?:p|slide):[1-9]\d{0,8}|table:[1-9]\d{0,8}\/row:[1-9]\d{0,8}\/cell:[1-9]\d{0,8})$/)
 export type FileReadItem = { anchor: { unit: 'page' | 'line' | 'paragraph' | 'cell' | 'slide'; number: number; offset: number; quote: string; path?: string }; text: string }
-export const FileExtractionError = z.enum([...Object.values(officeStatusErrors), 'file_extraction_failed', 'file_extraction_timeout'])
+export const FileExtractionError = z.enum([...Object.values(officeStatusErrors), 'file_extraction_failed', 'file_extraction_timeout', 'file_pptx_text_only'])
 export type FileExtractionError = z.infer<typeof FileExtractionError>
 export const FileExtractSlice = z.union([
   z.object({ error: FileExtractionError }).strict(),
@@ -68,11 +81,14 @@ export const FileExtractSlice = z.union([
 export type FileExtractSlice = z.infer<typeof FileExtractSlice>
 export type FileCliError = FileExtractionError | 'file_invalid_arguments' | 'file_unauthorized' | 'file_transport' |
   'file_not_connected' | 'file_ambiguous' | 'file_not_ready' | 'file_invalid_cursor' | 'file_stale_cursor' |
-  'file_range_invalid' | 'file_queue_full' | 'file_failed'
+  'file_range_invalid' | 'file_queue_full' | 'file_failed' | 'work_root_not_granted' | 'file_unsupported' |
+  'file_invalid_path' | 'file_work_not_found' | 'file_format_mismatch'
 export type FileCliResult = { untrusted: true } & (
-  | { ok: false; error: FileCliError; candidates?: Pick<FileCliCard, 'nodeId' | 'title'>[] }
+  | { ok: false; error: FileCliError; hint?: string; candidates?: Pick<FileCliCard, 'nodeId' | 'title'>[] }
   | { ok: true; files: FileCliCard[] }
   | { ok: true; file: FileCliCard }
+  | { ok: true; path: string; revision: string }
+  | { ok: true; proposal: FileProposal }
   | { ok: true; status: 'processing'; revision: string | null; retry_after_ms: number }
   | { ok: true; status: 'ready' | 'no_text'; revision: string; total: number; items: FileReadItem[]; truncated: boolean; cursor: string | null }
 )
@@ -81,7 +97,7 @@ export const fileCliError = (error: FileCliError): FileCliResult => ({ ok: false
 export const fileCliJson = (value: FileCliResult): string =>
   JSON.stringify(value).replace(/[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0')) + '\n'
 
-export const FileReserveViewInput = FileRef.extend({ revision: FileHash }).strict()
+export const FileReserveViewInput = FileRef.extend({ revision: FileHash, proposalId: z.string().uuid().optional() }).strict()
 export type FileReserveViewInput = z.infer<typeof FileReserveViewInput>
 export const FileViewBinding = FileReserveViewInput.extend({ viewId: z.string().uuid(), generation: z.number().int().positive() }).strict()
 export type FileViewBinding = z.infer<typeof FileViewBinding>

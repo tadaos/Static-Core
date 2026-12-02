@@ -30,3 +30,14 @@ it('returns fixed error JSON and exit codes for syntax, credentials, transport a
   call.mockResolvedValueOnce({ ok: false, untrusted: true, error: 'file_not_connected' })
   await expect(run(['info', 'X'])).resolves.toMatchObject({ exit: 3, error: 'file_not_connected' })
 })
+
+it('passes the work path and summary as literal values and rejects extra proposal options', async () => {
+  const call = vi.fn<FileCliCall>().mockResolvedValue({ ok: false, untrusted: true, error: 'work_root_not_granted', hint: 'Reinicie' })
+  const path = 'C:\\Arquivos de trabalho\\cópia.docx'
+  await expect(runFileCli(['copy', 'Carta'], credentials, call).then(decode)).resolves.toMatchObject({ exit: 3, hint: 'Reinicie' })
+  expect(call).toHaveBeenLastCalledWith(credentials, 'file.copy', { target: 'Carta' }, { timeoutMs: 3000 })
+  await runFileCli(['propose', 'Carta', path, '--summary', 'Ajustei o texto'], credentials, call)
+  expect(call).toHaveBeenLastCalledWith(credentials, 'file.propose', { target: 'Carta', path, summary: 'Ajustei o texto' }, { timeoutMs: 3000 })
+  await expect(runFileCli(['propose', 'Carta', path, '--summary'], credentials, call).then(decode)).resolves.toMatchObject({ exit: 1, error: 'file_invalid_arguments' })
+  expect(commandHelp(['file', '--help'])).toContain('ZipArchiveMode')
+})

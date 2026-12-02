@@ -8,7 +8,8 @@ import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
 import type { MenuEntry } from '../menus/ContextMenu'
 import { attachInTurn } from './attach-queue'
 import { CardHeader, Context, Ports, Shield, useDropTarget, type CardBodyProps } from './context'
-import { ACTION_LABEL, BLOCKED, STATUS, formatNotice, newerState, nodeFormat, previewKey, previewProblem, revisionLabel, stepMatch, unitName, unitStep, zoomLabel, type FileAction, type PreviewError } from './file-state'
+import { ACTION_LABEL, BLOCKED, STATUS, formatNotice, newerState, nodeFormat, previewKey, previewProblem, proposalError, proposalTitle, proposalView, revisionLabel, shownProposal, stepMatch, unitName, unitStep, zoomLabel, type FileAction, type PreviewError, type ProposalAction, type ProposalResult, type ProposalView } from './file-state'
+import { FileProposals } from './FileProposals'
 
 const clean = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 const ATTACH_TIMEOUT = 35000
@@ -37,11 +38,20 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
     void context.settled?.().then(() => api.fileState({ workspaceId, nodeId: id })).then(current => { if (current) accept(current) }, () => {})
     return off
   }, [workspaceId, id])
-  const format = state?.format ?? nodeFormat(data.format)
+  const fileFormat = state?.format ?? nodeFormat(data.format)
   const hash = state?.revision?.hash ?? null
   // A file main refused to preview (old format, macros, password, Office protection: F3) gets no view at all.
   const blocked = !!state && BLOCKED.has(state.status)
-  const key = previewKey(blocked ? null : hash, format)
+  // F4: the pending proposals (main's list, in publishing order) and which source the preview shows: the original or
+  // one of them, each through its own reservation of the same isolated preview.
+  const proposals = state?.proposals ?? []
+  const views = proposals.map(proposalView)
+  const [picked, setPicked] = useState<string | null>(null)
+  const shown = proposals.find(item => item.id === shownProposal(picked, views)) ?? null
+  const viewHash = shown ? shown.hash : blocked ? null : hash
+  // The bar, the notices and the units follow what the preview shows.
+  const format = shown?.format ?? fileFormat
+  const key = previewKey(viewHash, format, shown?.id ?? null)
 
   // The preview's reservation, one per mounted revision and format; replaced when either changes or on reload.
   const [reservation, setReservation] = useState<FileViewReservation | null>(null)
@@ -50,12 +60,13 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
   const [attempt, setAttempt] = useState(0), [stalled, setStalled] = useState(false)
   const [ready, setReady] = useState(false), [problem, setProblem] = useState<PreviewError | null>(null)
   useEffect(() => {
-    if (!key || !hash) return
+    if (!key || !viewHash) return
     let alive = true, mine: FileViewBinding | null = null
+    const proposalId = shown?.id
     setStalled(false); setProblem(null); setReady(false)
     void attachInTurn(async () => {
       if (!alive) return
-      const result = await api.fileReserveView({ workspaceId, nodeId: id, revision: hash })
+      const result = await api.fileReserveView({ workspaceId, nodeId: id, revision: viewHash, ...(proposalId ? { proposalId } : {}) })
       mine = result.binding
       if (!alive) { await api.fileReleaseView(result.binding).catch(() => {}); return }
       binding.current = result.binding
@@ -148,6 +159,24 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
     const run = { refresh: api.fileRefresh, locate: api.fileLocate, openExternal: api.fileOpenExternal, showInFolder: api.fileShowInFolder }[action]
     void (run(ref) as Promise<unknown>).catch(fail)
   }
+  // F4: the proposal's actions. A saved copy leaves its receipt: the card offers to follow the new file (main checks the
+  // receipt against the card and the saved file).
+  const [saved, setSaved] = useState<{ receipt: string; name: string } | null>(null)
+  const actOnProposal = async (action: ProposalAction, proposal: ProposalView): Promise<ProposalResult | null> => {
+    const input = { ...ref, proposalId: proposal.id }
+    if (action === 'save') {
+      const result = await api.fileProposalSave(input)
+      if (!result) return null
+      setSaved(result)
+      return { ok: true, name: result.name }
+    }
+    await (action === 'open' ? api.fileProposalOpen(input) : api.fileProposalDiscard(input))
+    return { ok: true }
+  }
+  const follow = () => {
+    if (!saved) return
+    void api.fileProposalFollowCopy({ ...ref, receipt: saved.receipt }).then(() => setSaved(null), fail)
+  }
   const end = { label: 'Remover' as const, confirm: true, run: () => void api.fileRemove(ref).then(() => context.remove(id), fail) }
   const [renaming, setRenaming] = useState(false)
   const menu = useCardMenu({ id, title: String(data.title), end, onRename: () => setRenaming(true), duplicable: false })
@@ -193,6 +222,9 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
         <button type="button" title="Escolher onde o arquivo está agora" onClick={() => act('locate')}>Localizar…</button>
       </span>
     </div>
+    <FileProposals proposals={views} revision={state?.revision ?? null} shown={shown?.id ?? null} onShow={setPicked} act={actOnProposal} message={error => proposalError(clean(error))}/>
+    {saved && <p className="card-hint file-hint file-follow" role="group" aria-label="Continuar na cópia salva">Continuar trabalhando na cópia salva ({saved.name})? O card passa a acompanhar o arquivo novo; o original fica como está.
+      <button className="nodrag primary" onClick={follow}>Continuar na cópia</button><button className="nodrag" onClick={() => setSaved(null)}>Agora não</button></p>}
     {status?.hint && <p className="card-hint file-hint" role="status">{status.hint}{status.actions.map(action => <button key={action} className="nodrag" onClick={() => act(action)}>{ACTION_LABEL[action]}</button>)}</p>}
     {preview && <p className="card-hint file-hint" role="status">{preview.text}<button className="nodrag" onClick={() => act(preview.action)}>{preview.action === 'reload' ? 'Recarregar prévia' : ACTION_LABEL.openExternal}</button></p>}
     {stalled && <p className="card-hint file-hint" role="status">A prévia não abriu.<button className="nodrag" onClick={reload}>Tentar de novo</button></p>}
@@ -207,7 +239,9 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
       </aside>}
       <Shield active={active}/>
     </div>
-    <footer className="card-foot"><span title={state?.name}>{state?.name ?? String(data.title)}</span><span>{selected ? `${selected} caracteres selecionados · ` : ''}{revisionLabel(state?.revision ?? null)}{state?.revision && !state.revision.verified ? ' · não confirmada' : ''}</span></footer>
+    <footer className="card-foot"><span title={state?.name}>{state?.name ?? String(data.title)}</span><span>{selected ? `${selected} caracteres selecionados · ` : ''}{shown
+      ? `${proposalTitle({ author: shown.author.name })} · ${revisionLabel({ hash: shown.hash, bytes: shown.bytes, verified: true })}`
+      : <>{revisionLabel(state?.revision ?? null)}{state?.revision && !state.revision.verified ? ' · não confirmada' : ''}</>}</span></footer>
   </article>
 }
 export function FileNode({ id, data, selected }: NodeProps) {

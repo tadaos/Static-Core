@@ -606,7 +606,7 @@ export class Dispatcher {
     }
     if (method === 'hook.event') return this.hook(session, input)
     if (method === 'list') return this.listing(session)
-    if (method === 'file.list' || method === 'file.info' || method === 'file.read') {
+    if (method === 'file.list' || method === 'file.info' || method === 'file.read' || method === 'file.copy' || method === 'file.propose') {
       const actor = { workspaceId: session.workspaceId, agentId: session.id, generation: session.generation }
       return this.files?.run(actor, method, input) ?? fileCliError('file_failed')
     }

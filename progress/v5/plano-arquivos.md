@@ -76,3 +76,6 @@ A v1 assume que ninguém abre arquivo do OneDrive. Sem teste com OneDrive ativo,
 
 ## Arquivos reais de teste (usuário, 2026-11-27)
 Em `C:\Users\tadao\Documents\Testes`. Usar para a bancada da F3, a grade da F6 e a ida e volta de edição da F4, sempre sobre cópias (nunca alterar os originais) e sem commitá-los no repositório.
+
+## S3 ao vivo (Fable, 2026-12-02, com OK do usuário)
+Claude Code 2.1.334 (`-p`, acceptEdits) e Codex 0.172.0 (`exec`, workspace-write), cwd fora da raiz de trabalho. Nos dois: lançar com `--add-dir <raiz>` escreve na raiz; retomar a mesma sessão com `--add-dir` escreve; retomar sem `--add-dir` é negado. Confirma o desenho: a raiz precisa ir em todo launch e resume, e sessão aberta antes precisa reiniciar. No Codex o flag vale em `exec resume --last ... --add-dir`.

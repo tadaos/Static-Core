@@ -18,7 +18,7 @@ export async function detectCodexVersion(command?: { file: string; args: string[
 }
 // Preparation only. It never executes Codex or accepts hook trust. Hooks by argv only when the preset asks for them
 // (5.10 modo Maestri): off by default, Codex shows a hook review screen that stalls the auto-resume.
-export function prepareCodexLaunch(input: { primerText?: string; roleText?: string; dispatcherCommand?: string|null; hooks?: boolean; resume?: string }) {
+export function prepareCodexLaunch(input: { primerText?: string; roleText?: string; dispatcherCommand?: string|null; hooks?: boolean; resume?: string; workRoot?: string }) {
   if(input.roleText!==undefined && (!input.roleText.trim() || Buffer.byteLength(input.roleText)>65536)) throw new Error('Invalid role')
   if(input.resume!==undefined) z.string().uuid().parse(input.resume)
   if(input.primerText!==undefined && !input.primerText.trim())throw new Error('Invalid primer')
@@ -28,5 +28,6 @@ export function prepareCodexLaunch(input: { primerText?: string; roleText?: stri
   if(instructions) args.push('-c','developer_instructions='+JSON.stringify(instructions))
   if(input.hooks && input.dispatcherCommand) args.push(...codexHookArgs(input.dispatcherCommand))
   if(input.resume) args.push('resume',input.resume)
+  if(input.workRoot) args.push('--add-dir', input.workRoot)
   return {args}
 }

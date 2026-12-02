@@ -149,6 +149,7 @@ export type PreparerDeps = {
   resolve(provider: 'claude' | 'codex', args: string[]): { file: string; args: string[] }
   claudeVersion(): Promise<string | null>
   codexVersion(): Promise<string | null>
+  workRoot?(workspaceId: string): Promise<string>
   // The card's command for "Reabrir", once the invocation is prepared (a refused one is not remembered).
   remember?(shellId: string, command: AgentCommand): void
 }
@@ -158,33 +159,45 @@ export function invocationPreparer(deps: PreparerDeps): PrepareInvocation {
     const role = deps.role(shell.workspaceId, input.provider)
     const frozen = role ? { name: role.name, hash: role.hash, source: role.source, path: role.path } : undefined
     deps.skill(input.provider)
-    const prepared = await (input.provider === 'claude' ? claude(deps, invocation.id, input, role, frozen) : codex(deps, input, role, frozen))
+    const workRoot = await deps.workRoot?.(shell.workspaceId)
+    const prepared = await (input.provider === 'claude' ? claude(deps, invocation.id, input, role, frozen, workRoot) : codex(deps, input, role, frozen, workRoot))
     rememberIdentity(invocation, input.provider)
     try { deps.remember?.(shell.id, { provider: input.provider, argv: rememberedArgv(input.provider, input.argv) }) } catch {}
     return prepared
   }
 }
-async function claude(deps: PreparerDeps, invocationId: string, input: InvocationInput, role: Role | undefined, frozen: PreparedInvocation['role']): Promise<PreparedInvocation> {
+async function claude(deps: PreparerDeps, invocationId: string, input: InvocationInput, role: Role | undefined, frozen: PreparedInvocation['role'], workRoot?: string): Promise<PreparedInvocation> {
   const plan = planClaude(input.argv)
   const prepared = await prepareClaudeLaunch({ sessionId: invocationId, cwd: input.cwd, roleText: role?.instructions, dispatcherCommand: deps.hookCommand('bash'), hooks: deps.claudeHooks?.() ?? false, runtimeDir: deps.runtimeDir, resume: plan.resume, unbound: plan.unbound }, deps.claudeVersion)
   let released = false
   const release = () => { if (released) return; released = true; releaseClaudeLaunch(deps.runtimeDir, invocationId) }
   try {
-    const command = deps.resolve('claude', [...prepared.args, ...plan.args])
+    const args = [...prepared.args, ...plan.args]
+    if (workRoot) {
+      // Keep Claude's variadic option away from positional prompt text.
+      const delimiter = args.indexOf('--')
+      args.splice(delimiter < 0 ? args.length : delimiter, 0, '--add-dir=' + workRoot)
+    }
+    const command = deps.resolve('claude', args)
     const preparedFiles = prepared.args.flatMap((arg, index) => ['--settings', '--append-system-prompt-file'].includes(prepared.args[index - 1]) ? [arg] : [])
     const launch: InvocationLaunch = { file: command.file, args: command.args, env: { DISABLE_AUTOUPDATER: '1' }, preparedFiles, version: prepared.version, sha256: null }
-    return { launch, ...(prepared.providerId ? { providerId: prepared.providerId } : {}), role: frozen, release }
+    return { launch, ...(prepared.providerId ? { providerId: prepared.providerId } : {}), role: frozen, workRoot, release }
   } catch (error) { release(); throw error }
 }
-async function codex(deps: PreparerDeps, input: InvocationInput, role: Role | undefined, frozen: PreparedInvocation['role']): Promise<PreparedInvocation> {
+async function codex(deps: PreparerDeps, input: InvocationInput, role: Role | undefined, frozen: PreparedInvocation['role'], workRoot?: string): Promise<PreparedInvocation> {
   const plan = planCodex(input.argv)
   // Only the role (the stcore skill replaces the primer, D16); delivery needs neither a bootstrap nor a human turn.
-  const prepared = prepareCodexLaunch({ roleText: role?.instructions, dispatcherCommand: deps.hookCommand('powershell'), hooks: deps.codexHooks?.() ?? false, resume: plan.resume })
+  const prepared = prepareCodexLaunch({ roleText: role?.instructions, dispatcherCommand: deps.hookCommand('powershell'), hooks: deps.codexHooks?.() ?? false, resume: plan.resume, workRoot: plan.unbound ? undefined : workRoot })
   // Codex 0.166 runs its tools in a shared app-server daemon that outlives the card and keeps the environment of whoever
   // started it, so the shell would lack STCORE_* (user test 2026-11-05). --no-daemon keeps the card's own environment.
   const noDaemon = plan.args.includes('--no-daemon') ? [] : ['--no-daemon']
-  const command = deps.resolve('codex', [...noDaemon, ...prepared.args, ...plan.args])
+  const argv = [...plan.args]
+  if (plan.unbound && workRoot) argv.splice(firstPositional(argv).index + 1, 0, '--add-dir', workRoot)
+  const command = deps.resolve('codex', [...noDaemon, ...prepared.args, ...argv])
   const version = await deps.codexVersion()
   const launch: InvocationLaunch = { file: command.file, args: command.args, env: {}, preparedFiles: [], version, sha256: null }
-  return { launch, ...(plan.resume ? { providerId: plan.resume } : {}), role: frozen, release: () => {} }
+  const flags = input.argv.slice(0, input.argv.includes('--') ? input.argv.indexOf('--') : undefined)
+  const readOnly = flags.some((arg, i) => (arg === '-s' || arg === '--sandbox') && flags[i + 1] === 'read-only' ||
+    /^(?:--sandbox=|-s=?)read-only$/.test(arg) || /sandbox_mode\s*=\s*["']?read-only/.test(arg))
+  return { launch, ...(plan.resume ? { providerId: plan.resume } : {}), role: frozen, workRoot: readOnly ? undefined : workRoot, release: () => {} }
 }

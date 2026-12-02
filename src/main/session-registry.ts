@@ -9,7 +9,7 @@ import { associate, validCwd, type Association } from './resume/identity'
 import type { DiscoveryResult, DiscoveryScope } from './resume/discovery'
 import { discoverSessionFile } from './resume/session-files'
 import { HookDiagnostics, type HookRejection } from '../../packages/protocol/hook-diagnostics'
-export type ManagedSession = { id: string; generation: number; token: string; workspaceId: string; provider: 'claude'|'codex'|'pwsh'; providerId: string|null; providerConfirmed?: boolean; version: string|null; active: boolean; paused: boolean; role?: {name:string;hash:string;source:string;path:string}; deliveryReason?: string|null; providerChanged?:boolean; shellId?:string; invocationState?:'reserved'|'running'|'ended'; cwd?:string; rawPreset?: 'claude'|'codex'|'opencode'|'antigravity'; launchBaseline?: {promptRevision:number;promptSeq:number} }
+export type ManagedSession = { id: string; generation: number; token: string; workspaceId: string; provider: 'claude'|'codex'|'pwsh'; providerId: string|null; providerConfirmed?: boolean; version: string|null; active: boolean; paused: boolean; role?: {name:string;hash:string;source:string;path:string}; deliveryReason?: string|null; providerChanged?:boolean; shellId?:string; invocationState?:'reserved'|'running'|'ended'; cwd?:string; workRoot?:string; rawPreset?: 'claude'|'codex'|'opencode'|'antigravity'; launchBaseline?: {promptRevision:number;promptSeq:number} }
 export class SessionRegistry {
   private discovered = new Set<string>()
   private launchedAt = new Map<string, number>()

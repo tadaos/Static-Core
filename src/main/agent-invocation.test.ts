@@ -115,6 +115,27 @@ const registry = () => {
 }
 
 describe('preparing the reserved invocation', () => {
+  it('adds the current work root to new and resumed commands without putting it in the remembered command or promoting read-only', async () => {
+    const root = 'C:\\Dados do app\\arquivo'
+    const remembered: string[][] = []
+    const { value } = deps({ workRoot: async () => root, remember: (_, command) => remembered.push(command.argv) })
+    const prepare = invocationPreparer(value)
+    for (const [provider, argv, expected, granted] of [
+      ['claude', ['--continue', '--', 'prompt'], ['--continue', '--add-dir=' + root, '--', 'prompt'], root],
+      ['claude', ['prompt'], ['prompt', '--add-dir=' + root], root],
+      ['codex', ['--add-dir', 'C:\\Extra', '--', 'prompt'], ['--add-dir', root, '--add-dir', 'C:\\Extra', '--', 'prompt'], root],
+      ['codex', ['resume', ID, 'prompt'], ['resume', ID, '--add-dir', root, 'prompt'], root],
+      ['codex', ['resume', '--last', '-sread-only'], ['resume', '--add-dir', root, '--last', '-sread-only'], undefined]
+    ] as const) {
+      const { sessions, shell } = registry()
+      const invocation = sessions.reserveInvocation(shell.id, provider, 'C:\\repo')
+      const result = await prepare({ shell, invocation, input: { provider, argv: [...argv], cwd: 'C:\\repo' } })
+      expect(result.launch.args.slice(-expected.length)).toEqual(expected)
+      expect(result.workRoot).toBe(granted)
+      result.release()
+    }
+    expect(remembered.flat()).not.toContain(root)
+  })
   it('Claude: prepares final argv and files without binary trust; release removes files', async () => {
     const { value, resolved } = deps(), { sessions, shell } = registry()
     const invocation = sessions.reserveInvocation(shell.id, 'claude', 'C:\\repo')

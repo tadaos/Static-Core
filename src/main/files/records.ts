@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
-import { FileNodeSchema, uniqueName, type FileFormat, type FileNode, type FileOpenInput, type FileRef, type Layout } from '../../../packages/protocol'
+import { FileNodeSchema, uniqueName, type FileFormat, type FileNode, type FileOpenInput, type FileProposal, type FileRef, type Layout } from '../../../packages/protocol'
 import type { Store } from '../store'
 
 export type FileRecord = {
@@ -10,7 +10,10 @@ export type FileRecord = {
   fingerprint: string | null
   bytes: number | null
   verified: number | null
+  proposals: string
 }
+export type SavedProposal = Omit<FileProposal, 'stale'> & { source: string; zone: string | null; workId: string }
+export const pendingProposals = (record: FileRecord): SavedProposal[] => JSON.parse(record.proposals)
 export type SavedFile = Pick<FileRecord, 'source_path' | 'format'>
 export type FileSnapshot = { hash: string; fingerprint: string; bytes: number; verified: boolean }
 type FileRow = { workspace_id: string; node_id: string } & FileRecord
@@ -20,7 +23,7 @@ export class FileRecords {
   constructor(private store: Store) {}
 
   get(ref: FileRef): FileRecord | undefined {
-    return this.store.db.prepare('SELECT source_path,format,revision,fingerprint,bytes,verified FROM file_cards WHERE workspace_id=? AND node_id=?')
+    return this.store.db.prepare('SELECT source_path,format,revision,fingerprint,bytes,verified,proposals FROM file_cards WHERE workspace_id=? AND node_id=?')
       .get(ref.workspaceId, ref.nodeId) as FileRecord | undefined
   }
 
@@ -68,6 +71,13 @@ export class FileRecords {
   clearRevision(ref: FileRef): void {
     this.store.db.prepare('UPDATE file_cards SET revision=NULL,fingerprint=NULL,bytes=NULL,verified=NULL WHERE workspace_id=? AND node_id=?')
       .run(ref.workspaceId, ref.nodeId)
+  }
+
+  saveProposals(ref: FileRef, proposals: SavedProposal[]): string {
+    const json = JSON.stringify(proposals)
+    if (!this.store.db.prepare('UPDATE file_cards SET proposals=? WHERE workspace_id=? AND node_id=?')
+      .run(json, ref.workspaceId, ref.nodeId).changes) throw new Error('file_not_found')
+    return json
   }
 
   remove(ref: FileRef): void {

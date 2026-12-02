@@ -14,6 +14,7 @@ export const extractorScheme = { scheme: 'stcore-extract', privileges: { standar
 export type ExtractionRevision = NonNullable<ReturnType<FileCards['extractRevision']>>
 export type ExtractedText = { units: string[]; bytes: number; noText: boolean; anchors?: string[] }
 type OpenBytes = () => ReturnType<FileSnapshots['open']>
+type ProposalCheck = { base?: { bytes: number; open: OpenBytes } }
 export class ExtractionFailure extends Error {
   constructor(readonly code: FileExtractionError) { super(code) }
 }
@@ -52,20 +53,25 @@ export class FileExtractor {
     await this.enqueue(revision, deadline, () => !deadline.aborted, open)
   }
 
-  private enqueue(revision: Pick<ExtractionRevision, 'format' | 'bytes'>, signal: AbortSignal, current: () => boolean, open: OpenBytes): Promise<ExtractedText> {
-    const task = this.serial.then(() => this.run(revision, signal, current, open))
+  async validateProposal(revision: Pick<ExtractionRevision, 'format' | 'bytes'>, signal: AbortSignal, open: OpenBytes, check: ProposalCheck): Promise<void> {
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)])
+    await this.enqueue(revision, deadline, () => !deadline.aborted, open, check)
+  }
+
+  private enqueue(revision: Pick<ExtractionRevision, 'format' | 'bytes'>, signal: AbortSignal, current: () => boolean, open: OpenBytes, check?: ProposalCheck): Promise<ExtractedText> {
+    const task = this.serial.then(() => this.run(revision, signal, current, open, check))
     this.serial = task.catch(() => {})
     return task
   }
 
-  private async run(revision: Pick<ExtractionRevision, 'format' | 'bytes'>, jobSignal: AbortSignal, current: () => boolean, open: OpenBytes): Promise<ExtractedText> {
+  private async run(revision: Pick<ExtractionRevision, 'format' | 'bytes'>, jobSignal: AbortSignal, current: () => boolean, open: OpenBytes, check?: ProposalCheck): Promise<ExtractedText> {
     jobSignal.throwIfAborted()
     const abort = new AbortController()
     const signal = AbortSignal.any([jobSignal, abort.signal])
     const allowed = () => !signal.aborted && current()
     const partition = this.partition ??= this.isolatedSession()
     const base = extractorScheme.scheme + '://job-' + randomUUID() + '/'
-    const url = base + 'extractor/index.html?format=' + revision.format
+    const url = base + 'extractor/index.html?format=' + revision.format + (check ? '&proposal=1' : '')
     const window = new BrowserWindow({
       show: false, focusable: false, paintWhenInitiallyHidden: false,
       webPreferences: {
@@ -90,7 +96,7 @@ export class FileExtractor {
           : details.resourceType !== 'subFrame' && details.url.startsWith(base)
         callback({ cancel: !owned || !resource || !allowed() })
       })
-      partition.protocol.handle(extractorScheme.scheme, request => this.respond(request, base, url, revision.bytes, open, signal, allowed))
+      partition.protocol.handle(extractorScheme.scheme, request => this.respond(request, base, url, { bytes: revision.bytes, open }, check?.base, signal, allowed))
       monitor = setInterval(() => {
         if (guest.isDestroyed()) return
         const pid = guest.getOSProcessId()
@@ -161,15 +167,17 @@ export class FileExtractor {
     return isolated
   }
 
-  private async respond(request: Request, base: string, url: string, bytes: number, open: OpenBytes, signal: AbortSignal, allowed: () => boolean): Promise<Response> {
+  private async respond(request: Request, base: string, url: string, revision: { bytes: number; open: OpenBytes }, baseline: ProposalCheck['base'], signal: AbortSignal, allowed: () => boolean): Promise<Response> {
     if (!allowed() || request.method !== 'GET' || !request.url.startsWith(base)) return deny()
     const headers = {
       'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': csp,
       'Cross-Origin-Resource-Policy': 'same-origin', 'Referrer-Policy': 'no-referrer', 'X-DNS-Prefetch-Control': 'off'
     }
     try {
-      if (request.url === base + 'revision') {
-        const handle = await open()
+      const data = request.url === base + 'revision' ? revision : request.url === base + 'baseline' ? baseline : undefined
+      if (data) {
+        const { bytes } = data
+        const handle = await data.open()
         if (!allowed()) { await handle.close(); return deny() }
         const dataHeaders = { ...headers, 'Content-Type': 'application/octet-stream', 'Content-Length': String(bytes) }
         if (!bytes) { await handle.close(); return new Response(null, { headers: dataHeaders }) }

@@ -5,7 +5,7 @@ import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } fr
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
 import type { ActionGrantEdit, ActionGrantView, ComponentPresetResult, ComponentActionsView, ComponentActResult, ComponentBinding, ComponentCardSummary, ComponentSwitchResult,ComponentChanged, ComponentExposedView, ComponentHandshake, ComponentMessagesSeen, ComponentMissing, ComponentConfigChanged, ComponentSecretsState, StudioPreviewExposed, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewDraftResult, StudioPreviewLogEvent } from './components'
 import type { HookDiagnostics } from './hook-diagnostics'
-import type { FileDropInput, FileOpenInput, FileRef, FileReserveViewInput, FileState, FileViewBinding, FileViewCommandInput, FileViewNotification, FileViewReservation } from './file'
+import type { FileDropInput, FileOpenInput, FileProposal, FileProposalInput, FileRef, FileReserveViewInput, FileSavedCopyInput, FileState, FileViewBinding, FileViewCommandInput, FileViewNotification, FileViewReservation } from './file'
 import { FileNodeData } from './file'
 export * from './invocations'
 export * from './delivery'
@@ -218,6 +218,11 @@ export interface DesktopApi {
   fileShowInFolder(ref: FileRef): Promise<void>
   fileRemove(ref: FileRef): Promise<void>
   fileReserveView(input: FileReserveViewInput): Promise<FileViewReservation>
+  fileProposals(ref: FileRef): Promise<FileProposal[]>
+  fileProposalSave(input: FileProposalInput): Promise<{ receipt: string; name: string } | null>
+  fileProposalOpen(input: FileProposalInput): Promise<void>
+  fileProposalDiscard(input: FileProposalInput): Promise<void>
+  fileProposalFollowCopy(input: FileSavedCopyInput): Promise<FileState | null>
   fileReleaseView(binding: FileViewBinding): Promise<void>
   fileViewCommand(input: FileViewCommandInput): Promise<void>
   onFileViewEvent(callback: (message: FileViewNotification) => void): () => void

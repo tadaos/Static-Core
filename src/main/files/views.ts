@@ -44,8 +44,8 @@ type Dependencies = {
   attach: WebviewAttach
   session(partition: string): Session
   assetRoot: string
-  snapshot: FileCards['snapshot']
-  open: FileSnapshots['open']
+  snapshot(ref: FileRef, hash: string, proposalId?: string): ReturnType<FileCards['snapshot']>
+  open(ref: FileRef, hash: string, bytes: number, proposalId?: string): ReturnType<FileSnapshots['open']>
   emit(notification: FileViewNotification): void
   // F1b: the user's theme for the preview (validated colors), and its changes. Defaults to the components' theme.
   theme?: { colors(): ThemeColors; onChange(listener: () => void): () => void }
@@ -77,12 +77,12 @@ export class FileViews {
     return '&accent=' + encodeURIComponent(colors.accent) + '&accent2=' + encodeURIComponent(colors.accent2) + '&bg=' + encodeURIComponent(colors.bg)
   }
 
-  reserve({ workspaceId, nodeId, revision: hash }: FileReserveViewInput): FileViewReservation {
+  reserve({ workspaceId, nodeId, revision: hash, proposalId }: FileReserveViewInput): FileViewReservation {
     const ref = { workspaceId, nodeId }
-    const revision = this.deps.snapshot(ref, hash)
+    const revision = this.deps.snapshot(ref, hash, proposalId)
     if (!revision) throw new Error('file_not_ready')
     this.revoke(ref)
-    const binding = { ...ref, revision: hash, viewId: randomUUID(), generation: ++this.generation }
+    const binding = { ...ref, revision: hash, ...(proposalId ? { proposalId } : {}), viewId: randomUUID(), generation: ++this.generation }
     const partition = 'stcore-file-' + binding.viewId
     const base = fileScheme.scheme + '://v-' + binding.viewId + '/g' + binding.generation + '/'
     const entry: Entry = { binding, revision, base, url: base + 'viewer/index.html?format=' + revision.format + this.themeQuery(), abort: new AbortController(), ready: false }
@@ -108,9 +108,9 @@ export class FileViews {
     if (entry) this.destroy(entry)
   }
 
-  revoke(ref: FileRef): void {
+  revoke(ref: FileRef, proposalId?: string | null): void {
     const entry = this.entries.get(fileKey(ref))
-    if (entry) this.destroy(entry)
+    if (entry && (proposalId === undefined || (entry.binding.proposalId ?? null) === proposalId)) this.destroy(entry)
   }
 
   close(): void {
@@ -146,12 +146,12 @@ export class FileViews {
   private get(binding: FileViewBinding): Entry | undefined {
     const entry = this.entries.get(fileKey(binding))
     if (entry && entry.binding.viewId === binding.viewId && entry.binding.generation === binding.generation &&
-      entry.binding.revision === binding.revision) return entry
+      entry.binding.revision === binding.revision && entry.binding.proposalId === binding.proposalId) return entry
   }
 
   private current(entry: Entry): boolean {
     return this.entries.get(fileKey(entry.binding)) === entry && !entry.abort.signal.aborted &&
-      this.deps.snapshot(entry.binding, entry.binding.revision)?.format === entry.revision.format
+      this.deps.snapshot(entry.binding, entry.binding.revision, entry.binding.proposalId)?.format === entry.revision.format
   }
 
   private configure(entry: Entry, partition: string): Session {
@@ -245,7 +245,7 @@ export class FileViews {
     try {
       if (relative === 'revision') {
         const { bytes } = entry.revision
-        const handle = await this.deps.open(entry.binding, entry.binding.revision, bytes)
+        const handle = await this.deps.open(entry.binding, entry.binding.revision, bytes, entry.binding.proposalId)
         if (!this.current(entry)) { await handle.close(); return forbid() }
         headers['Content-Type'] = 'application/octet-stream'
         headers['Content-Length'] = String(bytes)

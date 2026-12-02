@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdtemp, open, readdir, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import { link, mkdtemp, open, readFile, readdir, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
@@ -10,11 +10,15 @@ import { FileRecords, reconcileFileCards } from './records'
 import { FileCards } from './service'
 import { FileSnapshots } from './snapshots'
 import { WindowsFileCopy, type FileCopyHelper } from './windows-copy'
+import { FileProposals } from './proposals'
+import { prepareWorkRoot } from './work-root'
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const fallback = () => ({ close: vi.fn(), run: vi.fn<FileCopyHelper['run']>().mockResolvedValue('unavailable') })
 
-async function fixture(helper = fallback()) {
+const fixture = () => fixtureWithHelper(fallback())
+
+async function fixtureWithHelper<H extends FileCopyHelper>(helper: H) {
   const root = await mkdtemp(join(tmpdir(), 'stcore-files-'))
   const cache = join(root, 'cache'), store = new Store(':memory:')
   const workspace = store.create('P', root)
@@ -178,3 +182,78 @@ it.runIf(process.platform === 'win32')('copies through the persistent Windows he
     finally { await copy.close() }
   } finally { helper.close(); await rm(root, { recursive: true, force: true, maxRetries: 3 }) }
 }, 20000)
+
+it('keeps a frozen proposal across a source refresh, exports exclusively and follows the saved copy on request', async () => {
+  const f = await fixtureWithHelper(new WindowsFileCopy())
+  const root = await prepareWorkRoot(f.root, f.workspace.id)
+  const actor = { workspaceId: f.workspace.id, agentId: randomUUID(), generation: 1 }
+  const grant = vi.fn<() => { root: string; author: { id: string; name: string } } | undefined>(
+    () => ({ root, author: { id: actor.agentId, name: 'Terminal' } }))
+  const extractor = { validateProposal: vi.fn(async () => {}) }
+  const revokeView = vi.fn()
+  const proposals = new FileProposals({
+    cards: f.cards, snapshots: f.snapshots, extractor, grant, revokeView,
+    previewRoot: join(f.root, 'previews'), publishWindows: f.helper.publish.bind(f.helper)
+  })
+  try {
+    const { ref } = f.create()
+    const initial = await f.cards.refresh(ref)
+    if (process.platform === 'win32') await writeFile(f.source + ':Zone.Identifier', '[ZoneTransfer]\r\nZoneId=3\r\n')
+    const edit = async (input?: { path: string; summary?: string }) => {
+      let result
+      await vi.waitFor(() => {
+        result = proposals.edit(actor, ref, input, () => true)
+        expect(result).not.toMatchObject({ status: 'processing' })
+      }, { timeout: 10000 })
+      return result! as ReturnType<typeof proposals.edit>
+    }
+    grant.mockReturnValueOnce(undefined)
+    expect(await edit()).toMatchObject({ error: 'work_root_not_granted', hint: expect.stringContaining('Reinicie') })
+    const copy = await edit()
+    expect(copy).toMatchObject({ ok: true, path: expect.stringContaining(root), revision: initial.revision?.hash })
+    if (!copy.ok || !('path' in copy)) throw new Error('copy failed')
+    expect(await readFile(copy.path, 'utf8')).toBe('primeira versão')
+    expect(await edit({ path: f.source })).toMatchObject({ error: 'file_invalid_path' })
+    const alias = join(copy.path, '..', 'alias.txt')
+    await link(f.source, alias)
+    expect(await edit({ path: alias })).toMatchObject({ error: 'file_invalid_path' })
+    await writeFile(copy.path, 'proposta pronta')
+    await writeFile(f.source, 'nova versão')
+    await f.cards.refresh(ref)
+    const proposed = await edit({ path: copy.path, summary: 'Emenda' })
+    expect(proposed).toMatchObject({ ok: true, proposal: { base: copy.revision, stale: true, summary: 'Emenda' } })
+    if (!proposed.ok || !('proposal' in proposed)) throw new Error('propose failed')
+    expect(await edit({ path: copy.path, summary: 'Emenda' })).toEqual(proposed)
+    await writeFile(copy.path, 'alteração posterior')
+    const input = { ...ref, proposalId: proposed.proposal.id }
+    expect(proposals.snapshot(ref, proposed.proposal.hash, input.proposalId)).toMatchObject({ format: 'txt' })
+    const target = join(f.root, 'resultado.txt')
+    await expect(proposals.save(input, async () => f.source)).rejects.toThrow('file_invalid_path')
+    await writeFile(target, 'destino existente')
+    await expect(proposals.save(input, async () => target)).rejects.toThrow('file_destination_exists')
+    expect(await readFile(target, 'utf8')).toBe('destino existente')
+    const output = join(f.root, 'salvo.txt')
+    const saved = await proposals.save(input, async () => output)
+    expect(saved?.name).toBe('salvo.txt')
+    expect(await readFile(output, 'utf8')).toBe('proposta pronta')
+    expect(await readFile(f.source, 'utf8')).toBe('nova versão')
+    if (process.platform === 'win32') expect(await readFile(output + ':Zone.Identifier', 'utf8')).toBe('[ZoneTransfer]\r\nZoneId=3\r\n')
+    const launch = vi.fn(async (path: string) => {
+      expect(await readFile(path, 'utf8')).toBe('proposta pronta')
+      if (process.platform === 'win32') expect(await readFile(path + ':Zone.Identifier', 'utf8')).toContain('ZoneId=3')
+      return ''
+    })
+    await proposals.openExternal(input, launch)
+    expect(launch).toHaveBeenCalledTimes(1)
+    f.cards.deactivate(ref.workspaceId)
+    expect(f.cards.state(ref)?.proposals).toMatchObject([proposed.proposal])
+    await proposals.follow({ ...ref, receipt: saved!.receipt })
+    expect(f.records.get(ref)?.source_path).toBe(output)
+    await proposals.discard(input)
+    expect(revokeView).toHaveBeenCalledWith(ref, input.proposalId)
+    expect(f.cards.state(ref)?.proposals).toEqual([])
+  } finally {
+    proposals.close()
+    await f.dispose()
+  }
+}, 30000)

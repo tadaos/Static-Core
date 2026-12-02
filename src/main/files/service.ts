@@ -2,7 +2,7 @@ import { watch, type FSWatcher } from 'node:fs'
 import { basename, dirname } from 'node:path'
 import { officeStatusErrors, type FileOpenInput, type FileRef, type FileState, type FileStatus } from '../../../packages/protocol/file'
 import { FileProblem, fileProblem, fingerprint, inspectLocal, inspectSource, officeExtension } from './paths'
-import { fileKey, type FileRecord, type FileRecords, type SavedFile } from './records'
+import { fileKey, pendingProposals, type FileRecord, type FileRecords, type SavedFile, type SavedProposal } from './records'
 import type { FileSnapshots } from './snapshots'
 import type { FileCopyHelper } from './windows-copy'
 
@@ -27,6 +27,7 @@ type Dependencies = {
   open(workspaceId: string): boolean
   changed(state: FileState): void
   revoke(ref: FileRef): void
+  revokeRevision?(ref: FileRef): void
   validate(format: SavedFile['format'], stage: Stage, signal: AbortSignal): Promise<void>
 }
 
@@ -99,7 +100,7 @@ export class FileCards {
     return entry.state
   }
 
-  async locate(ref: FileRef, pick: () => Promise<SavedFile | null>, confirm: (name: string, comparison: 'same' | 'different' | 'unknown') => Promise<boolean>): Promise<FileState | null> {
+  async locate(ref: FileRef, pick: () => Promise<SavedFile | null>, confirm: (name: string, comparison: 'same' | 'different' | 'unknown') => Promise<boolean>, expectedFingerprint?: string): Promise<FileState | null> {
     const entry = this.require(ref)
     if (entry.locating || entry.refresh) throw new Error('file_not_ready')
     entry.locating = true
@@ -113,6 +114,7 @@ export class FileCards {
           this.requireCurrent(entry)
           throw locateError(fileProblem(error))
         })
+      if (expectedFingerprint !== undefined && stage?.fingerprint !== expectedFingerprint) throw new Error('file_not_ready')
       const previous = entry.record.revision
       const comparison = previous === null || !stage ? 'unknown' : previous === stage.hash ? 'same' : 'different'
       const confirmed = await confirm(basename(selected.source_path), comparison)
@@ -162,7 +164,7 @@ export class FileCards {
       if (created && approved) await this.deps.snapshots.remove(entry.ref, approved.hash)
       throw error
     }
-    entry.record = { source_path: source.source_path, format: source.format, revision: approved?.hash ?? null,
+    entry.record = { ...entry.record, source_path: source.source_path, format: source.format, revision: approved?.hash ?? null,
       fingerprint: approved?.fingerprint ?? null, bytes: approved?.bytes ?? null, verified: approved ? Number(approved.verified) : null }
     if (entry.record.revision !== previous.revision || source.format !== previous.format) this.revokeRevision(entry)
     if (source.source_path !== previous.source_path) this.disarm(entry)
@@ -173,6 +175,18 @@ export class FileCards {
   snapshot(ref: FileRef, hash: string): { bytes: number; format: SavedFile['format'] } | undefined {
     const revision = this.extractRevision(ref, hash)
     if (revision) return { bytes: revision.bytes, format: revision.format }
+  }
+
+  editing(ref: FileRef) {
+    const entry = this.require(ref)
+    return { record: entry.record, signal: entry.abort.signal, status: entry.status }
+  }
+
+  updateProposals(ref: FileRef, proposals: SavedProposal[]): FileState {
+    const entry = this.require(ref)
+    entry.record.proposals = this.deps.records.saveProposals(ref, proposals)
+    this.setStatus(entry, entry.status, true)
+    return entry.state
   }
 
   extractRevision(ref: FileRef, hash: string) {
@@ -267,7 +281,8 @@ export class FileCards {
 
   private revokeRevision(entry: Entry): void {
     entry.generation = ++this.generation
-    this.deps.revoke(entry.ref)
+    const revoke = this.deps.revokeRevision ?? this.deps.revoke
+    revoke(entry.ref)
   }
 
   async remove(ref: FileRef): Promise<void> {
@@ -275,6 +290,7 @@ export class FileCards {
     this.deps.records.remove(ref)
     this.dispose(entry)
     await this.deps.snapshots.remove(ref, entry.record.revision)
+    await Promise.all(pendingProposals(entry.record).map(proposal => this.deps.snapshots.remove(ref, proposal.hash, 'proposal-')))
   }
 
   deactivate(workspaceId: string): void {
@@ -283,7 +299,11 @@ export class FileCards {
 
   async cleanupWorkspace(workspaceId: string, rows: ReturnType<FileRecords['list']>): Promise<void> {
     this.deactivate(workspaceId)
-    await Promise.all(rows.map(row => this.deps.snapshots.remove({ workspaceId, nodeId: row.node_id }, row.revision)))
+    await Promise.all(rows.flatMap(row => {
+      const ref = { workspaceId, nodeId: row.node_id }
+      return [this.deps.snapshots.remove(ref, row.revision),
+        ...pendingProposals(row).map(proposal => this.deps.snapshots.remove(ref, proposal.hash, 'proposal-'))]
+    }))
   }
 
   close(): void {
@@ -315,7 +335,11 @@ export class FileCards {
   }
 
   private buildState(ref: FileRef, record: FileRecord, status: FileStatus): FileState {
-    return { ...ref, seq: ++this.sequence, status, name: basename(record.source_path), format: record.format,
+    const proposals = pendingProposals(record).map(({ zone: _zone, workId: _workId, source, ...proposal }) => ({
+      ...proposal, stale: source !== record.source_path || proposal.base !== record.revision || proposal.format !== record.format ||
+        !['ready', 'unverified', 'capturing'].includes(status)
+    }))
+    return { ...ref, seq: ++this.sequence, status, name: basename(record.source_path), format: record.format, proposals,
       revision: record.revision && record.bytes !== null ? { hash: record.revision, bytes: record.bytes, verified: record.verified === 1 } : null }
   }
 

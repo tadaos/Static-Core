@@ -13,6 +13,20 @@ it('forwards File commands and subscribes to the two typed event channels', asyn
   const input = { binding, command: { type: 'goTo' as const, page: 3 } }
   await api.fileViewCommand(input)
   expect(electron.ipcRenderer.invoke).toHaveBeenLastCalledWith('file:view-command', input)
+  const proposal = { ...ref, proposalId: 'proposal' }
+  await api.fileReserveView({ ...proposal, revision: binding.revision })
+  expect(electron.ipcRenderer.invoke).toHaveBeenLastCalledWith('file:reserve-view', { ...proposal, revision: binding.revision })
+  const savedCopy = { ...ref, receipt: 'saved' }
+  for (const [channel, run, argument] of [
+    ['file:proposals', () => api.fileProposals(ref), ref],
+    ['file:proposal-save', () => api.fileProposalSave(proposal), proposal],
+    ['file:proposal-open', () => api.fileProposalOpen(proposal), proposal],
+    ['file:proposal-discard', () => api.fileProposalDiscard(proposal), proposal],
+    ['file:proposal-follow-copy', () => api.fileProposalFollowCopy(savedCopy), savedCopy]
+  ] as const) {
+    await run()
+    expect(electron.ipcRenderer.invoke).toHaveBeenLastCalledWith(channel, argument)
+  }
   for (const [channel, subscribe, value] of [
     ['file:changed', api.onFileChanged, { ...ref, status: 'changed' }],
     ['file:view-event', api.onFileViewEvent, { binding, event: { type: 'ready' } }]

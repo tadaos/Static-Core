@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import {
-  FILE_CLI_BYTES, FILE_RETRY_AFTER_MS, FileCliInfo, FileCliRead, FileReadQuery, fileCliError, fileCliJson, officeStatusErrors,
+  FILE_CLI_BYTES, FILE_RETRY_AFTER_MS, FileCliInfo, FileCliPropose, FileCliRead, FileReadQuery, fileCliError, fileCliJson, officeStatusErrors,
   type FileCliCard, type FileCliMethod, type FileCliResult, type FileReadItem
 } from '../../../packages/protocol/file'
 import type { FileRef, FileState } from '../../../packages/protocol/file'
@@ -16,6 +16,7 @@ type Dependencies = {
   live(actor: Actor): boolean
   connected(agentId: string, nodeId: string): boolean
   jobs: Pick<FileJobs, 'read'>
+  edit?(actor: Actor, ref: FileRef, input: { path: string; summary?: string } | undefined, authorized: () => boolean): FileCliResult
 }
 const defaultLimit = 20
 const fits = (value: FileCliResult) => Buffer.byteLength(fileCliJson(value), 'utf8') <= FILE_CLI_BYTES
@@ -49,7 +50,8 @@ export class FileAgentReads {
       return { ok: true, untrusted: true, files }
     }
     const read = method === 'file.read' ? FileCliRead.safeParse(input) : undefined
-    const parsed = read ?? FileCliInfo.safeParse(input)
+    const proposal = method === 'file.propose' ? FileCliPropose.safeParse(input) : undefined
+    const parsed = read ?? proposal ?? FileCliInfo.safeParse(input)
     if (!parsed.success) return fileCliError('file_invalid_arguments')
     const { target } = parsed.data
     const byId = nodes.find(node => node.nodeId === target.toLowerCase())
@@ -60,6 +62,8 @@ export class FileAgentReads {
     const ref = { workspaceId: actor.workspaceId, nodeId: node.nodeId }
     const state = this.deps.state(ref)
     if (!state || !linked(node.nodeId)) return fileCliError('file_not_connected')
+    if (method === 'file.copy' || proposal?.success)
+      return this.deps.edit?.(actor, ref, proposal?.data, () => this.deps.live(actor) && linked(node.nodeId)) ?? fileCliError('file_failed')
     if (!read?.success) return { ok: true, untrusted: true, file: publicCard(node, state) }
 
     const request = read.data

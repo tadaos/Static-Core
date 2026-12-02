@@ -82,10 +82,11 @@ function related(list: Relation[], part: string, kind: string, id?: string): str
   return partPath(matching[0].target, part)
 }
 
-async function packageTypes(zip: OfficeZip): Promise<(path: string) => string | undefined> {
+async function packageTypes(zip: OfficeZip, proposal = false): Promise<(path: string) => string | undefined> {
   for (const name of zip.names()) {
     const leaf = name.split('/').at(-1) ?? ''
     if (macroPart.test(leaf)) throw new Error('file_active_content')
+    if (proposal && /(?:^|\/)(?:activeX|embeddings)(?:\/|$)/i.test(name)) throw new Error('file_active_content')
     if (protectionPart.test(leaf)) throw protectedDocument()
   }
   const root = await xml(zip, '[Content_Types].xml', [contentTypes], 'Types')
@@ -94,6 +95,7 @@ async function packageTypes(zip: OfficeZip): Promise<(path: string) => string | 
     const type = node.getAttribute('ContentType')
     if (!type) throw invalid()
     if (macro.test(type)) throw new Error('file_active_content')
+    if (proposal && /activex|oleobject|macro|attachedtemplate/i.test(type)) throw new Error('file_active_content')
     if (protectionType.test(type)) throw protectedDocument()
     if (is(node, [contentTypes], 'Override')) {
       const part = node.getAttribute('PartName')
@@ -195,8 +197,9 @@ async function* pptx(zip: OfficeZip, root: Element, part: string, typeOf: (path:
   }
 }
 
-async function* officeBlocks(zip: OfficeZip, format: Extract<FileFormat, 'docx' | 'pptx'>): AsyncGenerator<Block> {
-  const typeOf = await packageTypes(zip)
+async function* officeBlocks(zip: OfficeZip, format: Extract<FileFormat, 'docx' | 'pptx'>, proposal: boolean): AsyncGenerator<Block> {
+  // PPTX keeps every existing non-slide byte, including embedded chart data.
+  const typeOf = await packageTypes(zip, proposal && format === 'docx')
   const part = related(await relations(zip), '', 'officeDocument')
   if (!part || typeOf(part) !== (format === 'docx' ? documentType : presentationType)) throw invalid()
   const rels = await relations(zip, part)
@@ -210,6 +213,10 @@ async function* officeBlocks(zip: OfficeZip, format: Extract<FileFormat, 'docx' 
       })) throw protectedDocument()
     }
     const root = await xml(zip, part, word, 'document')
+    if (proposal && (['altChunk', 'object', 'control'].some(name => elements(root, word, name).length) ||
+      rels.some(rel => /\/(?:aFChunk|attachedTemplate|oleObject|control)$/i.test(rel.kind)) ||
+      /\bDDE(?:AUTO)?\b/i.test(elements(root, word, 'instrText').map(el => el.textContent).join(''))))
+      throw new Error('file_active_content')
     const body = first(root, word, 'body')
     if (!body) throw invalid()
     yield* docx(body)
@@ -222,14 +229,43 @@ async function* officeBlocks(zip: OfficeZip, format: Extract<FileFormat, 'docx' 
   }
 }
 
-export async function* office(bytes: Uint8Array<ArrayBuffer>, format: 'docx' | 'pptx') {
+async function textOnlySlides(zip: OfficeZip, base: OfficeZip): Promise<void> {
+  const mismatch = () => new Error('file_pptx_text_only')
+  const names = [...base.names()]
+  if ([...zip.names()].length !== names.length || names.some(name => !zip.has(name))) throw mismatch()
+  const main = related(await relations(base), '', 'officeDocument')
+  if (!main) throw invalid()
+  const root = await xml(base, main, presentation, 'presentation')
+  const rels = await relations(base, main)
+  const slides = new Set(Array.from(first(root, presentation, 'sldIdLst')?.children ?? [], el => {
+    const id = attribute(el, officeRelationships.map(uri => uri.slice(0, -1)), 'id')
+    return id && related(rels, main, 'slide', id)
+  }))
+  async function normalize(archive: OfficeZip, name: string): Promise<Uint8Array<ArrayBuffer>> {
+    const slide = await xml(archive, name, presentation, 'sld')
+    for (const el of elements(slide, drawing, 't')) {
+      if (el.parentElement && is(el.parentElement, drawing, 'r') &&
+          el.childNodes.length === 1 && el.firstChild?.nodeType === 3) el.textContent = ' '
+    }
+    return new TextEncoder().encode(new XMLSerializer().serializeToString(slide))
+  }
+  for (const name of names) {
+    const bytes = (archive: OfficeZip) => slides.has(name) ? normalize(archive, name) : archive.xml(name)
+    const a = new Uint8Array(await crypto.subtle.digest('SHA-256', await bytes(base)))
+    const b = new Uint8Array(await crypto.subtle.digest('SHA-256', await bytes(zip)))
+    if (a.some((byte, i) => byte !== b[i])) throw mismatch()
+  }
+}
+
+export async function* office(bytes: Uint8Array<ArrayBuffer>, format: 'docx' | 'pptx', proposal = false, baseline?: Uint8Array<ArrayBuffer>) {
   try {
     const zip = new OfficeZip(bytes)
-    for await (const { anchor, text } of officeBlocks(zip, format)) {
+    for await (const { anchor, text } of officeBlocks(zip, format, proposal)) {
       yield* textFragments(text)
       yield { text: '', end: true, anchor }
     }
     await zip.verifyRemaining()
+    if (baseline) await textOnlySlides(zip, new OfficeZip(baseline))
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('file_')) throw error
     throw invalid()

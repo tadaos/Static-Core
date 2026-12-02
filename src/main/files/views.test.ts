@@ -35,7 +35,7 @@ it('routes one Portal and two Arquivo tickets and binds requests and viewer mess
   const gate = new WebviewAttach(host as unknown as WebContents)
   const profiles = new Map<string, ReturnType<typeof profile>>()
   const workspaceId = randomUUID(), a = { workspaceId, nodeId: randomUUID() }, b = { workspaceId, nodeId: randomUUID() }
-  const revA = 'a'.repeat(64), revB = 'b'.repeat(64)
+  const revA = 'a'.repeat(64), revB = 'b'.repeat(64), proposalId = randomUUID()
   const aPath = join(root, 'a.txt'), bPath = join(root, 'b.pdf')
   const bytes = { [revA]: aPath, [revB]: bPath }
   const notify = vi.fn()
@@ -47,7 +47,8 @@ it('routes one Portal and two Arquivo tickets and binds requests and viewer mess
       profiles.set(partition, session)
       return session as unknown as Session
     },
-    snapshot: (ref, hash) => ref.nodeId === a.nodeId && hash === revA ? { bytes: 3, format: 'txt' } :
+    snapshot: (ref, hash, id) => ref.nodeId === a.nodeId && id === proposalId && hash === revB ? { bytes: 3, format: 'txt' } :
+      ref.nodeId === a.nodeId && hash === revA ? { bytes: 3, format: 'txt' } :
       ref.nodeId === b.nodeId && hash === revB ? { bytes: 3, format: 'pdf' } : undefined,
     open: (_ref, hash) => open(bytes[hash], 'r'),
     emit: notify,
@@ -137,6 +138,16 @@ it('routes one Portal and two Arquivo tickets and binds requests and viewer mess
     expect((await routeA(new Request(urlA))).status).toBe(403)
     await expect(views.command({ binding: ticketA.binding, command: { type: 'zoom', scale: 2 } })).rejects.toThrow('file_stale_view')
     expect(await (await routeB(new Request(urlB))).text()).toBe('two')
+    const ticketProposal = views.reserve({ ...a, revision: revB, proposalId })
+    const proposalGuest = attach(ticketProposal.src, ticketProposal.partition)
+    const proposalUrl = new URL('../revision', proposalGuest.mainFrame.url)
+    const routeProposal = proposalGuest.session.protocol.handle.mock.calls[0][1]
+    expect(ticketProposal.binding.proposalId).toBe(proposalId)
+    expect(await (await routeProposal(new Request(proposalUrl))).text()).toBe('two')
+    views.revoke(a, null)
+    expect(proposalGuest.destroyed).toBe(false)
+    views.revoke(a, proposalId)
+    expect((await routeProposal(new Request(proposalUrl))).status).toBe(403)
   } finally {
     views.close()
     gate.close()

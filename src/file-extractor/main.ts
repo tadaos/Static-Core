@@ -2,21 +2,28 @@ import { FILE_EXTRACT_SLICE_CHARS, FileExtractionError, FileFormat, type FileExt
 import { txt } from './text'
 
 type Fragment = { text: string; end: boolean; anchor?: string }
-const format = FileFormat.safeParse(new URL(location.href).searchParams.get('format'))
+const query = new URL(location.href).searchParams
+const format = FileFormat.safeParse(query.get('format'))
+const proposal = query.get('proposal') === '1'
 let source: AsyncGenerator<Fragment> | undefined
 let pending: Fragment | undefined
 
-async function* extract(format: FileFormat): AsyncGenerator<Fragment> {
-  const response = await fetch('../revision')
+async function read(part: string) {
+  const response = await fetch('../' + part)
   if (!response.ok) throw new Error('file_extraction_failed')
-  const bytes = new Uint8Array(await response.arrayBuffer())
+  return new Uint8Array(await response.arrayBuffer())
+}
+
+async function* extract(format: FileFormat): AsyncGenerator<Fragment> {
+  const bytes = await read('revision')
   if (format === 'txt') {
-    yield* txt(bytes)
+    yield* txt(bytes, proposal)
     return
   }
   if (format === 'docx' || format === 'pptx') {
     const { office } = await import('./office')
-    yield* office(bytes, format)
+    const baseline = proposal && format === 'pptx' ? await read('baseline') : undefined
+    yield* office(bytes, format, proposal, baseline)
     return
   }
   const { pdf } = await import('./pdf')

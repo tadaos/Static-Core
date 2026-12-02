@@ -5,7 +5,7 @@ import { startupMessage } from './startup-message'
 import { api } from './api'
 import { freeName, ipcMessage, normalizeTitle, renamedData, type CardMenuItem } from './card-title'
 import { connectCards, linkTargets, reopenCard, removeCard, switchCard, type Layouts } from './card-actions'
-import { keepFiles } from './keep-files'
+import { forgetCard, keepCards, noteCardChange, pendingCards, type PendingCards } from './keep-files'
 import { cardsUsing } from './menus/component-switch'
 import { Context, type CardContext } from './cards/context'
 import { markFreshComponent } from './cards/component-fresh'
@@ -94,13 +94,18 @@ function App() {
   // 5.62: a note an agent created (`stcore note create`, linked to its card) or deleted; a Terminal an agent created
   // (`stcore terminal create`, plano-migracao T), its PTY already live: the card only attaches, as after Reabrir.
   // Main saved it already.
-  // A File card leaves this view only here (`removed`): a layout write never drops one (keepFiles, F3 close).
-  useEffect(() => api.onCanvasCard?.(change => replaceWorkspaces(rows => rows.map(w => {
+  const pending = useRef(new Map<string, PendingCards>())
+  const pendingFor = (workspaceId: string) => pending.current.get(workspaceId) ?? pending.current.set(workspaceId, pendingCards()).get(workspaceId)!
+  // A File card leaves this view only here (`removed`): a layout write never drops one (keepFiles, F3 close). A card
+  // main added or removed is pending until a write of this view agrees (keepCards, F4), as main's reconcile does.
+  useEffect(() => api.onCanvasCard?.(change => {
+    const file = 'removed' in change && !!workspacesRef.current.find(w => w.id === change.workspaceId)?.layout.nodes.some(node => node.id === change.removed && node.type === 'file')
+    noteCardChange(pendingFor(change.workspaceId), change, file); replaceWorkspaces(rows => rows.map(w => {
     if (w.id !== change.workspaceId) return w
     if ('removed' in change) return { ...w, layout: { ...w.layout, nodes: w.layout.nodes.filter(node => node.id !== change.removed), edges: w.layout.edges.filter(edge => edge.source !== change.removed && edge.target !== change.removed) } }
     if (w.layout.nodes.some(node => node.id === change.added.node.id)) return w
     return { ...w, layout: { ...w.layout, nodes: [...w.layout.nodes, change.added.node], edges: [...w.layout.edges, ...change.added.edges] } }
-  }))), [])
+  })) }), [])
   const follow = (progress: AutoResumeProgress) => { merge(progress); void adopt(progress).catch(() => {}) }
   useEffect(() => {
     const unsubscribe = api.onAutoResume(follow)
@@ -111,7 +116,7 @@ function App() {
     return unsubscribe
   }, [])
   const updateIn = (workspaceId: string, sent: Layout) => {
-    const layout = keepFiles(sent, workspacesRef.current.find(w => w.id === workspaceId)?.layout)
+    const layout = keepCards(sent, workspacesRef.current.find(w => w.id === workspaceId)?.layout, pending.current.get(workspaceId))
     replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout } : w))
     saveQueue.current = saveQueue.current.catch(() => {}).then(async () => { const sending = withRev(workspaceId, withoutNoteText(layout)); return { sending, result: await api.saveLayout(workspaceId, sending) } }).then(({ sending, result }) => { applyTitles(workspaceId, result?.titles); adoptGrid(workspaceId, layout.grid, sending.grid?.rev, result) }).catch(error => setError(String(error)))
   }
@@ -136,12 +141,15 @@ function App() {
     // three of those in a row showed the "mudou em outro lugar" error with nothing lost (F3 close).
     const cards = [...leaves(saved.root).flatMap(cell => cell.nodeId ?? []), ...saved.out].sort().join()
     const before = retries.current.get(workspaceId), tried = before?.cards === cards ? before.count : 0
+    // Saves already queued on the old rev when the first one was refused are refused too: they are not the retry
+    // failing (it goes on main's rev, after them, with the grid as it is now), so they neither count nor retry again.
+    if (!accepted && before && sentRev !== before.rev) return
     const settled = settleGrid(current.grid, sent, saved, accepted, tried)
     if (accepted) retries.current.delete(workspaceId)
     if (settled.retry) {
       // The local edit again, on main's rev and reconciled with the cards as they are now (main's new card goes in, a
       // removed one leaves), sent again.
-      retries.current.set(workspaceId, { count: tried + 1, cards })
+      retries.current.set(workspaceId, { count: tried + 1, cards, rev: saved.rev })
       updateIn(workspaceId, reconcile({ ...current, grid: settled.grid }))
       return
     }
@@ -154,7 +162,7 @@ function App() {
     if (grid === current.grid || sameGrid(grid, current.grid)) return
     replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout: { ...w.layout, grid } } : w))
   }
-  const retries = useRef(new Map<string, { count: number; cards: string }>())
+  const retries = useRef(new Map<string, { count: number; cards: string; rev: number }>())
   // layout:save returns the titles main saved that differ from the ones sent (a new card renamed unique, an old save
   // that lost to a rename): applied over the CURRENT state, only to data.title, without another save.
   const applyTitles = (workspaceId: string, titles: Record<string, string> | undefined) => {
@@ -278,7 +286,8 @@ function App() {
         await reopenCard(api, layouts, workspaceId, nodeId, resume).then(message => { if (message) setError(message) }, error => setError(String(error)))
         await saveQueue.current
       },
-      async remove(nodeId) { await removeCard(layouts, workspaceId, nodeId); await saveQueue.current },
+      // The person removed it here: a write without it is a removal now, even of a card main added (F4).
+      async remove(nodeId) { forgetCard(pending.current.get(workspaceId), nodeId); await removeCard(layouts, workspaceId, nodeId); await saveQueue.current },
       // C1: the card to its factory original or a copy of it (main checks the relation); the error is the caller's.
       switchComponent: (nodeId, componentId) => switchCard(api, layouts, workspaceId, nodeId, componentId),
       noteSaved: (id, content, revision) => replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, content, revision } } : n) } } : w)),

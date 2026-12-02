@@ -1,6 +1,6 @@
 import { app, dialog, session, shell } from 'electron'
 import { join } from 'node:path'
-import { FileDropInput, FileOpenInput, FileRef, FileReserveViewInput, FileViewBinding, FileViewCommandInput } from '../../../packages/protocol/file'
+import { FileDropInput, FileOpenInput, FileProposalInput, FileRef, FileReserveViewInput, FileSavedCopyInput, FileViewBinding, FileViewCommandInput } from '../../../packages/protocol/file'
 import { validateSelection } from '../files/paths'
 import { FileRecords } from '../files/records'
 import { FileCards } from '../files/service'
@@ -9,6 +9,7 @@ import { FileExtractor } from '../files/extractor'
 import { FileJobs } from '../files/jobs'
 import { FileSnapshots } from '../files/snapshots'
 import { FileViews } from '../files/views'
+import { FileProposals } from '../files/proposals'
 import { WindowsFileCopy } from '../files/windows-copy'
 import type { WebviewAttach } from '../webview-attach'
 import type { Core } from './core'
@@ -35,15 +36,30 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach)
     },
     validate: (format, stage, signal) => extractor.validate({ format, bytes: stage.bytes }, signal, () => snapshots.openStage(stage)),
     changed: value => send('file:changed', value),
+    revokeRevision: ref => { jobs.revoke(ref); views.revoke(ref, null) },
     revoke: ref => { jobs.revoke(ref); views.revoke(ref) }
   })
   const views = new FileViews({
     attach, session: partition => session.fromPartition(partition, { cache: false }),
     assetRoot: join(__dirname, '../file-viewer'),
-    snapshot: (ref, hash) => cards.snapshot(ref, hash),
-    open: (ref, hash, bytes) => snapshots.open(ref, hash, bytes),
+    snapshot: (ref, hash, id) => id ? proposals.snapshot(ref, hash, id) : cards.snapshot(ref, hash),
+    open: (ref, hash, bytes, id) => id ? proposals.open(ref, hash, bytes) : snapshots.open(ref, hash, bytes),
     emit: value => send('file:view-event', value)
   })
+  const proposals = new FileProposals({
+    cards, snapshots, extractor,
+    previewRoot: join(app.getPath('userData'), 'file-proposal-previews'),
+    publishWindows: (...args) => helper.publish(...args),
+    revokeView: (ref, id) => views.revoke(ref, id),
+    grant: actor => {
+      const agent = core.registry.get(actor.agentId)
+      if (!agent.workRoot) return
+      const node = store.workspace(actor.workspaceId).layout.nodes.find(node =>
+        node.type === 'terminal' && node.data.sessionId === (agent.shellId ?? agent.id))
+      return { root: agent.workRoot, author: { id: agent.id, name: node?.data.title ?? agent.provider } }
+    }
+  })
+  core.registry.onRevoke(id => proposals.revokeAgent(id))
   const reads = new FileAgentReads({
     nodes: workspaceId => store.workspace(workspaceId).layout.nodes.flatMap(node =>
       node.type === 'file' ? [{ nodeId: node.id, title: node.data.title }] : []),
@@ -51,7 +67,8 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach)
     revision: (ref, hash) => cards.extractRevision(ref, hash),
     live: actor => !state.shuttingDown && live(actor),
     connected: (agentId, nodeId) => requests.connected(agentId, nodeId),
-    jobs
+    jobs,
+    edit: (...args) => proposals.edit(...args)
   })
   const pick = async (workspaceId: string, title: string) => {
     const result = await dialog.showOpenDialog(window, {
@@ -104,9 +121,25 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach)
   })
   handle('file:remove', async raw => {
     const ref = FileRef.parse(raw)
+    proposals.revokeFiles(candidate => candidate.workspaceId === ref.workspaceId && candidate.nodeId === ref.nodeId)
     await cards.remove(ref)
     links.componentCards(ref.workspaceId)
   })
+  handle('file:proposals', raw => {
+    const ref = FileRef.parse(raw)
+    cards.editing(ref)
+    return cards.state(ref)?.proposals ?? []
+  })
+  handle('file:proposal-save', raw => proposals.save(FileProposalInput.parse(raw), async (defaultPath, format) => {
+    const result = await dialog.showSaveDialog(window, {
+      title: 'Salvar proposta como cópia', defaultPath,
+      filters: [{ name: format.toUpperCase(), extensions: [format] }], properties: ['dontAddToRecent']
+    })
+    return result.canceled ? null : result.filePath ?? null
+  }))
+  handle('file:proposal-open', raw => proposals.openExternal(FileProposalInput.parse(raw), path => shell.openPath(path)))
+  handle('file:proposal-discard', raw => proposals.discard(FileProposalInput.parse(raw)))
+  handle('file:proposal-follow-copy', raw => proposals.follow(FileSavedCopyInput.parse(raw)))
   handle('file:reserve-view', raw => views.reserve(FileReserveViewInput.parse(raw)))
   handle('file:release-view', raw => views.release(FileViewBinding.parse(raw)))
   handle('file:view-command', raw => views.command(FileViewCommandInput.parse(raw)))
@@ -115,13 +148,17 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach)
   return {
     reads,
     activate: (workspaceId: string) => cards.activate(workspaceId),
-    deactivate: (workspaceId: string) => cards.deactivate(workspaceId),
+    deactivate: (workspaceId: string) => {
+      proposals.revokeFiles(ref => ref.workspaceId === workspaceId)
+      cards.deactivate(workspaceId)
+    },
     async removeWorkspace(workspaceId: string) {
       const rows = records.list(workspaceId)
+      proposals.revokeFiles(ref => ref.workspaceId === workspaceId)
       store.remove(workspaceId)
       await cards.cleanupWorkspace(workspaceId, rows)
     },
-    close() { jobs.close(); cards.close(); views.close() }
+    close() { proposals.close(); jobs.close(); cards.close(); views.close() }
   }
 }
 export type FileWiring = ReturnType<typeof wireFiles>

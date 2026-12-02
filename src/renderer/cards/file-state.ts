@@ -1,6 +1,6 @@
 // What the File card says about its state (contrato 6.6, Estado): a short word for the header, the sentence with the
 // human action for the hint, and which buttons that action is. Pure, so tested without a card.
-import type { FileState, FileStatus, FileViewEvent } from '../../../packages/protocol/file'
+import type { FileProposal, FileState, FileStatus, FileViewEvent } from '../../../packages/protocol/file'
 
 export type FileAction = 'refresh' | 'locate' | 'openExternal' | 'showInFolder'
 export type Tone = 'ok' | 'progress' | 'warn' | 'error'
@@ -58,7 +58,8 @@ export const revisionLabel = (revision: FileState['revision']) => revision ? `re
 export const zoomLabel = (scale: number) => `${Math.round(scale * 100)}%`
 // What the preview's reservation depends on: a new hash or a new format (Localizar can change the format with the same
 // bytes, and main revokes the old view then) takes a new one. Null while there is no revision.
-export const previewKey = (hash: string | null, format: FileState['format']) => hash ? `${format}:${hash}` : null
+// A proposal (F4) is another source of the same preview: showing it, or going back to the original, takes a new one.
+export const previewKey = (hash: string | null, format: FileState['format'], proposal: string | null = null) => hash ? `${format}:${hash}${proposal ? `:proposal:${proposal}` : ''}` : null
 // The next hit from `current` when going through the list with Enter (Shift+Enter goes back), wrapping around.
 export const stepMatch = (current: number, count: number, direction: 1 | -1) => count ? (current < 0 ? (direction > 0 ? 0 : count - 1) : (current + direction + count) % count) : -1
 // What a unit is called in the bar: a PDF has pages, a TXT lines, a DOCX paragraphs (p:N of the CLI), a PPTX slides;
@@ -71,3 +72,51 @@ const UNITS: Record<FileState['format'], { one: string; many: string; previous: 
 }
 export const unitName = (format: FileState['format'], plural = false) => plural ? UNITS[format].many : UNITS[format].one
 export const unitStep = (format: FileState['format'], direction: 1 | -1) => direction > 0 ? UNITS[format].next : UNITS[format].previous
+
+// F4 · proposal of an edit (plano-arquivos, Desenho 5): an agent edited a working copy and proposed it; the card shows
+// who, the summary and whether the original changed after the copy's base, lets the person see it in the preview and
+// save it as a copy, open it in the application or discard it. The original is never written. This is the card's view
+// of one; main's own type (contrato 6.6, F4) maps onto it.
+export type ProposalView = {
+  id: string
+  author: string
+  summary: string
+  // The original's revision the working copy was made from, and the proposal's own (what the preview shows).
+  baseHash: string
+  hash: string
+  // Main's word on it when it gives one; else the card compares the base with the current revision.
+  outdated?: boolean
+}
+// Main's proposal (contrato 6.6, F4) as the card shows it.
+export const proposalView = (proposal: FileProposal): ProposalView =>
+  ({ id: proposal.id, author: proposal.author.name, summary: proposal.summary, baseHash: proposal.base, hash: proposal.hash, outdated: proposal.stale })
+// The action errors of the contract in words; anything else as main sent it.
+const PROPOSAL_ERRORS: Record<string, string> = {
+  file_destination_exists: 'já existe um arquivo com esse nome. Escolha outro nome',
+  file_invalid_path: 'esse local foi recusado. Escolha uma pasta local, fora do original',
+  file_format_mismatch: 'a extensão precisa ser a mesma do original',
+  file_proposal_not_found: 'a proposta não existe mais',
+  file_not_ready: 'a proposta ainda não está pronta',
+  file_copy_failed: 'falha ao gravar a cópia',
+  file_shell_failed: 'o aplicativo não abriu o arquivo'
+}
+export const proposalError = (message: string) => PROPOSAL_ERRORS[message.trim()] ?? message
+export const proposalTitle =(proposal: Pick<ProposalView, 'author'>) => `Proposta de ${proposal.author}`
+export const proposalOutdated = (proposal: ProposalView, current: FileState['revision']) =>
+  proposal.outdated ?? (!!current && current.hash !== proposal.baseHash)
+export const OUTDATED_TEXT = 'Baseada numa versão anterior: o original mudou depois que o agente começou. Confira antes de salvar.'
+// What the preview shows: the original (null) or a proposal still pending; one that left (saved, discarded, replaced)
+// falls back to the original.
+export const shownProposal = (shown: string | null, proposals: readonly ProposalView[]) => shown && proposals.some(item => item.id === shown) ? shown : null
+
+export type ProposalAction = 'save' | 'open' | 'discard'
+export type ProposalResult = { ok: true; name?: string } | { ok: false; message: string }
+const FAILED: Record<ProposalAction, string> = { save: 'Não foi possível salvar a cópia', open: 'Não foi possível abrir a proposta', discard: 'Não foi possível descartar a proposta' }
+// The line after an action: success in a few words, a failure with main's own message (PDF without proposals, PPTX
+// limited to text and the like come from main as they are).
+export function proposalOutcome(action: ProposalAction, result: ProposalResult): { text: string; tone: Tone } {
+  if (!result.ok) return { text: `${FAILED[action]}: ${result.message}`, tone: 'error' }
+  if (action === 'save') return { text: result.name ? `Salvo como ${result.name}, ao lado do original.` : 'Cópia salva ao lado do original.', tone: 'ok' }
+  if (action === 'open') return { text: 'Proposta aberta no aplicativo, numa cópia temporária só leitura.', tone: 'ok' }
+  return { text: 'Proposta descartada.', tone: 'ok' }
+}

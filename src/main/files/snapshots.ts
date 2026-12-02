@@ -5,11 +5,11 @@ import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { FILE_MAX_BYTES, type FileRef } from '../../../packages/protocol/file'
 import { FileProblem, fileProblem, fingerprint, inspectLocal, inspectSource, requireFallbackLocal } from './paths'
-import type { FileRecord, FileSnapshot } from './records'
-import type { FileCopyHelper } from './windows-copy'
+import { pendingProposals, type FileRecord, type FileSnapshot } from './records'
+import type { FileCopyHelper, WindowsFileCopy } from './windows-copy'
 
 const quota = 1024 * 1024 * 1024
-const ownedName = /^(?:stage-[a-f0-9-]{36}|[a-f0-9-]{36}\.[a-f0-9-]{36}\.[a-f0-9]{64})$/i
+const ownedName = /^(?:(?:stage|base)-[a-f0-9-]{36}|(?:proposal-)?[a-f0-9-]{36}\.[a-f0-9-]{36}\.[a-f0-9]{64})$/i
 const snapshotName = (ref: FileRef, hash: string) => ref.workspaceId + '.' + ref.nodeId + '.' + hash
 type Stage = FileSnapshot & { path: string }
 const drop = (path: string) => unlink(path).catch(() => {})
@@ -19,7 +19,11 @@ export class FileSnapshots {
   private serial: Promise<unknown> = Promise.resolve()
 
   constructor(private root: string, private helper: FileCopyHelper, saved: Array<{ workspace_id: string; node_id: string } & FileRecord>) {
-    const keep = new Set(saved.flatMap(row => row.revision ? [snapshotName({ workspaceId: row.workspace_id, nodeId: row.node_id }, row.revision)] : []))
+    const keep = new Set(saved.flatMap(row => {
+      const ref = { workspaceId: row.workspace_id, nodeId: row.node_id }
+      return [...(row.revision ? [snapshotName(ref, row.revision)] : []),
+        ...pendingProposals(row).map(proposal => 'proposal-' + snapshotName(ref, proposal.hash))]
+    }))
     this.initialized = this.initialize(keep)
     void this.initialized.catch(() => {})
   }
@@ -51,13 +55,13 @@ export class FileSnapshots {
     return fingerprint(stat)
   }
 
-  capture(source: string, signal: AbortSignal): Promise<Stage> {
-    const task = this.serial.then(() => this.captureOne(source, signal))
+  capture(source: string, signal: AbortSignal, singleLink = false): Promise<Stage> {
+    const task = this.serial.then(() => this.captureOne(source, signal, singleLink))
     this.serial = task.catch(() => {})
     return task
   }
 
-  private async captureOne(source: string, signal: AbortSignal): Promise<Stage> {
+  private async captureOne(source: string, signal: AbortSignal, singleLink: boolean): Promise<Stage> {
     signal.throwIfAborted()
     await this.initialized
     await inspectLocal(this.root, true)
@@ -66,9 +70,11 @@ export class FileSnapshots {
       const path = join(this.root, 'stage-' + randomUUID())
       try {
         const before = await inspectSource(source)
+        if (singleLink && before.nlink !== 1n) throw new FileProblem('denied')
         if ((await this.storedBytes()) + Number(before.size) > quota) throw new FileProblem('error')
-        const result = await this.helper.run(source, path, FILE_MAX_BYTES, signal)
+        const result = await this.helper.run(source, path, FILE_MAX_BYTES, signal, singleLink)
         if (result === 'unavailable') {
+          if (singleLink && process.platform === 'win32') throw new FileProblem('denied')
           requireFallbackLocal(source)
           requireFallbackLocal(path)
           await copyUnverified(source, path, fingerprint(before), signal)
@@ -94,8 +100,8 @@ export class FileSnapshots {
     }
   }
 
-  async install(ref: FileRef, stage: Stage): Promise<boolean> {
-    const path = join(this.root, snapshotName(ref, stage.hash))
+  async install(ref: FileRef, stage: Stage, prefix = ''): Promise<boolean> {
+    const path = join(this.root, prefix + snapshotName(ref, stage.hash))
     await inspectLocal(this.root, true)
     try { await link(stage.path, path); return true }
     catch (error) {
@@ -106,9 +112,44 @@ export class FileSnapshots {
     }
   }
 
-  async open(ref: FileRef, hash: string, bytes: number) {
+  async open(ref: FileRef, hash: string, bytes: number, prefix = '') {
     await this.initialized
-    return this.openPath(join(this.root, snapshotName(ref, hash)), bytes)
+    return this.openPath(join(this.root, prefix + snapshotName(ref, hash)), bytes)
+  }
+
+  async publishWindows(ref: FileRef, hash: string, prefix: string, target: string, zone: string | null,
+      signal: AbortSignal, current: () => void, publish: WindowsFileCopy['publish']): Promise<void> {
+    await this.initialized
+    await inspectLocal(this.root, true)
+    const parent = dirname(target)
+    const identity = await inspectLocal(parent, true).catch(() => { throw new Error('file_invalid_path') })
+    const exists = () => lstat(target).then(() => true, error => {
+      if (error.code === 'ENOENT') return false
+      throw new Error('file_invalid_path')
+    })
+    if (await exists()) throw new Error('file_destination_exists')
+    const source = join(this.root, prefix + snapshotName(ref, hash))
+    const temporary = join(parent, '.stcore-' + randomUUID() + '.tmp')
+    let result: string | undefined
+    try {
+      result = await publish(source, temporary, target, zone, FILE_MAX_BYTES, signal, current)
+      if (result === 'exists' || result !== 'ok' && await exists()) throw new Error('file_destination_exists')
+      if (result === 'denied') throw new Error('file_invalid_path')
+      if (result !== 'ok') throw new Error('file_copy_failed')
+    } finally {
+      if (signal.aborted || result === '') {
+        const checked = await inspectLocal(parent, true).catch(() => undefined)
+        if (checked?.dev === identity.dev && checked.ino === identity.ino) await drop(temporary)
+      }
+    }
+  }
+
+  async pinBase(ref: FileRef, hash: string, bytes: number, id: string): Promise<Stage> {
+    await this.initialized
+    await inspectLocal(this.root, true)
+    const path = join(this.root, 'base-' + id)
+    await link(join(this.root, snapshotName(ref, hash)), path)
+    return { path, hash, bytes, verified: true, fingerprint: '' }
   }
 
   openStage(stage: Stage) {
@@ -132,8 +173,8 @@ export class FileSnapshots {
     await this.unlink(stage.path)
   }
 
-  async remove(ref: FileRef, hash: string | null): Promise<void> {
-    if (hash) await this.unlink(join(this.root, snapshotName(ref, hash)))
+  async remove(ref: FileRef, hash: string | null, prefix = ''): Promise<void> {
+    if (hash) await this.unlink(join(this.root, prefix + snapshotName(ref, hash)))
   }
 
   private async unlink(path: string): Promise<void> {

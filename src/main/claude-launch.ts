@@ -16,7 +16,7 @@ import { agentEnvironment, resolveCommand } from './terminals'
 // --session-id, and the SessionStart hook still has to confirm the same id before delivery turns on.
 // unbound: the user chose the conversation in their own command (--continue, a picker, --fork-session; L4.4), so no id
 // is fixed here and the first SessionStart binds it.
-export type ClaudeLaunchInput = { sessionId: string; cwd: string; roleText?: string; dispatcherCommand: string | null; hooks?: boolean; runtimeDir: string; resume?: string; unbound?: boolean }
+export type ClaudeLaunchInput = { sessionId: string; cwd: string; roleText?: string; dispatcherCommand: string | null; hooks?: boolean; runtimeDir: string; resume?: string; unbound?: boolean; workRoot?: string }
 // env: the version and hash measured here bind the session's delivery rules, so the auto-updater must not swap the
 // binary under it (L4.1); the user updates Claude outside the app.
 export type ClaudeLaunch = { args: string[]; env: Record<string, string>; version: string | null; providerId?: string; directory: string }
@@ -73,6 +73,7 @@ export async function prepareClaudeLaunch(input: ClaudeLaunchInput, detectVersio
       write(instructionsFile, input.roleText, { flag: 'wx' })
       args.push('--append-system-prompt-file', instructionsFile)
     }
+    if (input.workRoot) args.push('--add-dir=' + input.workRoot)
     return { args, env: { DISABLE_AUTOUPDATER: '1' }, version, providerId, directory }
   } catch (error) { rmSync(directory, { recursive: true, force: true }); throw error }
 }
