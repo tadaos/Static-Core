@@ -62,10 +62,10 @@ function request(args: string[]): { method: FileCliMethod; input: unknown } | un
   const input: Record<string, unknown> = { target }
   for (let i = 0; i < tail.length; i += 2) {
     const flag = tail[i], value = tail[i + 1]
-    if (flag !== '--cursor' && flag !== '--from' && flag !== '--limit') return
+    if (!['--cursor', '--from', '--limit', '--sheet', '--range'].includes(flag)) return
     const key = flag.slice(2)
     if (value === undefined || Object.hasOwn(input, key)) return
-    if (flag === '--cursor') input[key] = value
+    if (flag === '--cursor' || flag === '--sheet' || flag === '--range') input[key] = value
     else {
       if (!/^[0-9]+$/.test(value)) return
       input[key] = Number(value)

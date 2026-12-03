@@ -1,4 +1,4 @@
-import { FILE_EXTRACT_TEXT_BYTES, FileExtractionError, type FileRef } from '../../../packages/protocol/file'
+import { FILE_EXTRACT_TEXT_BYTES, FileExtractionError, type FileRef, type XlsxReadQuery } from '../../../packages/protocol/file'
 import type { ExtractedText, ExtractionRevision, FileExtractor } from './extractor'
 import { fileKey } from './records'
 
@@ -11,6 +11,7 @@ type Job = {
   abort: AbortController
   deadline: number
   current: () => boolean
+  query?: XlsxReadQuery
 }
 type Outcome = { document: ExtractedText } | { error: FileExtractionError }
 type CacheEntry = { revision: ExtractionRevision; outcome: Outcome; size: number; expires: number }
@@ -26,9 +27,9 @@ export class FileJobs {
 
   constructor(private extractor: Pick<FileExtractor, 'extract'>) {}
 
-  read(revision: ExtractionRevision, actor: string, wanted: () => boolean, current: () => boolean): Outcome | 'processing' | 'full' {
+  read(revision: ExtractionRevision, actor: string, wanted: () => boolean, current: () => boolean, query?: XlsxReadQuery): Outcome | 'processing' | 'full' {
     if (this.closed) return { error: 'file_extraction_failed' }
-    const key = revisionKey(revision)
+    const key = revisionKey(revision) + (query ? ':' + JSON.stringify([query.sheet, query.range, query.row, query.column, query.limit]) : '')
     const cached = this.cache.get(key)
     if (cached) {
       this.cache.delete(key)
@@ -44,7 +45,7 @@ export class FileJobs {
     }
     if (this.jobs.size >= MAX_JOBS) return 'full'
     this.jobs.set(key, {
-      revision, current, interested: new Map([[actor, wanted]]),
+      revision, current, query, interested: new Map([[actor, wanted]]),
       abort: new AbortController(), deadline: performance.now() + DEADLINE_MS
     })
     this.schedule()
@@ -110,7 +111,7 @@ export class FileJobs {
       const signal = AbortSignal.any([job.abort.signal, AbortSignal.timeout(timeLeft)])
       let outcome: Outcome
       try {
-        const document = await this.extractor.extract(job.revision, signal, job.current)
+        const document = await this.extractor.extract(job.revision, signal, job.current, job.query)
         outcome = { document }
       } catch (error) {
         const code = FileExtractionError.safeParse(error instanceof Error ? error.message : undefined)
@@ -128,11 +129,13 @@ export class FileJobs {
   private remember(key: string, revision: ExtractionRevision, outcome: Outcome): void {
     // Account for UTF-16 storage and small strings/array slots, including blank lines.
     const size = 'document' in outcome ? outcome.document.bytes * 2 + outcome.document.units.length * 40 +
-      (outcome.document.anchors?.reduce((sum, anchor) => sum + anchor.length * 2 + 40, 0) ?? 0) : 0
+      (outcome.document.anchors?.reduce((sum, anchor) => sum + anchor.length * 2 + 40, 0) ?? 0) +
+      (outcome.document.sheets?.reduce((sum, sheet) => sum + 256 + sheet.cells.size * 256, 0) ?? 0) : 0
     const transient = 'error' in outcome && (outcome.error === 'file_extraction_timeout' || outcome.error === 'file_extraction_failed')
     this.cache.set(key, { revision, outcome, size, expires: transient ? performance.now() + 5000 : Infinity })
     let sizeTotal = [...this.cache.values()].reduce((sum, entry) => sum + entry.size, 0)
     for (const [oldKey, entry] of this.cache) {
+      if (oldKey === key && this.cache.size === 1) break
       if (this.cache.size <= MAX_CACHE && sizeTotal <= 3 * FILE_EXTRACT_TEXT_BYTES) break
       this.cache.delete(oldKey)
       sizeTotal -= entry.size

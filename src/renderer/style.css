@@ -148,6 +148,16 @@ aside.sidebar{padding:0;gap:0}.sidebar-head{padding:10px 12px;font-size:12px;tex
 .file-source{display:flex;flex-wrap:wrap;gap:3px}.file-source button{font-size:11px;padding:2px 8px}.file-source button[aria-pressed=true]{background:var(--sc-accent);color:var(--sc-bg);border-color:var(--sc-accent);font-weight:600}
 .file-proposal{display:flex;flex-direction:column;gap:4px;padding-top:4px;border-top:1px solid var(--sc-line)}.file-proposal-title{margin:0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;line-height:1.35}.file-proposal-title span{margin-left:6px;color:var(--sc-muted)}
 .file-proposal-outdated{margin:0;color:var(--sc-pending)}
+/* F6: an XLSX proposal's changed cells, each a button that shows the proposal at that cell. */
+.file-cell-changes summary{cursor:pointer;color:var(--sc-muted)}
+.file-cell-changes ol{list-style:none;margin:4px 0 0;padding:0;max-height:160px;overflow:auto}
+.file-cell-changes button{display:grid;grid-template-columns:auto 1fr 1fr;gap:2px 10px;width:100%;text-align:left;padding:3px 6px;border:0;border-radius:3px;background:none;color:inherit;font:inherit;cursor:pointer}
+.file-cell-changes button:hover,.file-cell-changes button:focus-visible{background:var(--sc-accent-soft)}
+.file-cell-changes strong{font-family:var(--sc-mono);font-weight:600}
+.file-cell-before,.file-cell-after{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--sc-mono)}
+.file-cell-before{color:var(--sc-muted);text-decoration:line-through}
+.file-cell-changes small{font-family:var(--sc-sans);text-decoration:none;display:inline-block;color:var(--sc-muted)}
+.file-cell-recalc{grid-column:2/4;color:var(--sc-pending);font-size:11px}
 .file-proposal-actions{display:flex;flex-wrap:wrap;gap:4px}.file-proposal-actions button{font-size:11px;padding:3px 8px}.file-proposal-actions button.primary{background:var(--sc-accent);color:var(--sc-bg);border-color:var(--sc-accent);font-weight:600}.file-proposal-actions button.danger{color:var(--sc-hot);border-color:var(--sc-hot)}
 .file-proposal-outcome{margin:0;display:flex;align-items:center;gap:6px;outline:none}.file-proposal-outcome:empty{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.file-proposal-outcome.tone-ok{color:var(--sc-ok)}.file-proposal-outcome.tone-error{color:var(--sc-hot)}.file-proposal-outcome button{font-size:11px;padding:0 6px;margin-left:auto}
 .file-follow>button.primary{background:var(--sc-accent);color:var(--sc-bg);border-color:var(--sc-accent);font-weight:600}

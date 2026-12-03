@@ -1,8 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { migrateDelivery } from './delivery/states'
+const fileCommentsSchema = `CREATE TABLE IF NOT EXISTS file_comments (
+  workspace_id TEXT NOT NULL, node_id TEXT NOT NULL, id TEXT NOT NULL,
+  author TEXT NOT NULL, revision TEXT NOT NULL, anchor TEXT NOT NULL, text TEXT NOT NULL,
+  created_at INTEGER NOT NULL, request_id TEXT, input_hash TEXT NOT NULL,
+  PRIMARY KEY(workspace_id,node_id,id),
+  FOREIGN KEY(workspace_id,node_id) REFERENCES file_cards(workspace_id,node_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS file_comments_card_order ON file_comments(workspace_id,node_id,created_at,id);`
 export function migrate(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as {user_version:number}).user_version
-  if(version>18) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
+  if(version>19) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
   db.exec('PRAGMA foreign_keys=ON')
   if(version<5) migrateV5(db)
   // v6 (A4): a closed workspace keeps its data, off the sidebar and the boot.
@@ -121,15 +129,32 @@ export function migrate(db: DatabaseSync) {
   if (version < 18) {
     db.exec('BEGIN IMMEDIATE')
     try {
-      db.exec(`CREATE TABLE IF NOT EXISTS file_comments (
-        workspace_id TEXT NOT NULL, node_id TEXT NOT NULL, id TEXT NOT NULL,
-        author TEXT NOT NULL, revision TEXT NOT NULL, anchor TEXT NOT NULL, text TEXT NOT NULL,
-        created_at INTEGER NOT NULL, request_id TEXT, input_hash TEXT NOT NULL,
-        PRIMARY KEY(workspace_id,node_id,id),
-        FOREIGN KEY(workspace_id,node_id) REFERENCES file_cards(workspace_id,node_id) ON DELETE CASCADE
+      db.exec(fileCommentsSchema + 'PRAGMA user_version=18; COMMIT;')
+    } catch (error) { db.exec('ROLLBACK'); throw error }
+  }
+  if (version < 19) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      // Copy the child rows before dropping the parent, keeping foreign keys enabled.
+      db.exec(`CREATE TEMP TABLE file_comments_v19 AS SELECT * FROM file_comments;
+      DROP TABLE file_comments;
+      CREATE TABLE file_cards_v19 (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        node_id TEXT NOT NULL, source_path TEXT NOT NULL,
+        format TEXT NOT NULL CHECK(format IN ('pdf','txt','docx','pptx','xlsx')),
+        revision TEXT, fingerprint TEXT, bytes INTEGER, verified INTEGER CHECK(verified IN (0,1)),
+        proposals TEXT NOT NULL DEFAULT '[]',
+        CHECK((revision IS NULL AND fingerprint IS NULL AND bytes IS NULL AND verified IS NULL) OR
+              (revision IS NOT NULL AND fingerprint IS NOT NULL AND bytes IS NOT NULL AND verified IS NOT NULL)),
+        PRIMARY KEY(workspace_id,node_id)
       );
-      CREATE INDEX IF NOT EXISTS file_comments_card_order ON file_comments(workspace_id,node_id,created_at,id);
-      PRAGMA user_version=18; COMMIT;`)
+      INSERT INTO file_cards_v19 SELECT workspace_id,node_id,source_path,format,revision,fingerprint,bytes,verified,proposals FROM file_cards;
+      DROP TABLE file_cards;
+      ALTER TABLE file_cards_v19 RENAME TO file_cards;
+      ${fileCommentsSchema}
+      INSERT INTO file_comments SELECT * FROM temp.file_comments_v19;
+      DROP TABLE temp.file_comments_v19;
+      PRAGMA user_version=19; COMMIT;`)
     } catch (error) { db.exec('ROLLBACK'); throw error }
   }
 }

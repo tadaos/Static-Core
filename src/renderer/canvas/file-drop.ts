@@ -4,7 +4,7 @@
 
 // What main's file:open-dropped takes: the card's formats and the Office ones it opens in a blocked state
 // (formato antigo, macros) so the card can offer Abrir no aplicativo.
-export const FILE_CARD_EXTENSIONS = ['pdf', 'txt', 'docx', 'pptx', 'doc', 'ppt', 'docm', 'pptm'] as const
+export const FILE_CARD_EXTENSIONS = ['pdf', 'txt', 'docx', 'pptx', 'xlsx', 'doc', 'ppt', 'docm', 'pptm', 'xls', 'xlsm', 'xlsb'] as const
 export const MAX_DROPPED = 8
 const extension = (name: string) => /\.([^.\\/]+)$/.exec(name)?.[1]?.toLowerCase() ?? ''
 export const opensAsFile = (name: string) => (FILE_CARD_EXTENSIONS as readonly string[]).includes(extension(name))
@@ -19,9 +19,7 @@ export function routeDrop<F extends { name: string }>(files: readonly F[]): Drop
   if (files.length === 1 && extension(files[0].name) === 'json') return { kind: 'import' }
   const open = files.filter(file => opensAsFile(file.name))
   if (!open.length) {
-    const xlsx = files.some(file => /^xls[xm]?$/.test(extension(file.name)))
-    return { kind: 'refused', message: xlsx ? 'Planilhas ainda não abrem no card de Arquivo. Solte PDF, TXT, Word (.docx) ou PowerPoint (.pptx).'
-      : 'Solte PDF, TXT, Word (.docx) ou PowerPoint (.pptx) para abrir um Arquivo, ou um único .json de componente.' }
+    return { kind: 'refused', message: 'Solte PDF, TXT, Word (.docx), PowerPoint (.pptx) ou Excel (.xlsx) para abrir um Arquivo, ou um único .json de componente.' }
   }
   return { kind: 'files', open: open.slice(0, MAX_DROPPED), refused: files.filter(file => !opensAsFile(file.name)).map(file => file.name), extra: Math.max(0, open.length - MAX_DROPPED) }
 }

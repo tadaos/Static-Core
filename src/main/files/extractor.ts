@@ -5,14 +5,24 @@ import { extname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import {
   FILE_EXTRACT_SLICE_CHARS, FILE_EXTRACT_TEXT_BYTES, FILE_EXTRACT_UNITS, FileExtractSlice,
-  type FileExtractionError
+  XLSX_DIFF_BYTES, XLSX_MAX_SHEETS, XLSX_PAGE_CELLS, XlsxCell, XlsxDiff, XlsxPageNext, XlsxSheet, fileJsonString,
+  type FileExtractionError, type XlsxReadQuery
 } from '../../../packages/protocol/file'
+import { xlsxPoint } from '../../../packages/protocol/xlsx-address'
 import type { FileCards } from './service'
 import type { FileSnapshots } from './snapshots'
 
 export const extractorScheme = { scheme: 'stcore-extract', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }
 export type ExtractionRevision = NonNullable<ReturnType<FileCards['extractRevision']>>
-export type ExtractedText = { units: string[]; bytes: number; noText: boolean; anchors?: string[] }
+export type ExtractedSheet = {
+  info: XlsxSheet
+  cells: Map<string, XlsxCell>
+  ordered: Array<{ row: number; column: number; cell: XlsxCell }>
+  nextCell?: string
+}
+export type ExtractedText = {
+  units: string[]; bytes: number; noText: boolean; anchors?: string[]; sheets?: ExtractedSheet[]; xlsxDiff?: XlsxDiff
+}
 type OpenBytes = () => ReturnType<FileSnapshots['open']>
 type ProposalCheck = { base?: { bytes: number; open: OpenBytes } }
 export class ExtractionFailure extends Error {
@@ -44,34 +54,40 @@ export class FileExtractor {
 
   constructor(private assetRoot: string, private open: FileSnapshots['open']) {}
 
-  extract(revision: ExtractionRevision, signal: AbortSignal, current: () => boolean): Promise<ExtractedText> {
-    return this.enqueue(revision, signal, current, () => this.open(revision, revision.hash, revision.bytes))
+  extract(revision: ExtractionRevision, signal: AbortSignal, current: () => boolean, query?: XlsxReadQuery): Promise<ExtractedText> {
+    return this.enqueue(revision, signal, current, () => this.open(revision, revision.hash, revision.bytes), undefined, false, query)
   }
 
   async validate(revision: Pick<ExtractionRevision, 'format' | 'bytes'>, signal: AbortSignal, open: OpenBytes): Promise<void> {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)])
-    await this.enqueue(revision, deadline, () => !deadline.aborted, open)
+    await this.enqueue(revision, deadline, () => !deadline.aborted, open, undefined, revision.format === 'xlsx')
   }
 
-  async validateProposal(revision: Pick<ExtractionRevision, 'format' | 'bytes'>, signal: AbortSignal, open: OpenBytes, check: ProposalCheck): Promise<void> {
+  async validateProposal(revision: Pick<ExtractionRevision, 'format' | 'bytes'>, signal: AbortSignal, open: OpenBytes, check: ProposalCheck): Promise<XlsxDiff | void> {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)])
-    await this.enqueue(revision, deadline, () => !deadline.aborted, open, check)
+    const document = await this.enqueue(revision, deadline, () => !deadline.aborted, open, check)
+    return document.xlsxDiff
   }
 
-  private enqueue(revision: Pick<ExtractionRevision, 'format' | 'bytes'>, signal: AbortSignal, current: () => boolean, open: OpenBytes, check?: ProposalCheck): Promise<ExtractedText> {
-    const task = this.serial.then(() => this.run(revision, signal, current, open, check))
+  private enqueue(revision: Pick<ExtractionRevision, 'format' | 'bytes'>, signal: AbortSignal, current: () => boolean, open: OpenBytes, check?: ProposalCheck, validationOnly = false, query?: XlsxReadQuery): Promise<ExtractedText> {
+    const task = this.serial.then(() => this.run(revision, signal, current, open, check, validationOnly, query))
     this.serial = task.catch(() => {})
     return task
   }
 
-  private async run(revision: Pick<ExtractionRevision, 'format' | 'bytes'>, jobSignal: AbortSignal, current: () => boolean, open: OpenBytes, check?: ProposalCheck): Promise<ExtractedText> {
+  private async run(revision: Pick<ExtractionRevision, 'format' | 'bytes'>, jobSignal: AbortSignal, current: () => boolean, open: OpenBytes, check: ProposalCheck | undefined, validationOnly: boolean, query?: XlsxReadQuery): Promise<ExtractedText> {
     jobSignal.throwIfAborted()
     const abort = new AbortController()
     const signal = AbortSignal.any([jobSignal, abort.signal])
     const allowed = () => !signal.aborted && current()
     const partition = this.partition ??= this.isolatedSession()
     const base = extractorScheme.scheme + '://job-' + randomUUID() + '/'
-    const url = base + 'extractor/index.html?format=' + revision.format + (check ? '&proposal=1' : '')
+    const spreadsheet = revision.format === 'xlsx'
+    const args = new URLSearchParams({ format: revision.format })
+    if (check) args.set('proposal', '1')
+    if (validationOnly) args.set('validate', '1')
+    if (query) args.set('xlsx', JSON.stringify(query))
+    const url = base + 'extractor/index.html?' + args
     const window = new BrowserWindow({
       show: false, focusable: false, paintWhenInitiallyHidden: false,
       webPreferences: {
@@ -107,10 +123,14 @@ export class FileExtractor {
       const units: string[] = []
       const office = revision.format === 'docx' || revision.format === 'pptx'
       const anchors: string[] = []
+      const sheets: ExtractedSheet[] = []
+      let xlsxDiff: XlsxDiff | undefined
+      let cellCount = 0
       let bytes = 0, noText = true, parts: string[] = []
+      const sliceDeadline = spreadsheet && !check ? 45_000 : check?.base ? 15_000 : 2500
       while (allowed() && guest.mainFrame.url === url) {
         // The final proposal slice can also compare two complete Office packages.
-        const raw: unknown = await within(guest.mainFrame.executeJavaScript('window.stcoreExtractSlice()'), signal, check?.base ? 15_000 : 2500)
+        const raw: unknown = await within(guest.mainFrame.executeJavaScript('window.stcoreExtractSlice()'), signal, sliceDeadline)
         if (!allowed() || guest.mainFrame.url !== url) break
         if (typeof raw !== 'string' || Buffer.byteLength(raw) > FILE_EXTRACT_SLICE_CHARS * 6 + 16384)
           throw new ExtractionFailure('file_extraction_failed')
@@ -128,13 +148,54 @@ export class FileExtractor {
           if (fragment.text) parts.push(fragment.text)
           if (fragment.end) {
             const unit = parts.join('')
-            noText &&= !/\S/.test(unit)
-            units.push(unit)
-            if (fragment.anchor) anchors.push(fragment.anchor)
+            if (spreadsheet) {
+              const data: unknown = JSON.parse(unit)
+              if (validationOnly) throw new ExtractionFailure('file_extraction_failed')
+              if (check) {
+                const diff = XlsxDiff.safeParse(data)
+                if (!diff.success || xlsxDiff || Buffer.byteLength(fileJsonString(diff.data)) > XLSX_DIFF_BYTES)
+                  throw new ExtractionFailure('file_extraction_failed')
+                xlsxDiff = diff.data
+              } else {
+                const metadata = XlsxSheet.safeParse(data)
+                if (metadata.success) {
+                  if (sheets.length >= XLSX_MAX_SHEETS || sheets.some(sheet => sheet.info.name === metadata.data.name) ||
+                      (query && (sheets.length || metadata.data.name !== query.sheet)))
+                    throw new ExtractionFailure('file_extraction_failed')
+                  sheets.push({ info: metadata.data, cells: new Map(), ordered: [] })
+                } else {
+                  const sheet = sheets.at(-1)
+                  if (!query || !sheet || sheet.nextCell) throw new ExtractionFailure('file_extraction_failed')
+                  const next = XlsxPageNext.safeParse(data)
+                  if (next.success) {
+                    if (!xlsxPoint(next.data.nextCell)) throw new ExtractionFailure('file_extraction_failed')
+                    sheet.nextCell = next.data.nextCell
+                    parts = []
+                    continue
+                  }
+                  const cell = XlsxCell.safeParse(data)
+                  const point = cell.success && xlsxPoint(cell.data.cell)
+                  if (!cell.success || !point || sheet.cells.has(cell.data.cell))
+                    throw new ExtractionFailure('file_extraction_failed')
+                  if (++cellCount > XLSX_PAGE_CELLS) throw new ExtractionFailure('file_limit_exceeded')
+                  sheet.cells.set(cell.data.cell, cell.data)
+                  sheet.ordered.push({ ...point, cell: cell.data })
+                }
+              }
+            } else {
+              noText &&= !/\S/.test(unit)
+              units.push(unit)
+              if (fragment.anchor) anchors.push(fragment.anchor)
+            }
             parts = []
           }
         }
         if (slice.done && parts.length === 0) {
+          if (spreadsheet) {
+            if (check ? !xlsxDiff : !validationOnly && !sheets.length) throw new ExtractionFailure('file_extraction_failed')
+            for (const sheet of sheets) sheet.ordered.sort((a, b) => a.row - b.row || a.column - b.column)
+            return { units, bytes, noText: cellCount === 0, sheets, xlsxDiff }
+          }
           return office ? { units, bytes, noText, anchors } : { units, bytes, noText }
         }
         if (slice.done || !slice.fragments.length) throw new ExtractionFailure('file_extraction_failed')

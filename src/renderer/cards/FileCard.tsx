@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import type { NodeProps } from '@xyflow/react'
-import type { FileAgentRequestState, FileComment, FileSelectionInput, FileState, FileViewBinding, FileViewCommand, FileViewEvent, FileViewReservation } from '../../../packages/protocol/file'
+import type { FileAgentRequestEntry, FileAgentRequestState, FileComment, FileSelectionInput, FileState, FileViewBinding, FileViewCommand, FileViewEvent, FileViewReservation } from '../../../packages/protocol/file'
 import { stepZoom } from '../../file-viewer/layout'
 import { api } from '../api'
 import { CardTitle } from '../card-title'
@@ -8,11 +8,11 @@ import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
 import type { MenuEntry } from '../menus/ContextMenu'
 import { attachInTurn } from './attach-queue'
 import { CardHeader, Context, Ports, Shield, useDropTarget, type CardBodyProps } from './context'
-import { ACTION_LABEL, BLOCKED, STATUS, formatNotice, newerState, nodeFormat, previewKey, previewProblem, proposalError, proposalTitle, proposalView, revisionLabel, shownProposal, stepMatch, unitName, unitStep, zoomLabel, type FileAction, type PreviewError, type ProposalAction, type ProposalResult, type ProposalView } from './file-state'
+import { ACTION_LABEL, BLOCKED, actionLabel, statusRow, formatNotice, newerState, nodeFormat, previewKey, previewProblem, proposalError, proposalTitle, proposalView, revisionLabel, shownProposal, stepMatch, unitName, unitStep, zoomLabel, type FileAction, type PreviewError, type ProposalAction, type ProposalResult, type ProposalView } from './file-state'
 import { FileProposals } from './FileProposals'
 import { FileComments } from './FileComments'
 import { FileAsk } from './FileAsk'
-import { anchorTarget, freshSnapshot, requestLine, selectionAnchor, sortComments, untilReady, type AnchorTarget, type Selected } from './file-notes'
+import { anchorTarget, freshSnapshot, requestLine, selectionAnchor, shownRequest, sortComments, untilReady, type AnchorTarget, type Selected } from './file-notes'
 
 const clean = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 const ATTACH_TIMEOUT = 35000
@@ -119,10 +119,14 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
       const target = pendingTarget.current
       pendingTarget.current = null
       if (target && !binding.current?.proposalId) goToTarget(target)
+      // F6: a changed cell clicked in a proposal's list goes to its place once that proposal is in the preview.
+      const cell = pendingCell.current
+      if (cell && binding.current?.proposalId === cell.proposal) { pendingCell.current = null; goToTarget(cell) }
     } else if (event.type === 'error') setProblem(event.code)
     else if (event.type === 'pages') setPosition({ page: event.page, total: event.total })
     else if (event.type === 'searchResults') { setResults(event); setHit(event.matches.length ? 0 : -1) }
-    else if (event.type === 'selection') setSelected(event.text ? { text: event.text, page: event.page } : null)
+    // An XLSX selection is a cell, even an empty one (F6).
+    else if (event.type === 'selection') setSelected(event.text || event.cell ? { text: event.text, page: event.page, ...(event.cell ? { cell: event.cell, sheet: event.sheet } : {}) } : null)
     else if (event.type === 'zoom') setScale(event.scale)
     else if (event.type === 'noText') setNoText(true)
   }), [])
@@ -207,11 +211,14 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
   const original = !shown && !blocked ? hash : null
   const anchorHere = selectionAnchor(fileFormat, original, shown ? null : selected, shown ? null : position?.page ?? null)
   const unitHere = selectionAnchor(fileFormat, original, null, shown ? null : selected?.page ?? position?.page ?? null, true)
-  const anchorBlocked = shown ? 'Volte ao Original para anotar: a proposta tem revisão própria.' : !original ? 'Sem prévia do arquivo para anotar.' : null
+  const anchorBlocked = shown ? 'Volte ao Original para anotar: a proposta tem revisão própria.' : !original ? 'Sem prévia do arquivo para anotar.'
+    : fileFormat === 'xlsx' && !anchorHere ? 'Clique numa célula da grade para anotar nela.' : null
   const pendingTarget = useRef<AnchorTarget>(null)
+  const pendingCell = useRef<{ proposal: string; sheet: string; cell: string } | null>(null)
   const goToTarget = (target: AnchorTarget) => {
     if (!target) return
-    if ('page' in target) command({ type: 'goTo', page: target.page })
+    if ('cell' in target) command({ type: 'goTo', page: 1, cell: target.cell, sheet: target.sheet })
+    else if ('page' in target) command({ type: 'goTo', page: target.page })
     else { setQuery(target.search); searched.current = target.search; command({ type: 'search', query: target.search }) }
   }
   const openComment = (comment: FileComment) => {
@@ -222,28 +229,34 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
     const commentId = crypto.randomUUID()
     await untilReady(() => api.fileCommentCreate({ ...ref, ...selection, id: commentId, text }))
   }
-  // F5 · Pedir ao agente: the last request of this card, followed by its UUID until it settles (the contract has no
-  // event for it: asked again every 3 s, and on any change of the card's notes or proposals).
-  const [request, setRequest] = useState<{ state: FileAgentRequestState; agent: string } | null>(null)
-  const requestId = request && !requestLine(request.state, request.agent).done ? request.state.requestId : null
-  const proposalsKey = proposals.map(item => item.id).join()
+  // F5 · Pedir ao agente, with F6's list and event: main's requests of this card, read again on each change event
+  // (subscribed first; a reply to an older read is dropped). The band shows the request just sent, or after a remount
+  // the newest one still open or recent (shownRequest).
+  const [requests, setRequests] = useState<FileAgentRequestEntry[]>([])
+  const [followed, setFollowed] = useState<{ state: FileAgentRequestState; agent: string } | null>(null)
+  const [closedRequests, setClosedRequests] = useState<ReadonlySet<string>>(() => new Set())
   useEffect(() => {
-    if (!requestId) return
-    let alive = true
-    const check = () => void api.fileAgentRequestState({ ...ref, requestId }).then(next => {
-      if (alive) setRequest(current => current && current.state.requestId === next.requestId ? { ...current, state: next } : current)
-    }, () => {})
-    check()
-    const timer = setInterval(check, 3000)
-    return () => { alive = false; clearInterval(timer) }
-  }, [requestId, comments.length, proposalsKey])
+    let alive = true, asked = 0
+    const load = () => {
+      const mine = ++asked
+      void api.fileAgentRequests({ workspaceId, nodeId: id }).then(list => { if (alive && mine === asked) setRequests(list) }, () => {})
+    }
+    const off = api.onFileAgentRequestChanged(change => { if (change.workspaceId === workspaceId && change.nodeId === id) load() })
+    void context.settled?.().then(load)
+    return () => { alive = false; off() }
+  }, [workspaceId, id])
+  // Until main's list has it, the request just sent shows as send() answered.
+  const pending = followed && !requests.some(entry => entry.requestId === followed.state.requestId) ? followed : null
+  const listed = pending ? null : shownRequest(requests, followed?.state.requestId ?? null, closedRequests, Date.now())
+  const request = pending ? (closedRequests.has(pending.state.requestId) ? null : pending) : listed ? { state: listed as FileAgentRequestState, agent: listed.agent } : null
+  const closeRequest = (requestId: string) => setClosedRequests(current => new Set(current).add(requestId))
   const line = request ? requestLine(request.state, request.agent) : null
   const end = { label: 'Remover' as const, confirm: true, run: () => void api.fileRemove(ref).then(() => context.remove(id), fail) }
   const [renaming, setRenaming] = useState(false)
   const menu = useCardMenu({ id, title: String(data.title), end, onRename: () => setRenaming(true), duplicable: false })
-  const entries: MenuEntry[] = (['refresh', 'openExternal', 'showInFolder', 'locate'] as const).map(action => ({ label: ACTION_LABEL[action], onSelect: () => act(action) }))
+  const entries: MenuEntry[] = (['refresh', 'openExternal', 'showInFolder', 'locate'] as const).map(action => ({ label: actionLabel(action, fileFormat), onSelect: () => act(action) }))
 
-  const status = state ? STATUS[state.status] : null
+  const status = state ? statusRow(state.status, fileFormat) : null
   const tone = !state ? 'progress' : problem && previewProblem(problem, format).action === 'openExternal' ? 'error' : status!.tone
   const preview = problem ? previewProblem(problem, format) : null
   const unit = unitName(format)
@@ -278,7 +291,7 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
       </span>
       <span className="file-group file-actions">
         <button type="button" title="Capturar o último salvamento do arquivo" onClick={() => act('refresh')} disabled={state?.status === 'capturing'}>Atualizar</button>
-        <button type="button" title="Abre o original no aplicativo padrão (fora do isolamento da prévia)" onClick={() => act('openExternal')} disabled={!state}>Abrir no aplicativo</button>
+        <button type="button" title="Abre o original no aplicativo padrão (fora do isolamento da prévia)" onClick={() => act('openExternal')} disabled={!state}>{actionLabel('openExternal', fileFormat)}</button>
         <button type="button" title="Mostra o original no Explorador de Arquivos" onClick={() => act('showInFolder')} disabled={!state}>Mostrar na pasta</button>
         <button type="button" title="Escolher onde o arquivo está agora" onClick={() => act('locate')}>Localizar…</button>
       </span>
@@ -287,16 +300,17 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
         <button type="button" ref={toggles.ask} aria-expanded={panel === 'ask'} title="Pedir algo a um agente ligado a este card, com o trecho selecionado" onClick={() => { setShowResults(false); setPanel(value => value === 'ask' ? null : 'ask') }}>Pedir ao agente…</button>
       </span>
     </div>
-    <FileProposals proposals={views} revision={state?.revision ?? null} shown={shown?.id ?? null} onShow={setPicked} act={actOnProposal} message={error => proposalError(clean(error))}/>
+    <FileProposals proposals={views} revision={state?.revision ?? null} shown={shown?.id ?? null} onShow={setPicked} act={actOnProposal} message={error => proposalError(clean(error))}
+      onCell={(proposal, sheet, cell) => { if (shown?.id === proposal && ready) goToTarget({ sheet, cell }); else { pendingCell.current = { proposal, sheet, cell }; setPicked(proposal) } }}/>
     {panel === 'ask' && <FileAsk targets={() => api.fileAgentTargets(ref)} selection={anchorHere} unitOnly={unitHere} message={clean} close={() => closePanel('ask')}
       preview={async input => { const result = await untilReady(() => api.fileAgentRequestPreview({ ...ref, ...input })); return { body: result.body, hash: result.hash } }}
       send={input => untilReady(() => api.fileAskAgent({ ...ref, ...input }))}
-      onSent={(state, agent) => { setRequest({ state, agent }); closePanel('ask') }}/>}
+      onSent={(state, agent) => { setFollowed({ state, agent }); closePanel('ask') }}/>}
     {line && request && <p className={`card-hint file-hint file-request tone-${line.tone}`} role="status">{line.text}
-      {line.done && <button className="nodrag" aria-label="Fechar aviso do pedido" onClick={() => setRequest(null)}>✕</button>}</p>}
+      {line.done && <button className="nodrag" aria-label="Fechar aviso do pedido" onClick={() => closeRequest(request.state.requestId)}>✕</button>}</p>}
     {saved && <p className="card-hint file-hint file-follow" role="group" aria-label="Continuar na cópia salva">Continuar trabalhando na cópia salva ({saved.name})? O card passa a acompanhar o arquivo novo; o original fica como está.
       <button className="nodrag primary" onClick={follow}>Continuar na cópia</button><button className="nodrag" onClick={() => setSaved(null)}>Agora não</button></p>}
-    {status?.hint && <p className="card-hint file-hint" role="status">{status.hint}{status.actions.map(action => <button key={action} className="nodrag" onClick={() => act(action)}>{ACTION_LABEL[action]}</button>)}</p>}
+    {status?.hint && <p className="card-hint file-hint" role="status">{status.hint}{status.actions.map(action => <button key={action} className="nodrag" onClick={() => act(action)}>{actionLabel(action, fileFormat)}</button>)}</p>}
     {preview && <p className="card-hint file-hint" role="status">{preview.text}<button className="nodrag" onClick={() => act(preview.action)}>{preview.action === 'reload' ? 'Recarregar prévia' : ACTION_LABEL.openExternal}</button></p>}
     {stalled && <p className="card-hint file-hint" role="status">A prévia não abriu.<button className="nodrag" onClick={reload}>Tentar de novo</button></p>}
     {notice && hash && !blocked && !preview && <p className="card-hint file-hint file-format-notice" role="note">{notice.text}{notice.open && <button className="nodrag primary" onClick={() => act('openExternal')}>{notice.open}</button>}</p>}
@@ -312,7 +326,7 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
       </aside>}
       <Shield active={active}/>
     </div>
-    <footer className="card-foot"><span title={state?.name}>{state?.name ?? String(data.title)}</span><span>{selected ? `${selected.text.length} caracteres selecionados · ` : ''}{shown
+    <footer className="card-foot"><span title={state?.name}>{state?.name ?? String(data.title)}</span><span>{selected?.cell ? `${selected.sheet ? `${selected.sheet}!` : ''}${selected.cell} · ` : selected ? `${selected.text.length} caracteres selecionados · ` : ''}{shown
       ? `${proposalTitle({ author: shown.author.name })} · ${revisionLabel({ hash: shown.hash, bytes: shown.bytes, verified: true })}`
       : <>{revisionLabel(state?.revision ?? null)}{state?.revision && !state.revision.verified ? ' · não confirmada' : ''}</>}</span></footer>
   </article>

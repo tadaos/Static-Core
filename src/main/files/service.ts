@@ -26,6 +26,7 @@ type Dependencies = {
   helper: FileCopyHelper
   open(workspaceId: string): boolean
   changed(state: FileState): void
+  requestChanged?(ref: FileRef): void
   revoke(ref: FileRef): void
   revokeRevision?(ref: FileRef): void
   validate(format: SavedFile['format'], stage: Stage, signal: AbortSignal): Promise<void>
@@ -141,7 +142,7 @@ export class FileCards {
   private async publish(entry: Entry, source: SavedFile, stage: Stage | undefined, locate: boolean): Promise<void> {
     const previous = entry.record
     let blocked: keyof typeof officeStatusErrors | undefined = officeExtension(source.source_path)?.status
-    if ((source.format === 'docx' || source.format === 'pptx') && stage &&
+    if ((source.format === 'docx' || source.format === 'pptx' || source.format === 'xlsx') && stage &&
         (stage.hash !== previous.revision || source.format !== previous.format)) {
       try { await this.deps.validate(source.format, stage, entry.abort.signal) }
       catch (error) {
@@ -184,8 +185,11 @@ export class FileCards {
 
   updateProposals(ref: FileRef, proposals: SavedProposal[]): FileState {
     const entry = this.require(ref)
+    const previous = new Set(pendingProposals(entry.record).flatMap(proposal => proposal.requestId ? [proposal.requestId] : []))
+    const next = new Set(proposals.flatMap(proposal => proposal.requestId ? [proposal.requestId] : []))
     entry.record.proposals = this.deps.records.saveProposals(ref, proposals)
     this.setStatus(entry, entry.status, true)
+    if (previous.size !== next.size || [...next].some(id => !previous.has(id))) this.deps.requestChanged?.(ref)
     return entry.state
   }
 

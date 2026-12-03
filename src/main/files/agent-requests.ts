@@ -1,16 +1,18 @@
-import type { FileAgentRequestPreview, FileAgentRequestRef, FileAgentRequestState, FileAgentTarget,
+import { FileAgentRequestRef } from '../../../packages/protocol/file'
+import type { FileAgentRequestEntry, FileAgentRequestPreview, FileAgentRequestState, FileAgentTarget,
   FileAnchor, FileAskAgentInput, FileProcessing, FileRef, FileState } from '../../../packages/protocol/file'
 import { DeliveryBinding } from '../../../packages/protocol/delivery'
-import { digest, type Requests } from '../requests'
+import { digest, type Request, type Requests } from '../requests'
 import type { FileAnchors } from './anchors'
 import type { FileComments } from './comments'
 
 type Dependencies = {
-  requests: Pick<Requests, 'get'>
+  requests: Pick<Requests, 'get' | 'fromOrigin'>
   anchors: Pick<FileAnchors, 'check'>
   comments: Pick<FileComments, 'hasRequest'>
   state(ref: FileRef): FileState | null
   title(ref: FileRef): string
+  agentName?(workspaceId: string, nodeId: string): string
   targets(ref: FileRef): FileAgentTarget[]
   send(input: FileAskAgentInput, body: string): void
 }
@@ -33,7 +35,8 @@ function body(input: FileAskAgentInput, title: string, format: FileState['format
   return [
     `Pedido da pessoa pelo card de Arquivo ${inlineJson(title)} (${id}).`,
     ...(revision ? [`Revisão do card no pedido: ${revision}.`] : []),
-    `Leia com stcore file read ${id}.`,
+    ...(format === 'xlsx' ? [`Liste as abas com stcore file info ${id}.`,
+      `Leia com stcore file read ${id} --sheet "<nome da aba>" --range A1:D20.`] : [`Leia com stcore file read ${id}.`]),
     ...edit,
     'Registre uma observação com:',
     `stcore file comment add ${id} "<observação>" ${annotation} --request-id ${input.requestId}`,
@@ -77,32 +80,49 @@ export class FileAgentRequests {
     const ref = { workspaceId, nodeId }
     const file = this.deps.state(ref)
     if (!file) throw new Error('file_not_found')
-    const row = this.latest(ref, requestId)
+    return this.present(ref, file, this.chain(ref, requestId))
+  }
+
+  private present(ref: FileRef, file: FileState, chain: Request[]): FileAgentRequestState {
+    const requestId = chain[0].id
+    const row = chain.at(-1)!
     const status = row.outcome === 'replied' ? 'replied'
       : row.outcome === 'cancelled' ? 'cancelled'
       : row.outcome === 'failed' || row.delivery_phase === 'failed' ? 'failed'
       : row.outcome === 'unknown' || row.delivery_phase === 'unknown' ? 'uncertain'
       : row.delivery_phase === 'confirmed' ? 'working' : 'queued'
-    return { ...ref, requestId, status, reason: row.reason, observation: this.deps.comments.hasRequest(ref, requestId),
-      proposal: file.proposals?.some(proposal => proposal.requestId === requestId) ?? false }
+    return { ...ref, requestId, status, reason: row.reason,
+      observation: chain.some(entry => this.deps.comments.hasRequest(ref, entry.id)),
+      proposal: file.proposals?.some(proposal => chain.some(entry => proposal.requestId === entry.id)) ?? false }
+  }
+
+  list(ref: FileRef): FileAgentRequestEntry[] {
+    const file = this.deps.state(ref)
+    if (!file) throw new Error('file_not_found')
+    return this.deps.requests.fromOrigin(ref.nodeId, ref.workspaceId).flatMap(row => {
+      const binding = DeliveryBinding.safeParse(JSON.parse(row.target_binding ?? 'null'))
+      if (!binding.success || !FileAgentRequestRef.safeParse({ ...ref, requestId: row.id }).success) return []
+      return [{ ...this.present(ref, file, this.chain(ref, row.id, row)), createdAt: row.created_at,
+        agent: this.deps.agentName?.(ref.workspaceId, binding.data.nodeId) ?? 'Agente' }]
+    })
   }
 
   validateResponse(ref: FileRef, agentId: string, requestId: string): void {
-    if (this.latest(ref, requestId).target !== agentId) throw new Error('file_request_not_found')
+    if (this.chain(ref, requestId).at(-1)?.target !== agentId) throw new Error('file_request_not_found')
   }
 
-  private latest(ref: FileRef, id: string) {
-    let row = this.request(ref, id)
-    const seen = new Set<string>([id])
+  private chain(ref: FileRef, id: string, first = this.request(ref, id)) {
+    let row = first
+    const seen = new Map([[id, row]])
     while (row.resolution) {
       const next: string | null = JSON.parse(row.resolution).replacementRequestId
       if (!next || seen.has(next)) break
       const replacement = this.request(ref, next)
       if (replacement.replacement_of !== row.id) break
       row = replacement
-      seen.add(next)
+      seen.set(next, row)
     }
-    return row
+    return [...seen.values()]
   }
 
   private request(ref: FileRef, id: string) {

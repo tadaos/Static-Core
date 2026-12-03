@@ -69,6 +69,12 @@ const api: DesktopApi = {
   fileAgentRequestPreview: input => ipcRenderer.invoke('file:agent-request-preview', input),
   fileAskAgent: input => ipcRenderer.invoke('file:ask-agent', input),
   fileAgentRequestState: input => ipcRenderer.invoke('file:agent-request-state', input),
+  fileAgentRequests: input => ipcRenderer.invoke('file:agent-requests', input),
+  onFileAgentRequestChanged: callback => {
+    const listener = (_event: unknown, change: Parameters<typeof callback>[0]) => callback(change)
+    ipcRenderer.on('file:agent-request-changed', listener)
+    return () => ipcRenderer.removeListener('file:agent-request-changed', listener)
+  },
   fileReleaseView: binding => ipcRenderer.invoke('file:release-view', binding),
   fileViewCommand: input => ipcRenderer.invoke('file:view-command', input),
   onFileChanged: callback => { const listener = (_event: unknown, state: Parameters<typeof callback>[0]) => callback(state); ipcRenderer.on('file:changed', listener); return () => ipcRenderer.removeListener('file:changed', listener) },

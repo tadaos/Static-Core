@@ -19,8 +19,12 @@ for (const folder of ['cmaps', 'standard_fonts', 'iccs']) cpSync(`${pdfjs}/${fol
 mkdirSync('out/file-viewer/pdfjs/wasm', { recursive: true })
 for (const name of readdirSync(`${pdfjs}/wasm`).filter(name => !name.startsWith('quickjs') && !/^LICENSE_.*QUICKJS/.test(name))) copyFileSync(`${pdfjs}/wasm/${name}`, `out/file-viewer/pdfjs/wasm/${name}`)
 copyFileSync(`${pdfjs}/LICENSE`, 'out/file-viewer/pdfjs/LICENSE')
+// SheetJS Community Edition (F6, XLSX grid; Apache 2.0): bundled in the viewer's worker only, its license beside it.
+mkdirSync('out/file-viewer/sheetjs', { recursive: true })
+copyFileSync('node_modules/xlsx/LICENSE', 'out/file-viewer/sheetjs/LICENSE')
 // Hidden text-only extractor. It needs the worker, CMaps and standard fonts.
 await build({ configFile: false, root: 'src/file-extractor', base: './', build: { outDir: '../../out/file-extractor', emptyOutDir: true, target: 'chrome140', assetsInlineLimit: 0 } })
 for (const folder of ['cmaps', 'standard_fonts']) cpSync(`${pdfjs}/${folder}`, `out/file-extractor/pdfjs/${folder}`, { recursive: true })
 copyFileSync(`${pdfjs}/LICENSE`, 'out/file-extractor/pdfjs/LICENSE')
+copyFileSync('node_modules/sax/LICENSE.md', 'out/file-extractor/SAX-LICENSE')
 if (['main/index.cjs', 'renderer/index.html', 'file-viewer/index.html', 'file-extractor/index.html'].some(file => !existsSync('out/' + file))) throw new Error('Build incompleto')

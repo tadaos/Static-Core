@@ -1,6 +1,7 @@
 // What the File card says about its state (contrato 6.6, Estado): a short word for the header, the sentence with the
 // human action for the hint, and which buttons that action is. Pure, so tested without a card.
 import type { FileProposal, FileState, FileStatus, FileViewEvent } from '../../../packages/protocol/file'
+import { swapSeparators } from '../../file-viewer/xlsx-cells'
 
 export type FileAction = 'refresh' | 'locate' | 'openExternal' | 'showInFolder'
 export type Tone = 'ok' | 'progress' | 'warn' | 'error'
@@ -14,8 +15,8 @@ export const STATUS: Record<FileStatus, Row> = {
   busy: { word: 'em uso', tone: 'warn', hint: 'O arquivo está em uso ou mudou durante a captura. Salve ou feche no aplicativo e clique Atualizar.', actions: ['refresh'] },
   denied: { word: 'recusado', tone: 'error', hint: 'Caminho recusado ou acesso negado. Localize uma cópia local acessível.', actions: ['locate'] },
   too_large: { word: 'grande demais', tone: 'error', hint: 'O arquivo passa de 50 MiB. Localize um arquivo menor.', actions: ['locate'] },
-  legacy_format: { word: 'formato antigo', tone: 'warn', hint: 'Formato antigo do Office (.doc ou .ppt): a prévia e os agentes não o leem. Abra no aplicativo; para ver aqui, salve como .docx ou .pptx e use Localizar….', actions: ['openExternal', 'locate'] },
-  active_content: { word: 'com macros', tone: 'warn', hint: 'Arquivo com macros: a prévia e os agentes não o abrem. Abra no aplicativo.', actions: ['openExternal', 'refresh', 'locate'] },
+  legacy_format: { word: 'formato antigo', tone: 'warn', hint: 'Formato antigo do Office. Abra no aplicativo; para ver aqui, salve como .docx, .pptx ou .xlsx e use Localizar….', actions: ['openExternal', 'locate'] },
+  active_content: { word: 'conteúdo ativo', tone: 'warn', hint: 'O formato permite macros ou contém conteúdo ativo. Abra no aplicativo.', actions: ['openExternal', 'refresh', 'locate'] },
   password_required: { word: 'com senha', tone: 'warn', hint: 'Arquivo protegido por senha: a prévia não abre. Abra no aplicativo para informar a senha.', actions: ['openExternal', 'refresh', 'locate'] },
   protected_document: { word: 'protegido', tone: 'warn', hint: 'Documento com proteção do Office (edição restrita ou permissões): a prévia não abre. Abra no aplicativo.', actions: ['openExternal', 'refresh', 'locate'] },
   invalid_document: { word: 'arquivo inválido', tone: 'error', hint: 'O conteúdo não corresponde a um documento Office válido para esta extensão.', actions: ['openExternal', 'refresh', 'locate'] },
@@ -24,9 +25,24 @@ export const STATUS: Record<FileStatus, Row> = {
 }
 export const ACTION_LABEL: Record<FileAction, string> = { refresh: 'Atualizar', locate: 'Localizar…', openExternal: 'Abrir no aplicativo', showInFolder: 'Mostrar na pasta' }
 
+// F6: a spreadsheet's blocked states say what Excel calls them, and the action opens it in Excel.
+const XLSX_HINTS: Partial<Record<FileStatus, string>> = {
+  legacy_format: 'Planilha no formato antigo do Excel (.xls): a prévia e os agentes não a leem. Abra no Excel; para ver aqui, salve como .xlsx e use Localizar….',
+  active_content: 'Planilha com macros (.xlsm) ou outro conteúdo ativo: a prévia e os agentes não a abrem. Abra no Excel.',
+  password_required: 'Planilha protegida por senha: a prévia não abre. Abra no Excel para informar a senha.',
+  protected_document: 'Planilha com proteção do Excel (pasta de trabalho ou permissões): a prévia não abre. Abra no Excel.',
+  invalid_document: 'O conteúdo não corresponde a uma planilha do Excel válida (.xlsx).',
+  archive_limit: 'A planilha passa dos limites da prévia (tamanho ou número de células): a prévia e os agentes não a abrem. Abra no Excel.'
+}
+export function statusRow(status: FileStatus, format: FileState['format']): Row {
+  const row = STATUS[status], hint = format === 'xlsx' ? XLSX_HINTS[status] : undefined
+  return hint ? { ...row, hint } : row
+}
+export const actionLabel = (action: FileAction, format: FileState['format']) => action === 'openExternal' && format === 'xlsx' ? 'Abrir no Excel' : ACTION_LABEL[action]
+
 // The viewer's own failures (the preview, not the file): what to say and what to offer.
 export type PreviewError = Extract<FileViewEvent, { type: 'error' }>['code']
-const FORMAT_NAME: Record<FileState['format'], string> = { pdf: 'PDF', txt: 'texto', docx: 'documento do Word', pptx: 'apresentação do PowerPoint' }
+const FORMAT_NAME: Record<FileState['format'], string> = { pdf: 'PDF', txt: 'texto', docx: 'documento do Word', pptx: 'apresentação do PowerPoint', xlsx: 'planilha do Excel' }
 export function previewProblem(code: PreviewError, format: FileState['format']): { text: string; action: 'openExternal' | 'reload' } {
   if (code === 'password_required') return { text: `Este ${format === 'pdf' ? 'PDF' : 'arquivo'} está protegido por senha: a prévia não abre. Abra no aplicativo.`, action: 'openExternal' }
   if (code === 'invalid_document') return { text: `O arquivo não pôde ser lido como ${FORMAT_NAME[format]}: pode estar corrompido. Abra no aplicativo.`, action: 'openExternal' }
@@ -38,12 +54,14 @@ export function previewProblem(code: PreviewError, format: FileState['format']):
 export function formatNotice(format: FileState['format']): { text: string; open?: string } | null {
   if (format === 'docx') return { text: 'Visualização aproximada: a paginação pode diferir do Word' }
   if (format === 'pptx') return { text: 'Somente texto e notas dos slides', open: 'Abrir no PowerPoint' }
+  // F6: the grid shows the values the file saved; fonts, borders, charts and recalculation are Excel's.
+  if (format === 'xlsx') return { text: 'Grade só leitura com os valores salvos no arquivo: sem fontes, bordas nem gráficos, e nenhuma fórmula é recalculada', open: 'Abrir no Excel' }
   return null
 }
 // The statuses where main kept no preview of the file (Office checks, F3): the card shows the hint and its actions.
 export const BLOCKED: ReadonlySet<FileStatus> = new Set(['legacy_format', 'active_content', 'password_required', 'protected_document', 'invalid_document', 'archive_limit'])
 // A stored node's format, read defensively (an older layout or a damaged one falls back to PDF).
-export const nodeFormat = (value: unknown): FileState['format'] => value === 'txt' || value === 'docx' || value === 'pptx' ? value : 'pdf'
+export const nodeFormat = (value: unknown): FileState['format'] => value === 'txt' || value === 'docx' || value === 'pptx' || value === 'xlsx' ? value : 'pdf'
 
 // Main's state events are ordered by seq per card; an older or repeated one is ignored.
 export const newerState = (event: FileState, known: FileState | null) => !known || event.seq > known.seq
@@ -68,7 +86,8 @@ const UNITS: Record<FileState['format'], { one: string; many: string; previous: 
   pdf: { one: 'Página', many: 'páginas', previous: 'Página anterior', next: 'Próxima página' },
   txt: { one: 'Linha', many: 'linhas', previous: 'Linha anterior', next: 'Próxima linha' },
   docx: { one: 'Parágrafo', many: 'parágrafos', previous: 'Parágrafo anterior', next: 'Próximo parágrafo' },
-  pptx: { one: 'Slide', many: 'slides', previous: 'Slide anterior', next: 'Próximo slide' }
+  pptx: { one: 'Slide', many: 'slides', previous: 'Slide anterior', next: 'Próximo slide' },
+  xlsx: { one: 'Aba', many: 'abas', previous: 'Aba anterior', next: 'Próxima aba' }
 }
 export const unitName = (format: FileState['format'], plural = false) => plural ? UNITS[format].many : UNITS[format].one
 export const unitStep = (format: FileState['format'], direction: 1 | -1) => direction > 0 ? UNITS[format].next : UNITS[format].previous
@@ -86,10 +105,40 @@ export type ProposalView = {
   hash: string
   // Main's word on it when it gives one; else the card compares the base with the current revision.
   outdated?: boolean
+  // F6: an XLSX proposal's changed cells, as main compared them with the base.
+  changes?: CellChange[]
+  changesTotal?: number
 }
 // Main's proposal (contrato 6.6, F4) as the card shows it.
-export const proposalView = (proposal: FileProposal): ProposalView =>
-  ({ id: proposal.id, author: proposal.author.name, summary: proposal.summary, baseHash: proposal.base, hash: proposal.hash, outdated: proposal.stale })
+export const proposalView = (proposal: FileProposal): ProposalView => ({
+  id: proposal.id, author: proposal.author.name, summary: proposal.summary, baseHash: proposal.base, hash: proposal.hash, outdated: proposal.stale,
+  ...(proposal.xlsxDiff ? { changes: proposal.xlsxDiff.changes.map(cellChange), changesTotal: Math.max(proposal.xlsxDiff.total, proposal.xlsxDiff.changes.length) } : {})
+})
+
+// F6 · a changed cell of an XLSX proposal in words: where, before and after (formula and saved value), and whether
+// Excel recalculates it on opening (the proposal saved no value for it).
+export type CellChange = { sheet: string; cell: string; before: string; after: string; recalculate: boolean }
+type CellContent = NonNullable<FileProposal['xlsxDiff']>['changes'][number]['before']
+export function cellContent(content: CellContent): string {
+  if (!content) return '(vazia)'
+  // A number as a plain pt-BR value (29969,5); main sends it without the cell's number format.
+  const saved = content.savedValue
+  const value = saved ? (saved.type === 'number' ? swapSeparators(saved.text) : saved.type === 'boolean' ? (/^(1|true)$/i.test(saved.text) ? 'VERDADEIRO' : 'FALSO') : saved.text) : null
+  if (!content.formula) return value ?? '(vazia)'
+  const formula = `=${content.formula.text}`
+  return value === null ? `${formula} (sem valor salvo)` : `${formula} → ${value}`
+}
+export const cellChange = (change: NonNullable<FileProposal['xlsxDiff']>['changes'][number]): CellChange => ({
+  sheet: change.sheet, cell: change.cell, before: cellContent(change.before), after: cellContent(change.after),
+  recalculate: change.recalculateOnOpen || (!!change.after?.formula && !change.after.savedValue)
+})
+export const RECALCULATE_TEXT = 'valor recalculado ao abrir no Excel'
+// The list's heading: how many cells changed, and how many the list shows when main cut it.
+export function changesLine(shown: number, total: number): string {
+  if (!total) return 'Nenhuma célula mudou'
+  const cells = `${total} ${total === 1 ? 'célula alterada' : 'células alteradas'}`
+  return shown < total ? `${cells} (mostrando ${shown})` : cells
+}
 // The action errors of the contract in words; anything else as main sent it.
 const PROPOSAL_ERRORS: Record<string, string> = {
   file_destination_exists: 'já existe um arquivo com esse nome. Escolha outro nome',

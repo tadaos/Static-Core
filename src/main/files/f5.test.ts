@@ -44,11 +44,13 @@ function fixture() {
   const jobs = { read: vi.fn((): ReturnType<FileJobs['read']> => ({ document })) }
   const anchors = new FileAnchors({ state, extractRevision: revision }, jobs)
   const changed = vi.fn()
+  const requestChanged = vi.fn()
+  const stopWatching = requests.watchBoundChanges((nodeId, workspaceId) => requestChanged({ workspaceId, nodeId }))
   const comments = new FileComments({
-    db: store.db, anchors, state, changed, validateRequest: (...args) => agentRequests.validateResponse(...args)
+    db: store.db, anchors, state, changed, requestChanged, validateRequest: (...args) => agentRequests.validateResponse(...args)
   })
   const agentRequests = new FileAgentRequests({
-    requests, anchors, comments, state, title: () => 'Card de teste',
+    requests, anchors, comments, state, title: () => 'Card de teste', agentName: () => terminalTarget.name,
     targets: asked => requests.connected(asked.nodeId, target.id) ? [terminalTarget] : [],
     send: (input, body) => dispatcher.fileDispatch(input, body)
   })
@@ -59,12 +61,12 @@ function fixture() {
   })
   dispatcher.useFiles(reads)
   const anchor: FileAnchor = { unit: 'line', number: 2, offset: 11, quote: 'ação' }
-  return { store, registry, requests, dispatcher, ref, node, records, target, other, terminalTarget, changed, comments, agentRequests,
+  return { store, registry, requests, dispatcher, ref, node, records, target, other, terminalTarget, changed, requestChanged, comments, agentRequests,
     anchor, hash, anchors, jobs,
     switchRevision: () => { hash = 'b'.repeat(64); generation++; comments.revisionChanged(ref) },
     setDocument: (next: ExtractedText, nextFormat: FileFormat) => { document = next; format = nextFormat },
     disconnect: () => store.saveLayout(workspaceId, { ...layout, edges: [] }),
-    close: async () => { await dispatcher.close(); registry.close(); store.close() }
+    close: async () => { await dispatcher.close(); registry.close(); stopWatching(); store.close() }
   }
 }
 
@@ -138,17 +140,44 @@ it('previews and enqueues the same bounded File prompt, tracks the linked result
     expect(f.requests.get(input.requestId)).toMatchObject({ body: preview.body, origin: f.node.id, target: f.target.id })
     expect(f.agentRequests.send(input)).toMatchObject({ status: 'queued' })
     expect(f.requests.pendingTarget(f.target.id)).toHaveLength(1)
+    await Promise.resolve()
+    expect(f.requestChanged).toHaveBeenCalledExactlyOnceWith(f.ref)
+    expect(f.agentRequests.list(f.ref)).toMatchObject([{ requestId: input.requestId, status: 'queued', createdAt: expect.any(Number), agent: 'Agente de teste' }])
+    expect(f.requests.fromOrigin(f.ref.nodeId, randomUUID())).toEqual([])
+    f.requestChanged.mockClear()
     f.requests.delivery.transition(input.requestId, 'prepare')
     f.requests.delivery.transition(input.requestId, 'write')
     f.requests.delivery.transition(input.requestId, 'confirm')
-    expect(f.agentRequests.state(input)).toMatchObject({ status: 'working' })
+    await Promise.resolve()
+    expect(f.requestChanged).toHaveBeenCalledExactlyOnceWith(f.ref)
+    expect(f.agentRequests.list(f.ref)).toMatchObject([{ status: 'working' }])
     expect(() => f.agentRequests.validateResponse(f.ref, f.other.id, input.requestId)).toThrow('file_request_not_found')
     await f.dispatcher.rpc(f.target, 'file.comment.add', { target: f.node.id, revision: f.hash, anchor: f.anchor,
       text: 'Concluído', requestId: input.requestId })
     await f.dispatcher.rpc(f.target, 'reply', { requestId: input.requestId, result: 'Concluído' })
     expect(f.agentRequests.state(input)).toMatchObject({ status: 'replied', observation: true })
     f.disconnect()
+    expect(f.agentRequests.list(f.ref)).toMatchObject([{ requestId: input.requestId, status: 'replied', observation: true }])
     expect(() => f.agentRequests.send({ ...input, requestId: randomUUID() })).toThrow('file_not_connected')
     expect(() => f.dispatcher.fileDispatch({ ...input, requestId: randomUUID() }, preview.body)).toThrow('file_not_connected')
+  } finally { await f.close() }
+})
+
+it('accepts a revision-bound XLSX cell anchor with the row number and sheet name', async () => {
+  const f = fixture()
+  try {
+    const cell = { cell: 'A1048576', formula: { kind: 'normal' as const, text: '1+1' }, savedValue: null,
+      state: 'formula_without_cached_value' as const }
+    f.setDocument({ units: [], bytes: 10, noText: false, sheets: [{
+      info: { name: 'Dados!', dimension: 'A1048576', rows: 1048576, columns: 1 },
+      cells: new Map([[cell.cell, cell]]), ordered: [{ row: 1048576, column: 1, cell }]
+    }] }, 'xlsx')
+    const anchor = { unit: 'cell' as const, number: 1048576, path: 'Dados!!A1048576', offset: 0, quote: '1+1' }
+    const input = { target: f.node.id, revision: f.hash, anchor, text: 'Fórmula da última linha' }
+    await expect(f.dispatcher.rpc(f.target, 'file.comment.add', input)).resolves.toMatchObject({ comment: { anchor } })
+    await expect(f.dispatcher.rpc(f.target, 'file.comment.add', { ...input, anchor: { ...anchor, number: 1 } }))
+      .resolves.toMatchObject({ error: 'file_invalid_anchor' })
+    await expect(f.dispatcher.rpc(f.target, 'file.comment.add', { ...input, anchor: { ...anchor, path: 'Ausente!A1048576' } }))
+      .resolves.toMatchObject({ error: 'file_invalid_anchor' })
   } finally { await f.close() }
 })

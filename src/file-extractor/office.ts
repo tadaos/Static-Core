@@ -2,16 +2,16 @@ import { type FileFormat } from '../../packages/protocol/file'
 import { textFragments } from './text'
 import { OfficeZip } from './zip'
 
-const contentTypes = 'http://schemas.openxmlformats.org/package/2006/content-types'
+export const contentTypes = 'http://schemas.openxmlformats.org/package/2006/content-types'
 const relationships = 'http://schemas.openxmlformats.org/package/2006/relationships'
-const namespace = (part: string) => [
+export const namespace = (part: string) => [
   'http://schemas.openxmlformats.org/' + part + '/2006/main',
   'http://purl.oclc.org/ooxml/' + part + '/main'
 ]
 const word = namespace('wordprocessingml')
 const presentation = namespace('presentationml')
 const drawing = namespace('drawingml')
-const officeRelationships = [
+export const officeRelationships = [
   'http://schemas.openxmlformats.org/officeDocument/2006/relationships/',
   'http://purl.oclc.org/ooxml/officeDocument/relationships/'
 ]
@@ -19,36 +19,39 @@ const documentType = 'application/vnd.openxmlformats-officedocument.wordprocessi
 const presentationType = 'application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml'
 const slideType = 'application/vnd.openxmlformats-officedocument.presentationml.slide+xml'
 const notesType = 'application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml'
-const invalid = () => new Error('file_invalid_document')
-const activeContent = () => new Error('file_active_content')
-const protectedDocument = () => new Error('file_protected_document')
+export const invalid = () => new Error('file_invalid_document')
+export const activeContent = () => new Error('file_active_content')
+export const protectedDocument = () => new Error('file_protected_document')
 const macro = /vba(?:project|data)|macroenabled/i
 const protectionType = /(?:encryptedpackage|encryptioninfo|rightsmanagement|drm)/i
 const macroPart = /^vba(?:project|data)[^/]*\.(?:bin|xml)$/i
 const protectionPart = /^(?:encryptedpackage|encryptioninfo|rightsmanagement|drm)(?:\.[^.]+)?$/i
-const is = (el: Element, ns: string[], name: string) => ns.includes(el.namespaceURI ?? '') && el.localName === name
-const children = (el: Element) => Array.from(el.childNodes).filter((node): node is Element => node.nodeType === 1)
+export const is = (el: Element, ns: string[], name: string) => ns.includes(el.namespaceURI ?? '') && el.localName === name
+export const children = (el: Element) => Array.from(el.childNodes).filter((node): node is Element => node.nodeType === 1)
 const parent = (el: Element) => el.parentNode?.nodeType === 1 ? el.parentNode as Element : null
-const first = (el: Element, ns: string[], name: string) => children(el).find(child => is(child, ns, name))
-const elements = (el: Element, ns: string[], name: string) => Array.from(el.getElementsByTagNameNS('*', name))
+export const first = (el: Element, ns: string[], name: string) => children(el).find(child => is(child, ns, name))
+export const elements = (el: Element, ns: string[], name: string) => Array.from(el.getElementsByTagNameNS('*', name))
   .filter(child => is(child, ns, name))
-const attribute = (el: Element, ns: string[], name: string) => {
+export const attribute = (el: Element, ns: string[], name: string) => {
   for (const uri of ns) if (el.hasAttributeNS(uri, name)) return el.getAttributeNS(uri, name)
   return null
 }
 
-function parseXml(bytes: Uint8Array): Element {
-  const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe || bytes[0] === 0x3c && bytes[1] === 0 ? 'utf-16le'
+export function xmlEncoding(bytes: Uint8Array): string {
+  return bytes[0] === 0xff && bytes[1] === 0xfe || bytes[0] === 0x3c && bytes[1] === 0 ? 'utf-16le'
     : bytes[0] === 0xfe && bytes[1] === 0xff || bytes[0] === 0 && bytes[1] === 0x3c ? 'utf-16be' : 'utf-8'
-  const text = new TextDecoder(utf16, { fatal: true }).decode(bytes)
+}
+
+export function parseXml(bytes: Uint8Array): Element {
+  const text = new TextDecoder(xmlEncoding(bytes), { fatal: true }).decode(bytes)
   if (/<!DOCTYPE/i.test(text)) throw invalid()
   const root = new DOMParser().parseFromString(text, 'application/xml').documentElement
   if (!root || root.localName === 'parsererror' || root.getElementsByTagNameNS('*', 'parsererror').length) throw invalid()
   return root
 }
 
-async function xml(zip: OfficeZip, path: string, ns: string[], name: string): Promise<Element> {
-  const root = parseXml(await zip.xml(path))
+export async function xml(zip: OfficeZip, path: string, ns: string[], name: string, maxBytes?: number): Promise<Element> {
+  const root = parseXml(await zip.xml(path, maxBytes))
   if (!is(root, ns, name)) throw invalid()
   return root
 }
@@ -67,7 +70,7 @@ function partPath(target: string, origin = ''): string {
 }
 
 type Relation = { id: string; kind: string; target: string; external: boolean }
-async function relations(zip: OfficeZip, part = ''): Promise<Relation[]> {
+export async function relations(zip: OfficeZip, part = ''): Promise<Relation[]> {
   const segments = part.split('/')
   const path = [...segments.slice(0, -1), '_rels', segments.at(-1) + '.rels'].join('/')
   if (!zip.has(path) && part) return []
@@ -83,14 +86,14 @@ async function relations(zip: OfficeZip, part = ''): Promise<Relation[]> {
   })
 }
 
-function related(list: Relation[], part: string, kind: string, id?: string): string | undefined {
+export function related(list: Relation[], part: string, kind: string, id?: string): string | undefined {
   const matching = list.filter(rel => (id === undefined || rel.id === id) && officeRelationships.some(prefix => rel.kind === prefix + kind))
   if (!matching.length) return
   if (matching.length !== 1 || matching[0].external) throw invalid()
   return partPath(matching[0].target, part)
 }
 
-async function packageTypes(zip: OfficeZip): Promise<(path: string) => string | undefined> {
+export async function packageTypes(zip: OfficeZip): Promise<(path: string) => string | undefined> {
   for (const name of zip.names()) {
     const leaf = name.split('/').at(-1) ?? ''
     if (macroPart.test(leaf)) throw new Error('file_active_content')
@@ -101,8 +104,6 @@ async function packageTypes(zip: OfficeZip): Promise<(path: string) => string | 
   for (const node of children(root)) {
     const type = node.getAttribute('ContentType')
     if (!type) throw invalid()
-    if (macro.test(type)) throw new Error('file_active_content')
-    if (protectionType.test(type)) throw protectedDocument()
     if (is(node, [contentTypes], 'Override')) {
       const part = node.getAttribute('PartName')
       if (!part?.startsWith('/')) throw invalid()
@@ -115,7 +116,15 @@ async function packageTypes(zip: OfficeZip): Promise<(path: string) => string | 
       defaults.set(extension, type)
     } else throw invalid()
   }
-  return path => overrides.get(path) ?? defaults.get(path.split('.').at(-1)?.toLowerCase() ?? '')
+  const typeOf = (path: string) => overrides.get(path) ?? defaults.get(path.split('.').at(-1)?.toLowerCase() ?? '')
+  // Exporters can declare defaults for part types they did not write. Check the effective type of each actual part.
+  for (const name of zip.names()) {
+    if (name.endsWith('/')) continue
+    const type = typeOf(name) ?? ''
+    if (macro.test(type)) throw activeContent()
+    if (protectionType.test(type)) throw protectedDocument()
+  }
+  return typeOf
 }
 
 function* wordBlocks(root: Element, names: string[]): Generator<Element> {
@@ -229,7 +238,7 @@ async function* officeBlocks(zip: OfficeZip, format: Extract<FileFormat, 'docx' 
   }
 }
 
-async function digest(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+export async function digest(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
   return Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('')
 }

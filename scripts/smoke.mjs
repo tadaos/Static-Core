@@ -117,6 +117,19 @@ const zipStore = parts => {
 const OOXML = 'http://schemas.openxmlformats.org', RELS = `${OOXML}/package/2006/relationships`, REL = `${OOXML}/officeDocument/2006/relationships`
 const relsXml = items => `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="${RELS}">${items.map(([id, type, target, external]) => `<Relationship Id="${id}" Type="${REL}/${type}" Target="${target}"${external ? ' TargetMode="External"' : ''}/>`).join('')}</Relationships>`
 const typesXml = overrides => `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="${OOXML}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${Object.entries(overrides).map(([part, type]) => `<Override PartName="${part}" ContentType="application/vnd.openxmlformats-officedocument.${type}+xml"/>`).join('')}</Types>`
+// Arquivo F6: an XLSX with two sheets (Vendas, Resumo): inline strings, a number, a formula with its saved value, a
+// formula the file saved no value for (B4), a merge (A6:B6) and a hit for the search on the second sheet.
+const X = `xmlns="${OOXML}/spreadsheetml/2006/main" xmlns:r="${REL}"`
+const xs = (ref, text) => `<c r="${ref}" t="inlineStr"><is><t>${text}</t></is></c>`
+const xlsxFixture = (edited = false) => zipStore({
+  '[Content_Types].xml': typesXml({ '/xl/workbook.xml': 'spreadsheetml.sheet.main', '/xl/worksheets/sheet1.xml': 'spreadsheetml.worksheet', '/xl/worksheets/sheet2.xml': 'spreadsheetml.worksheet' }),
+  '_rels/.rels': relsXml([['rId1', 'officeDocument', 'xl/workbook.xml']]),
+  'xl/workbook.xml': `<?xml version="1.0" encoding="UTF-8"?><workbook ${X}><sheets><sheet name="Vendas" sheetId="1" r:id="rId1"/><sheet name="Resumo" sheetId="2" r:id="rId2"/></sheets>${edited ? '<calcPr fullCalcOnLoad="1"/>' : ''}</workbook>`,
+  'xl/_rels/workbook.xml.rels': relsXml([['rId1', 'worksheet', 'worksheets/sheet1.xml'], ['rId2', 'worksheet', 'worksheets/sheet2.xml']]),
+  'xl/worksheets/sheet1.xml': `<?xml version="1.0" encoding="UTF-8"?><worksheet ${X}><sheetData><row r="1">${xs('A1', 'Produto')}${xs('B1', 'Preço')}</row><row r="2">${xs('A2', 'Caneta')}<c r="B2"><v>4500</v></c></row>` +
+    `<row r="3">${xs('A3', 'Soma')}<c r="B3">${edited ? '<f>SUM(B2)+1</f>' : '<f>SUM(B2)</f><v>4500</v>'}</c></row><row r="4">${xs('A4', 'Sem valor')}<c r="B4"><f>B2*2</f></c></row><row r="6">${xs('A6', 'Total geral')}</row></sheetData><mergeCells count="1"><mergeCell ref="A6:B6"/></mergeCells></worksheet>`,
+  'xl/worksheets/sheet2.xml': `<?xml version="1.0" encoding="UTF-8"?><worksheet ${X}><sheetData><row r="1">${xs('A1', 'alvo da busca')}</row></sheetData></worksheet>`
+})
 // A DOCX with a header, an external link, tracked changes (insertion and deletion), a table and an image linked from
 // outside the file: four body paragraphs (p:1–p:4) and table:1.
 const W = `xmlns:w="${OOXML}/wordprocessingml/2006/main" xmlns:r="${REL}"`
@@ -877,17 +890,18 @@ try {
   writeFileSync(txtFile, ['linha um', 'Ação com alvo', 'linha 3 ' + Array.from({ length: 700 }, (_, index) => `palavra${index}`).join(' '), ...Array.from({ length: 297 }, (_, index) => `linha ${index + 4}`)].join('\r\n') + '\r\n')
   const docxFile = resolve(directory, 'relatorio.docx'), pptxFile = resolve(directory, 'apresentacao.pptx'), docFile = resolve(directory, 'antigo.doc')
   writeFileSync(docxFile, docxFixture()); writeFileSync(pptxFile, pptxFixture()); writeFileSync(docFile, Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0]))
+  const xlsxFile = resolve(directory, 'vendas.xlsx'); writeFileSync(xlsxFile, xlsxFixture())
   await application.evaluate(({ dialog }, paths) => {
     globalThis.smokeOpenDialog ??= dialog.showOpenDialog
     const queue = [...paths]
     dialog.showOpenDialog = async () => queue.length ? { canceled: false, filePaths: [queue.shift()] } : { canceled: true, filePaths: [] }
-  }, [pdfFile, txtFile, scannedFile, docxFile, pptxFile, docFile])
+  }, [pdfFile, txtFile, scannedFile, docxFile, pptxFile, docFile, xlsxFile])
   const fileCard = name => shown('.card.file').filter({ has: page.getByRole('button', { name: `Renomear ${name}`, exact: true }) })
   // What a preview guest shows (main's webContents of the stcore-file pages): read only, for the checks.
   const guests = script => application.evaluate(async ({ webContents }, script) => Promise.all(webContents.getAllWebContents()
     .filter(contents => contents.getType() === 'webview' && contents.getURL().startsWith('stcore-file://')).map(contents => contents.executeJavaScript(script).catch(() => null))), script)
   const openFile = async (name, x, y, width, height) => {
-    await choose('Arquivo (PDF, Word, PowerPoint, TXT)')
+    await choose('Arquivo (PDF, Word, Excel, PowerPoint, TXT)')
     await draw(x, y, width, height)
     const card = fileCard(name)
     await card.waitFor({ timeout: 15000 })
@@ -1027,18 +1041,60 @@ try {
   if (!empty) throw new Error('Sem área vazia no Canvas para soltar')
   await drag('drop', empty.x, empty.y, 'novo.docx')
   await until('arquivo solto sem caminho avisado', async () => (await page.getByText('novo.docx: o arquivo não tem um caminho local.').count()) > 0)
-  await drag('drop', empty.x, empty.y, 'Planilha.xlsx')
-  await until('planilha solta recusada', async () => (await page.getByText('Planilhas ainda não abrem no card de Arquivo', { exact: false }).count()) > 0)
+  // F6: a spreadsheet now opens as a File; a format no card takes (CSV) is refused, naming Excel among the accepted.
+  await drag('drop', empty.x, empty.y, 'dados.csv')
+  await until('arquivo de formato sem card recusado', async () => (await page.getByText('ou Excel (.xlsx) para abrir um Arquivo', { exact: false }).count()) > 0)
   // The alert bar pushes the canvas down: closed, so the next steps find the cards where they drew them.
-  await page.getByRole('alert').filter({ hasText: 'Planilhas ainda não abrem' }).getByRole('button', { name: 'Fechar', exact: true }).click()
+  await page.getByRole('alert').filter({ hasText: 'ou Excel (.xlsx)' }).getByRole('button', { name: 'Fechar', exact: true }).click()
   await removeFile(pptxCard, 'apresentacao.pptx')
   // A legacy .doc opens in its blocked state, with no preview and Abrir no aplicativo.
-  await choose('Arquivo (PDF, Word, PowerPoint, TXT)')
+  await choose('Arquivo (PDF, Word, Excel, PowerPoint, TXT)')
   await draw(40, 80, 440, 300)
   const docCard = fileCard('antigo.doc')
   await until('DOC antigo bloqueado', async () => (await docCard.locator('.file-status').innerText().catch(() => '')).includes('formato antigo'), 20000)
   if (await docCard.locator('webview').count() || !await docCard.locator('.file-hint').getByRole('button', { name: 'Abrir no aplicativo', exact: true }).count()) throw new Error('DOC antigo com prévia ou sem Abrir no aplicativo')
   await removeFile(docCard, 'antigo.doc')
+  // F6 card side: the XLSX as a read-only grid (the notice with Abrir no Excel, sheets as the bar's unit and tabs,
+  // the merge drawn as one box, B4 empty with "sem valor salvo"); a search hit on the second sheet is listed as
+  // Resumo!A1 and goes there; a cell picked in the grid shows formula and saved value apart, is the footer's place and
+  // the anchor of an observation (Célula Vendas!B3), and the observation's click goes back to that cell.
+  const xlsxCard = await openFile('vendas.xlsx', 40, 80, 560, 480)
+  await until('XLSX com 2 abas', async () => (await xlsxCard.locator('.file-total').innerText()).includes('2'))
+  const xlsxNotice = xlsxCard.locator('.file-format-notice')
+  if (!(await xlsxNotice.innerText()).includes('Grade só leitura') || !await xlsxNotice.getByRole('button', { name: 'Abrir no Excel', exact: true }).count()) throw new Error('XLSX sem o aviso e Abrir no Excel')
+  const grid = async () => JSON.parse((await guests("document.querySelector('.xl-cell') ? JSON.stringify({ cells: [...document.querySelectorAll('.xl-cell')].map(c => c.textContent), merged: [...document.querySelectorAll('.xl-cell.merged')].map(c => c.textContent), missing: document.querySelectorAll('.xl-cell.no-value').length, tabs: [...document.querySelectorAll('.xl-tab')].map(t => t.textContent), name: document.querySelector('.xl-name').textContent, content: document.querySelector('.xl-content').textContent, saved: document.querySelector('.xl-saved').textContent }) : null")).find(Boolean) ?? 'null')
+  await until('grade do XLSX desenhada', async () => (await grid())?.cells.includes('Caneta'), 20000)
+  const drawnGrid = await grid()
+  if (!drawnGrid.merged.includes('Total geral') || drawnGrid.missing !== 1 || drawnGrid.tabs.join('|') !== 'Vendas|Resumo' || !drawnGrid.cells.includes('4500')) throw new Error('Grade do XLSX: ' + JSON.stringify(drawnGrid))
+  await xlsxCard.getByRole('searchbox', { name: 'Buscar no arquivo' }).fill('alvo')
+  await until('busca no XLSX', async () => (await xlsxCard.getByRole('button', { name: 'Resultados da busca' }).innerText().catch(() => '')) === '1/1')
+  await until('busca levou à aba Resumo', async () => (await xlsxCard.getByRole('textbox', { name: 'Aba', exact: true }).inputValue()) === '2')
+  await activateFile(xlsxCard)
+  await xlsxCard.getByRole('button', { name: 'Resultados da busca' }).click()
+  await xlsxCard.getByRole('complementary', { name: 'Resultados da busca' }).getByRole('button').filter({ hasText: 'Resumo!A1' }).waitFor()
+  await xlsxCard.getByRole('button', { name: 'Resultados da busca' }).click()
+  await xlsxCard.getByRole('button', { name: 'Aba anterior', exact: true }).click()
+  await until('de volta à aba Vendas', async () => (await xlsxCard.getByRole('textbox', { name: 'Aba', exact: true }).inputValue()) === '1')
+  // A real click at B3's place inside the guest (the grid picks the cell under the pointer).
+  const pickCell = address => guests(`(() => { const s = document.querySelector('.xl-scroller'); if (!s) return null; const cells = [...document.querySelectorAll('.xl-cell')]; const r = Number(${JSON.stringify(address)}.slice(1)) - 1; const b = s.getBoundingClientRect(); const row = document.querySelectorAll('.xl-rows .xl-h')[r]?.getBoundingClientRect(); const col = [...document.querySelectorAll('.xl-cols .xl-h')].find(h => h.textContent === ${JSON.stringify(address)}[0])?.getBoundingClientRect(); if (!row || !col) return null; s.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: col.left + col.width / 2, clientY: row.top + row.height / 2 })); return cells.length })()`)
+  await pickCell('B3')
+  await until('célula B3 na barra de fórmula', async () => { const now = await grid(); return now?.name === 'B3' && now.content.includes('=SUM(B2)') && now.saved.includes('Valor salvo: 4500') })
+  await until('célula no rodapé do card', async () => (await xlsxCard.locator('footer').innerText()).includes('Vendas!B3'))
+  await pickCell('B4')
+  await until('B4 sem valor salvo', async () => (await grid())?.saved.includes('Sem valor salvo'))
+  await pickCell('B3')
+  await until('B3 de novo', async () => (await xlsxCard.locator('footer').innerText()).includes('Vendas!B3'))
+  await xlsxCard.getByRole('button', { name: /^Observações \(/ }).click()
+  const xlsxNotes = xlsxCard.getByRole('complementary', { name: 'Observações' })
+  await xlsxNotes.getByText('Célula Vendas!B3', { exact: true }).waitFor()
+  await xlsxNotes.getByRole('textbox', { name: 'Nova observação' }).fill('Conferir a soma')
+  await xlsxNotes.getByRole('button', { name: 'Salvar observação', exact: true }).click()
+  await until('observação na célula', async () => (await xlsxCard.getByRole('button', { name: 'Observações (1)', exact: true }).count()) > 0, 15000)
+  await pickCell('A1')
+  await until('A1 selecionada', async () => (await grid())?.name === 'A1')
+  await xlsxNotes.getByRole('button', { name: /Conferir a soma/ }).click()
+  await until('observação levou a B3', async () => (await grid())?.name === 'B3')
+  await removeFile(xlsxCard, 'vendas.xlsx')
   await page.waitForTimeout(500)
   const leftFiles = await page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id).layout.nodes.filter(node => node.type === 'file').length, projectB.id)
   if (leftFiles) throw new Error('Card de Arquivo removido voltou ao layout')
@@ -1435,7 +1491,7 @@ try {
       app.on('browser-window-created', observe)
       globalThis.smokeExtractorWindows = extractorWindows
       globalThis.smokeStopExtractorObserver = () => app.removeListener('browser-window-created', observe)
-    }, [pdfFile, txtFile, scannedFile])
+    }, [pdfFile, txtFile, scannedFile, xlsxFile])
     const open = () => page.evaluate(workspaceId => window.stcore.fileOpen({ workspaceId, position: { x: 3000, y: 3000 } }), workspaceId)
     const files = []
     try {
@@ -1451,7 +1507,7 @@ try {
       // Each link waits for the renderer to know the previous ones (its Conectar marks them "já ligado"), not only main:
       // the renderer's own follow-up of the save (titles, grid) re-renders the toolbar after main has the edge.
       const quoted = title => title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      for (const [index, file] of files.entries()) {
+      const connectFile = async (file, previous) => {
         await activateB('Terminal')
         const toolbar = actionsB('Terminal'), button = toolbar.getByRole('button', { name: 'Conectar', exact: true })
         await button.click()
@@ -1460,11 +1516,12 @@ try {
           selected: await page.evaluate(() => [...document.querySelectorAll('.react-flow__node.selected')].map(node => node.getAttribute('data-id')))
         })) }
         await toolbar.getByRole('menu').waitFor({ timeout: 10000 }).catch(fail('Conectar não abriu'))
-        for (const linked of files.slice(0, index))
+        for (const linked of previous)
           await toolbar.getByRole('menuitem', { name: new RegExp(`^${quoted(linked.data.title)}\\s*já ligado$`) }).waitFor({ timeout: 10000 }).catch(fail(`${linked.data.title} sem "já ligado"`))
         await toolbar.getByRole('menuitem', { name: file.data.title, exact: true }).click({ timeout: 10000 }).catch(fail(`${file.data.title} fora do Conectar`))
         await until(`F2: ${file.data.title} ligado ao Terminal`, () => fileEdge(file.id))
       }
+      for (const [index, file] of files.entries()) await connectFile(file, files.slice(0, index))
       const listed = await agentRun(['file', 'list'])
       if (listed.status !== 0 || listed.json?.files?.length !== 3 || !listed.json.files.some(file => file.nodeId === txt.id))
         throw new Error('F2: lista de arquivos ligados: ' + JSON.stringify(listed))
@@ -1566,6 +1623,51 @@ try {
       const extractors = await application.evaluate(() => globalThis.smokeExtractorWindows)
       if (extractors.length !== 3 || extractors.some(entry => !entry.process || entry.process === entry.canvas || entry.visible || entry.persistent))
         throw new Error('F2: isolamento das janelas de extração: ' + JSON.stringify(extractors))
+      // Arquivo F6: sheet metadata, row pagination, cell comments and a formula proposal via the real pipe.
+      {
+        const workbook = (await open()).node
+        await connectFile(workbook, files)
+        files.push(workbook)
+        const ref = { workspaceId, nodeId: workbook.id }
+        const cli = async (verb, ...options) => {
+          let result
+          await until('F6: file ' + verb, async () => {
+            result = await agentRun(['file', verb, ...(verb === 'comment' ? ['add'] : []), workbook.id, ...options])
+            if (result.status !== 0 || !result.json?.ok || !result.json.untrusted)
+              throw new Error('F6: ' + JSON.stringify(result))
+            return result.json.status !== 'processing'
+          }, 30000)
+          return result.json
+        }
+        const details = await cli('info')
+        if (JSON.stringify(details.file?.sheets) !== JSON.stringify([
+          { name: 'Vendas', dimension: 'A1:B6', rows: 6, columns: 2 },
+          { name: 'Resumo', dimension: 'A1', rows: 1, columns: 1 }
+        ])) throw new Error('F6: abas e dimensões: ' + JSON.stringify(details))
+        const first = await cli('read', '--sheet', 'Vendas', '--range', 'A3:B4', '--limit', '1')
+        const cached = first.items.find(item => item.cell === 'B3')
+        if (first.fromRow !== 3 || cached?.formula?.text !== 'SUM(B2)' || cached.savedValue?.text !== '4500' || !first.cursor)
+          throw new Error('F6: fórmula com valor salvo: ' + JSON.stringify(first))
+        const second = await cli('read', '--cursor', first.cursor)
+        const uncached = second.items.find(item => item.cell === 'B4')
+        if (second.fromRow !== 4 || second.cursor !== null || uncached?.anchor?.path !== 'Vendas!B4' ||
+            uncached.state !== 'formula_without_cached_value' || uncached.savedValue !== null)
+          throw new Error('F6: fórmula sem valor ou cursor: ' + JSON.stringify(second))
+        const comment = await cli('comment', 'Confirmar esta fórmula', '--revision', second.revision,
+          '--anchor', Buffer.from(JSON.stringify(uncached.anchor)).toString('base64url'))
+        if (comment.comment?.anchor?.path !== 'Vendas!B4') throw new Error('F6: comentário sem âncora de célula')
+        const original = readFileSync(xlsxFile)
+        const copy = await cli('copy')
+        writeFileSync(copy.path, xlsxFixture(true))
+        const { proposal } = await cli('propose', copy.path, '--summary', 'Ajuste da fórmula')
+        const visible = await page.evaluate(ref => window.stcore.fileProposals(ref), ref)
+        const diff = visible.find(candidate => candidate.id === proposal.id)?.xlsxDiff
+        const change = diff?.changes[0]
+        if (diff?.total !== 1 || change?.sheet !== 'Vendas' || change.cell !== 'B3' || change.before?.savedValue?.text !== '4500' ||
+            change.after?.formula?.text !== 'SUM(B2)+1' || change.after.savedValue !== null || !change.recalculateOnOpen)
+          throw new Error('F6: diferença de células via IPC: ' + JSON.stringify(diff))
+        if (!readFileSync(xlsxFile).equals(original)) throw new Error('F6: a proposta alterou o original gerado')
+      }
       // Removed as a user removes it (Conexões, Remover conexão): the renderer's next save must not bring it back.
       await activateB('Terminal')
       await actionsB('Terminal').getByRole('button', { name: 'Conexões', exact: true }).click()
@@ -2697,5 +2799,5 @@ try {
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close(); fixture.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'File cards (Arquivo F1): a text PDF and a TXT from main\'s picker beside the Portal, each in an isolated preview (canvas + text layer, numbered virtualized lines), zoom, accent-folding search with its result list going to the page, line navigation, fitted to the width on open and refitted on maximize/restore until a manual zoom, the user\'s theme in the preview, the current hit marked and counted (n/N), a PDF without text says so in the card band (F1b), no Duplicar, Remover through main stays removed','File CLI (Arquivo F2): linked fake agent reads PDF by page, TXT by line, and a PDF without text, with processing, signed continuation, hidden isolated renderer and denial after edge removal', 'File notes card side (Arquivo F5): Observações counts and lists the agent\'s note as text with author and line, the person adds one at the line on screen and removes it with confirmation, Pedir ao agente lists the linked Terminal and shows main\'s exact message before sending', 'File proposals (Arquivo F4): the fake agent copies and proposes a TXT and a DOCX by the CLI; the card band names the agent, Proposta shows it in its own isolated preview and Original goes back, the save keeps bytes and Zone.Identifier, Descartar with confirmation in the card drops it and leaves the original untouched','grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, granted on connecting with no dialog, band, Interromper revokes, new agent in the same card inherits (B3.3b, 5.30b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight, credential manager from the menu creates, lists and deletes a profile without showing the token, credential chosen and unselected (Nenhuma) for jira (B2 part 2)', 'studio: Novo componente from the Olá template, preview connected with settings and theme.get, console relay, CodeMirror typing + Ctrl+S reloads the preview, preview CSP blocks an outside fetch and its self-navigation is refused (same instance, revoked), export by IPC, import under another id through the review screen, closing ends the preview (T8)', 'component exposes (E4): Olá exposes contador and saudacao, the agent connected by an edge reads them with stcore component list/read (text, --json envelope untrusted:true, --key, stcore list section), component_not_connected revealing nothing without the edge and after removing it, Recarregar clears and the old binding fails (component_document_changed), the studio preview is never listed', 'component messages (Mensagens M4, §14): the connected agent sends text by name (shown by Olá) and --data {contador:7} by binding (read back by component read), a parallel burst gets component_limit_exceeded without the payload, the old binding after Recarregar is component_document_changed, the studio preview takes Enviar mensagem de teste (from Teste) and never a CLI send, no edge is component_not_connected, a manifest without messages is component_not_accepting and declared without on(message) is component_not_listening', 'card indicators (Acabamentos A1, §15): none without an edge, expose and messages buttons (counts only) with it, opening the dialog on Agentes, gone when the edge is removed', 'switch card to the copy (C1): Editar duplicates Tarefas with origin, the studio notice, Usar cópia… and Voltar ao original in the card menu open new instances, the grant is not copied and the original keeps its own, an imported package drops origin (shown in the review) and is not offered as a copy', 'draft in the preview (B1/B2): Ctrl+Shift+Enter shows the unsaved file in the preview with the disk untouched, Ctrl+S clears the band, an invalid draft manifest blocks the preview and Ver última prévia válida resumes', 'unique card names (N3): two Shell presets are Terminal and Terminal #2, renaming to another card\'s name in other case is refused in the card and by card:rename, Duplicar Terminal #2 gives Terminal #3, two new notes are Nota and Nota #2, the numbered name in quotes reaches the right connected note (stcore note read / list) and the right Shell (stcore ask "Terminal #2" runs the line there and replies)', 'Trello (T2): creating the card opens Chaves for the required secret in parts, the host joins key and token into the header the fake API checks, board picked from the list, columns, plain-text title and description, overdue/checklist/member, meus filter, truncated answer keeps the board marked desatualizado, 401 stops with its state', 'Trello (T3/T4): Abrir no Trello through staticcore.open (fake opener), an unconnected agent gets component_not_connected, the connected one reads status/board/index, asks detail by component send and reads task.<id>, a bad id is a closed code in requests, losing access clears the expose', 'Trello (T5): queue has the user tasks by due date, after a board change and an agent refresh changes says moved and created, queue and the Minha fila view follow', 'Trello v2 V1: search folds accents and needs every word, the footer says N tarefas expostas a M terminais ligados with M from readers (0, then 1 after the edge)', 'Trello v2 V3: an agent proposes move by stcore component act, the host band over the card shows the action, PUT and built path and the params, Aprovar starts disabled, Esc denies with no request, Aprovar uma vez makes exactly one PUT with the write token (use actions) and the body, repeating the request id returns the confirmed receipt with no second PUT', 'Trello v2 V4: the factory manifest\'s write token in parts and actions; after the confirmed move the component re-reads the board and c1 is in Feito; a PUT by http.request with the one GET-only key is component_http_denied with nothing sent', 'Trello v2 V5: Entregar a… lists the linked agent card, the host band shows the destination and the fixed text (no description), after Aprovar it enters the agent\'s normal message queue with the Trello node as origin, the task is pinned and the badge says na fila de Criado', 'Trello v3 W3: one key for reading and writing, the factory preset refused for a user package', 'Trello v3 W2+W4: grants by the host API (stale revision refused), create from the list footer with no band (POST, idList in the query, exact body, the new card opened from the returned id), an agent move with no band after both scope GETs, a list of another board refused with nothing sent, archive and Desfazer (closed=true/false), delete asks the band without the switch (iframe and agent, Esc sends nothing) and goes straight with Excluir sem perguntar, revoked grants go back to the band', 'Trello v2 V6: Copiar para nota… lists the linked note, the band shows the note and the exact Markdown, the user edits the note during the wait, after Aprovar the block is appended at the end and the edit is kept, the badge says copiada', 'real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'File cards (Arquivo F1): a text PDF and a TXT from main\'s picker beside the Portal, each in an isolated preview (canvas + text layer, numbered virtualized lines), zoom, accent-folding search with its result list going to the page, line navigation, fitted to the width on open and refitted on maximize/restore until a manual zoom, the user\'s theme in the preview, the current hit marked and counted (n/N), a PDF without text says so in the card band (F1b), no Duplicar, Remover through main stays removed','File CLI (Arquivo F2): linked fake agent reads PDF by page, TXT by line, and a PDF without text, with processing, signed continuation, hidden isolated renderer and denial after edge removal', 'File CLI (Arquivo F6): XLSX sheets and dimensions, row cursors, saved formula values and missing caches, cell observation, frozen proposal diff over IPC and original intact', 'File notes card side (Arquivo F5): Observações counts and lists the agent\'s note as text with author and line, the person adds one at the line on screen and removes it with confirmation, Pedir ao agente lists the linked Terminal and shows main\'s exact message before sending', 'File XLSX card side (Arquivo F6): the generated workbook as a read-only grid with the notice and Abrir no Excel, sheets as the bar\'s unit and tabs, a merge drawn as one box, a formula without saved value marked, a hit on the second sheet listed as Resumo!A1, a cell picked in the grid shows formula and saved value apart and anchors an observation (Célula Vendas!B3) whose click goes back to it; a CSV drop is refused naming Excel', 'File proposals (Arquivo F4): the fake agent copies and proposes a TXT and a DOCX by the CLI; the card band names the agent, Proposta shows it in its own isolated preview and Original goes back, the save keeps bytes and Zone.Identifier, Descartar with confirmation in the card drops it and leaves the original untouched','grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, granted on connecting with no dialog, band, Interromper revokes, new agent in the same card inherits (B3.3b, 5.30b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight, credential manager from the menu creates, lists and deletes a profile without showing the token, credential chosen and unselected (Nenhuma) for jira (B2 part 2)', 'studio: Novo componente from the Olá template, preview connected with settings and theme.get, console relay, CodeMirror typing + Ctrl+S reloads the preview, preview CSP blocks an outside fetch and its self-navigation is refused (same instance, revoked), export by IPC, import under another id through the review screen, closing ends the preview (T8)', 'component exposes (E4): Olá exposes contador and saudacao, the agent connected by an edge reads them with stcore component list/read (text, --json envelope untrusted:true, --key, stcore list section), component_not_connected revealing nothing without the edge and after removing it, Recarregar clears and the old binding fails (component_document_changed), the studio preview is never listed', 'component messages (Mensagens M4, §14): the connected agent sends text by name (shown by Olá) and --data {contador:7} by binding (read back by component read), a parallel burst gets component_limit_exceeded without the payload, the old binding after Recarregar is component_document_changed, the studio preview takes Enviar mensagem de teste (from Teste) and never a CLI send, no edge is component_not_connected, a manifest without messages is component_not_accepting and declared without on(message) is component_not_listening', 'card indicators (Acabamentos A1, §15): none without an edge, expose and messages buttons (counts only) with it, opening the dialog on Agentes, gone when the edge is removed', 'switch card to the copy (C1): Editar duplicates Tarefas with origin, the studio notice, Usar cópia… and Voltar ao original in the card menu open new instances, the grant is not copied and the original keeps its own, an imported package drops origin (shown in the review) and is not offered as a copy', 'draft in the preview (B1/B2): Ctrl+Shift+Enter shows the unsaved file in the preview with the disk untouched, Ctrl+S clears the band, an invalid draft manifest blocks the preview and Ver última prévia válida resumes', 'unique card names (N3): two Shell presets are Terminal and Terminal #2, renaming to another card\'s name in other case is refused in the card and by card:rename, Duplicar Terminal #2 gives Terminal #3, two new notes are Nota and Nota #2, the numbered name in quotes reaches the right connected note (stcore note read / list) and the right Shell (stcore ask "Terminal #2" runs the line there and replies)', 'Trello (T2): creating the card opens Chaves for the required secret in parts, the host joins key and token into the header the fake API checks, board picked from the list, columns, plain-text title and description, overdue/checklist/member, meus filter, truncated answer keeps the board marked desatualizado, 401 stops with its state', 'Trello (T3/T4): Abrir no Trello through staticcore.open (fake opener), an unconnected agent gets component_not_connected, the connected one reads status/board/index, asks detail by component send and reads task.<id>, a bad id is a closed code in requests, losing access clears the expose', 'Trello (T5): queue has the user tasks by due date, after a board change and an agent refresh changes says moved and created, queue and the Minha fila view follow', 'Trello v2 V1: search folds accents and needs every word, the footer says N tarefas expostas a M terminais ligados with M from readers (0, then 1 after the edge)', 'Trello v2 V3: an agent proposes move by stcore component act, the host band over the card shows the action, PUT and built path and the params, Aprovar starts disabled, Esc denies with no request, Aprovar uma vez makes exactly one PUT with the write token (use actions) and the body, repeating the request id returns the confirmed receipt with no second PUT', 'Trello v2 V4: the factory manifest\'s write token in parts and actions; after the confirmed move the component re-reads the board and c1 is in Feito; a PUT by http.request with the one GET-only key is component_http_denied with nothing sent', 'Trello v2 V5: Entregar a… lists the linked agent card, the host band shows the destination and the fixed text (no description), after Aprovar it enters the agent\'s normal message queue with the Trello node as origin, the task is pinned and the badge says na fila de Criado', 'Trello v3 W3: one key for reading and writing, the factory preset refused for a user package', 'Trello v3 W2+W4: grants by the host API (stale revision refused), create from the list footer with no band (POST, idList in the query, exact body, the new card opened from the returned id), an agent move with no band after both scope GETs, a list of another board refused with nothing sent, archive and Desfazer (closed=true/false), delete asks the band without the switch (iframe and agent, Esc sends nothing) and goes straight with Excluir sem perguntar, revoked grants go back to the band', 'Trello v2 V6: Copiar para nota… lists the linked note, the band shows the note and the exact Markdown, the user edits the note during the wait, after Aprovar the block is appended at the end and the edit is kept, the badge says copiada', 'real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)

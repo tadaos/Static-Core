@@ -45,6 +45,7 @@ it('rejects excess members, excessive declared size and encrypted members before
   new DataView(bytes.buffer).setUint16(bytes.length - 12, 5001, true)
   expect(() => new OfficeZip(bytes)).toThrow('file_limit_exceeded')
   expect(() => new OfficeZip(zip('a', 201 * 1024 * 1024).bytes)).toThrow('file_limit_exceeded')
+  expect(() => new OfficeZip(zip('a', 2 * 1024 * 1024).bytes)).toThrow('file_limit_exceeded')
   const encrypted = zip('a').bytes
   encrypted[6] |= 1
   expect(() => new OfficeZip(encrypted)).toThrow('file_password_required')

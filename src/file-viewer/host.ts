@@ -17,6 +17,12 @@ export function parseCommand(detail: unknown): FileViewCommand | null {
   if (row.type === 'zoom' && typeof row.scale === 'number' && row.scale >= MIN_SCALE && row.scale <= MAX_SCALE) return { type: 'zoom', scale: row.scale }
   if (row.type === 'search' && typeof row.query === 'string' && row.query.length <= MAX_QUERY) return { type: 'search', query: row.query }
   if (row.type === 'goTo' && Number.isInteger(row.page) && (row.page as number) >= 1) {
+    // F6: a cell of a sheet (A1, no $), never with a match.
+    if (row.cell !== undefined) {
+      if (row.match !== undefined || typeof row.cell !== 'string' || !CELL.test(row.cell)) return null
+      if (row.sheet === undefined) return { type: 'goTo', page: row.page as number, cell: row.cell }
+      return typeof row.sheet === 'string' && SHEET.test(row.sheet) ? { type: 'goTo', page: row.page as number, cell: row.cell, sheet: row.sheet } : null
+    }
     if (row.match === undefined) return { type: 'goTo', page: row.page as number }
     if (Number.isInteger(row.match) && (row.match as number) >= 0 && (row.match as number) < MAX_RESULTS) return { type: 'goTo', page: row.page as number, match: row.match as number }
     return null
@@ -28,6 +34,7 @@ export function parseCommand(detail: unknown): FileViewCommand | null {
   return null
 }
 const COLOR = /^#[0-9a-f]{6}$/i
+const CELL = /^[A-Z]{1,3}[1-9]\d{0,6}$/, SHEET = /^[^\p{Cc}\\/:?*[\]]{1,31}$/u
 // The user's theme as main passed it in the page's query (F1b), or null when a color is missing or not #rrggbb.
 export function themeFromQuery(params: URLSearchParams): Extract<FileViewCommand, { type: 'theme' }> | null {
   return parseCommand({ type: 'theme', accent: params.get('accent'), accent2: params.get('accent2'), bg: params.get('bg') }) as Extract<FileViewCommand, { type: 'theme' }> | null
@@ -57,6 +64,12 @@ function snippet({ before, hit, after }: Match): string {
   return before.slice(before.length - left - extraLeft) + flatHit + after.slice(0, right)
 }
 
+// A spreadsheet cell (F6) is a selection even when empty: its place is what the card anchors to.
+// A sheet name outside Excel's rules (never in a valid file) goes without it.
+export function cellSelection(text: string, sheet: number, cell: string, name?: string): Extract<FileViewEvent, { type: 'selection' }> {
+  const event: Extract<FileViewEvent, { type: 'selection' }> = { type: 'selection', text: text.slice(0, MAX_SELECTION), page: sheet, cell }
+  return name && SHEET.test(name) ? { ...event, sheet: name } : event
+}
 export function selection(text: string, page: number | null): Extract<FileViewEvent, { type: 'selection' }> {
   const clipped = text.slice(0, MAX_SELECTION)
   return clipped ? { type: 'selection', text: clipped, page } : { type: 'selection', text: '', page: null }

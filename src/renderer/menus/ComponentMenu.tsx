@@ -34,7 +34,7 @@ export function ComponentMenu({ tool, disabled, choose }: { tool: ToolKind | nul
       <button role="menuitem" onClick={() => pick('terminal')}>Terminal</button>
       <button role="menuitem" onClick={() => pick('note')}>Nota</button>
       <button role="menuitem" onClick={() => pick('portal')}>Portal</button>
-      <button role="menuitem" onClick={() => pick('file')}>Arquivo (PDF, Word, PowerPoint, TXT)</button>
+      <button role="menuitem" onClick={() => pick('file')}>Arquivo (PDF, Word, Excel, PowerPoint, TXT)</button>
       <p>Customizados</p>
       {custom === null ? <p className="component-menu-empty">Lendo…</p>
         : !custom.length ? <p className="component-menu-empty">Nenhum instalado</p>

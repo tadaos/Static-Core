@@ -37,9 +37,12 @@ const officeExtensions = new Map([
   ['doc', { format: 'docx', status: 'legacy_format' }],
   ['ppt', { format: 'pptx', status: 'legacy_format' }],
   ['docm', { format: 'docx', status: 'active_content' }],
-  ['pptm', { format: 'pptx', status: 'active_content' }]
+  ['pptm', { format: 'pptx', status: 'active_content' }],
+  ['xls', { format: 'xlsx', status: 'legacy_format' }],
+  ['xlsm', { format: 'xlsx', status: 'active_content' }],
+  ['xlsb', { format: 'xlsx', status: 'active_content' }]
 ] as const)
-type OfficeExtension = 'doc' | 'ppt' | 'docm' | 'pptm'
+type OfficeExtension = 'doc' | 'ppt' | 'docm' | 'pptm' | 'xls' | 'xlsm' | 'xlsb'
 export const officeExtension = (path: string) => officeExtensions.get(extname(path).slice(1).toLowerCase() as OfficeExtension)
 
 export function selectedSource(raw: string) {

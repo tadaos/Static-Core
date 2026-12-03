@@ -1,10 +1,12 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import {
   FILE_CLI_BYTES, FileCliCommentAdd, FileCliCommentList, FileCliInfo, FileCliPropose, FileCliRead, FileReadQuery, fileCliError, fileCliJson, officeStatusErrors,
-  type FileCliCard, type FileCliMethod, type FileCliResult, type FileReadItem
+  XLSX_PAGE_CELLS, XLSX_READ_PART_BYTES, XlsxReadQuery, fileJsonString,
+  type FileCliCard, type FileCliMethod, type FileCliResult, type FileReadItem, type XlsxCell
 } from '../../../packages/protocol/file'
+import { xlsxAnchorText, xlsxBounds, xlsxPoint } from '../../../packages/protocol/xlsx-address'
 import type { FileRef, FileState } from '../../../packages/protocol/file'
-import type { ExtractionRevision, ExtractedText } from './extractor'
+import type { ExtractionRevision, ExtractedText, ExtractedSheet } from './extractor'
 import type { FileJobs } from './jobs'
 import { anchorUnit, fileProcessing } from './anchors'
 
@@ -24,6 +26,8 @@ const defaultLimit = 20
 const fits = (value: FileCliResult) => Buffer.byteLength(fileCliJson(value), 'utf8') <= FILE_CLI_BYTES
 const processing = (revision: string | null): FileCliResult =>
   ({ ok: true, untrusted: true, ...fileProcessing(revision) })
+type ReadQuery = FileReadQuery | XlsxReadQuery
+type XlsxItem = Extract<FileCliResult, { sheet: string }>['items'][number]
 
 export class FileAgentReads {
   private secret = randomBytes(32)
@@ -71,39 +75,54 @@ export class FileAgentReads {
       return this.deps.edit?.(actor, ref, proposal?.data, authorized) ?? fileCliError('file_failed')
     if (comment?.success)
       return this.deps.comment?.(actor, ref, comment.data, authorized) ?? fileCliError('file_failed')
-    if (!read?.success) return { ok: true, untrusted: true, file: publicCard(node, state) }
+    const info = { ok: true, untrusted: true, file: publicCard(node, state) } as const
+    if (!read?.success && state.format !== 'xlsx') return info
 
-    const request = read.data
+    const request = read?.success ? read.data : undefined
     const hash = state.revision?.hash
     const revision = hash && this.deps.revision(ref, hash)
     if (!revision) {
+      if (!request) return state.status === 'capturing' ? processing(null) : info
       if ('cursor' in request) return fileCliError('file_stale_cursor')
       if (Object.hasOwn(officeStatusErrors, state.status))
         return fileCliError(officeStatusErrors[state.status as keyof typeof officeStatusErrors])
       return state.status === 'capturing' ? processing(null) : fileCliError('file_not_ready')
     }
     const binding = [revision.workspaceId, revision.nodeId, revision.generation, revision.hash].join(':')
-    let query: FileReadQuery
-    if ('cursor' in request) {
+    let query: ReadQuery | undefined
+    const hasCursor = !!request && 'cursor' in request
+    if (hasCursor) {
       const [bound, decoded] = this.decode(request.cursor)
       if (!decoded) return fileCliError('file_invalid_cursor')
       if (bound !== binding) return fileCliError('file_stale_cursor')
       query = decoded
-    } else {
+    } else if (request && 'sheet' in request) {
+      const range = request.range.replaceAll('$', '').toUpperCase()
+      const bounds = xlsxBounds(range)
+      if (!bounds) return fileCliError('file_range_invalid')
+      query = { sheet: request.sheet, range, ...bounds.start, limit: request.limit ?? defaultLimit }
+    } else if (request) {
       query = {
         from: 'from' in request ? request.from ?? 1 : 1,
         offset: 0,
         limit: 'limit' in request ? request.limit ?? defaultLimit : defaultLimit
       }
     }
+    if (query && (('sheet' in query) !== (revision.format === 'xlsx')))
+      return fileCliError(hasCursor ? 'file_stale_cursor' : 'file_invalid_arguments')
     const current = () => this.deps.revision(ref, revision.hash)?.generation === revision.generation
     const wanted = authorized
-    const outcome = this.deps.jobs.read(revision, actor.agentId + ':' + actor.generation, wanted, current)
+    const xlsxQuery = query && 'sheet' in query ? query : undefined
+    const outcome = this.deps.jobs.read(revision, actor.agentId + ':' + actor.generation, wanted, current, xlsxQuery)
     const result = outcome === 'processing' ? processing(revision.hash) : outcome === 'full' ? fileCliError('file_queue_full')
-      : 'error' in outcome ? fileCliError(outcome.error)
-        : readPage(revision, outcome.document, query, next => this.encode(binding, next))
+      : 'error' in outcome ? outcome.error === 'file_xlsx_part_limit'
+        ? { ...fileCliError(outcome.error), hint: 'A parte XML da aba ou da tabela de textos supera ' + (XLSX_READ_PART_BYTES / 1024 / 1024) + ' MiB descompactados.' }
+        : fileCliError(outcome.error)
+        : !query ? { ...info, file: { ...info.file, sheets: outcome.document.sheets?.map(sheet => sheet.info) } }
+          : 'sheet' in query ? readSheet(revision, outcome.document, query, next => this.encode(binding, next))
+            : readPage(revision, outcome.document, query, next => this.encode(binding, next))
     if (!wanted()) return fileCliError('file_not_connected')
-    if (!current()) return fileCliError('cursor' in request ? 'file_stale_cursor' : 'file_not_ready')
+    if (!current()) return fileCliError(hasCursor ? 'file_stale_cursor' : 'file_not_ready')
     return result
   }
 
@@ -111,19 +130,76 @@ export class FileAgentReads {
     return createHmac('sha256', this.secret).update(payload).digest()
   }
 
-  private encode(binding: string, query: FileReadQuery): string {
+  private encode(binding: string, query: ReadQuery): string {
     const payload = Buffer.from(JSON.stringify([binding, query])).toString('base64url')
     return payload + '.' + this.mac(payload).toString('hex')
   }
 
-  private decode(cursor: string): [string?, FileReadQuery?] {
+  private decode(cursor: string): [string?, ReadQuery?] {
     if (!/^[\w-]+\.[0-9a-f]{64}$/.test(cursor)) return []
     const [payload, signature] = cursor.split('.')
     if (!timingSafeEqual(this.mac(payload), Buffer.from(signature, 'hex'))) return []
     const [binding, raw] = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
-    const query = FileReadQuery.safeParse(raw)
+    const query = 'sheet' in raw ? XlsxReadQuery.safeParse(raw) : FileReadQuery.safeParse(raw)
     return query.success ? [binding, query.data] : []
   }
+}
+
+function xlsxItem(sheet: string, row: number, cell: XlsxCell): XlsxItem {
+  const clip = (text: string, max: number) => text.slice(0, safeEnd(text, 0, Math.min(text.length, max)))
+  const { formula, savedValue } = cell
+  const boundedFormula = formula && { ...formula, text: clip(formula.text, 3500) }
+  const boundedValue = savedValue && { ...savedValue, text: clip(savedValue.text, 3500) }
+  const truncated = formula?.text !== boundedFormula?.text || savedValue?.text !== boundedValue?.text
+  return { ...cell, formula: boundedFormula, savedValue: boundedValue, truncated,
+    anchor: { unit: 'cell', number: row, offset: 0, quote: clip(xlsxAnchorText(cell), 160), path: sheet + '!' + cell.cell } }
+}
+
+function lowerRow(cells: ExtractedSheet['ordered'], row: number) {
+  let low = 0, high = cells.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if (cells[middle].row < row) low = middle + 1
+    else high = middle
+  }
+  return low
+}
+
+function readSheet(revision: ExtractionRevision, document: ExtractedText, query: XlsxReadQuery, cursor: (query: XlsxReadQuery) => string): FileCliResult {
+  const sheet = document.sheets?.find(entry => entry.info.name === query.sheet)
+  const bounds = xlsxBounds(query.range)
+  if (!sheet || !bounds) return fileCliError('file_range_invalid')
+  const { start, end } = bounds
+  const toRow = Math.min(query.row + query.limit - 1, end.row)
+  const items: XlsxItem[] = []
+  const page = (lastRow: number, nextRow: number, nextColumn: number, truncated: boolean): FileCliResult => ({
+    ok: true, untrusted: true, status: 'ready', revision: revision.hash, sheet: query.sheet, range: query.range,
+    total: end.row - start.row + 1, fromRow: query.row, toRow: lastRow, items, truncated,
+    cursor: nextRow <= end.row ? cursor({ ...query, row: nextRow, column: nextColumn }) : null
+  })
+  // Reserve space for a continuation within the same row when it exceeds the cell or byte limit.
+  const budget = FILE_CLI_BYTES - Buffer.byteLength(fileCliJson(page(toRow, end.row, end.column, true))) - 8
+  let bytes = 0, clipped = false
+  for (let index = lowerRow(sheet.ordered, query.row); index < sheet.ordered.length; index++) {
+    const { row, column, cell } = sheet.ordered[index]
+    if (row > toRow) break
+    if (column < (row === query.row ? query.column : start.column) || column > end.column) continue
+    const item = xlsxItem(query.sheet, row, cell)
+    bytes += Buffer.byteLength(fileJsonString(item)) + 1
+    if (items.length >= XLSX_PAGE_CELLS || bytes > budget) return page(row, row, column, true)
+    items.push(item)
+    clipped ||= item.truncated
+  }
+  if (sheet.nextCell) {
+    const next = xlsxPoint(sheet.nextCell)
+    const last = sheet.ordered.at(-1)
+    if (!next || next.row < query.row || next.row > toRow || next.column < start.column || next.column > end.column ||
+        (next.row === query.row && next.column <= query.column) ||
+        (last && (next.row < last.row || (next.row === last.row && next.column <= last.column))))
+      return fileCliError('file_extraction_failed')
+    return page(next.row, next.row, next.column, true)
+  }
+  return page(toRow, toRow + 1, start.column, clipped)
 }
 
 function publicCard(node: Node, { format, status, revision }: FileState): FileCliCard {

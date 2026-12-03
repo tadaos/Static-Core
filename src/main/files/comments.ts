@@ -16,6 +16,7 @@ type Dependencies = {
   anchors: Pick<FileAnchors, 'check'>
   state(ref: FileRef): FileState | null
   changed(ref: FileRef & { seq: number }): void
+  requestChanged?(ref: FileRef): void
   validateRequest(ref: FileRef, agentId: string, requestId: string): void
 }
 
@@ -72,13 +73,16 @@ export class FileComments {
     this.deps.db.prepare('INSERT INTO file_comments(workspace_id,node_id,id,author,revision,anchor,text,created_at,request_id,input_hash) VALUES(?,?,?,?,?,?,?,?,?,?)')
       .run(ref.workspaceId, ref.nodeId, id, row.author, row.revision, row.anchor, row.text, row.created_at, row.request_id, row.input_hash)
     this.revisionChanged(ref)
+    if (row.request_id) this.deps.requestChanged?.(ref)
     return present(row, state.revision?.hash)
   }
 
   remove(ref: FileRef, id: string): void {
     this.requireState(ref)
-    if (this.deps.db.prepare('DELETE FROM file_comments WHERE workspace_id=? AND node_id=? AND id=?')
-      .run(ref.workspaceId, ref.nodeId, id).changes) this.revisionChanged(ref)
+    const removed = this.deps.db.prepare('DELETE FROM file_comments WHERE workspace_id=? AND node_id=? AND id=? RETURNING request_id')
+      .get(ref.workspaceId, ref.nodeId, id)
+    if (removed) this.revisionChanged(ref)
+    if (removed?.request_id) this.deps.requestChanged?.(ref)
   }
 
   hasRequest(ref: FileRef, requestId: string): boolean {

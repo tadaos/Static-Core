@@ -9,12 +9,12 @@ describe('files dropped on the canvas (F3)', () => {
   })
   it('opens documents as File cards, before the component import, and says what it left out', () => {
     expect(routeDrop(files('a.pdf', 'b.DOCX', 'c.json', 'd.png'))).toEqual({ kind: 'files', open: files('a.pdf', 'b.DOCX'), refused: ['c.json', 'd.png'], extra: 0 })
-    for (const name of ['x.txt', 'x.pptx', 'x.doc', 'x.ppt', 'x.docm', 'x.pptm']) expect(opensAsFile(name)).toBe(true)
-    for (const name of ['x.xlsx', 'x.json', 'pdf', 'x.pdf.lnk']) expect(opensAsFile(name)).toBe(false)
+    for (const name of ['x.txt', 'x.pptx', 'x.doc', 'x.ppt', 'x.docm', 'x.pptm', 'x.xlsx', 'x.xls', 'x.xlsm', 'x.xlsb']) expect(opensAsFile(name)).toBe(true)
+    for (const name of ['x.json', 'pdf', 'x.pdf.lnk']) expect(opensAsFile(name)).toBe(false)
   })
-  it('refuses what nothing opens, naming spreadsheets apart', () => {
+  it('refuses unsupported drops and routes sheets to main', () => {
     expect(routeDrop(files('a.png'))).toMatchObject({ kind: 'refused', message: expect.stringContaining('.json de componente') })
-    expect(routeDrop(files('Planilha.xlsx'))).toMatchObject({ kind: 'refused', message: expect.stringContaining('Planilhas ainda não abrem') })
+    expect(routeDrop(files('Planilha.xlsx'))).toEqual({ kind: 'files', open: files('Planilha.xlsx'), refused: [], extra: 0 })
     expect(routeDrop([])).toMatchObject({ kind: 'refused' })
   })
   it('opens at most a few at once, in a cascade', () => {

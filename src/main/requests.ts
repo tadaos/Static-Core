@@ -3,8 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { migrate } from './database'
 import { DeliveryRecords } from './delivery/records'
 import { migrateDelivery } from './delivery/states'
-import type { DeliveryBinding, DeliveryState } from '../../packages/protocol/delivery'
-import { ASK_BACK_REASON, SCREEN_REPLY_REASON, ScreenReplyStopReason } from '../../packages/protocol/delivery'
+import { ASK_BACK_REASON, DeliveryBinding, SCREEN_REPLY_REASON, ScreenReplyStopReason, type DeliveryState } from '../../packages/protocol/delivery'
 export const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 export type Delivery = 'queued' | 'injected_unconfirmed' | 'submitted'
 export type Outcome = 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'
@@ -44,6 +43,42 @@ export class Requests {
   }
   get(id: string): Request { const row = this.db.prepare('SELECT * FROM agent_requests WHERE id=?').get(id) as Request | undefined; if (!row) throw new Error('Pedido inexistente'); return row }
   list(actor?: string): Request[] { return this.db.prepare(actor ? 'SELECT * FROM agent_requests WHERE origin=? OR target=? ORDER BY created_at DESC LIMIT 200' : 'SELECT * FROM agent_requests ORDER BY created_at DESC LIMIT 200').all(...(actor ? [actor, actor] : [])) as Request[] }
+  fromOrigin(origin: string, workspaceId: string): Request[] {
+    return this.db.prepare(`SELECT * FROM agent_requests
+      WHERE origin=? AND replacement_of IS NULL
+        AND CASE WHEN json_valid(target_binding) THEN json_extract(target_binding,'$.workspaceId') END=?
+      ORDER BY created_at DESC,rowid DESC LIMIT 200`).all(origin, workspaceId) as Request[]
+  }
+  watchBoundChanges(notify: (origin: string, workspaceId: string) => void): () => void {
+    let active = true
+    const pending = new Map<string, { origin: string; workspaceId: string }>()
+    // DeliveryRecords and Requests share this database. Observe all of their writes and notify after
+    // the synchronous transaction has finished, including hook replies and delivery resolutions.
+    this.db.function('stcore_bound_request_changed', (origin, raw) => {
+      if (!active || typeof origin !== 'string' || typeof raw !== 'string') return null
+      let binding
+      try { binding = DeliveryBinding.safeParse(JSON.parse(raw)) } catch { return null }
+      if (!binding.success) return null
+      const { workspaceId } = binding.data
+      if (!pending.size) queueMicrotask(() => {
+        const changes = [...pending.values()]
+        pending.clear()
+        if (active) for (const change of changes) notify(change.origin, change.workspaceId)
+      })
+      pending.set(workspaceId + ':' + origin, { origin, workspaceId })
+      return null
+    })
+    this.db.exec(`CREATE TEMP TRIGGER stcore_bound_request_insert AFTER INSERT ON agent_requests
+      WHEN NEW.target_binding IS NOT NULL BEGIN SELECT stcore_bound_request_changed(NEW.origin, NEW.target_binding); END;
+      CREATE TEMP TRIGGER stcore_bound_request_update AFTER UPDATE OF outcome, delivery_phase, reason, resolution, target_binding ON agent_requests
+      WHEN NEW.target_binding IS NOT NULL AND (OLD.outcome IS NOT NEW.outcome OR OLD.delivery_phase IS NOT NEW.delivery_phase
+        OR OLD.reason IS NOT NEW.reason OR OLD.resolution IS NOT NEW.resolution OR OLD.target_binding IS NOT NEW.target_binding)
+      BEGIN SELECT stcore_bound_request_changed(NEW.origin, NEW.target_binding); END;`)
+    return () => {
+      active = false
+      this.db.exec('DROP TRIGGER IF EXISTS temp.stcore_bound_request_insert; DROP TRIGGER IF EXISTS temp.stcore_bound_request_update;')
+    }
+  }
   pendingTarget(target: string): Request[] { return this.db.prepare("SELECT * FROM agent_requests WHERE target=? AND outcome IN ('pending','unknown') ORDER BY created_at,rowid").all(target) as Request[] }
   // plano-migracao R.4: requests to a stable card (its node), from any invocation or PTY it had, whose delivery is
   // unknown or attempted and unresolved: raw keys are refused while any exists.

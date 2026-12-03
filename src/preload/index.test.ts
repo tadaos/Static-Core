@@ -71,6 +71,16 @@ it('forwards the File observations and agent request IPC', async () => {
   expect(notify).toHaveBeenCalledWith({ ...ref, seq: 4 })
   stop()
   expect(electron.ipcRenderer.removeListener).toHaveBeenLastCalledWith('file:comments-changed', listener)
+  await api.fileAgentRequests(ref)
+  expect(electron.ipcRenderer.invoke).toHaveBeenLastCalledWith('file:agent-requests', ref)
+  const changed = vi.fn()
+  const unsubscribe = api.onFileAgentRequestChanged(changed)
+  const requestListener = electron.ipcRenderer.on.mock.calls.at(-1)![1]
+  expect(electron.ipcRenderer.on).toHaveBeenLastCalledWith('file:agent-request-changed', requestListener)
+  requestListener({}, ref)
+  expect(changed).toHaveBeenCalledWith(ref)
+  unsubscribe()
+  expect(electron.ipcRenderer.removeListener).toHaveBeenLastCalledWith('file:agent-request-changed', requestListener)
 })
 
 it('forwards the live permission proof and revision for action grants', async () => {

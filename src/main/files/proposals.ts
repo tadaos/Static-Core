@@ -14,7 +14,7 @@ import type { WindowsFileCopy } from './windows-copy'
 const proposalPrefix = 'proposal-'
 const limit = 8
 const workName = /^edit-[a-f0-9-]{36}$/
-const previewName = /^proposal-[a-f0-9-]{36}\.(txt|docx|pptx)$/
+const previewName = /^proposal-[a-f0-9-]{36}\.(txt|docx|pptx|xlsx)$/
 type Stage = Awaited<ReturnType<FileSnapshots['capture']>>
 type Actor = { workspaceId: string; agentId: string; generation: number }
 type Grant = { root: string; author: SavedProposal['author'] }
@@ -149,7 +149,7 @@ export class FileProposals {
       await inspectLocal(root, true)
       await mkdir(directory, { mode: 0o700 })
       created = true
-      if (format === 'docx' || format === 'pptx') pinned = await this.deps.snapshots.pinBase(ref, base, bytes, id)
+      if (format === 'docx' || format === 'pptx' || format === 'xlsx') pinned = await this.deps.snapshots.pinBase(ref, base, bytes, id)
       const zone = await readZone(source).catch(error => {
         if (fileProblem(error).status === 'missing') return null
         throw error
@@ -195,8 +195,9 @@ export class FileProposals {
     try {
       if ((await inspectSource(path)).nlink !== 1n) throw invalidPath()
       const base = work.pinned
-      await this.deps.extractor.validateProposal({ format, bytes: stage.bytes }, signal,
+      const xlsxDiff = await this.deps.extractor.validateProposal({ format, bytes: stage.bytes }, signal,
         () => this.deps.snapshots.openStage(stage), { base: base && { bytes: base.bytes, open: () => this.deps.snapshots.openStage(base) } })
+      if (format === 'xlsx' && !xlsxDiff) throw new Error('file_extraction_failed')
       const result: FileCliResult = await this.update(async () => {
         current()
         const { record } = this.deps.cards.editing(ref)
@@ -208,7 +209,7 @@ export class FileProposals {
           const installed = await this.deps.snapshots.install(ref, stage, proposalPrefix)
           saved = { id: randomUUID(), hash: stage.hash, bytes: stage.bytes, format, base: work.base,
             summary, author: grant.author, zone: work.zone, source: work.source, workId: work.id, workFile: basename(path),
-            ...(input.requestId ? { requestId: input.requestId } : {}) }
+            ...(input.requestId ? { requestId: input.requestId } : {}), ...(xlsxDiff ? { xlsxDiff } : {}) }
           try {
             current()
             this.deps.cards.updateProposals(ref, [...proposals, saved])

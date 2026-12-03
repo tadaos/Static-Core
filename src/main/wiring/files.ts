@@ -34,6 +34,7 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
   const send = (channel: string, value: unknown) => {
     if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(channel, value)
   }
+  const requestChanged = ({ workspaceId, nodeId }: FileRef) => send('file:agent-request-changed', { workspaceId, nodeId })
   const cards = new FileCards({
     records, snapshots, helper,
     open: workspaceId => {
@@ -42,6 +43,7 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
     },
     validate: (format, stage, signal) => extractor.validate({ format, bytes: stage.bytes }, signal, () => snapshots.openStage(stage)),
     changed: value => send('file:changed', value),
+    requestChanged,
     revokeRevision: ref => { jobs.revoke(ref); views.revoke(ref, null); comments.revisionChanged(ref) },
     revoke: ref => { jobs.revoke(ref); views.revoke(ref) }
   })
@@ -70,6 +72,7 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
   const comments = new FileComments({
     db: store.db, anchors, state: ref => cards.state(ref),
     changed: value => send('file:comments-changed', value),
+    requestChanged,
     validateRequest: (...args) => agentRequests.validateResponse(...args)
   })
   const targets = (ref: FileRef): FileAgentTarget[] => {
@@ -87,7 +90,13 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
   const agentRequests = new FileAgentRequests({
     requests, anchors, comments, targets, state: ref => cards.state(ref),
     title: ref => store.workspace(ref.workspaceId).layout.nodes.find(node => node.id === ref.nodeId)?.data.title ?? ref.nodeId,
+    agentName: (workspaceId, nodeId) => store.workspace(workspaceId).layout.nodes.find(node =>
+      node.id === nodeId && node.type === 'terminal')?.data.title ?? 'Agente',
     send: (input, body) => dispatcher.fileDispatch(input, body)
+  })
+  const stopRequestChanges = requests.watchBoundChanges((nodeId, workspaceId) => {
+    const ref = { workspaceId, nodeId }
+    if (cards.state(ref)) requestChanged(ref)
   })
   core.registry.onRevoke(id => proposals.revokeAgent(id))
   const reads = new FileAgentReads({
@@ -112,7 +121,7 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
     const result = await dialog.showOpenDialog(window, {
       title, defaultPath: store.workspace(workspaceId).cwd,
       properties: ['openFile', 'dontAddToRecent'],
-      filters: [{ name: 'Arquivos compatíveis', extensions: ['pdf', 'txt', 'docx', 'pptx', 'doc', 'ppt', 'docm', 'pptm'] }]
+      filters: [{ name: 'Arquivos compatíveis', extensions: ['pdf', 'txt', 'docx', 'pptx', 'xlsx', 'doc', 'ppt', 'docm', 'pptm', 'xls', 'xlsm', 'xlsb'] }]
     })
     const path = result.filePaths[0]
     return result.canceled || !path ? null : validateSelection(path)
@@ -192,6 +201,7 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
   handle('file:agent-request-preview', raw => agentRequests.preview(FileAskAgentInput.parse(raw)))
   handle('file:ask-agent', raw => agentRequests.send(FileAskAgentInput.parse(raw)))
   handle('file:agent-request-state', raw => agentRequests.state(FileAgentRequestRef.parse(raw)))
+  handle('file:agent-requests', raw => agentRequests.list(FileRef.parse(raw)))
   handle('file:reserve-view', raw => views.reserve(FileReserveViewInput.parse(raw)))
   handle('file:release-view', raw => views.release(FileViewBinding.parse(raw)))
   handle('file:view-command', raw => views.command(FileViewCommandInput.parse(raw)))
@@ -210,7 +220,7 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
       store.remove(workspaceId)
       await cards.cleanupWorkspace(workspaceId, rows)
     },
-    close() { proposals.close(); jobs.close(); cards.close(); views.close() }
+    close() { stopRequestChanges(); proposals.close(); jobs.close(); cards.close(); views.close() }
   }
 }
 export type FileWiring = ReturnType<typeof wireFiles>

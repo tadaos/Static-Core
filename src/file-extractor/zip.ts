@@ -2,6 +2,9 @@ import { FILE_MAX_BYTES } from '../../packages/protocol/file'
 
 const maxInflated = 200 * 1024 * 1024
 const maxMembers = 5000
+const chunkBytes = 64 * 1024
+const ratioFloor = 1024 * 1024
+const maxRatio = 1000
 const invalid = () => new Error('file_invalid_document')
 const tooLarge = () => new Error('file_limit_exceeded')
 const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -66,7 +69,7 @@ export class OfficeZip {
       if (!name || /[\\\p{Cc}?#:]/u.test(name) || name.replace(/\/$/, '').split('/').some(part => !part || part === '.' || part === '..') ||
         parts.has(folded) || (name.endsWith('/') && size)) throw invalid()
       total += size
-      if (total > maxInflated) throw tooLarge()
+      if (total > maxInflated || (method === 8 && size > Math.max(ratioFloor, packed * maxRatio))) throw tooLarge()
       this.members.set(name, { from, to, size, crc, method })
       parts.add(folded)
       ranges.push({ from: header, to })
@@ -78,12 +81,24 @@ export class OfficeZip {
 
   names() { return this.members.keys() }
   has(name: string) { return this.members.has(name) }
-  async xml(name: string): Promise<Uint8Array<ArrayBuffer>> {
+  size(name: string): number {
     const member = this.members.get(name)
     if (!member) throw invalid()
+    return member.size
+  }
+  async xml(name: string, maxBytes = maxInflated): Promise<Uint8Array<ArrayBuffer>> {
+    const member = this.members.get(name)
+    if (!member) throw invalid()
+    if (member.size > maxBytes) throw tooLarge()
     const bytes = new Uint8Array(member.size)
-    await this.read(name, member, bytes)
+    await this.read(name, member, (chunk, offset) => bytes.set(chunk, offset))
     return bytes
+  }
+
+  async scan(name: string, visit: (chunk: Uint8Array) => void): Promise<void> {
+    const member = this.members.get(name)
+    if (!member) throw invalid()
+    await this.read(name, member, visit)
   }
 
   async verifyRemaining(): Promise<void> {
@@ -92,7 +107,7 @@ export class OfficeZip {
     }
   }
 
-  private async read(name: string, member: Member, output?: Uint8Array): Promise<void> {
+  private async read(name: string, member: Member, visit?: (chunk: Uint8Array, offset: number) => void): Promise<void> {
     const packed = this.bytes.subarray(member.from, member.to)
     let size = 0, crc = 0xffffffff
     const first = !this.verified.has(name)
@@ -100,10 +115,12 @@ export class OfficeZip {
       if (first) this.inflated += chunk.length
       if (this.inflated > maxInflated || size + chunk.length > member.size) throw tooLarge()
       for (const byte of chunk) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 255]
-      output?.set(chunk, size)
+      visit?.(chunk, size)
       size += chunk.length
     }
-    if (member.method === 0) consume(packed)
+    if (member.method === 0) {
+      for (let offset = 0; offset < packed.length; offset += chunkBytes) consume(packed.subarray(offset, offset + chunkBytes))
+    }
     else {
       const reader = new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader()
       try {

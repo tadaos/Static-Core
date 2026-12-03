@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { link, mkdtemp, open, readFile, readdir, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import { copyFile, link, mkdtemp, open, readFile, readdir, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
-import { FILE_MAX_BYTES, FileState } from '../../../packages/protocol/file'
+import { FILE_MAX_BYTES, FileState, type XlsxDiff } from '../../../packages/protocol/file'
 import { Store } from '../store'
 import { inspectLocal, localPath, selectedSource, validateSelection } from './paths'
 import { FileRecords, reconcileFileCards } from './records'
@@ -11,6 +11,7 @@ import { FileCards } from './service'
 import { FileSnapshots } from './snapshots'
 import { WindowsFileCopy, type FileCopyHelper } from './windows-copy'
 import { FileProposals } from './proposals'
+import type { FileExtractor } from './extractor'
 import { prepareWorkRoot } from './work-root'
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
@@ -133,7 +134,8 @@ it('validates Windows literals and ancestors, and rejects large input before cop
     await expect(inspectLocal(join(alias, 'notas.txt'))).rejects.toThrow('denied')
     await expect(validateSelection(join(alias, 'notas.txt'))).rejects.toThrow('file_invalid_path')
     await expect(validateSelection(join(f.root, 'missing.docx'))).rejects.toThrow('file_invalid_path')
-    await expect(validateSelection(join(f.root, 'not.xlsx'))).rejects.toThrow('file_unsupported')
+    await expect(validateSelection(join(f.root, 'missing.xlsx'))).rejects.toThrow('file_invalid_path')
+    await expect(validateSelection(join(f.root, 'not.csv'))).rejects.toThrow('file_unsupported')
     await truncate(f.source, FILE_MAX_BYTES + 1)
     const { ref } = f.create()
     expect(await f.cards.refresh(ref)).toMatchObject({ status: 'too_large', revision: null })
@@ -162,6 +164,25 @@ it('gates Office revisions before preview and revokes a published revision repla
       .toMatchObject({ name: 'legado.ppt', format: 'pptx', status: 'legacy_format', revision: null })
     expect(await f.cards.externalPath(ref)).toBe(legacy)
     expect(f.validate).toHaveBeenCalledTimes(2)
+  } finally { await f.dispose() }
+})
+
+it('opens Excel formats and exposes a local application path for blocked formats and encrypted XLSX', async () => {
+  const f = await fixture()
+  try {
+    const extensions = [{ ext: 'xls', status: 'legacy_format' }, { ext: 'xlsm', status: 'active_content' },
+      { ext: 'xlsb', status: 'active_content' }, { ext: 'xlsx', status: 'password_required' }]
+    f.validate.mockRejectedValueOnce(new Error('file_password_required'))
+    for (const { ext, status } of extensions) {
+      const source = join(f.root, 'planilha.' + ext)
+      await writeFile(source, 'fixture')
+      const selected = await validateSelection(source)
+      expect(selected.format).toBe('xlsx')
+      const { ref } = f.create(source)
+      expect(await f.cards.refresh(ref)).toMatchObject({ format: 'xlsx', status, revision: null })
+      expect(await f.cards.externalPath(ref)).toBe(source)
+    }
+    expect(f.validate).toHaveBeenCalledTimes(1)
   } finally { await f.dispose() }
 })
 
@@ -295,6 +316,57 @@ it('keeps one editable copy per agent and card without sharing an eight-copy quo
     await f.cards.refresh(second)
     expect(await copy(agents[0], second)).not.toBe(replacement)
     expect(await readdir(root)).toHaveLength(10)
+  } finally {
+    proposals.close()
+    await f.dispose()
+  }
+})
+
+it('validates XLSX proposals against the pinned base and publishes their cell diff in FileState', async () => {
+  const helper: FileCopyHelper = { close: vi.fn(), async run(source, target) {
+    if (target) await copyFile(source, target)
+    return 'ok'
+  } }
+  const f = await fixtureWithHelper(helper)
+  const root = await prepareWorkRoot(f.root, f.workspace.id)
+  const actor = { workspaceId: f.workspace.id, agentId: randomUUID(), generation: 1 }
+  const diff: XlsxDiff = { total: 1, truncated: false, changes: [{
+    sheet: 'Dados', cell: 'A1', before: { formula: null, savedValue: { type: 'number', text: '7' }, state: 'value' },
+    after: { formula: { text: '1+1', kind: 'normal' }, savedValue: null, state: 'formula_without_cached_value' },
+    recalculateOnOpen: true
+  }] }
+  const validateProposal = vi.fn<FileExtractor['validateProposal']>().mockImplementation(async (_revision, _signal, _open, { base }) => {
+    const handle = await base!.open()
+    try { expect(await handle.readFile('utf8')).toBe('revisão base') }
+    finally { await handle.close() }
+    return diff
+  })
+  const proposals = new FileProposals({
+    cards: f.cards, snapshots: f.snapshots, extractor: { validateProposal },
+    grant: () => ({ root, author: { id: actor.agentId, name: 'Terminal' } }), revokeView: vi.fn(),
+    previewRoot: join(f.root, 'previews'), publishWindows: vi.fn()
+  })
+  try {
+    const source = join(f.root, 'planilha.xlsx')
+    await writeFile(source, 'revisão base')
+    const { ref } = f.create(source)
+    const initial = await f.cards.refresh(ref)
+    const edit = (input?: { path: string }) => vi.waitFor(() => {
+      const result = proposals.edit(actor, ref, input, () => true)
+      expect(result).not.toMatchObject({ status: 'processing' })
+      return result
+    })
+    const copy = await edit()
+    if (!('path' in copy)) throw new Error('missing XLSX work copy')
+    await writeFile(source, 'outra revisão publicada')
+    await f.cards.refresh(ref)
+    await writeFile(copy.path, 'planilha proposta')
+    const proposed = await edit({ path: copy.path })
+    expect(validateProposal).toHaveBeenCalledWith({ format: 'xlsx', bytes: Buffer.byteLength('planilha proposta') },
+      expect.any(AbortSignal), expect.any(Function), { base: { bytes: initial.revision?.bytes, open: expect.any(Function) } })
+    expect(proposed).toMatchObject({ ok: true, proposal: { format: 'xlsx', stale: true, base: initial.revision?.hash, xlsxDiff: diff } })
+    expect(f.cards.state(ref)?.proposals).toMatchObject([{ xlsxDiff: diff }])
+    expect(f.changed).toHaveBeenLastCalledWith(expect.objectContaining({ proposals: [expect.objectContaining({ xlsxDiff: diff })] }))
   } finally {
     proposals.close()
     await f.dispose()

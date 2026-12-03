@@ -13,6 +13,8 @@ export interface DocumentView {
   wrap?(on: boolean): void
   // DOCX and PPTX (F3): the unit and label of a hit, when the hit's search unit is not a navigation unit.
   describe?(match: Match): { page: number; label?: string }
+  // XLSX (F6): a cell of a sheet (1-based), shown and selected; false when the sheet or the cell is not in the grid.
+  goToCell?(sheet: number | string, cell: string): boolean
 }
 export type ViewReport = { pages(unit: number, total: number): void; zoom(scale: number, fit: boolean): void }
 export type ViewError = 'load_failed' | 'invalid_document' | 'password_required' | 'limit_exceeded'

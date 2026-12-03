@@ -6,7 +6,7 @@ import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNaviga
 import type { ActionGrantEdit, ActionGrantView, ComponentPresetResult, ComponentActionsView, ComponentActResult, ComponentBinding, ComponentCardSummary, ComponentSwitchResult,ComponentChanged, ComponentExposedView, ComponentHandshake, ComponentMessagesSeen, ComponentMissing, ComponentConfigChanged, ComponentSecretsState, StudioPreviewExposed, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewDraftResult, StudioPreviewLogEvent } from './components'
 import type { HookDiagnostics } from './hook-diagnostics'
 import type { FileDropInput, FileOpenInput, FileProposal, FileProposalInput, FileRef, FileReserveViewInput, FileSavedCopyInput, FileState, FileViewBinding, FileViewCommandInput, FileViewNotification, FileViewReservation } from './file'
-import type { FileAgentRequestPreview, FileAgentRequestRef, FileAgentRequestState, FileAgentTarget, FileAskAgentInput, FileComment,
+import type { FileAgentRequestEntry, FileAgentRequestPreview, FileAgentRequestRef, FileAgentRequestState, FileAgentTarget, FileAskAgentInput, FileComment,
   FileCommentCreateInput, FileCommentDeleteInput, FileCommentsSnapshot, FileProcessing } from './file'
 import { FileNodeData } from './file'
 export * from './invocations'
@@ -233,6 +233,8 @@ export interface DesktopApi {
   fileAgentRequestPreview(input: FileAskAgentInput): Promise<FileAgentRequestPreview>
   fileAskAgent(input: FileAskAgentInput): Promise<FileAgentRequestState | FileProcessing>
   fileAgentRequestState(input: FileAgentRequestRef): Promise<FileAgentRequestState>
+  fileAgentRequests(input: FileRef): Promise<FileAgentRequestEntry[]>
+  onFileAgentRequestChanged(callback: (change: FileRef) => void): () => void
   fileReleaseView(binding: FileViewBinding): Promise<void>
   fileViewCommand(input: FileViewCommandInput): Promise<void>
   onFileViewEvent(callback: (message: FileViewNotification) => void): () => void

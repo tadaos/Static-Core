@@ -2,10 +2,11 @@
 // are at ../revision (this view's and generation's snapshot), commands arrive as a window event and every event leaves
 // as a console line. Commands that come while the document loads wait for it, the last of each kind winning.
 import './viewer.css'
-import { applyTheme, COMMAND_EVENT, emit, parseCommand, searchResults, selection, themeFromQuery } from './host'
+import { applyTheme, cellSelection, COMMAND_EVENT, emit, parseCommand, searchResults, selection, themeFromQuery } from './host'
 import { decodeText } from './text-decode'
 import { TxtDocument } from './txt-doc'
 import type { DocumentView, ViewError, ViewReport } from './view'
+import type { CellSelection } from './xlsx-view'
 import type { FileViewCommand } from '../../packages/protocol/file'
 
 const root = document.getElementById('view')!
@@ -26,7 +27,7 @@ function run(command: FileViewCommand) {
   switch (command.type) {
     case 'zoom': return view.zoom(command.scale)
     case 'fit': return view.fit()
-    case 'goTo': return view.goTo(command.page, command.match)
+    case 'goTo': return command.cell && view.goToCell ? void view.goToCell(command.sheet ?? command.page, command.cell) : view.goTo(command.page, command.match)
     case 'wrap': return view.wrap?.(command.on)
     case 'search': {
       const seq = ++searchSeq, current = view
@@ -53,6 +54,12 @@ async function load() {
       // Office documents (F3): the viewer for each format loads only when it is the one shown.
       view = format === 'docx' ? await (await import('./docx-view')).openDocx(bytes, root, report, say) : await (await import('./pptx-view')).openPptx(bytes, root, report)
     } catch (error) { return fail(typeof error === 'string' ? error as ViewError : 'invalid_document') }
+  } else if (format === 'xlsx') {
+    try {
+      // F6: the grid; a selected cell is the selection (its shown text, its sheet as the unit).
+      const { openXlsx } = await import('./xlsx-view')
+      view = await openXlsx(bytes, root, { ...report, cell: picked => emitCell(picked) })
+    } catch (error) { return fail(typeof error === 'string' ? error as ViewError : 'invalid_document') }
   } else if (format === 'pdf') {
     try {
       const { openPdf } = await import('./pdf-view')
@@ -76,9 +83,16 @@ function fail(code: ViewError) {
   emit({ type: 'error', code })
 }
 
-// What the reader selected, said once it settles (for the card; empty clears).
+// What the reader selected, said once it settles (for the card; empty clears). A spreadsheet's selection is a cell,
+// said by the grid (F6), never the text selected in its formula bar.
 let selectionTimer: ReturnType<typeof setTimeout> | undefined, lastSelection = ''
+function emitCell(picked: CellSelection | null) {
+  const event = picked ? cellSelection(picked.text, picked.sheet, picked.cell, picked.name) : selection('', null)
+  lastSelection = `${event.page}:${event.text}`
+  emit(event)
+}
 document.addEventListener('selectionchange', () => {
+  if (params.get('format') === 'xlsx') return
   clearTimeout(selectionTimer)
   selectionTimer = setTimeout(() => {
     const current = document.getSelection(), text = current?.toString() ?? ''

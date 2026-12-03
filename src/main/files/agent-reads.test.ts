@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
-import { FILE_CLI_BYTES, fileCliJson, type FileState } from '../../../packages/protocol/file'
+import { FILE_CLI_BYTES, fileCliJson, type FileState, type XlsxReadQuery } from '../../../packages/protocol/file'
+import { xlsxAddress, xlsxPoint } from '../../../packages/protocol/xlsx-address'
 import { FileAgentReads } from './agent-reads'
 import type { ExtractedText, ExtractionRevision } from './extractor'
 import { FileJobs } from './jobs'
@@ -18,7 +19,7 @@ function fixture() {
   const state = (ref: { workspaceId: string; nodeId: string }): FileState => ({
     ...ref, seq: 1, name: 'original.txt', format, status: 'ready', revision: { hash, bytes: 13, verified: true }
   })
-  const jobs = { read: vi.fn((): ReturnType<FileJobs['read']> => ({ document })) }
+  const jobs = { read: vi.fn<FileJobs['read']>(() => ({ document })) }
   const reads = new FileAgentReads({
     nodes: () => nodes, state, revision: (ref, asked) => asked === hash ? { ...ref, generation, hash, bytes: 13, format } : undefined,
     connected: (_agent, id) => linked.has(id), live: () => live, jobs
@@ -28,12 +29,84 @@ function fixture() {
     read: (parameters: object = {}) => reads.run(actor, 'file.read', { target: first.nodeId, ...parameters }),
     info: (target: string) => reads.run(actor, 'file.info', { target }),
     setDocument: (units: string[], noText = false, anchors?: string[]) => { document = { units, bytes: 0, noText, anchors } },
+    setSheets: (sheets: ExtractedText['sheets']) => { document = { units: [], bytes: 0, noText: false, sheets }; format = 'xlsx' },
     setFormat: (value: typeof format) => { format = value },
     revoke: () => { live = false },
     change: () => { hash = 'e'.repeat(64); generation++ },
     reopen: () => { generation++ }
   }
 }
+
+it('lists Excel dimensions and paginates sparse cell ranges by row with a revision-bound cursor', () => {
+  const f = fixture()
+  const items = [
+    { cell: 'A1', formula: null, savedValue: { type: 'number', text: '0' }, state: 'value' },
+    { cell: 'C1', formula: { text: 'A1+1', kind: 'normal' }, savedValue: null, state: 'formula_without_cached_value' },
+    { cell: 'B3', formula: { text: 'A1+5', kind: 'normal' }, savedValue: { type: 'number', text: '5' }, state: 'formula_cached' }
+  ] as const
+  const info = { name: 'Resultados!', dimension: 'A1:C3', rows: 3, columns: 3 }
+  f.setSheets([{ info, cells: new Map(items.map(cell => [cell.cell, cell])),
+    ordered: items.map(cell => ({ ...xlsxPoint(cell.cell)!, cell })) }])
+  f.jobs.read.mockReturnValueOnce('processing')
+  expect(f.info(f.first.nodeId)).toMatchObject({ status: 'processing' })
+  expect(f.info(f.first.nodeId)).toMatchObject({ file: { sheets: [info] } })
+  expect(f.read()).toMatchObject({ error: 'file_invalid_arguments' })
+  for (const range of ['XFE1:XFE2', 'B1:A3', 'A1048577:A1048577'])
+    expect(f.read({ sheet: info.name, range })).toMatchObject({ error: 'file_range_invalid' })
+  expect(f.read({ sheet: 'Ausente', range: 'A1:C3' })).toMatchObject({ error: 'file_range_invalid' })
+  const first = f.read({ sheet: info.name, range: '$a$1:c3', limit: 1 })
+  expect(first).toMatchObject({ range: 'A1:C3', total: 3, fromRow: 1, toRow: 1, items: [
+    { cell: 'A1', anchor: { path: 'Resultados!!A1', unit: 'cell', number: 1, quote: '0' } },
+    { cell: 'C1', formula: { text: 'A1+1' }, savedValue: null, state: 'formula_without_cached_value' }
+  ] })
+  if (!('sheet' in first) || !first.cursor) throw new Error('missing XLSX cursor')
+  const second = f.read({ cursor: first.cursor })
+  expect(second).toMatchObject({ fromRow: 2, toRow: 2, items: [] })
+  if (!('sheet' in second) || !second.cursor) throw new Error('missing XLSX cursor')
+  expect(f.read({ cursor: second.cursor })).toMatchObject({ fromRow: 3, toRow: 3, cursor: null, items: [{ cell: 'B3', savedValue: { text: '5' } }] })
+  f.change()
+  expect(f.read({ cursor: second.cursor })).toMatchObject({ error: 'file_stale_cursor' })
+})
+
+it('resumes a wide XLSX row at the next cell and keeps escaped text within the byte cap', () => {
+  const f = fixture()
+  const cells = Array.from({ length: 12 }, (_, index) => ({
+    cell: xlsxAddress(1, index + 1), formula: null,
+    savedValue: { type: 'string' as const, text: '\u202e😀'.repeat(1500) }, state: 'value' as const
+  }))
+  f.setSheets([{ info: { name: 'Dados', dimension: 'A1:L1', rows: 1, columns: 12 },
+    cells: new Map(cells.map(cell => [cell.cell, cell])), ordered: cells.map(cell => ({ ...xlsxPoint(cell.cell)!, cell })) }])
+  const read = []
+  let result = f.read({ sheet: 'Dados', range: 'A1:L1' })
+  do {
+    if (!('sheet' in result)) throw new Error('missing spreadsheet page')
+    expect(Buffer.byteLength(fileCliJson(result))).toBeLessThanOrEqual(FILE_CLI_BYTES)
+    expect(result).toMatchObject({ fromRow: 1, toRow: 1, truncated: true })
+    read.push(...result.items.map(item => item.cell))
+    if (!result.cursor) break
+    result = f.read({ cursor: result.cursor })
+  } while (read.length < cells.length)
+  expect(read).toEqual(cells.map(cell => cell.cell))
+})
+
+it('forwards a scoped XLSX page and resumes an extractor continuation without reading the whole sheet', () => {
+  const f = fixture()
+  const info = { name: 'Dados', dimension: 'A1:Z100001', rows: 100001, columns: 26 }
+  const a = { cell: 'A100001', formula: null, savedValue: { type: 'number' as const, text: '1' }, state: 'value' as const }
+  const z = { ...a, cell: 'Z100001' }
+  f.setSheets([{ info, cells: new Map([[a.cell, a]]), ordered: [{ ...xlsxPoint(a.cell)!, cell: a }], nextCell: z.cell }])
+  const first = f.read({ sheet: 'Dados', range: 'A100001:Z100001', limit: 1 })
+  expect(f.jobs.read.mock.lastCall?.[4]).toEqual({ sheet: 'Dados', range: 'A100001:Z100001', row: 100001, column: 1, limit: 1 })
+  expect(first).toMatchObject({ truncated: true, items: [{ cell: a.cell }] })
+  if (!('sheet' in first) || !first.cursor) throw new Error('missing extractor continuation')
+  f.setSheets([{ info, cells: new Map([[z.cell, z]]), ordered: [{ ...xlsxPoint(z.cell)!, cell: z }] }])
+  expect(f.read({ cursor: first.cursor })).toMatchObject({ cursor: null, items: [{ cell: z.cell }] })
+  expect(f.jobs.read.mock.lastCall?.[4]).toMatchObject({ row: 100001, column: 26 })
+  f.jobs.read.mockReturnValueOnce({ error: 'file_xlsx_part_limit' })
+  expect(f.read({ sheet: 'Dados', range: 'A1' })).toMatchObject({
+    error: 'file_xlsx_part_limit', hint: expect.stringContaining('24 MiB')
+  })
+})
 
 it('resolves exact names and UUIDs using only the connected file cards', () => {
   const f = fixture()
@@ -84,7 +157,7 @@ it('measures escaped stdout JSON including anchors, handles Unicode and resumes 
   let reply = f.read()
   expect(reply).toMatchObject({ truncated: true })
   for (let index = 0; index < 8; index++) {
-    if (!('items' in reply)) throw new Error('missing text')
+    if (!('items' in reply) || 'sheet' in reply) throw new Error('missing text')
     expect(Buffer.byteLength(fileCliJson(reply))).toBeLessThanOrEqual(FILE_CLI_BYTES)
     for (const { text, anchor } of reply.items) {
       if (anchor.number !== 2) continue
@@ -146,6 +219,27 @@ it('defers and deduplicates jobs, shares cached results and invalidates them on 
   } finally { jobs.close() }
 })
 
+it('keeps separate XLSX jobs and caches for info and different ranges on the same revision', async () => {
+  const each = { ...revision(), format: 'xlsx' as const }
+  const extract = vi.fn(async (_revision: ExtractionRevision, _signal: AbortSignal, _current: () => boolean, query?: XlsxReadQuery) =>
+    ({ units: [query?.range ?? 'info'], bytes: 10, noText: false }))
+  const jobs = new FileJobs({ extract })
+  const first = { sheet: 'Dados', range: 'A1', row: 1, column: 1, limit: 1 }
+  const next = { ...first, range: 'A2', row: 2 }
+  const read = (query?: XlsxReadQuery) => jobs.read(each, 'a', interested, interested, query)
+  try {
+    expect(read()).toBe('processing')
+    expect(read(first)).toBe('processing')
+    expect(read({ ...first })).toBe('processing')
+    expect(read(next)).toBe('processing')
+    await vi.waitFor(() => {
+      expect(read()).toMatchObject({ document: { units: ['info'] } })
+      expect(read(first)).toMatchObject({ document: { units: ['A1'] } })
+      expect(read(next)).toMatchObject({ document: { units: ['A2'] } })
+    })
+    expect(extract).toHaveBeenCalledTimes(3)
+  } finally { jobs.close() }
+})
 it('bounds the queue and aborts when the last interested agent loses its edge', async () => {
   const each = revision()
   let linked = true

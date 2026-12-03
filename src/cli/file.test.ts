@@ -31,6 +31,19 @@ it('returns fixed error JSON and exit codes for syntax, credentials, transport a
   await expect(run(['info', 'X'])).resolves.toMatchObject({ exit: 3, error: 'file_not_connected' })
 })
 
+it('passes literal sheet names with a required A1 range and disallows mixed pagination flags', async () => {
+  const call = vi.fn<FileCliCall>().mockResolvedValue({ ok: true, untrusted: true, status: 'processing', revision: null, retry_after_ms: 500 })
+  const run = (args: string[]) => runFileCli(['read', 'Planilha', ...args], credentials, call).then(decode)
+  await expect(run(['--sheet', 'Ano corrente!', '--range', '$A$1:D20', '--limit', '2'])).resolves.toMatchObject({ exit: 0 })
+  expect(call).toHaveBeenCalledWith(credentials, 'file.read', { target: 'Planilha', sheet: 'Ano corrente!', range: '$A$1:D20', limit: 2 }, { timeoutMs: 3000 })
+  for (const args of [['--sheet', 'Ano'], ['--range', 'A1'], ['--sheet', 'Ano', '--range', 'A1', '--from', '1'],
+    ['--sheet', 'Ano', '--range', 'A1', '--cursor', 'c']]) {
+    await expect(run(args)).resolves.toMatchObject({ exit: 1, error: 'file_invalid_arguments' })
+  }
+  expect(call).toHaveBeenCalledTimes(1)
+  expect(commandHelp(['file', '--help'])).toContain('--sheet')
+})
+
 it('passes the work path and summary as literal values and rejects extra proposal options', async () => {
   const call = vi.fn<FileCliCall>().mockResolvedValue({ ok: false, untrusted: true, error: 'work_root_not_granted', hint: 'Reinicie' })
   const path = 'C:\\Arquivos de trabalho\\cópia.docx'

@@ -4,7 +4,7 @@ export const FILE_MAX_BYTES = 50 * 1024 * 1024
 export const FILE_VIEW_EVENT_MAX_BYTES = 64 * 1024
 export const FILE_VIEW_EVENT_PREFIX = 'stcore-file-event:'
 export const FILE_VIEW_COMMAND_EVENT = 'stcore-file-command'
-export const FileFormat = z.enum(['pdf', 'txt', 'docx', 'pptx'])
+export const FileFormat = z.enum(['pdf', 'txt', 'docx', 'pptx', 'xlsx'])
 export type FileFormat = z.infer<typeof FileFormat>
 export const FileNodeData = z.object({ title: z.string().max(200), format: FileFormat }).strict()
 export const FileRef = z.object({ workspaceId: z.string().uuid(), nodeId: z.string().uuid() }).strict()
@@ -17,11 +17,47 @@ export type FileOpenInput = z.infer<typeof FileOpenInput>
 export const FileDropInput = FileOpenInput.extend({ path: z.string().min(1).max(4096) })
 export type FileDropInput = z.infer<typeof FileDropInput>
 export const FileHash = z.string().regex(/^[a-f0-9]{64}$/)
+export const XLSX_MAX_ROWS = 1_048_576
+export const XLSX_MAX_COLUMNS = 16_384
+export const XLSX_MAX_SHEETS = 200
+export const XLSX_MAX_DIFF = 100
+export const XLSX_DIFF_BYTES = 40 * 1024
+export const XLSX_CELL_CHARS = 32767
+export const XlsxSheetName = z.string().min(1).max(31).regex(/^[^\p{Cc}\\/:?*\[\]]+$/u)
+export const XlsxAddress = z.string().regex(/^[A-Z]{1,3}[1-9]\d{0,6}$/)
+export const XlsxRange = z.string().regex(/^\$?[a-z]{1,3}\$?[1-9]\d{0,6}(?::\$?[a-z]{1,3}\$?[1-9]\d{0,6})?$/i)
+export const XlsxSheet = z.object({
+  name: XlsxSheetName, dimension: XlsxRange.nullable(),
+  rows: z.number().int().min(0).max(XLSX_MAX_ROWS), columns: z.number().int().min(0).max(XLSX_MAX_COLUMNS)
+}).strict()
+export type XlsxSheet = z.infer<typeof XlsxSheet>
+export const XlsxFormula = z.object({
+  text: z.string().max(XLSX_CELL_CHARS),
+  kind: z.enum(['normal', 'shared', 'array', 'dataTable']),
+  origin: XlsxAddress.optional(), range: XlsxRange.optional(),
+  attributes: z.record(z.string().max(40), z.string().max(40)).optional()
+}).strict()
+export const XlsxCellContent = z.object({
+  formula: XlsxFormula.nullable(),
+  savedValue: z.object({ type: z.enum(['number', 'string', 'boolean', 'error', 'date']), text: z.string().max(XLSX_CELL_CHARS) }).strict().nullable(),
+  state: z.enum(['value', 'formula_cached', 'formula_without_cached_value'])
+}).strict()
+export type XlsxCellContent = z.infer<typeof XlsxCellContent>
+export const XlsxCell = XlsxCellContent.extend({ cell: XlsxAddress }).strict()
+export type XlsxCell = z.infer<typeof XlsxCell>
+export const XlsxDiff = z.object({
+  changes: z.array(z.object({
+    sheet: XlsxSheetName, cell: XlsxAddress, before: XlsxCellContent.nullable(), after: XlsxCellContent.nullable(),
+    recalculateOnOpen: z.boolean()
+  }).strict()).max(XLSX_MAX_DIFF),
+  total: z.number().int().nonnegative(), truncated: z.boolean()
+}).strict().refine(diff => diff.total >= diff.changes.length && diff.truncated === (diff.total > diff.changes.length))
+export type XlsxDiff = z.infer<typeof XlsxDiff>
 export const FileProposal = z.object({
   id: z.string().uuid(), hash: FileHash, base: FileHash, bytes: z.number().int().min(0).max(FILE_MAX_BYTES),
-  format: z.enum(['txt', 'docx', 'pptx']), summary: z.string().max(1000),
+  format: z.enum(['txt', 'docx', 'pptx', 'xlsx']), summary: z.string().max(1000),
   author: z.object({ id: z.string().uuid(), name: z.string().max(200) }).strict(),
-  stale: z.boolean(), requestId: z.string().uuid().optional()
+  stale: z.boolean(), requestId: z.string().uuid().optional(), xlsxDiff: XlsxDiff.optional()
 }).strict()
 export type FileProposal = z.infer<typeof FileProposal>
 export const FileProposalInput = FileRef.extend({ proposalId: z.string().uuid() })
@@ -49,6 +85,8 @@ export const FileState = FileRef.extend({
 }).strict()
 export type FileState = z.infer<typeof FileState>
 export const FILE_CLI_BYTES = 64 * 1024
+export const XLSX_PAGE_CELLS = 512
+export const XLSX_READ_PART_BYTES = 24 * 1024 * 1024
 export const FILE_EXTRACT_UNITS = 100_000
 export const FILE_EXTRACT_TEXT_BYTES = 8 * 1024 * 1024
 export const FILE_EXTRACT_SLICE_CHARS = 32 * 1024
@@ -63,16 +101,24 @@ export const FileCliInfo = z.object({ target: fileTarget }).strict()
 export const FileCliPropose = FileCliInfo.extend({ path: z.string().min(1).max(4096), summary: z.string().max(1000).optional(), requestId: z.string().uuid().optional() })
 export const FileCliRead = z.union([
   FileCliInfo.extend({ from: fileStart.optional(), limit: fileLimit.optional() }),
-  FileCliInfo.extend({ cursor: z.string().min(1).max(512) })
+  FileCliInfo.extend({ sheet: XlsxSheetName, range: XlsxRange, limit: fileLimit.optional() }),
+  FileCliInfo.extend({ cursor: z.string().min(1).max(1024) })
 ])
 export const FileReadQuery = z.object({ from: fileStart, offset: z.number().int().min(0).max(FILE_EXTRACT_TEXT_BYTES), limit: fileLimit }).strict()
 export type FileReadQuery = z.infer<typeof FileReadQuery>
+export const XlsxReadQuery = z.object({
+  sheet: XlsxSheetName, range: XlsxRange, row: z.number().int().min(1).max(XLSX_MAX_ROWS),
+  column: z.number().int().min(1).max(XLSX_MAX_COLUMNS), limit: fileLimit
+}).strict()
+export type XlsxReadQuery = z.infer<typeof XlsxReadQuery>
+export const XlsxPageNext = z.object({ nextCell: XlsxAddress }).strict()
 export type FileCliMethod = 'file.list' | 'file.info' | 'file.read' | 'file.copy' | 'file.propose' | 'file.comment.add' | 'file.comment.list'
 export type FileCliCard = Pick<FileState, 'nodeId' | 'format' | 'status' | 'revision'> & { title: string }
 export const FileOfficeAnchor = z.string().max(56).regex(/^(?:(?:p|slide):[1-9]\d{0,8}|table:[1-9]\d{0,8}\/row:[1-9]\d{0,8}\/cell:[1-9]\d{0,8})$/)
+const XlsxAnchor = z.string().max(43).regex(/^[^\p{Cc}\\/:?*\[\]]{1,31}![A-Z]{1,3}[1-9]\d{0,6}$/u)
 export const FileAnchor = z.object({
-  unit: z.enum(['page', 'line', 'paragraph', 'cell', 'slide']), number: fileStart,
-  offset: FileReadQuery.shape.offset, quote: z.string().max(FILE_ANCHOR_QUOTE), path: FileOfficeAnchor.optional()
+  unit: z.enum(['page', 'line', 'paragraph', 'cell', 'slide']), number: z.number().int().min(1).max(XLSX_MAX_ROWS),
+  offset: FileReadQuery.shape.offset, quote: z.string().max(FILE_ANCHOR_QUOTE), path: z.union([FileOfficeAnchor, XlsxAnchor]).optional()
 }).strict()
 export type FileAnchor = z.infer<typeof FileAnchor>
 export type FileReadItem = { anchor: FileAnchor; text: string }
@@ -115,8 +161,10 @@ export type FileAgentRequestState = FileAgentRequestRef & {
   status: 'queued' | 'working' | 'replied' | 'failed' | 'uncertain' | 'cancelled'
   reason: string | null; observation: boolean; proposal: boolean
 }
+export type FileAgentRequestEntry = FileAgentRequestState & { createdAt: number; agent: string }
 export type FileAgentRequestPreview = FileProcessing | { status: 'ready'; body: string; hash: string }
-export const FileExtractionError = z.enum([...Object.values(officeStatusErrors), 'file_extraction_failed', 'file_extraction_timeout', 'file_pptx_text_only'])
+export const FileExtractionError = z.enum([...Object.values(officeStatusErrors), 'file_extraction_failed', 'file_extraction_timeout',
+  'file_pptx_text_only', 'file_xlsx_part_limit', 'file_range_invalid'])
 export type FileExtractionError = z.infer<typeof FileExtractionError>
 export const FileExtractSlice = z.union([
   z.object({ error: FileExtractionError }).strict(),
@@ -128,24 +176,27 @@ export const FileExtractSlice = z.union([
 export type FileExtractSlice = z.infer<typeof FileExtractSlice>
 export type FileCliError = FileExtractionError | 'file_invalid_arguments' | 'file_unauthorized' | 'file_transport' |
   'file_not_connected' | 'file_ambiguous' | 'file_not_ready' | 'file_invalid_cursor' | 'file_stale_cursor' |
-  'file_range_invalid' | 'file_queue_full' | 'file_failed' | 'work_root_not_granted' | 'file_unsupported' |
+  'file_queue_full' | 'file_failed' | 'work_root_not_granted' | 'file_unsupported' |
   'file_invalid_path' | 'file_work_not_found' | 'file_format_mismatch' | 'file_invalid_anchor' | 'file_stale_revision' |
   'file_comment_conflict' | 'file_request_not_found'
 export type FileCliResult = { untrusted: true } & (
   | { ok: false; error: FileCliError; hint?: string; candidates?: Pick<FileCliCard, 'nodeId' | 'title'>[] }
   | { ok: true; files: FileCliCard[] }
-  | { ok: true; file: FileCliCard }
+  | { ok: true; file: FileCliCard & { sheets?: XlsxSheet[] } }
   | { ok: true; path: string; revision: string }
   | { ok: true; proposal: FileProposal }
   | ({ ok: true } & FileProcessing)
   | { ok: true; comment: FileComment }
   | { ok: true; comments: FileComment[]; next: number | null }
   | { ok: true; status: 'ready' | 'no_text'; revision: string; total: number; items: FileReadItem[]; truncated: boolean; cursor: string | null }
+  | { ok: true; status: 'ready'; revision: string; sheet: string; range: string; total: number; fromRow: number; toRow: number;
+      items: Array<XlsxCell & { anchor: FileAnchor; truncated: boolean }>; truncated: boolean; cursor: string | null }
 )
 
 export const fileCliError = (error: FileCliError): FileCliResult => ({ ok: false, untrusted: true, error })
-export const fileCliJson = (value: FileCliResult): string =>
-  JSON.stringify(value).replace(/[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0')) + '\n'
+export const fileJsonString = (value: object): string =>
+  JSON.stringify(value).replace(/[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'))
+export const fileCliJson = (value: FileCliResult): string => fileJsonString(value) + '\n'
 
 export const FileReserveViewInput = FileRef.extend({ revision: FileHash, proposalId: z.string().uuid().optional() }).strict()
 export type FileReserveViewInput = z.infer<typeof FileReserveViewInput>
@@ -162,7 +213,9 @@ export const FILE_VIEW_COLOR = z.string().regex(/^#[0-9a-f]{6}$/i)
 export const FileViewCommand = z.discriminatedUnion('type', [
   z.object({ type: z.literal('zoom'), scale: z.number().min(0.25).max(5) }).strict(),
   z.object({ type: z.literal('search'), query: z.string().max(512) }).strict(),
-  z.object({ type: z.literal('goTo'), page, match: z.number().int().min(0).max(99).optional() }).strict(),
+  // F6: in an XLSX, page is the sheet (1-based) and cell an A1 address in it (no $); sheet, when given, names the
+  // sheet instead of page (an anchor Aba!A1, a changed cell of a proposal).
+  z.object({ type: z.literal('goTo'), page, match: z.number().int().min(0).max(99).optional(), cell: XlsxAddress.optional(), sheet: XlsxSheetName.optional() }).strict(),
   z.object({ type: z.literal('fit') }).strict(),
   z.object({ type: z.literal('theme'), accent: FILE_VIEW_COLOR, accent2: FILE_VIEW_COLOR, bg: FILE_VIEW_COLOR }).strict(),
   // F3: TXT line wrapping (on by default; other formats ignore it).
@@ -174,7 +227,9 @@ export type FileViewCommandInput = z.infer<typeof FileViewCommandInput>
 export const FileViewEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ready') }).strict(),
   z.object({ type: z.literal('error'), code: z.enum(['load_failed', 'invalid_document', 'password_required', 'renderer_gone', 'limit_exceeded']) }).strict(),
-  z.object({ type: z.literal('selection'), text: z.string().max(8192), page: page.nullable() }).strict(),
+  // F6: an XLSX selection is a cell (page is its sheet's number, sheet its name); text is its shown value, empty for an
+  // empty cell.
+  z.object({ type: z.literal('selection'), text: z.string().max(8192), page: page.nullable(), cell: XlsxAddress.optional(), sheet: XlsxSheetName.optional() }).strict(),
   z.object({ type: z.literal('pages'), page, total: page }).strict(),
   z.object({ type: z.literal('searchResults'), matches: z.array(z.object({ page, text: z.string().max(240), label: z.string().max(40).optional() }).strict()).max(100), truncated: z.boolean() }).strict(),
   z.object({ type: z.literal('zoom'), scale: z.number().min(0.25).max(5), fit: z.boolean() }).strict(),

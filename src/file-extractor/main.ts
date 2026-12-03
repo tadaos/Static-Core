@@ -1,10 +1,11 @@
-import { FILE_EXTRACT_SLICE_CHARS, FileExtractionError, FileFormat, type FileExtractSlice } from '../../packages/protocol/file'
+import { FILE_EXTRACT_SLICE_CHARS, FileExtractionError, FileFormat, XlsxReadQuery, type FileExtractSlice } from '../../packages/protocol/file'
 import { txt } from './text'
 
 type Fragment = { text: string; end: boolean; anchor?: string }
 const query = new URL(location.href).searchParams
 const format = FileFormat.safeParse(query.get('format'))
 const proposal = query.get('proposal') === '1'
+const validationOnly = query.get('validate') === '1'
 let source: AsyncGenerator<Fragment> | undefined
 let pending: Fragment | undefined
 
@@ -24,6 +25,13 @@ async function* extract(format: FileFormat): AsyncGenerator<Fragment> {
     const { office } = await import('./office')
     const baseline = proposal ? await read('baseline') : undefined
     yield* office(bytes, format, proposal, baseline)
+    return
+  }
+  if (format === 'xlsx') {
+    const { xlsx } = await import('./xlsx')
+    const raw = query.get('xlsx')
+    const range = raw === null ? undefined : XlsxReadQuery.parse(JSON.parse(raw))
+    yield* xlsx(bytes, proposal ? await read('baseline') : undefined, validationOnly, range)
     return
   }
   const { pdf } = await import('./pdf')

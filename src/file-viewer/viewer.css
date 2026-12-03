@@ -66,3 +66,48 @@ body{display:flex;flex-direction:column}
 .slide-notes{padding:8px 14px 10px;border-top:1px dashed var(--sc-line);background:color-mix(in srgb,var(--sc-sunken) 55%,var(--sc-surface))}
 .notes-title{margin:0 0 4px;font-size:11px;color:var(--sc-muted);text-transform:uppercase;letter-spacing:.04em;font-weight:600}
 .notes-text{margin:0 0 4px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px}
+
+/* XLSX (F6): formula bar, the grid with fixed headers (they follow the scroll by position), sheet tabs. The sheet is
+   white as in Excel; only rows and columns in view are in the DOM. */
+.xlsx{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
+.xl-bar{display:flex;align-items:center;gap:8px;min-height:24px;padding:2px 8px;background:var(--sc-surface);border-bottom:1px solid var(--sc-line);font-size:12px}
+.xl-name{flex:0 0 auto;min-width:56px;padding:1px 6px;border:1px solid var(--sc-line);border-radius:3px;font:12px var(--sc-mono);color:var(--sc-text);background:var(--sc-sunken)}
+.xl-content{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:text}
+.xl-content.formula{font-family:var(--sc-mono)}
+.xl-fx{color:var(--sc-muted);font-style:italic;margin-right:6px;user-select:none}
+.xl-saved{flex:0 1 auto;max-width:45%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--sc-muted);user-select:text}
+.xl-saved.missing{color:var(--sc-pending);font-weight:600}
+.xl-note{margin:0;padding:4px 8px;font-size:12px;color:var(--sc-muted);background:var(--sc-sunken);border-bottom:1px solid var(--sc-line)}
+.xl-frame{--rh:40px;--ch:20px;position:relative;flex:1;min-height:0;background:#fff;color:#1b1b1f;font-family:Calibri,Carlito,'Segoe UI',Arial,sans-serif}
+.xl-corner{position:absolute;left:0;top:0;width:var(--rh);height:var(--ch);background:#e9e9ee;border-right:1px solid #c6c6cc;border-bottom:1px solid #c6c6cc;box-sizing:border-box;z-index:3}
+.xl-cols,.xl-rows{position:absolute;overflow:hidden;background:#f3f3f6;color:#55565e;z-index:2;user-select:none}
+.xl-cols{left:var(--rh);right:0;top:0;height:var(--ch);border-bottom:1px solid #c6c6cc}
+.xl-rows{left:0;top:var(--ch);bottom:0;width:var(--rh);border-right:1px solid #c6c6cc}
+.xl-h{position:absolute;display:flex;align-items:center;justify-content:center;box-sizing:border-box;font-size:.92em;overflow:hidden;white-space:nowrap}
+.xl-cols .xl-h{top:0;height:100%;border-right:1px solid #d8d8de}
+.xl-rows .xl-h{left:0;width:100%;border-bottom:1px solid #d8d8de}
+.xl-h.on{background:#dfe3f1;color:#1b1b1f;font-weight:600}
+.xl-scroller{position:absolute;left:var(--rh);top:var(--ch);right:0;bottom:0;overflow:auto;outline:none}
+.xl-scroller:focus-visible{box-shadow:inset 0 0 0 2px var(--sc-accent)}
+.xl-body{position:relative}
+.xl-vline,.xl-hline{position:absolute;background:#e2e3e8;pointer-events:none}
+.xl-vline{width:1px}.xl-hline{height:1px}
+.no-lines .xl-vline,.no-lines .xl-hline{display:none}
+.xl-cell{position:absolute;box-sizing:border-box;display:flex;align-items:flex-end;padding:0 3px 1px;overflow:hidden;white-space:pre;line-height:1.25;z-index:1}
+.xl-cell.blank{background:#fff}
+.xl-cell.merged{justify-content:flex-start}
+.xl-cell.k-n{justify-content:flex-end}
+.xl-cell.k-b,.xl-cell.k-e{justify-content:center}
+.xl-cell.merged.k-n,.xl-cell.merged.k-b{justify-content:center}
+.xl-cell.runs{z-index:2;background:none}
+.xl-text{overflow:hidden;text-overflow:clip;min-width:0}
+.xl-cell.no-value::after{content:'sem valor salvo';font-size:.85em;font-style:italic;color:#9a5b00}
+.xl-cell.hit{box-shadow:inset 0 0 0 999px color-mix(in srgb,var(--sc-accent) 30%,transparent)}
+.xl-cell.current{box-shadow:inset 0 0 0 999px color-mix(in srgb,var(--sc-accent) 60%,transparent),inset 0 0 0 2px var(--sc-accent)}
+.xl-selection{position:absolute;border:2px solid #217346;box-sizing:border-box;pointer-events:none;z-index:2}
+.xl-tabs{position:relative;display:flex;gap:2px;overflow-x:auto;padding:0 6px;background:var(--sc-surface);border-top:1px solid var(--sc-line);flex-shrink:0;scrollbar-width:thin}
+.xl-tab{flex:0 0 auto;padding:3px 12px;border:0;border-bottom:2px solid transparent;background:none;color:var(--sc-muted);font:12px var(--sc-sans);cursor:pointer;white-space:nowrap}
+.xl-tab:hover{color:var(--sc-text)}
+.xl-tab.on{color:var(--sc-text);border-bottom-color:var(--sc-accent);background:var(--sc-sunken);font-weight:600}
+.xl-tab.hidden-sheet{font-style:italic;opacity:.7}
+.xl-tab.hidden-sheet::after{content:' (oculta)'}
