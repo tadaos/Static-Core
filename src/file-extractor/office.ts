@@ -20,13 +20,16 @@ const presentationType = 'application/vnd.openxmlformats-officedocument.presenta
 const slideType = 'application/vnd.openxmlformats-officedocument.presentationml.slide+xml'
 const notesType = 'application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml'
 const invalid = () => new Error('file_invalid_document')
+const activeContent = () => new Error('file_active_content')
 const protectedDocument = () => new Error('file_protected_document')
 const macro = /vba(?:project|data)|macroenabled/i
 const protectionType = /(?:encryptedpackage|encryptioninfo|rightsmanagement|drm)/i
 const macroPart = /^vba(?:project|data)[^/]*\.(?:bin|xml)$/i
 const protectionPart = /^(?:encryptedpackage|encryptioninfo|rightsmanagement|drm)(?:\.[^.]+)?$/i
 const is = (el: Element, ns: string[], name: string) => ns.includes(el.namespaceURI ?? '') && el.localName === name
-const first = (el: Element, ns: string[], name: string) => Array.from(el.children).find(child => is(child, ns, name))
+const children = (el: Element) => Array.from(el.childNodes).filter((node): node is Element => node.nodeType === 1)
+const parent = (el: Element) => el.parentNode?.nodeType === 1 ? el.parentNode as Element : null
+const first = (el: Element, ns: string[], name: string) => children(el).find(child => is(child, ns, name))
 const elements = (el: Element, ns: string[], name: string) => Array.from(el.getElementsByTagNameNS('*', name))
   .filter(child => is(child, ns, name))
 const attribute = (el: Element, ns: string[], name: string) => {
@@ -34,14 +37,19 @@ const attribute = (el: Element, ns: string[], name: string) => {
   return null
 }
 
-async function xml(zip: OfficeZip, path: string, ns: string[], name: string): Promise<Element> {
-  const bytes = await zip.xml(path)
+function parseXml(bytes: Uint8Array): Element {
   const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe || bytes[0] === 0x3c && bytes[1] === 0 ? 'utf-16le'
     : bytes[0] === 0xfe && bytes[1] === 0xff || bytes[0] === 0 && bytes[1] === 0x3c ? 'utf-16be' : 'utf-8'
   const text = new TextDecoder(utf16, { fatal: true }).decode(bytes)
   if (/<!DOCTYPE/i.test(text)) throw invalid()
   const root = new DOMParser().parseFromString(text, 'application/xml').documentElement
-  if (!is(root, ns, name) || root.getElementsByTagNameNS('*', 'parsererror').length) throw invalid()
+  if (!root || root.localName === 'parsererror' || root.getElementsByTagNameNS('*', 'parsererror').length) throw invalid()
+  return root
+}
+
+async function xml(zip: OfficeZip, path: string, ns: string[], name: string): Promise<Element> {
+  const root = parseXml(await zip.xml(path))
+  if (!is(root, ns, name)) throw invalid()
   return root
 }
 
@@ -65,7 +73,7 @@ async function relations(zip: OfficeZip, part = ''): Promise<Relation[]> {
   if (!zip.has(path) && part) return []
   const root = await xml(zip, path, [relationships], 'Relationships')
   const ids = new Set<string>()
-  return Array.from(root.children, node => {
+  return children(root).map(node => {
     const id = node.getAttribute('Id'), kind = node.getAttribute('Type'), target = node.getAttribute('Target')
     if (!is(node, [relationships], 'Relationship') || !id || !kind || !target || ids.has(id)) throw invalid()
     ids.add(id)
@@ -82,20 +90,18 @@ function related(list: Relation[], part: string, kind: string, id?: string): str
   return partPath(matching[0].target, part)
 }
 
-async function packageTypes(zip: OfficeZip, proposal = false): Promise<(path: string) => string | undefined> {
+async function packageTypes(zip: OfficeZip): Promise<(path: string) => string | undefined> {
   for (const name of zip.names()) {
     const leaf = name.split('/').at(-1) ?? ''
     if (macroPart.test(leaf)) throw new Error('file_active_content')
-    if (proposal && /(?:^|\/)(?:activeX|embeddings)(?:\/|$)/i.test(name)) throw new Error('file_active_content')
     if (protectionPart.test(leaf)) throw protectedDocument()
   }
   const root = await xml(zip, '[Content_Types].xml', [contentTypes], 'Types')
   const overrides = new Map<string, string>(), defaults = new Map<string, string>()
-  for (const node of Array.from(root.children)) {
+  for (const node of children(root)) {
     const type = node.getAttribute('ContentType')
     if (!type) throw invalid()
     if (macro.test(type)) throw new Error('file_active_content')
-    if (proposal && /activex|oleobject|macro|attachedtemplate/i.test(type)) throw new Error('file_active_content')
     if (protectionType.test(type)) throw protectedDocument()
     if (is(node, [contentTypes], 'Override')) {
       const part = node.getAttribute('PartName')
@@ -113,7 +119,7 @@ async function packageTypes(zip: OfficeZip, proposal = false): Promise<(path: st
 }
 
 function* wordBlocks(root: Element, names: string[]): Generator<Element> {
-  for (const child of Array.from(root.children)) {
+  for (const child of children(root)) {
     if (!word.includes(child.namespaceURI ?? '')) continue
     if (names.includes(child.localName)) yield child
     else if (['sdt', 'sdtContent', 'customXml', 'ins', 'moveTo'].includes(child.localName)) yield* wordBlocks(child, names)
@@ -165,12 +171,12 @@ function presentationText(root: Element, notes: boolean): string {
   const paragraphs = elements(tree, drawing, 'p')
   return paragraphs.flatMap(paragraph => {
     if (notes) {
-      let shape = paragraph.parentElement
-      while (shape && !is(shape, presentation, 'sp')) shape = shape.parentElement
+      let shape = parent(paragraph)
+      while (shape && !is(shape, presentation, 'sp')) shape = parent(shape)
       const placeholder = shape && elements(shape, presentation, 'ph')[0]
       if (placeholder && (placeholder.getAttribute('type') ?? 'body') !== 'body') return []
     }
-    const text = Array.from(paragraph.children, el => is(el, drawing, 'br') ? '\n'
+    const text = children(paragraph).map(el => is(el, drawing, 'br') ? '\n'
       : first(el, drawing, 't')?.textContent ?? '').join('')
     return text.trim() ? [text] : []
   }).join('\n')
@@ -182,7 +188,7 @@ async function* pptx(zip: OfficeZip, root: Element, part: string, typeOf: (path:
   let number = 0
   const seen = new Set<string>()
   const slideRels = new Map(rels.map(rel => [rel.id, rel]))
-  for (const slide of Array.from(list.children)) {
+  for (const slide of children(list)) {
     const id = attribute(slide, officeRelationships.map(uri => uri.slice(0, -1)), 'id')
     if (!is(slide, presentation, 'sldId') || !id) throw invalid()
     const rel = slideRels.get(id)
@@ -197,9 +203,7 @@ async function* pptx(zip: OfficeZip, root: Element, part: string, typeOf: (path:
   }
 }
 
-async function* officeBlocks(zip: OfficeZip, format: Extract<FileFormat, 'docx' | 'pptx'>, proposal: boolean): AsyncGenerator<Block> {
-  // PPTX keeps every existing non-slide byte, including embedded chart data.
-  const typeOf = await packageTypes(zip, proposal && format === 'docx')
+async function* officeBlocks(zip: OfficeZip, format: Extract<FileFormat, 'docx' | 'pptx'>, typeOf: (path: string) => string | undefined): AsyncGenerator<Block> {
   const part = related(await relations(zip), '', 'officeDocument')
   if (!part || typeOf(part) !== (format === 'docx' ? documentType : presentationType)) throw invalid()
   const rels = await relations(zip, part)
@@ -213,10 +217,6 @@ async function* officeBlocks(zip: OfficeZip, format: Extract<FileFormat, 'docx' 
       })) throw protectedDocument()
     }
     const root = await xml(zip, part, word, 'document')
-    if (proposal && (['altChunk', 'object', 'control'].some(name => elements(root, word, name).length) ||
-      rels.some(rel => /\/(?:aFChunk|attachedTemplate|oleObject|control)$/i.test(rel.kind)) ||
-      /\bDDE(?:AUTO)?\b/i.test(elements(root, word, 'instrText').map(el => el.textContent).join(''))))
-      throw new Error('file_active_content')
     const body = first(root, word, 'body')
     if (!body) throw invalid()
     yield* docx(body)
@@ -229,6 +229,207 @@ async function* officeBlocks(zip: OfficeZip, format: Extract<FileFormat, 'docx' 
   }
 }
 
+async function digest(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+  return Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+const serialize = (node: Node) => new XMLSerializer().serializeToString(node)
+
+const officeRelationNs = officeRelationships.map(uri => uri.slice(0, -1))
+const dangerousPart = /(?:^|\/)(?:activex|embeddings)(?:\/|$)/i
+const dangerousType = /activex|oleobject|attachedtemplate/i
+const dangerousElement = new Set(['object', 'altChunk', 'control', 'attachedTemplate', 'subDoc', 'subDocument', 'frame'])
+const dangerousField = /^\s*(?:DDEAUTO|DDE|INCLUDETEXT|INCLUDEPICTURE)\b/i
+const revisionElements = new Set(['ins', 'del', 'moveFrom', 'moveTo'])
+const compatibility = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
+
+function withoutAdditions(candidate: string[], base: string[]): void {
+  const counts = new Map<string, number>()
+  for (const value of base) counts.set(value, (counts.get(value) ?? 0) + 1)
+  for (const value of candidate) {
+    const remaining = counts.get(value) ?? 0
+    if (!remaining) throw activeContent()
+    counts.set(value, remaining - 1)
+  }
+}
+
+function activationContext(node: Element): string[] {
+  const context: string[] = []
+  for (let owner = parent(node); owner; owner = parent(owner)) {
+    if (word.includes(owner.namespaceURI ?? '') && revisionElements.has(owner.localName)) context.push(owner.localName)
+    if (owner.namespaceURI === compatibility && (owner.localName === 'Choice' || owner.localName === 'Fallback'))
+      context.push(owner.localName + ':' + (owner.getAttribute('Requires') ?? ''))
+  }
+  return context
+}
+
+type WordItems = { active: string[]; refs: Map<string, string[]> }
+function wordItems(root: Element): WordItems {
+  const active: string[] = [], refs = new Map<string, string[]>()
+  type Field = { current: string; previous: string; all: string; reading: boolean }
+  const fields: Field[] = []
+  const start = (): Field => ({ current: '', previous: '', all: '', reading: true })
+  const other = start()
+  const inspect = (field: Field) => {
+    if (!field.reading) return
+    for (const [state, value] of Object.entries({ current: field.current, previous: field.previous, all: field.all })) {
+      if (dangerousField.test(value)) active.push('field:' + state + ':' + value)
+    }
+    field.reading = false
+  }
+  for (const node of [root, ...Array.from(root.getElementsByTagNameNS('*', '*'))]) {
+    for (const attr of Array.from(node.attributes)) {
+      if (!officeRelationNs.includes(attr.namespaceURI ?? '') && attr.namespaceURI !== 'urn:schemas-microsoft-com:office:office') continue
+      const ids = refs.get(attr.value) ?? []
+      ids.push(JSON.stringify([node.namespaceURI, node.localName, attr.namespaceURI, attr.localName, activationContext(node)]))
+      refs.set(attr.value, ids)
+    }
+    if (!word.includes(node.namespaceURI ?? '')) continue
+    if (dangerousElement.has(node.localName) ||
+        (node.localName === 'fldSimple' && dangerousField.test(attribute(node, word, 'instr') ?? '')))
+      active.push(JSON.stringify([serialize(node), activationContext(node)]))
+    if (node.localName === 'fldChar') {
+      const kind = attribute(node, word, 'fldCharType')
+      if (kind === 'begin') fields.push(start())
+      if (kind === 'separate' || kind === 'end') {
+        const field = kind === 'end' ? fields.pop() : fields.at(-1)
+        if (field) inspect(field)
+      }
+    }
+    if (node.localName !== 'instrText' && node.localName !== 'delInstrText') continue
+    const field = fields.at(-1) ?? other, text = node.textContent ?? ''
+    if (!field.reading) continue
+    field.all += text
+    const context = activationContext(node)
+    const inserted = context.some(kind => kind === 'ins' || kind === 'moveTo')
+    const deleted = node.localName === 'delInstrText' || context.some(kind => kind === 'del' || kind === 'moveFrom')
+    if (!deleted) field.current += text
+    if (!inserted) field.previous += text
+    if (field === other && dangerousField.test(text)) active.push('orphan:' + text)
+  }
+  for (const field of [...fields, other]) inspect(field)
+  return { active, refs }
+}
+
+type ProposalRelation = { owner?: string; id: string; local?: string; story: boolean; active: boolean; signature: string }
+const relationOwner = (path: string) => path === '_rels/.rels' ? '' : /^(.*?)_rels\/([^/]+)\.rels$/i.exec(path)?.slice(1).join('')
+async function proposalRelations(zip: OfficeZip, path: string): Promise<ProposalRelation[]> {
+  if (!zip.has(path)) return []
+  const root = await xml(zip, path, [relationships], 'Relationships')
+  const owner = relationOwner(path)
+  const context = Array.from(root.attributes, attr => [attr.namespaceURI, attr.localName, attr.value])
+    .filter(([ns]) => ns !== 'http://www.w3.org/2000/xmlns/').sort()
+  const ids = new Set<string>()
+  return children(root).map(node => {
+    const id = node.getAttribute('Id'), kind = node.getAttribute('Type'), target = node.getAttribute('Target')
+    if (!is(node, [relationships], 'Relationship') || !id || !kind || !target || ids.has(id)) throw invalid()
+    ids.add(id)
+    const mode = node.getAttribute('TargetMode')?.trim().toLowerCase()
+    const external = !!mode && mode !== 'internal'
+    const webLink = mode === 'external' && officeRelationships.some(ns => kind === ns + 'hyperlink') &&
+      /^https?:\/\/[^/\\]/i.test(target) && !/[\\\s\p{Cc}]/u.test(target) && URL.canParse(target)
+    let decoded = target
+    try { decoded = decodeURIComponent(target) } catch { /* Compare the original spelling. */ }
+    const active = external ? !webLink : /^(?:[a-z][a-z\d+.-]*:|\/\/)|\\/i.test(decoded)
+    let local: string | undefined
+    if (!external && !active && owner !== undefined) {
+      try { local = partPath(decoded.split('#', 1)[0], owner) } catch { /* Some Office parts include fragment-only references. */ }
+    }
+    const story = /\/(?:officeDocument|header|footer|footnotes|endnotes|comments|settings|webSettings|glossaryDocument)$/i.test(kind)
+    return { owner, id, local, story, active: active || macro.test(kind) || /\/(?:attachedTemplate|subDocument|frame|aFChunk|oleObject|control)$/i.test(kind),
+      signature: JSON.stringify([context, serialize(node)]) }
+  })
+}
+
+async function wordProposal(zip: OfficeZip, base: OfficeZip, typeOf: (path: string) => string | undefined): Promise<void> {
+  const baseType = await packageTypes(base)
+  const activeParts = new Set<string>()
+  const references = new Map<string, { current: WordItems; previous: WordItems }>()
+  const links: { relation: ProposalRelation; unchanged: boolean }[] = []
+  const names = [...zip.names()]
+  const actualNames = new Map(names.map(name => [name.toLowerCase(), name]))
+  const stories = new Set<string>()
+  const opaqueOwners = new Set<string>()
+  const activeDeclarations = async (archive: OfficeZip) => children(await xml(archive, '[Content_Types].xml', [contentTypes], 'Types'))
+    .filter(node => dangerousType.test(node.getAttribute('ContentType') ?? '')).map(serialize)
+  withoutAdditions(await activeDeclarations(zip), await activeDeclarations(base))
+  const unchanged = async (name: string) => zip.has(name) === base.has(name) &&
+    (!zip.has(name) || await digest(await zip.xml(name)) === await digest(await base.xml(name)))
+
+  for (const path of names.filter(path => /\.rels$/i.test(path))) {
+    const current = await proposalRelations(zip, path).catch(async error => {
+      if (!await unchanged(path)) throw error
+      const owner = relationOwner(path)
+      if (owner !== undefined) {
+        const name = actualNames.get(owner.toLowerCase()) ?? owner
+        activeParts.add(name)
+        opaqueOwners.add(name)
+      }
+      return []
+    })
+    if (!current.length) continue
+    const previous = new Set((await proposalRelations(base, path).catch(() => [])).map(relation => relation.signature))
+    for (const relation of current) {
+      if (relation.owner) relation.owner = actualNames.get(relation.owner.toLowerCase()) ?? relation.owner
+      if (relation.local) {
+        relation.local = actualNames.get(relation.local.toLowerCase()) ?? relation.local
+        if (relation.story && zip.has(relation.local)) stories.add(relation.local)
+      }
+      const same = previous.has(relation.signature)
+      if (relation.active) {
+        if (!same || (relation.local && !await unchanged(relation.local))) throw activeContent()
+        if (relation.owner !== undefined) activeParts.add(relation.owner)
+      }
+      links.push({ relation, unchanged: same })
+    }
+  }
+  for (const path of names) {
+    const type = typeOf(path) ?? ''
+    if (dangerousPart.test(path) || dangerousType.test(type)) {
+      if (typeOf(path) !== baseType(path) || !await unchanged(path)) throw activeContent()
+      activeParts.add(path)
+    }
+    if (!/\.rels$/i.test(path) && (stories.has(path) || /\.(?:xml|vml)$/i.test(path) || /(?:\+|\/)xml$/i.test(type))) {
+      const bytes = await zip.xml(path)
+      let current: WordItems
+      try { current = wordItems(parseXml(bytes)) }
+      catch (error) {
+        if (!await unchanged(path)) throw error
+        activeParts.add(path)
+        continue
+      }
+      if (!current.active.length && !current.refs.size) continue
+      const previousBytes = base.has(path) ? await base.xml(path) : undefined
+      const previous = previousBytes && await digest(bytes) === await digest(previousBytes) ? current
+        : previousBytes ? wordItems(parseXml(previousBytes)) : { active: [], refs: new Map<string, string[]>() }
+      withoutAdditions(current.active, previous.active)
+      if (opaqueOwners.has(path)) {
+        for (const [id, refs] of current.refs) withoutAdditions(refs, previous.refs.get(id) ?? [])
+      }
+      if (current.active.length) activeParts.add(path)
+      references.set(path, { current, previous })
+    }
+  }
+
+  // A new route or r:id use can reactivate an otherwise unchanged part of the base.
+  const incoming = new Map<string, ProposalRelation[]>()
+  for (const { relation } of links) if (relation.local) {
+    const edges = incoming.get(relation.local) ?? []
+    edges.push(relation)
+    incoming.set(relation.local, edges)
+  }
+  for (const path of activeParts) for (const rel of incoming.get(path) ?? []) {
+    if (rel.owner !== undefined) activeParts.add(rel.owner)
+  }
+  for (const { relation, unchanged: same } of links) {
+    if (!relation.active && (!relation.local || !activeParts.has(relation.local))) continue
+    if (!same) throw activeContent()
+    const part = relation.owner && references.get(relation.owner)
+    if (part) withoutAdditions(part.current.refs.get(relation.id) ?? [], part.previous.refs.get(relation.id) ?? [])
+  }
+}
+
 async function textOnlySlides(zip: OfficeZip, base: OfficeZip): Promise<void> {
   const mismatch = () => new Error('file_pptx_text_only')
   const names = [...base.names()]
@@ -237,35 +438,47 @@ async function textOnlySlides(zip: OfficeZip, base: OfficeZip): Promise<void> {
   if (!main) throw invalid()
   const root = await xml(base, main, presentation, 'presentation')
   const rels = await relations(base, main)
-  const slides = new Set(Array.from(first(root, presentation, 'sldIdLst')?.children ?? [], el => {
+  const list = first(root, presentation, 'sldIdLst')
+  const parts = new Map<string, 'sld' | 'notes'>()
+  for (const el of list ? children(list) : []) {
     const id = attribute(el, officeRelationships.map(uri => uri.slice(0, -1)), 'id')
-    return id && related(rels, main, 'slide', id)
-  }))
-  async function normalize(archive: OfficeZip, name: string): Promise<Uint8Array<ArrayBuffer>> {
-    const slide = await xml(archive, name, presentation, 'sld')
-    for (const el of elements(slide, drawing, 't')) {
-      if (el.parentElement && is(el.parentElement, drawing, 'r') &&
+    const slide = id && related(rels, main, 'slide', id)
+    if (!slide) throw invalid()
+    parts.set(slide, 'sld')
+    const notes = related(await relations(base, slide), slide, 'notesSlide')
+    if (notes) parts.set(notes, 'notes')
+  }
+  async function normalize(archive: OfficeZip, name: string, kind: 'sld' | 'notes'): Promise<Uint8Array<ArrayBuffer>> {
+    const root = await xml(archive, name, presentation, kind)
+    for (const el of elements(root, drawing, 't')) {
+      const run = parent(el)
+      if (run && is(run, drawing, 'r') &&
           el.childNodes.length === 1 && el.firstChild?.nodeType === 3) el.textContent = ' '
     }
-    return new TextEncoder().encode(new XMLSerializer().serializeToString(slide))
+    return new TextEncoder().encode(serialize(root.ownerDocument))
   }
   for (const name of names) {
-    const bytes = (archive: OfficeZip) => slides.has(name) ? normalize(archive, name) : archive.xml(name)
-    const a = new Uint8Array(await crypto.subtle.digest('SHA-256', await bytes(base)))
-    const b = new Uint8Array(await crypto.subtle.digest('SHA-256', await bytes(zip)))
-    if (a.some((byte, i) => byte !== b[i])) throw mismatch()
+    const kind = parts.get(name)
+    const bytes = (archive: OfficeZip) => kind ? normalize(archive, name, kind) : archive.xml(name)
+    if (await digest(await bytes(base)) !== await digest(await bytes(zip))) throw mismatch()
   }
 }
 
 export async function* office(bytes: Uint8Array<ArrayBuffer>, format: 'docx' | 'pptx', proposal = false, baseline?: Uint8Array<ArrayBuffer>) {
   try {
     const zip = new OfficeZip(bytes)
-    for await (const { anchor, text } of officeBlocks(zip, format, proposal)) {
+    const typeOf = await packageTypes(zip)
+    for await (const { anchor, text } of officeBlocks(zip, format, typeOf)) {
       yield* textFragments(text)
       yield { text: '', end: true, anchor }
     }
     await zip.verifyRemaining()
-    if (baseline) await textOnlySlides(zip, new OfficeZip(baseline))
+    if (proposal) {
+      if (!baseline) throw invalid()
+      const base = new OfficeZip(baseline)
+      if (format === 'docx') await wordProposal(zip, base, typeOf)
+      else await textOnlySlides(zip, base)
+    }
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('file_')) throw error
     throw invalid()

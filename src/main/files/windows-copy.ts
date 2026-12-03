@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { FILE_MAX_BYTES } from '../../../packages/protocol/file'
 
 // Pin each directory against rename, and open the final component without following a reparse point.
 // The source handle denies write and delete sharing until the bounded copy and identity check finish.
@@ -189,17 +190,19 @@ export class WindowsFileCopy implements FileCopyHelper {
       answer === 'unavailable' || results.has(answer) ? answer as CopyResult : 'error')
   }
 
-  publish(source: string, temporary: string, target: string, zone: string | null, limit: number, signal: AbortSignal, current: () => void): Promise<string> {
-    return this.request({ source, temporary, target, limit, hasZone: zone !== null, zone }, signal, current)
+  publish(source: string, temporary: string, target: string, zone: string | null, bytes: number, signal: AbortSignal, current: () => void): Promise<string> {
+    // Allow 5 seconds of fixed overhead and 1 MiB/s for a slow destination.
+    const timeout = 5000 + Math.ceil(bytes / (1024 * 1024)) * 1000
+    return this.request({ source, temporary, target, limit: FILE_MAX_BYTES, hasZone: zone !== null, zone }, signal, current, timeout)
   }
 
-  private request(input: Request, signal: AbortSignal, current?: () => void): Promise<string> {
-    const run = this.queue.then(() => this.runOne(input, signal, current))
+  private request(input: Request, signal: AbortSignal, current?: () => void, timeout = 5000): Promise<string> {
+    const run = this.queue.then(() => this.runOne(input, signal, timeout, current))
     this.queue = run.catch(() => {})
     return run
   }
 
-  private async runOne(input: Request, signal: AbortSignal, current?: () => void): Promise<string> {
+  private async runOne(input: Request, signal: AbortSignal, timeout: number, current?: () => void): Promise<string> {
     signal.throwIfAborted()
     if (this.closed) throw new Error('file_not_found')
     if (process.platform !== 'win32' || this.unavailable) return 'unavailable'
@@ -227,7 +230,7 @@ export class WindowsFileCopy implements FileCopyHelper {
     const child = this.child
     if (!child || !this.ready) return 'error'
     current?.()
-    const answer = await this.receive(signal, 5000, () => child.stdin.write(JSON.stringify(input) + '\n'))
+    const answer = await this.receive(signal, timeout, () => child.stdin.write(JSON.stringify(input) + '\n'))
     signal.throwIfAborted()
     return answer
   }

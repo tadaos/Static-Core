@@ -28,7 +28,10 @@ export function wireBoot(core: Core, launches: Launches, { dispatcher }: Service
   // D47: what the last shutdown held goes to its card's resumed agent once both ends are known, checked on each
   // progress and every second; what is still held 60 s after every card's resume ended fails. A resume cancelled by
   // the shutdown settles nothing: what is held stays held for the next boot.
-  const held = new HeldRequests({ requests, registry, card: (workspaceId, nodeId) => {
+  const held = new HeldRequests({ requests, registry, fileOrigin: (workspaceId, nodeId) => {
+    const workspace = store.list().find(project => project.id === workspaceId)
+    return !!workspace && !workspace.closed && workspace.layout.nodes.some(node => node.id === nodeId && node.type === 'file')
+  }, card: (workspaceId, nodeId) => {
     const node = store.workspace(workspaceId).layout.nodes.find(node => node.id === nodeId && node.type === 'terminal')
     return node ? { sessionId: typeof node.data.sessionId === 'string' ? node.data.sessionId : undefined } : undefined
   } }, core.bootCards)

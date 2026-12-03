@@ -117,7 +117,7 @@ export class FileSnapshots {
     return this.openPath(join(this.root, prefix + snapshotName(ref, hash)), bytes)
   }
 
-  async publishWindows(ref: FileRef, hash: string, prefix: string, target: string, zone: string | null,
+  async publishWindows(ref: FileRef, hash: string, bytes: number, prefix: string, target: string, zone: string | null,
       signal: AbortSignal, current: () => void, publish: WindowsFileCopy['publish']): Promise<void> {
     await this.initialized
     await inspectLocal(this.root, true)
@@ -132,7 +132,7 @@ export class FileSnapshots {
     const temporary = join(parent, '.stcore-' + randomUUID() + '.tmp')
     let result: string | undefined
     try {
-      result = await publish(source, temporary, target, zone, FILE_MAX_BYTES, signal, current)
+      result = await publish(source, temporary, target, zone, bytes, signal, current)
       if (result === 'exists' || result !== 'ok' && await exists()) throw new Error('file_destination_exists')
       if (result === 'denied') throw new Error('file_invalid_path')
       if (result !== 'ok') throw new Error('file_copy_failed')

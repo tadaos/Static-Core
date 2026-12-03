@@ -1,5 +1,5 @@
 import {
-  FILE_CLI_BYTES, FileCliInfo, FileCliPropose, FileCliRead, fileCliError, fileCliJson,
+  FILE_CLI_BYTES, FileCliCommentAdd, FileCliCommentList, FileCliInfo, FileCliPropose, FileCliRead, fileCliError, fileCliJson,
   type FileCliMethod, type FileCliResult
 } from '../../packages/protocol/file'
 import type { Credentials, rpcCall } from './client'
@@ -7,17 +7,55 @@ import { RpcApplicationError } from './errors'
 
 export type FileCliCall = (...args: Parameters<typeof rpcCall>) => Promise<FileCliResult>
 
+function flags(args: string[], allowed: string[]): Record<string, string> | undefined {
+  const options: Record<string, string> = {}
+  for (let index = 0; index < args.length; index += 2) {
+    const [key, value] = [args[index], args[index + 1]]
+    if (!allowed.includes(key) || value === undefined || Object.hasOwn(options, key)) return
+    options[key] = value
+  }
+  return options
+}
+
+function parseAnchor(value: string | undefined): unknown {
+  if (!value || value.length > 8192) return
+  try {
+    if (/^[A-Za-z0-9_-]+$/.test(value)) return JSON.parse(Buffer.from(value, 'base64url').toString('utf8'))
+    return JSON.parse(value)
+  } catch { return }
+}
+
+function commentRequest(args: string[]): { method: FileCliMethod; input: unknown } | undefined {
+  const [verb, target, ...tail] = args
+  if (verb === 'list') {
+    const options = flags(tail, ['--from'])
+    if (!options || (options['--from'] !== undefined && !/^\d+$/.test(options['--from']))) return
+    const input = FileCliCommentList.safeParse({ target, from: options['--from'] === undefined ? undefined : Number(options['--from']) })
+    if (input.success) return { method: 'file.comment.list', input: input.data }
+  } else if (verb === 'add') {
+    const [text, ...rest] = tail
+    const options = flags(rest, ['--revision', '--anchor', '--id', '--request-id'])
+    if (!options) return
+    const input = FileCliCommentAdd.safeParse({ target, text, revision: options['--revision'], anchor: parseAnchor(options['--anchor']),
+      id: options['--id'], requestId: options['--request-id'] })
+    if (input.success) return { method: 'file.comment.add', input: input.data }
+  }
+}
+
 function request(args: string[]): { method: FileCliMethod; input: unknown } | undefined {
   const [verb, target, ...tail] = args
+  if (verb === 'comment') return commentRequest(args.slice(1))
   if (verb === 'list' && args.length === 1) return { method: 'file.list', input: {} }
   if ((verb === 'info' || verb === 'copy') && args.length === 2) {
     const input = FileCliInfo.safeParse({ target })
     if (input.success) return { method: verb === 'copy' ? 'file.copy' : 'file.info', input: input.data }
   }
   if (verb === 'propose') {
-    const [path, flag, summary] = tail
-    if (tail.length !== 1 && !(tail.length === 3 && flag === '--summary')) return
-    const input = FileCliPropose.safeParse({ target, path, ...(summary === undefined ? {} : { summary }) })
+    const [path, ...rest] = tail
+    const options = flags(rest, ['--summary', '--request-id'])
+    if (!options) return
+    const input = FileCliPropose.safeParse({ target, path, ...(options['--summary'] === undefined ? {} : { summary: options['--summary'] }),
+      ...(options['--request-id'] === undefined ? {} : { requestId: options['--request-id'] }) })
     if (input.success) return { method: 'file.propose', input: input.data }
   }
   if (verb !== 'read') return

@@ -1,11 +1,12 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import {
-  FILE_CLI_BYTES, FILE_RETRY_AFTER_MS, FileCliInfo, FileCliPropose, FileCliRead, FileReadQuery, fileCliError, fileCliJson, officeStatusErrors,
+  FILE_CLI_BYTES, FileCliCommentAdd, FileCliCommentList, FileCliInfo, FileCliPropose, FileCliRead, FileReadQuery, fileCliError, fileCliJson, officeStatusErrors,
   type FileCliCard, type FileCliMethod, type FileCliResult, type FileReadItem
 } from '../../../packages/protocol/file'
 import type { FileRef, FileState } from '../../../packages/protocol/file'
 import type { ExtractionRevision, ExtractedText } from './extractor'
 import type { FileJobs } from './jobs'
+import { anchorUnit, fileProcessing } from './anchors'
 
 type Actor = { workspaceId: string; agentId: string; generation: number }
 type Node = Pick<FileCliCard, 'nodeId' | 'title'>
@@ -16,12 +17,13 @@ type Dependencies = {
   live(actor: Actor): boolean
   connected(agentId: string, nodeId: string): boolean
   jobs: Pick<FileJobs, 'read'>
-  edit?(actor: Actor, ref: FileRef, input: { path: string; summary?: string } | undefined, authorized: () => boolean): FileCliResult
+  edit?(actor: Actor, ref: FileRef, input: { path: string; summary?: string; requestId?: string } | undefined, authorized: () => boolean): FileCliResult
+  comment?(actor: Actor, ref: FileRef, input: FileCliCommentAdd | { from?: number }, authorized: () => boolean): FileCliResult
 }
 const defaultLimit = 20
 const fits = (value: FileCliResult) => Buffer.byteLength(fileCliJson(value), 'utf8') <= FILE_CLI_BYTES
 const processing = (revision: string | null): FileCliResult =>
-  ({ ok: true, untrusted: true, status: 'processing', revision, retry_after_ms: FILE_RETRY_AFTER_MS })
+  ({ ok: true, untrusted: true, ...fileProcessing(revision) })
 
 export class FileAgentReads {
   private secret = randomBytes(32)
@@ -51,7 +53,9 @@ export class FileAgentReads {
     }
     const read = method === 'file.read' ? FileCliRead.safeParse(input) : undefined
     const proposal = method === 'file.propose' ? FileCliPropose.safeParse(input) : undefined
-    const parsed = read ?? proposal ?? FileCliInfo.safeParse(input)
+    const comment = method === 'file.comment.add' ? FileCliCommentAdd.safeParse(input)
+      : method === 'file.comment.list' ? FileCliCommentList.safeParse(input) : undefined
+    const parsed = read ?? proposal ?? comment ?? FileCliInfo.safeParse(input)
     if (!parsed.success) return fileCliError('file_invalid_arguments')
     const { target } = parsed.data
     const byId = nodes.find(node => node.nodeId === target.toLowerCase())
@@ -62,8 +66,11 @@ export class FileAgentReads {
     const ref = { workspaceId: actor.workspaceId, nodeId: node.nodeId }
     const state = this.deps.state(ref)
     if (!state || !linked(node.nodeId)) return fileCliError('file_not_connected')
+    const authorized = () => this.deps.live(actor) && linked(node.nodeId)
     if (method === 'file.copy' || proposal?.success)
-      return this.deps.edit?.(actor, ref, proposal?.data, () => this.deps.live(actor) && linked(node.nodeId)) ?? fileCliError('file_failed')
+      return this.deps.edit?.(actor, ref, proposal?.data, authorized) ?? fileCliError('file_failed')
+    if (comment?.success)
+      return this.deps.comment?.(actor, ref, comment.data, authorized) ?? fileCliError('file_failed')
     if (!read?.success) return { ok: true, untrusted: true, file: publicCard(node, state) }
 
     const request = read.data
@@ -90,7 +97,7 @@ export class FileAgentReads {
       }
     }
     const current = () => this.deps.revision(ref, revision.hash)?.generation === revision.generation
-    const wanted = () => this.deps.live(actor) && linked(node.nodeId)
+    const wanted = authorized
     const outcome = this.deps.jobs.read(revision, actor.agentId + ':' + actor.generation, wanted, current)
     const result = outcome === 'processing' ? processing(revision.hash) : outcome === 'full' ? fileCliError('file_queue_full')
       : 'error' in outcome ? fileCliError(outcome.error)
@@ -141,8 +148,7 @@ function readPage(revision: ExtractionRevision, doc: ExtractedText, query: FileR
   for (let number = query.from; number < stop; number++) {
     const text = doc.units[number - 1], offset = number === query.from ? query.offset : 0
     const path = doc.anchors?.[number - 1]
-    const unit = revision.format === 'pdf' ? 'page' : revision.format === 'txt' ? 'line'
-      : revision.format === 'pptx' ? 'slide' : path?.startsWith('table:') ? 'cell' : 'paragraph'
+    const unit = anchorUnit(revision.format, path)
     const item = (end: number): FileReadItem => ({
       anchor: { unit, number, offset, quote: text.slice(offset, safeEnd(text, offset, Math.min(offset + 160, end))), ...(path ? { path } : {}) },
       text: text.slice(offset, end)

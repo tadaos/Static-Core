@@ -28,7 +28,12 @@ export function wireShutdown(core: Core, launches: Launches, { dispatcher }: Ser
     void flushLayout().then(() => launched).then(() => quitCodex()).then(() => dispatcher.close()).catch(() => {}).then(() => launches.invocations.close()).catch(() => {}).then(() => pipe.server?.close()).catch(() => {})
       .then(() => {
         // After every agent ended (the Codex resume ids harvested), while the registry still knows them.
-        try { requests.holdForRestart(holdLocator({ registry, nodeOf: (workspaceId, cardId) => requests.delivery.cardNode(workspaceId, cardId) })) } catch { /* Held nothing: they fail at boot. */ }
+        try {
+          requests.holdForRestart(holdLocator({
+            registry, nodeOf: (workspaceId, cardId) => requests.delivery.cardNode(workspaceId, cardId),
+            fileOrigin: (workspaceId, nodeId) => store.workspace(workspaceId).layout.nodes.some(node => node.id === nodeId && node.type === 'file')
+          }))
+        } catch { /* Held nothing: they fail at boot. */ }
         registry.close(); return terminals.close()
       }).catch(() => {}).finally(() => {
         // Component ports, package watchers, the decisions' observer and the router (its operations in flight end)

@@ -1,0 +1,9 @@
+# F4 · Correções da revisão de segurança
+
+- **DOCX.** A proposta é comparada com a revisão base fixada. Todas as partes `.rels` entram na conferência. Relações externas novas ou alteradas só passam como hiperlinks HTTP(S). A verificação também cobre modelos anexados, subdocumentos, frames, objetos, controles, `altChunk` e campos DDE, DDEAUTO, INCLUDETEXT e INCLUDEPICTURE nas partes do Word. Alterações de texto com controle de alterações e novos comentários continuam válidos quando preservam o conteúdo ativo da base.
+- **Original com modelo remoto.** A validação F3 permite abrir um DOCX cuja única ocorrência relevante seja um modelo remoto em `settings.xml.rels`. A prévia do card continua sem rede. Uma proposta pode conservar essa relação idêntica à base. Ao abrir o original ou a cópia no Office, o carregamento do modelo depende das políticas do Office e do `Zone.Identifier`.
+- **Cópias e exportação.** Cada par agente e card tem uma cópia ativa, liberada após aceitar a proposta ou publicar outra cópia. A vaga de abertura externa volta quando o shell responde, e o arquivo aberto permanece disponível para o aplicativo até a limpeza da pasta. O helper recebe 5 segundos fixos mais 1 segundo por MiB, arredondado para cima.
+- **PPTX.** Aceita texto em runs existentes nas notas de apresentador vinculadas, com a mesma comparação estrutural dos slides.
+- **Contrato.** Registra o `DENIED` observado pelo Fable no Codex somente leitura e o limite de autoria da raiz compartilhada entre agentes do workspace.
+
+**Verificação.** Typecheck e 58 testes Vitest focados passaram, incluindo o helper nativo do Windows. Os testes cobrem o modelo remoto original, relações novas e herdadas, campos em partes auxiliares, controle de alterações e comentários, notas do PPTX, substituição e liberação das cópias, reaberturas externas e o prazo de exportação. O Office e o smoke desktop ficaram sem execução. Sem gate, commit ou sessão paga.

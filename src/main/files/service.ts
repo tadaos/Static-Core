@@ -335,7 +335,7 @@ export class FileCards {
   }
 
   private buildState(ref: FileRef, record: FileRecord, status: FileStatus): FileState {
-    const proposals = pendingProposals(record).map(({ zone: _zone, workId: _workId, source, ...proposal }) => ({
+    const proposals = pendingProposals(record).map(({ zone: _zone, workId: _workId, workFile: _workFile, source, ...proposal }) => ({
       ...proposal, stale: source !== record.source_path || proposal.base !== record.revision || proposal.format !== record.format ||
         !['ready', 'unverified', 'capturing'].includes(status)
     }))

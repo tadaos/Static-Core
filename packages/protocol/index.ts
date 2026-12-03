@@ -6,6 +6,8 @@ import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNaviga
 import type { ActionGrantEdit, ActionGrantView, ComponentPresetResult, ComponentActionsView, ComponentActResult, ComponentBinding, ComponentCardSummary, ComponentSwitchResult,ComponentChanged, ComponentExposedView, ComponentHandshake, ComponentMessagesSeen, ComponentMissing, ComponentConfigChanged, ComponentSecretsState, StudioPreviewExposed, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewDraftResult, StudioPreviewLogEvent } from './components'
 import type { HookDiagnostics } from './hook-diagnostics'
 import type { FileDropInput, FileOpenInput, FileProposal, FileProposalInput, FileRef, FileReserveViewInput, FileSavedCopyInput, FileState, FileViewBinding, FileViewCommandInput, FileViewNotification, FileViewReservation } from './file'
+import type { FileAgentRequestPreview, FileAgentRequestRef, FileAgentRequestState, FileAgentTarget, FileAskAgentInput, FileComment,
+  FileCommentCreateInput, FileCommentDeleteInput, FileCommentsSnapshot, FileProcessing } from './file'
 import { FileNodeData } from './file'
 export * from './invocations'
 export * from './delivery'
@@ -223,6 +225,14 @@ export interface DesktopApi {
   fileProposalOpen(input: FileProposalInput): Promise<void>
   fileProposalDiscard(input: FileProposalInput): Promise<void>
   fileProposalFollowCopy(input: FileSavedCopyInput): Promise<FileState | null>
+  fileComments(ref: FileRef): Promise<FileCommentsSnapshot>
+  fileCommentCreate(input: FileCommentCreateInput): Promise<FileComment | FileProcessing>
+  fileCommentDelete(input: FileCommentDeleteInput): Promise<void>
+  onFileCommentsChanged(callback: (change: FileRef & { seq: number }) => void): () => void
+  fileAgentTargets(ref: FileRef): Promise<FileAgentTarget[]>
+  fileAgentRequestPreview(input: FileAskAgentInput): Promise<FileAgentRequestPreview>
+  fileAskAgent(input: FileAskAgentInput): Promise<FileAgentRequestState | FileProcessing>
+  fileAgentRequestState(input: FileAgentRequestRef): Promise<FileAgentRequestState>
   fileReleaseView(binding: FileViewBinding): Promise<void>
   fileViewCommand(input: FileViewCommandInput): Promise<void>
   onFileViewEvent(callback: (message: FileViewNotification) => void): () => void

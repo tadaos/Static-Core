@@ -22,7 +22,7 @@ async function* extract(format: FileFormat): AsyncGenerator<Fragment> {
   }
   if (format === 'docx' || format === 'pptx') {
     const { office } = await import('./office')
-    const baseline = proposal && format === 'pptx' ? await read('baseline') : undefined
+    const baseline = proposal ? await read('baseline') : undefined
     yield* office(bytes, format, proposal, baseline)
     return
   }

@@ -22,7 +22,7 @@ type Work = {
   ref: FileRef; id: string; actor: string; path: string; format: FileFormat; base: string
   source: string; initial: string; zone: string | null; pinned?: Stage
 }
-type Job = { actor: string; ref: FileRef; abort: AbortController; result?: FileCliResult }
+type Job = { actor: string; ref: FileRef; pair: string; abort: AbortController; result?: FileCliResult }
 type Dependencies = {
   cards: FileCards
   snapshots: FileSnapshots
@@ -31,7 +31,9 @@ type Dependencies = {
   revokeView(ref: FileRef, id: string): void
   previewRoot: string
   publishWindows: WindowsFileCopy['publish']
+  validateRequest?(ref: FileRef, agentId: string, requestId: string): void
 }
+type ProposalInput = { path: string; summary?: string; requestId?: string }
 
 const comparable = (path: string) => process.platform === 'win32' ? path.toLowerCase() : path
 const samePath = (left: string, right: string) => comparable(left) === comparable(right)
@@ -43,7 +45,7 @@ function cliFailure(error: unknown): FileCliResult {
   const extraction = FileExtractionError.safeParse(code)
   if (extraction.success) return fileCliError(extraction.data)
   const known = ['file_not_ready', 'file_not_connected', 'file_unsupported', 'file_invalid_path', 'file_work_not_found',
-    'file_format_mismatch', 'file_limit_exceeded', 'work_root_not_granted'] as const
+    'file_format_mismatch', 'file_limit_exceeded', 'work_root_not_granted', 'file_request_not_found'] as const
   const matched = known.find(value => value === code)
   if (matched) return fileCliError(matched)
   const status = fileProblem(error).status
@@ -55,8 +57,9 @@ function cliFailure(error: unknown): FileCliResult {
 export class FileProposals {
   private work = new Map<string, Work>()
   private jobs = new Map<string, Job>()
+  private active = new Set<string>()
   private roots = new Map<string, Promise<void>>()
-  private previews = new Map<string, { ref: FileRef; proposalId: string }>()
+  private opening = 0
   private previewsReady?: Promise<void>
   private receipts = new Map<string, { ref: FileRef; path: string; source: string; fingerprint: string }>()
   private actions = new Set<string>()
@@ -64,7 +67,7 @@ export class FileProposals {
 
   constructor(private deps: Dependencies) {}
 
-  edit(actor: Actor, ref: FileRef, input: { path: string; summary?: string } | undefined, authorized: () => boolean): FileCliResult {
+  edit(actor: Actor, ref: FileRef, input: ProposalInput | undefined, authorized: () => boolean): FileCliResult {
     try {
       const grant = this.deps.grant(actor)
       if (!grant) return { ok: false, untrusted: true, error: 'work_root_not_granted',
@@ -73,29 +76,41 @@ export class FileProposals {
       if (!input && !record.revision && status === 'capturing') return this.processing(null)
       if (input && extname(input.path).toLowerCase() === '.pdf')
         return fileCliError('file_unsupported')
+      if (input?.requestId) {
+        if (!this.deps.validateRequest) return fileCliError('file_request_not_found')
+        this.deps.validateRequest(ref, actor.agentId, input.requestId)
+      }
       const owner = actorKey(actor)
-      const key = JSON.stringify([owner, fileKey(ref), input?.path, input?.summary, input ? null : record.revision])
+      const pair = JSON.stringify([owner, fileKey(ref)])
+      const key = JSON.stringify([owner, fileKey(ref), input?.path, input?.summary, input?.requestId, input ? null : record.revision])
       const pending = this.jobs.get(key)
       if (pending) {
         if (pending.result) { this.jobs.delete(key); return pending.result }
         return this.processing(record.revision)
       }
-      if (this.jobs.size >= limit) return fileCliError('file_queue_full')
+      if (this.active.has(pair)) return this.processing(record.revision)
+      if (this.active.size >= limit) return fileCliError('file_queue_full')
       const abort = new AbortController()
       const deadline = AbortSignal.any([signal, abort.signal, AbortSignal.timeout(60_000)])
       const current = () => {
         deadline.throwIfAborted()
         if (!authorized()) throw new Error('file_not_connected')
       }
-      const job: Job = { actor: actor.agentId, ref, abort }
+      const job: Job = { actor: actor.agentId, ref, pair, abort }
       this.jobs.set(key, job)
+      this.active.add(pair)
       setImmediate(async () => {
         try {
           current()
           job.result = input
-            ? await this.propose(owner, ref, grant, input, deadline, current)
-            : await this.copy(owner, ref, grant.root, deadline, current)
+            ? await this.propose(pair, ref, grant, input, deadline, current)
+            : await this.copy(pair, owner, ref, grant.root, deadline, current)
         } catch (error) { job.result = cliFailure(error) }
+        finally { this.active.delete(pair) }
+        for (const [oldKey, old] of this.jobs) {
+          if (this.jobs.size <= 64) break
+          if (old.result && old !== job) this.jobs.delete(oldKey)
+        }
         const expire = setTimeout(() => { if (this.jobs.get(key) === job) this.jobs.delete(key) }, 60_000)
         expire.unref()
       })
@@ -107,19 +122,17 @@ export class FileProposals {
     return { ok: true, untrusted: true, status: 'processing', revision, retry_after_ms: FILE_RETRY_AFTER_MS }
   }
 
-  private async copy(actor: string, ref: FileRef, root: string, signal: AbortSignal, current: () => void): Promise<FileCliResult> {
+  private async copy(pair: string, actor: string, ref: FileRef, root: string, signal: AbortSignal, current: () => void): Promise<FileCliResult> {
     const { record } = this.deps.cards.editing(ref)
     const { revision: base, bytes, format, source_path: source } = record
     if (!base || bytes === null) throw new Error('file_not_ready')
-    const previous = [...this.work.values()].reverse().find(work => work.actor === actor && fileKey(work.ref) === fileKey(ref) &&
-      work.base === base && work.source === source && work.format === format)
-    if (previous) {
+    const previous = this.work.get(pair)
+    if (previous?.base === base && previous.source === source && previous.format === format) {
       const stat = await inspectSource(previous.path).catch(() => undefined)
       current()
       if (stat?.nlink === 1n && fingerprint(stat) === previous.initial)
         return { ok: true, untrusted: true, path: previous.path, revision: base }
     }
-    if (this.work.size >= limit) throw new Error('file_limit_exceeded')
     const id = randomUUID()
     const directory = join(root, 'edit-' + id)
     const path = join(directory, 'trabalho.' + format)
@@ -136,7 +149,7 @@ export class FileProposals {
       await inspectLocal(root, true)
       await mkdir(directory, { mode: 0o700 })
       created = true
-      if (format === 'pptx') pinned = await this.deps.snapshots.pinBase(ref, base, bytes, id)
+      if (format === 'docx' || format === 'pptx') pinned = await this.deps.snapshots.pinBase(ref, base, bytes, id)
       const zone = await readZone(source).catch(error => {
         if (fileProblem(error).status === 'missing') return null
         throw error
@@ -146,9 +159,9 @@ export class FileProposals {
       current()
       const latest = this.deps.cards.editing(ref).record
       if (latest.revision !== base || latest.format !== format || latest.source_path !== source) throw new Error('file_not_ready')
-      if (this.work.size >= limit) throw new Error('file_limit_exceeded')
-      this.work.set(comparable(directory), { ref, id, actor, path, format, base, source, zone, pinned, initial })
+      this.work.set(pair, { ref, id, actor, path, format, base, source, zone, pinned, initial })
       complete = true
+      if (previous) await this.retire(pair, previous)
       return { ok: true, untrusted: true, path, revision: base }
     } finally {
       if (!complete && pinned) await this.deps.snapshots.discard(pinned)
@@ -156,13 +169,20 @@ export class FileProposals {
     }
   }
 
-  private async propose(actor: string, ref: FileRef, grant: Grant, input: { path: string; summary?: string },
+  private async propose(pair: string, ref: FileRef, grant: Grant, input: ProposalInput,
       signal: AbortSignal, current: () => void): Promise<FileCliResult> {
     const path = localPath(input.path)
     const directory = dirname(path)
     if (!samePath(dirname(directory), grant.root)) throw invalidPath()
-    const work = this.work.get(comparable(directory))
-    if (!work || work.actor !== actor || fileKey(work.ref) !== fileKey(ref)) {
+    const work = this.work.get(pair)
+    if (!work || !samePath(dirname(work.path), directory)) {
+      const { record } = this.deps.cards.editing(ref)
+      const directoryName = comparable(basename(directory))
+      const existing = pendingProposals(record).find(saved => saved.author.id === grant.author.id &&
+        workName.test(directoryName) && saved.workId === directoryName.slice('edit-'.length) &&
+        saved.workFile !== undefined && samePath(saved.workFile, basename(path)) &&
+        saved.summary === (input.summary ?? '') && saved.requestId === input.requestId)
+      if (existing) return { ok: true, untrusted: true, proposal: this.deps.cards.state(ref)!.proposals!.find(p => p.id === existing.id)! }
       if (extname(path).toLowerCase() === '.pdf' || this.deps.cards.editing(ref).record.format === 'pdf')
         throw new Error('file_unsupported')
       throw new Error('file_work_not_found')
@@ -177,17 +197,18 @@ export class FileProposals {
       const base = work.pinned
       await this.deps.extractor.validateProposal({ format, bytes: stage.bytes }, signal,
         () => this.deps.snapshots.openStage(stage), { base: base && { bytes: base.bytes, open: () => this.deps.snapshots.openStage(base) } })
-      return await this.update(async () => {
+      const result: FileCliResult = await this.update(async () => {
         current()
         const { record } = this.deps.cards.editing(ref)
         const proposals = pendingProposals(record)
         const summary = input.summary ?? ''
-        let saved = proposals.find(p => p.workId === work.id && p.hash === stage.hash && p.summary === summary)
+        let saved = proposals.find(p => p.workId === work.id && p.hash === stage.hash && p.summary === summary && p.requestId === input.requestId)
         if (!saved) {
           if (proposals.length >= limit) throw new Error('file_limit_exceeded')
           const installed = await this.deps.snapshots.install(ref, stage, proposalPrefix)
           saved = { id: randomUUID(), hash: stage.hash, bytes: stage.bytes, format, base: work.base,
-            summary, author: grant.author, zone: work.zone, source: work.source, workId: work.id }
+            summary, author: grant.author, zone: work.zone, source: work.source, workId: work.id, workFile: basename(path),
+            ...(input.requestId ? { requestId: input.requestId } : {}) }
           try {
             current()
             this.deps.cards.updateProposals(ref, [...proposals, saved])
@@ -198,6 +219,9 @@ export class FileProposals {
         }
         return { ok: true, untrusted: true, proposal: this.deps.cards.state(ref)!.proposals!.find(p => p.id === saved.id)! }
       })
+      this.work.delete(pair)
+      await this.retire(pair, work)
+      return result
     } finally { await this.deps.snapshots.discard(stage) }
   }
 
@@ -222,7 +246,6 @@ export class FileProposals {
       const remaining = pendingProposals(record).filter(value => value.id !== proposal.id)
       this.deps.cards.updateProposals(ref, remaining)
       this.deps.revokeView(ref, proposal.id)
-      this.closePreviews(entry => fileKey(entry.ref) === fileKey(ref) && entry.proposalId === proposal.id)
       if (!remaining.some(value => value.hash === proposal.hash)) await this.deps.snapshots.remove(ref, proposal.hash, proposalPrefix)
     })
   }
@@ -280,8 +303,8 @@ export class FileProposals {
   async openExternal(input: FileProposalInput, launch: (path: string) => Promise<string>) {
     const { ref, proposal, signal } = this.require(input)
     const path = join(this.deps.previewRoot, 'proposal-' + randomUUID() + '.' + proposal.format)
-    if (this.previews.size >= limit) throw new Error('file_limit_exceeded')
-    this.previews.set(path, { ref, proposalId: proposal.id })
+    if (this.opening >= limit) throw new Error('file_limit_exceeded')
+    this.opening++
     let created = false
     try {
       await (this.previewsReady ??= this.cleanPreviews())
@@ -292,10 +315,9 @@ export class FileProposals {
       signal.throwIfAborted()
       if (await launch(path)) throw new Error('file_shell_failed')
     } catch (error) {
-      this.previews.delete(path)
       if (created) await removePreview(path)
       throw error
-    }
+    } finally { this.opening-- }
   }
 
   open(ref: FileRef, hash: string, bytes: number) {
@@ -306,7 +328,7 @@ export class FileProposals {
     const zone = await readZone(proposal.source) ?? proposal.zone
     current()
     if (process.platform === 'win32') {
-      return this.deps.snapshots.publishWindows(ref, proposal.hash, proposalPrefix, target, zone, signal, current, this.deps.publishWindows)
+      return this.deps.snapshots.publishWindows(ref, proposal.hash, proposal.bytes, proposalPrefix, target, zone, signal, current, this.deps.publishWindows)
     }
     return publishCopy(target, () => this.open(ref, proposal.hash, proposal.bytes), current, signal)
   }
@@ -317,7 +339,6 @@ export class FileProposals {
 
   revokeFiles(matches: (ref: FileRef) => boolean): void {
     this.revoke(job => matches(job.ref), work => matches(work.ref))
-    this.closePreviews(entry => matches(entry.ref))
     for (const [id, value] of this.receipts) if (matches(value.ref)) this.receipts.delete(id)
   }
 
@@ -338,12 +359,11 @@ export class FileProposals {
     this.revokeFiles(() => true)
   }
 
-  private closePreviews(matches: (preview: { ref: FileRef; proposalId: string }) => boolean): void {
-    for (const [path, entry] of this.previews) {
-      if (!matches(entry)) continue
-      this.previews.delete(path)
-      void removePreview(path)
+  private async retire(pair: string, work: Work): Promise<void> {
+    for (const [key, job] of this.jobs) {
+      if (job.pair === pair && job.result && 'path' in job.result && job.result.path === work.path) this.jobs.delete(key)
     }
+    await this.removeWork(work)
   }
 
   private async cleanPreviews() {

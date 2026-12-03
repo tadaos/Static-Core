@@ -12,7 +12,7 @@ export type TargetState = 'idle' | 'working' | 'waiting' | 'exited'
 export type Request = { id: string; origin: string; target: string; body: string; body_hash: string; delivery_state: Delivery; outcome: Outcome; reason: string | null; result: string | null; late_result: string | null; turn: string | null; candidate: string | null; created_at: number; operator_resolved_at?: number|null; client_deadline_at?:number|null;
   delivery_phase?: DeliveryState; target_binding?:string|null; attempt_id?:string|null; attempted_at?:number|null; confirmation?:string|null; resolution?:string|null; replacement_of?:string|null; restart_hold?:string|null }
 // A request the shutdown held (D47): the agent's conversation when the app closed and the sender's card.
-export type RestartHold = { provider: string; providerId: string; originNode: string | null }
+export type RestartHold = { provider: string; providerId: string; originNode: string | null; originKind?: 'file' }
 // The transport name stays for compatibility; user-visible prompts are only the sender's literal body.
 export function renderEnvelope(request: Request, _originTitle?: string) {
   return request.body

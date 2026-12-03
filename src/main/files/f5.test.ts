@@ -1,0 +1,154 @@
+import { randomUUID } from 'node:crypto'
+import { expect, it, vi } from 'vitest'
+import { FILE_CLI_BYTES, fileCliJson, type FileAnchor, type FileAskAgentInput, type FileFormat, type FileRef, type FileState } from '../../../packages/protocol/file'
+import { edgeConnections } from '../connections'
+import { Dispatcher } from '../dispatcher'
+import { Requests } from '../requests'
+import { SessionRegistry } from '../session-registry'
+import { Store } from '../store'
+import { FileAgentReads } from './agent-reads'
+import { FileAgentRequests } from './agent-requests'
+import { FileAnchors } from './anchors'
+import { FileComments } from './comments'
+import type { ExtractedText } from './extractor'
+import type { FileJobs } from './jobs'
+import { FileRecords } from './records'
+
+function fixture() {
+  const store = new Store(':memory:'), registry = new SessionRegistry('pipe'), requests = new Requests(store.db)
+  const workspace = store.create('P', process.cwd())
+  const workspaceId = workspace.id
+  const records = new FileRecords(store)
+  const position = { x: 0, y: 0 }
+  const node = records.create({ workspaceId, position }, { source_path: 'secret-original.txt', format: 'txt' })
+  const ref = { workspaceId, nodeId: node.id }
+  const target = registry.create(workspaceId, 'codex')
+  const other = registry.create(workspaceId, 'claude')
+  const targetNode = { id: randomUUID(), type: 'terminal' as const, schemaVersion: 1 as const, position, data: { sessionId: target.id, title: 'Agente de teste' } }
+  const otherNode = { ...targetNode, id: randomUUID(), data: { sessionId: other.id, title: 'Outro agente' } }
+  const terminalTarget = { nodeId: targetNode.id, agentId: target.id, generation: target.generation, name: targetNode.data.title }
+  const layout = { nodes: [node, targetNode, otherNode], edges: [{ id: 'file-edge', source: targetNode.id, target: node.id }] }
+  store.saveLayout(workspaceId, layout)
+  requests.connections = edgeConnections(store, registry).connected
+  const dispatcher = new Dispatcher(registry, requests, {}, undefined, () => [
+    { nodeId: node.id, type: 'file', title: node.data.title },
+    { nodeId: targetNode.id, type: 'terminal', title: targetNode.data.title, sessionId: target.id }
+  ])
+  let hash = 'a'.repeat(64), generation = 1, format: FileFormat = 'txt'
+  let document: ExtractedText = { units: ['linha 1', 'no começo, ação.'], bytes: 24, noText: false }
+  const state = (asked: FileRef): FileState | null => records.get(asked)
+    ? { ...asked, name: 'secret-original.txt', seq: 1, revision: { hash, bytes: 24, verified: true }, format, status: 'ready' }
+    : null
+  const revision = (asked: FileRef, revision: string) => state(asked) && revision === hash
+    ? { ...asked, hash, generation, bytes: 24, format } : undefined
+  const jobs = { read: vi.fn((): ReturnType<FileJobs['read']> => ({ document })) }
+  const anchors = new FileAnchors({ state, extractRevision: revision }, jobs)
+  const changed = vi.fn()
+  const comments = new FileComments({
+    db: store.db, anchors, state, changed, validateRequest: (...args) => agentRequests.validateResponse(...args)
+  })
+  const agentRequests = new FileAgentRequests({
+    requests, anchors, comments, state, title: () => 'Card de teste',
+    targets: asked => requests.connected(asked.nodeId, target.id) ? [terminalTarget] : [],
+    send: (input, body) => dispatcher.fileDispatch(input, body)
+  })
+  const reads = new FileAgentReads({
+    nodes: () => [{ nodeId: node.id, title: node.data.title }], state, revision, jobs,
+    connected: requests.connected.bind(requests), live: actor => registry.get(actor.agentId).active,
+    comment: (actor, ref, input, authorized) => comments.cli(ref, input, { kind: 'agent', id: actor.agentId, name: terminalTarget.name }, authorized)
+  })
+  dispatcher.useFiles(reads)
+  const anchor: FileAnchor = { unit: 'line', number: 2, offset: 11, quote: 'ação' }
+  return { store, registry, requests, dispatcher, ref, node, records, target, other, terminalTarget, changed, comments, agentRequests,
+    anchor, hash, anchors, jobs,
+    switchRevision: () => { hash = 'b'.repeat(64); generation++; comments.revisionChanged(ref) },
+    setDocument: (next: ExtractedText, nextFormat: FileFormat) => { document = next; format = nextFormat },
+    disconnect: () => store.saveLayout(workspaceId, { ...layout, edges: [] }),
+    close: async () => { await dispatcher.close(); registry.close(); store.close() }
+  }
+}
+
+it('uses the authenticated agent and validates the exact quote before storing; stale annotations cascade with the card', async () => {
+  const f = fixture()
+  try {
+    const input = { target: f.node.id, revision: f.hash, anchor: f.anchor, text: 'Minha anotação', id: randomUUID() }
+    f.jobs.read.mockReturnValueOnce('processing')
+    await expect(f.dispatcher.rpc(f.target, 'file.comment.add', input)).resolves.toMatchObject({ status: 'processing' })
+    expect(f.comments.list(f.ref).comments).toEqual([])
+    await expect(f.dispatcher.rpc(f.target, 'file.comment.add', { ...input, anchor: { ...f.anchor, quote: 'outra' } }))
+      .resolves.toMatchObject({ error: 'file_invalid_anchor' })
+    await expect(f.dispatcher.rpc(f.other, 'file.comment.add', input)).resolves.toMatchObject({ error: 'file_not_connected' })
+    await expect(f.dispatcher.rpc(f.target, 'file.comment.add', { ...input, author: { kind: 'person' } }))
+      .resolves.toMatchObject({ error: 'file_invalid_arguments' })
+    const added = await f.dispatcher.rpc(f.target, 'file.comment.add', input)
+    expect(added).toMatchObject({ ok: true, untrusted: true, comment: { id: input.id, author: { kind: 'agent', id: f.target.id }, stale: false } })
+    await expect(f.dispatcher.rpc(f.target, 'file.comment.add', input)).resolves.toEqual(added)
+    await expect(f.dispatcher.rpc(f.target, 'file.comment.add', { ...input, text: 'outro texto' })).resolves.toMatchObject({ error: 'file_comment_conflict' })
+    const person = { ...input, id: randomUUID(), anchor: { unit: 'line' as const, number: 1, quote: 'linha' } }
+    expect(f.comments.add(f.ref, person, { kind: 'person' }, () => true)).toMatchObject({ author: { kind: 'person' }, anchor: { offset: 0 } })
+    const initial = f.comments.list(f.ref)
+    expect(initial.comments).toHaveLength(2)
+    f.comments.remove(f.ref, person.id)
+    f.switchRevision()
+    expect(f.comments.list(f.ref)).toMatchObject({ seq: expect.any(Number), comments: [{ id: input.id, stale: true }] })
+    expect(f.changed.mock.lastCall?.[0].seq).toBeGreaterThan(initial.seq)
+    await expect(f.dispatcher.rpc(f.target, 'file.comment.add', { ...input, id: randomUUID() }))
+      .resolves.toMatchObject({ error: 'file_stale_revision' })
+    const listed = await f.dispatcher.rpc(f.target, 'file.comment.list', { target: f.node.id })
+    expect(listed).toMatchObject({ ok: true, untrusted: true, comments: [{ id: input.id }], next: null })
+    expect(JSON.stringify(listed)).not.toContain('secret-original.txt')
+    f.records.remove(f.ref)
+    expect(f.store.db.prepare('SELECT * FROM file_comments').all()).toEqual([])
+  } finally { await f.close() }
+})
+
+it('maps a DOCX preview paragraph across cells and bounds JSON even with escaped text', async () => {
+  const f = fixture()
+  try {
+    f.setDocument({ units: ['uma célula', 'abc abc'], bytes: 16, noText: false, anchors: ['table:1/row:1/cell:1', 'p:1'] }, 'docx')
+    const selection = { revision: f.hash, anchor: { unit: 'paragraph' as const, number: 1, path: 'p:1', quote: 'abc' } }
+    expect(() => f.anchors.check(f.ref, selection, 'person', () => true)).toThrow('file_invalid_anchor')
+    expect(f.anchors.check(f.ref, { ...selection, anchor: { ...selection.anchor, quote: 'abc abc' } }, 'person', () => true))
+      .toEqual({ unit: 'paragraph', number: 2, path: 'p:1', quote: 'abc abc', offset: 0 })
+    for (let index = 0; index < 20; index++) f.comments.add(f.ref, {
+      ...selection, id: randomUUID(), text: '\u202e'.repeat(2000), anchor: { ...selection.anchor, quote: '' }
+    }, { kind: 'person' }, () => true)
+    const output = f.comments.cli(f.ref, {}, { kind: 'person' }, () => true)
+    expect(output).toMatchObject({ ok: true, comments: expect.arrayContaining([expect.any(Object)]), next: expect.any(Number) })
+    expect(Buffer.byteLength(fileCliJson(output))).toBeLessThanOrEqual(FILE_CLI_BYTES)
+  } finally { await f.close() }
+})
+
+it('previews and enqueues the same bounded File prompt, tracks the linked result, and refuses a revoked edge', async () => {
+  const f = fixture()
+  try {
+    const { name: _name, ...target } = f.terminalTarget
+    const request: FileAskAgentInput = { ...f.ref, target, requestId: randomUUID(), text: 'Revise a seleção.',
+      selection: { revision: f.hash, anchor: f.anchor } }
+    const preview = f.agentRequests.preview(request)
+    if (preview.status !== 'ready') throw new Error('preview missing')
+    expect(preview.body).toContain('Card de teste')
+    expect(preview.body).toContain('"untrusted":true')
+    expect(preview.body).toContain(f.anchor.quote)
+    expect(preview.body).toContain('stcore file comment add')
+    expect(preview.body).toContain('stcore file propose')
+    expect(() => f.agentRequests.send({ ...request, previewHash: '9'.repeat(64) })).toThrow('file_request_changed')
+    const input = { ...request, previewHash: preview.hash }
+    expect(f.agentRequests.send(input)).toMatchObject({ status: 'queued', observation: false, proposal: false })
+    expect(f.requests.get(input.requestId)).toMatchObject({ body: preview.body, origin: f.node.id, target: f.target.id })
+    expect(f.agentRequests.send(input)).toMatchObject({ status: 'queued' })
+    expect(f.requests.pendingTarget(f.target.id)).toHaveLength(1)
+    f.requests.delivery.transition(input.requestId, 'prepare')
+    f.requests.delivery.transition(input.requestId, 'write')
+    f.requests.delivery.transition(input.requestId, 'confirm')
+    expect(f.agentRequests.state(input)).toMatchObject({ status: 'working' })
+    expect(() => f.agentRequests.validateResponse(f.ref, f.other.id, input.requestId)).toThrow('file_request_not_found')
+    await f.dispatcher.rpc(f.target, 'file.comment.add', { target: f.node.id, revision: f.hash, anchor: f.anchor,
+      text: 'Concluído', requestId: input.requestId })
+    await f.dispatcher.rpc(f.target, 'reply', { requestId: input.requestId, result: 'Concluído' })
+    expect(f.agentRequests.state(input)).toMatchObject({ status: 'replied', observation: true })
+    f.disconnect()
+    expect(() => f.agentRequests.send({ ...input, requestId: randomUUID() })).toThrow('file_not_connected')
+    expect(() => f.dispatcher.fileDispatch({ ...input, requestId: randomUUID() }, preview.body)).toThrow('file_not_connected')
+  } finally { await f.close() }
+})

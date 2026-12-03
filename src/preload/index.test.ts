@@ -54,6 +54,25 @@ it('uses webUtils for a native drop and sends only the resolved path with card g
   expect(electron.ipcRenderer.invoke).toHaveBeenLastCalledWith('file:open-dropped', input)
 })
 
+it('forwards the File observations and agent request IPC', async () => {
+  const api = electron.contextBridge.exposeInMainWorld.mock.calls.find(call => call[0] === 'stcore')![1] as DesktopApi
+  const ref = { workspaceId: 'workspace', nodeId: 'file' }
+  const add = { ...ref, id: 'comment', revision: 'hash', anchor: { unit: 'line' as const, number: 1, quote: '' }, text: 'Observação' }
+  const ask = { ...ref, requestId: 'request', target: { nodeId: 'terminal', agentId: 'agent', generation: 1 }, text: 'Revise' }
+  await api.fileCommentCreate(add)
+  expect(electron.ipcRenderer.invoke).toHaveBeenLastCalledWith('file:comment-create', add)
+  await api.fileAskAgent(ask)
+  expect(electron.ipcRenderer.invoke).toHaveBeenLastCalledWith('file:ask-agent', ask)
+  const notify = vi.fn()
+  const stop = api.onFileCommentsChanged(notify)
+  const listener = electron.ipcRenderer.on.mock.calls.at(-1)![1]
+  expect(electron.ipcRenderer.on).toHaveBeenLastCalledWith('file:comments-changed', listener)
+  listener({}, { ...ref, seq: 4 })
+  expect(notify).toHaveBeenCalledWith({ ...ref, seq: 4 })
+  stop()
+  expect(electron.ipcRenderer.removeListener).toHaveBeenLastCalledWith('file:comments-changed', listener)
+})
+
 it('forwards the live permission proof and revision for action grants', async () => {
   const api = electron.contextBridge.exposeInMainWorld.mock.calls.find(call => call[0] === 'stcore')![1] as DesktopApi
   const proof = { componentId: 'demo', manifestHash: 'a'.repeat(64), instance: 'instance', generation: 1 }

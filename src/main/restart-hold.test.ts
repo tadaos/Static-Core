@@ -69,6 +69,33 @@ function boot(store: Store) {
 }
 
 describe('D47: queued requests survive a restart', () => {
+  it('keeps a File origin through the target conversation restart', () => {
+    const f = before(), workspaceId = workspace(f.store), file = randomUUID()
+    const addFile = () => {
+      const current = f.store.workspace(workspaceId).layout
+      f.store.saveLayout(workspaceId, { nodes: [...current.nodes, {
+        id: file, type: 'file', schemaVersion: 1, position: { x: 0, y: 0 }, data: { title: 'Carta', format: 'txt' }
+      }], edges: [...current.edges, { id: 'file-edge', source: N, target: file }] })
+    }
+    addFile()
+    const row = f.first.requests.send(file, f.a1.id, 'Leia a carta')
+    const fileOrigin = (w: string, id: string) => f.store.workspace(w).layout.nodes.some(node => node.type === 'file' && node.id === id)
+    f.first.requests.holdForRestart(holdLocator({
+      registry: f.first.registry, nodeOf: (w, id) => f.first.requests.delivery.cardNode(w, id), fileOrigin
+    }))
+    const b = run(f.store), shell = b.shell()
+    layout(f.store, { [N]: shell.id })
+    addFile()
+    const agent = b.agent(shell.id)
+    b.prove(agent.id, CONV)
+    const held = new HeldRequests({
+      requests: b.requests, registry: b.registry, fileOrigin,
+      card: (_workspace, id) => id === N ? { sessionId: shell.id } : undefined
+    }, [])
+    held.settle()
+    expect(b.requests.get(row.id)).toMatchObject({ origin: file, target: agent.id, restart_hold: null, outcome: 'pending' })
+    expect(b.requests.connected(file, agent.id)).toBe(true)
+  })
   it('a request never pasted goes to the same conversation resumed in the card once proven, after its sender card is back, and is delivered', async () => {
     const f = before(), oldSender = f.store.workspace(workspace(f.store)).layout.nodes.find(n => n.id === M)!.data.sessionId as string
     shutdown(f)

@@ -21,7 +21,7 @@ export const FileProposal = z.object({
   id: z.string().uuid(), hash: FileHash, base: FileHash, bytes: z.number().int().min(0).max(FILE_MAX_BYTES),
   format: z.enum(['txt', 'docx', 'pptx']), summary: z.string().max(1000),
   author: z.object({ id: z.string().uuid(), name: z.string().max(200) }).strict(),
-  stale: z.boolean()
+  stale: z.boolean(), requestId: z.string().uuid().optional()
 }).strict()
 export type FileProposal = z.infer<typeof FileProposal>
 export const FileProposalInput = FileRef.extend({ proposalId: z.string().uuid() })
@@ -53,22 +53,69 @@ export const FILE_EXTRACT_UNITS = 100_000
 export const FILE_EXTRACT_TEXT_BYTES = 8 * 1024 * 1024
 export const FILE_EXTRACT_SLICE_CHARS = 32 * 1024
 export const FILE_RETRY_AFTER_MS = 500
+export const FILE_ANCHOR_QUOTE = 512
+export const FILE_COMMENT_LIMIT = 200
 
 const fileTarget = z.string().min(1).max(200)
 const fileStart = z.number().int().min(1).max(FILE_EXTRACT_UNITS)
 const fileLimit = z.number().int().min(1).max(100)
 export const FileCliInfo = z.object({ target: fileTarget }).strict()
-export const FileCliPropose = FileCliInfo.extend({ path: z.string().min(1).max(4096), summary: z.string().max(1000).optional() })
+export const FileCliPropose = FileCliInfo.extend({ path: z.string().min(1).max(4096), summary: z.string().max(1000).optional(), requestId: z.string().uuid().optional() })
 export const FileCliRead = z.union([
   FileCliInfo.extend({ from: fileStart.optional(), limit: fileLimit.optional() }),
   FileCliInfo.extend({ cursor: z.string().min(1).max(512) })
 ])
 export const FileReadQuery = z.object({ from: fileStart, offset: z.number().int().min(0).max(FILE_EXTRACT_TEXT_BYTES), limit: fileLimit }).strict()
 export type FileReadQuery = z.infer<typeof FileReadQuery>
-export type FileCliMethod = 'file.list' | 'file.info' | 'file.read' | 'file.copy' | 'file.propose'
+export type FileCliMethod = 'file.list' | 'file.info' | 'file.read' | 'file.copy' | 'file.propose' | 'file.comment.add' | 'file.comment.list'
 export type FileCliCard = Pick<FileState, 'nodeId' | 'format' | 'status' | 'revision'> & { title: string }
 export const FileOfficeAnchor = z.string().max(56).regex(/^(?:(?:p|slide):[1-9]\d{0,8}|table:[1-9]\d{0,8}\/row:[1-9]\d{0,8}\/cell:[1-9]\d{0,8})$/)
-export type FileReadItem = { anchor: { unit: 'page' | 'line' | 'paragraph' | 'cell' | 'slide'; number: number; offset: number; quote: string; path?: string }; text: string }
+export const FileAnchor = z.object({
+  unit: z.enum(['page', 'line', 'paragraph', 'cell', 'slide']), number: fileStart,
+  offset: FileReadQuery.shape.offset, quote: z.string().max(FILE_ANCHOR_QUOTE), path: FileOfficeAnchor.optional()
+}).strict()
+export type FileAnchor = z.infer<typeof FileAnchor>
+export type FileReadItem = { anchor: FileAnchor; text: string }
+const AnchorInput = FileAnchor.partial({ offset: true })
+const selectionInput = z.object({ revision: FileHash, anchor: AnchorInput }).strict()
+export type FileSelectionInput = z.infer<typeof selectionInput>
+const commentText = z.string().trim().min(1).max(2000)
+const commentId = z.string().uuid()
+export const FileCommentAuthor = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('person') }).strict(),
+  z.object({ kind: z.literal('agent'), id: z.string().uuid(), name: z.string().max(200) }).strict()
+])
+export type FileCommentAuthor = z.infer<typeof FileCommentAuthor>
+export type FileComment = { id: string; author: FileCommentAuthor; revision: string; anchor: FileAnchor;
+  text: string; createdAt: number; stale: boolean; requestId?: string }
+export const FileCommentCreateInput = FileRef.extend({
+  ...selectionInput.shape, text: commentText, id: commentId
+})
+export type FileCommentCreateInput = z.infer<typeof FileCommentCreateInput>
+export const FileCommentDeleteInput = FileRef.extend({ id: commentId })
+export type FileCommentDeleteInput = z.infer<typeof FileCommentDeleteInput>
+export const FileCliCommentAdd = FileCliInfo.extend({
+  revision: FileHash, anchor: FileAnchor, text: commentText, id: commentId.optional(), requestId: z.string().uuid().optional()
+})
+export type FileCliCommentAdd = z.infer<typeof FileCliCommentAdd>
+export const FileCliCommentList = FileCliInfo.extend({ from: z.number().int().min(1).max(FILE_COMMENT_LIMIT + 1).optional() })
+export type FileCommentsSnapshot = FileRef & { seq: number; comments: FileComment[] }
+export type FileProcessing = { status: 'processing'; revision: string | null; retry_after_ms: number }
+export type FileAgentTarget = { nodeId: string; agentId: string; generation: number; name: string }
+export const FileAskAgentInput = FileRef.extend({
+  target: z.object({ nodeId: z.string().uuid(), agentId: z.string().uuid(), generation: z.number().int().positive() }).strict(),
+  requestId: z.string().uuid(),
+  text: z.string().trim().min(1).max(4000).regex(/^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]*$/),
+  selection: selectionInput.optional(), previewHash: FileHash.optional()
+})
+export type FileAskAgentInput = z.infer<typeof FileAskAgentInput>
+export const FileAgentRequestRef = FileRef.extend({ requestId: z.string().uuid() })
+export type FileAgentRequestRef = z.infer<typeof FileAgentRequestRef>
+export type FileAgentRequestState = FileAgentRequestRef & {
+  status: 'queued' | 'working' | 'replied' | 'failed' | 'uncertain' | 'cancelled'
+  reason: string | null; observation: boolean; proposal: boolean
+}
+export type FileAgentRequestPreview = FileProcessing | { status: 'ready'; body: string; hash: string }
 export const FileExtractionError = z.enum([...Object.values(officeStatusErrors), 'file_extraction_failed', 'file_extraction_timeout', 'file_pptx_text_only'])
 export type FileExtractionError = z.infer<typeof FileExtractionError>
 export const FileExtractSlice = z.union([
@@ -82,14 +129,17 @@ export type FileExtractSlice = z.infer<typeof FileExtractSlice>
 export type FileCliError = FileExtractionError | 'file_invalid_arguments' | 'file_unauthorized' | 'file_transport' |
   'file_not_connected' | 'file_ambiguous' | 'file_not_ready' | 'file_invalid_cursor' | 'file_stale_cursor' |
   'file_range_invalid' | 'file_queue_full' | 'file_failed' | 'work_root_not_granted' | 'file_unsupported' |
-  'file_invalid_path' | 'file_work_not_found' | 'file_format_mismatch'
+  'file_invalid_path' | 'file_work_not_found' | 'file_format_mismatch' | 'file_invalid_anchor' | 'file_stale_revision' |
+  'file_comment_conflict' | 'file_request_not_found'
 export type FileCliResult = { untrusted: true } & (
   | { ok: false; error: FileCliError; hint?: string; candidates?: Pick<FileCliCard, 'nodeId' | 'title'>[] }
   | { ok: true; files: FileCliCard[] }
   | { ok: true; file: FileCliCard }
   | { ok: true; path: string; revision: string }
   | { ok: true; proposal: FileProposal }
-  | { ok: true; status: 'processing'; revision: string | null; retry_after_ms: number }
+  | ({ ok: true } & FileProcessing)
+  | { ok: true; comment: FileComment }
+  | { ok: true; comments: FileComment[]; next: number | null }
   | { ok: true; status: 'ready' | 'no_text'; revision: string; total: number; items: FileReadItem[]; truncated: boolean; cursor: string | null }
 )
 

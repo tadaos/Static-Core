@@ -109,7 +109,8 @@ export class FileExtractor {
       const anchors: string[] = []
       let bytes = 0, noText = true, parts: string[] = []
       while (allowed() && guest.mainFrame.url === url) {
-        const raw: unknown = await within(guest.mainFrame.executeJavaScript('window.stcoreExtractSlice()'), signal, 2500)
+        // The final proposal slice can also compare two complete Office packages.
+        const raw: unknown = await within(guest.mainFrame.executeJavaScript('window.stcoreExtractSlice()'), signal, check?.base ? 15_000 : 2500)
         if (!allowed() || guest.mainFrame.url !== url) break
         if (typeof raw !== 'string' || Buffer.byteLength(raw) > FILE_EXTRACT_SLICE_CHARS * 6 + 16384)
           throw new ExtractionFailure('file_extraction_failed')

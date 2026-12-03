@@ -1,6 +1,8 @@
 import { app, dialog, session, shell } from 'electron'
 import { join } from 'node:path'
-import { FileDropInput, FileOpenInput, FileProposalInput, FileRef, FileReserveViewInput, FileSavedCopyInput, FileViewBinding, FileViewCommandInput } from '../../../packages/protocol/file'
+import { FileAgentRequestRef, FileAskAgentInput, FileCommentCreateInput, FileCommentDeleteInput, FileDropInput,
+  FileOpenInput, FileProposalInput, FileRef, FileReserveViewInput, FileSavedCopyInput, FileViewBinding, FileViewCommandInput,
+  fileCliError, type FileAgentTarget } from '../../../packages/protocol/file'
 import { validateSelection } from '../files/paths'
 import { FileRecords } from '../files/records'
 import { FileCards } from '../files/service'
@@ -10,14 +12,18 @@ import { FileJobs } from '../files/jobs'
 import { FileSnapshots } from '../files/snapshots'
 import { FileViews } from '../files/views'
 import { FileProposals } from '../files/proposals'
+import { FileAnchors } from '../files/anchors'
+import { FileComments } from '../files/comments'
+import { FileAgentRequests } from '../files/agent-requests'
+import type { Dispatcher } from '../dispatcher'
 import { WindowsFileCopy } from '../files/windows-copy'
 import type { WebviewAttach } from '../webview-attach'
 import type { Core } from './core'
 import type { Launches } from './launches'
 import { liveAgent } from './portal'
 
-export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach) {
-  const { handle, store, window, state, links, requests } = core
+export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach, dispatcher: Pick<Dispatcher, 'fileDispatch'>) {
+  const { handle, store, window, state, links, requests, registry } = core
   const { closing } = launches
   const live = liveAgent(core, launches)
   const records = new FileRecords(store)
@@ -36,7 +42,7 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach)
     },
     validate: (format, stage, signal) => extractor.validate({ format, bytes: stage.bytes }, signal, () => snapshots.openStage(stage)),
     changed: value => send('file:changed', value),
-    revokeRevision: ref => { jobs.revoke(ref); views.revoke(ref, null) },
+    revokeRevision: ref => { jobs.revoke(ref); views.revoke(ref, null); comments.revisionChanged(ref) },
     revoke: ref => { jobs.revoke(ref); views.revoke(ref) }
   })
   const views = new FileViews({
@@ -50,6 +56,7 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach)
     cards, snapshots, extractor,
     previewRoot: join(app.getPath('userData'), 'file-proposal-previews'),
     publishWindows: (...args) => helper.publish(...args),
+    validateRequest: (...args) => agentRequests.validateResponse(...args),
     revokeView: (ref, id) => views.revoke(ref, id),
     grant: actor => {
       const agent = core.registry.get(actor.agentId)
@@ -58,6 +65,29 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach)
         node.type === 'terminal' && node.data.sessionId === (agent.shellId ?? agent.id))
       return { root: agent.workRoot, author: { id: agent.id, name: node?.data.title ?? agent.provider } }
     }
+  })
+  const anchors = new FileAnchors(cards, jobs)
+  const comments = new FileComments({
+    db: store.db, anchors, state: ref => cards.state(ref),
+    changed: value => send('file:comments-changed', value),
+    validateRequest: (...args) => agentRequests.validateResponse(...args)
+  })
+  const targets = (ref: FileRef): FileAgentTarget[] => {
+    cards.editing(ref)
+    return store.workspace(ref.workspaceId).layout.nodes.flatMap(node => {
+      if (node.type !== 'terminal' || !node.data.sessionId) return []
+      try {
+        const agent = registry.agentForCard(node.data.sessionId)
+        if (!agent || agent.providerChanged || (agent.provider === 'pwsh' && !agent.rawPreset) || !registry.invocationEligible(agent.id) ||
+          !requests.connected(ref.nodeId, agent.id)) return []
+        return [{ nodeId: node.id, agentId: agent.id, generation: agent.generation, name: node.data.title }]
+      } catch { return [] }
+    })
+  }
+  const agentRequests = new FileAgentRequests({
+    requests, anchors, comments, targets, state: ref => cards.state(ref),
+    title: ref => store.workspace(ref.workspaceId).layout.nodes.find(node => node.id === ref.nodeId)?.data.title ?? ref.nodeId,
+    send: (input, body) => dispatcher.fileDispatch(input, body)
   })
   core.registry.onRevoke(id => proposals.revokeAgent(id))
   const reads = new FileAgentReads({
@@ -68,7 +98,15 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach)
     live: actor => !state.shuttingDown && live(actor),
     connected: (agentId, nodeId) => requests.connected(agentId, nodeId),
     jobs,
-    edit: (...args) => proposals.edit(...args)
+    edit: (...args) => proposals.edit(...args),
+    comment: (actor, ref, input, authorized) => {
+      const agent = registry.get(actor.agentId)
+      if (!registry.invocationEligible(agent.id) || (agent.provider === 'pwsh' && !agent.rawPreset))
+        return fileCliError('file_unauthorized')
+      const node = store.workspace(ref.workspaceId).layout.nodes.find(node =>
+        node.type === 'terminal' && node.data.sessionId === (agent.shellId ?? agent.id))
+      return comments.cli(ref, input, { kind: 'agent', id: agent.id, name: node?.data.title ?? agent.provider }, authorized)
+    }
   })
   const pick = async (workspaceId: string, title: string) => {
     const result = await dialog.showOpenDialog(window, {
@@ -140,6 +178,20 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach)
   handle('file:proposal-open', raw => proposals.openExternal(FileProposalInput.parse(raw), path => shell.openPath(path)))
   handle('file:proposal-discard', raw => proposals.discard(FileProposalInput.parse(raw)))
   handle('file:proposal-follow-copy', raw => proposals.follow(FileSavedCopyInput.parse(raw)))
+  handle('file:comments', raw => comments.list(FileRef.parse(raw)))
+  handle('file:comment-create', raw => {
+    const { workspaceId, nodeId, ...input } = FileCommentCreateInput.parse(raw)
+    const ref = { workspaceId, nodeId }
+    return comments.add(ref, input, { kind: 'person' }, () => !!cards.state(ref))
+  })
+  handle('file:comment-delete', raw => {
+    const { workspaceId, nodeId, id } = FileCommentDeleteInput.parse(raw)
+    return comments.remove({ workspaceId, nodeId }, id)
+  })
+  handle('file:agent-targets', raw => targets(FileRef.parse(raw)))
+  handle('file:agent-request-preview', raw => agentRequests.preview(FileAskAgentInput.parse(raw)))
+  handle('file:ask-agent', raw => agentRequests.send(FileAskAgentInput.parse(raw)))
+  handle('file:agent-request-state', raw => agentRequests.state(FileAgentRequestRef.parse(raw)))
   handle('file:reserve-view', raw => views.reserve(FileReserveViewInput.parse(raw)))
   handle('file:release-view', raw => views.release(FileViewBinding.parse(raw)))
   handle('file:view-command', raw => views.command(FileViewCommandInput.parse(raw)))

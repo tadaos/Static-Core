@@ -24,12 +24,11 @@ export function edgeConnections(store: Store, registry: SessionRegistry) {
   function resolve(origin: string, target: string): LinkActivity | undefined {
     if (origin === target) return
     const from = cardOf(origin)
-    // v2 V5 (§6.4 §23): a component's dispatch has its node as origin; the edge is the same in both directions.
-    // Only a component node is ever such an origin (never a note or a Portal).
+    // Component dispatch and a person's File request carry their card node as origin.
     if (!from) {
       const to = cardOf(target)
       const layout = to && layoutOf(to.workspaceId)
-      if (!layout?.nodes.some(node => node.id === origin && node.type === 'component')) return
+      if (!layout?.nodes.some(node => node.id === origin && (node.type === 'component' || node.type === 'file'))) return
       const edge = resolve(target, origin)
       if (edge) return { workspace: edge.workspace, from: edge.to, to: edge.from }
       return

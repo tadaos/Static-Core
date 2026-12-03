@@ -43,7 +43,7 @@ else void app.whenReady().then(() => {
   const services = createDispatcher(core, launches)
   const attach = new WebviewAttach(core.window.webContents)
   const edges = wirePortalAndEdges(core, launches, services, attach)
-  const files = wireFiles(core, launches, attach)
+  const files = wireFiles(core, launches, attach, services.dispatcher)
   services.dispatcher.useFiles(files.reads)
   const cards = wireCardSync(core, launches)
   let autoResume: AutoResume | undefined

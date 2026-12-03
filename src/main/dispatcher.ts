@@ -18,7 +18,7 @@ import type { PortalLifecycle } from './portal/lifecycle'
 import { publicPortalUrl } from './portal/navigation'
 import type { ComponentReads } from './components/agent-reads'
 import type { FileAgentReads } from './files/agent-reads'
-import { fileCliError } from '../../packages/protocol/file'
+import { fileCliError, type FileAskAgentInput } from '../../packages/protocol/file'
 import { performance } from 'node:perf_hooks'
 import { RAW_INPUT_MAX, decodeRawKeys } from './raw-keys'
 export type TuiDelivery = {
@@ -48,7 +48,7 @@ export type ShellDelivery = {
 }
 // What a shell may run as one command line: one line, no control characters, at most 512 characters (prefill's rule).
 export const shellCommandOk = (text: string) => /^[^\p{Cc}\p{Cf}]{1,512}$/u.test(text)
-export type WorkspaceName = { nodeId: string; title: string; type: 'terminal'|'note'|'portal'; sessionId?: string }
+export type WorkspaceName = { nodeId: string; title: string; type: 'terminal'|'note'|'portal'|'file'; sessionId?: string }
 export type DeliveryResult = { state: 'not_ready'|'attempted'|'unknown'|'failed'; reason?: string }
 export type Deliver = (input: { sessionId: string; generation: number; envelope: string; signal: AbortSignal; onAttempt: () => void }) => Promise<DeliveryResult>
 // Why an active agent that is not eligible gets nothing: its typed invocation has not started, or it left its shell.
@@ -236,6 +236,19 @@ export class Dispatcher {
     if (row.delivery_phase === 'unknown' || row.outcome === 'unknown') return 'uncertain'
     return 'pending'
   }
+  fileDispatch(input: FileAskAgentInput, body: string): void {
+    const { workspaceId, nodeId, target, requestId } = input
+    const agent = this.registry.list(workspaceId).find(session => session.id === target.agentId)
+    if (!agent || agent.providerChanged || (agent.provider === 'pwsh' && !agent.rawPreset) || !this.registry.invocationEligible(agent.id))
+      throw new Error('file_agent_changed')
+    const binding = this.binding(agent.id)
+    if (!binding || binding.nodeId !== target.nodeId || binding.generation !== target.generation)
+      throw new Error('file_agent_changed')
+    if (!this.names?.(workspaceId).some(node => node.nodeId === nodeId && node.type === 'file') ||
+        !this.requests.connected(nodeId, agent.id)) throw new Error('file_not_connected')
+    this.requests.delivery.send(nodeId, binding, body, requestId)
+    void this.pump(agent.id)
+  }
   queueState(input:unknown) {
     const {workspaceId,nodeId}=QueueStateInput.parse(input)
     const node=this.names?.(workspaceId).find(n=>n.nodeId===nodeId && n.type==='terminal')
@@ -265,8 +278,9 @@ export class Dispatcher {
       const card=this.registry.list(authority.workspaceId).find(s=>s.id===cardId)
       const agent=card?this.registry.agentForCard(card.id):undefined
       if(!agent || (agent.provider==='pwsh' && !agent.rawPreset))return undefined
-      const origin=this.registry.list(authority.workspaceId).find(s=>s.id===this.requests.get(parsed.requestId).origin)
-      if(!origin?.active)throw new Error('target_unavailable')
+      const originId=this.requests.get(parsed.requestId).origin
+      const origin=this.registry.list(authority.workspaceId).find(s=>s.id===originId)
+      if(!origin?.active && !nodes.some(n=>n.nodeId===originId && n.type==='file'))throw new Error('target_unavailable')
       return this.binding(agent.id)
     }})
     const targets = new Set([parsed.binding.agentId])
@@ -606,7 +620,8 @@ export class Dispatcher {
     }
     if (method === 'hook.event') return this.hook(session, input)
     if (method === 'list') return this.listing(session)
-    if (method === 'file.list' || method === 'file.info' || method === 'file.read' || method === 'file.copy' || method === 'file.propose') {
+    if (method === 'file.list' || method === 'file.info' || method === 'file.read' || method === 'file.copy' ||
+        method === 'file.propose' || method === 'file.comment.add' || method === 'file.comment.list') {
       const actor = { workspaceId: session.workspaceId, agentId: session.id, generation: session.generation }
       return this.files?.run(actor, method, input) ?? fileCliError('file_failed')
     }

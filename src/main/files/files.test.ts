@@ -224,7 +224,12 @@ it('keeps a frozen proposal across a source refresh, exports exclusively and fol
     expect(proposed).toMatchObject({ ok: true, proposal: { base: copy.revision, stale: true, summary: 'Emenda' } })
     if (!proposed.ok || !('proposal' in proposed)) throw new Error('propose failed')
     expect(await edit({ path: copy.path, summary: 'Emenda' })).toEqual(proposed)
-    await writeFile(copy.path, 'alteração posterior')
+    await expect(readFile(copy.path)).rejects.toMatchObject({ code: 'ENOENT' })
+    const nextCopy = await edit()
+    expect(nextCopy).toMatchObject({ ok: true, path: expect.any(String) })
+    if (!nextCopy.ok || !('path' in nextCopy)) throw new Error('copy failed')
+    expect(nextCopy.path).not.toBe(copy.path)
+    expect(await readFile(nextCopy.path, 'utf8')).toBe('nova versão')
     const input = { ...ref, proposalId: proposed.proposal.id }
     expect(proposals.snapshot(ref, proposed.proposal.hash, input.proposalId)).toMatchObject({ format: 'txt' })
     const target = join(f.root, 'resultado.txt')
@@ -243,8 +248,9 @@ it('keeps a frozen proposal across a source refresh, exports exclusively and fol
       if (process.platform === 'win32') expect(await readFile(path + ':Zone.Identifier', 'utf8')).toContain('ZoneId=3')
       return ''
     })
-    await proposals.openExternal(input, launch)
-    expect(launch).toHaveBeenCalledTimes(1)
+    for (let attempt = 0; attempt < 10; attempt++) await proposals.openExternal(input, launch)
+    expect(launch).toHaveBeenCalledTimes(10)
+    expect(await readFile(launch.mock.calls[0][0], 'utf8')).toBe('proposta pronta')
     f.cards.deactivate(ref.workspaceId)
     expect(f.cards.state(ref)?.proposals).toMatchObject([proposed.proposal])
     await proposals.follow({ ...ref, receipt: saved!.receipt })
@@ -257,3 +263,40 @@ it('keeps a frozen proposal across a source refresh, exports exclusively and fol
     await f.dispose()
   }
 }, 30000)
+
+it('keeps one editable copy per agent and card without sharing an eight-copy quota', async () => {
+  const f = await fixture()
+  const root = await prepareWorkRoot(f.root, f.workspace.id)
+  const proposals = new FileProposals({
+    cards: f.cards, snapshots: f.snapshots, extractor: { validateProposal: vi.fn() },
+    grant: actor => ({ root, author: { id: actor.agentId, name: 'Terminal' } }), revokeView: vi.fn(),
+    previewRoot: join(f.root, 'previews'), publishWindows: vi.fn()
+  })
+  try {
+    const { ref } = f.create()
+    await f.cards.refresh(ref)
+    const agents = Array.from({ length: 9 }, () => ({ workspaceId: ref.workspaceId, agentId: randomUUID(), generation: 1 }))
+    const copy = (actor: typeof agents[number], card = ref) => vi.waitFor(() => {
+      const result = proposals.edit(actor, card, undefined, () => true)
+      expect(result).not.toMatchObject({ status: 'processing' })
+      if (!('path' in result)) throw new Error(JSON.stringify(result))
+      return result.path
+    })
+    const paths: string[] = []
+    for (const agent of agents) paths.push(await copy(agent))
+    const original = paths[0]
+    await writeFile(original, 'trabalho em andamento')
+    const replacement = await copy(agents[0])
+    expect(replacement).not.toBe(original)
+    await expect(readFile(original)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(replacement, 'utf8')).toBe('primeira versão')
+    expect(await readFile(paths[8], 'utf8')).toBe('primeira versão')
+    const second = f.create().ref
+    await f.cards.refresh(second)
+    expect(await copy(agents[0], second)).not.toBe(replacement)
+    expect(await readdir(root)).toHaveLength(10)
+  } finally {
+    proposals.close()
+    await f.dispose()
+  }
+})

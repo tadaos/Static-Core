@@ -10,9 +10,10 @@ export type HoldDeps = {
   registry: Pick<SessionRegistry, 'get' | 'lastAgent'>
   // A card's node in the saved layout, by the card's session id.
   nodeOf(workspaceId: string, cardId: string): string | undefined
+  fileOrigin?(workspaceId: string, nodeId: string): boolean
 }
 // Only an agent whose conversation is known (confirmed by a hook, discovered, or harvested at exit) is held for.
-export function holdLocator({ registry, nodeOf }: HoldDeps) {
+export function holdLocator({ registry, nodeOf, fileOrigin }: HoldDeps) {
   return (row: Request): { binding: DeliveryBinding; hold: RestartHold } | undefined => {
     try {
       const agent = registry.get(row.target), cardId = agent.shellId ?? agent.id
@@ -21,9 +22,14 @@ export function holdLocator({ registry, nodeOf }: HoldDeps) {
       const bound = row.target_binding ? JSON.parse(row.target_binding) as DeliveryBinding : undefined
       const nodeId = bound?.nodeId ?? nodeOf(agent.workspaceId, cardId)
       if (!nodeId) return undefined
-      let originNode: string | null = null
-      try { const origin = registry.get(row.origin); originNode = nodeOf(origin.workspaceId, origin.shellId ?? origin.id) ?? null } catch { /* An unknown sender keeps its id. */ }
-      return { binding: bound ?? { workspaceId: agent.workspaceId, nodeId, cardId, agentId: agent.id, generation: agent.generation }, hold: { provider: last.provider, providerId: last.providerId, originNode } }
+      const hold: RestartHold = { provider: last.provider, providerId: last.providerId, originNode: null }
+      if (fileOrigin?.(agent.workspaceId, row.origin)) {
+        hold.originNode = row.origin
+        hold.originKind = 'file'
+      } else {
+        try { const origin = registry.get(row.origin); hold.originNode = nodeOf(origin.workspaceId, origin.shellId ?? origin.id) ?? null } catch { /* An unknown sender keeps its id. */ }
+      }
+      return { binding: bound ?? { workspaceId: agent.workspaceId, nodeId, cardId, agentId: agent.id, generation: agent.generation }, hold }
     } catch { return undefined }
   }
 }
@@ -34,6 +40,7 @@ export type SettleDeps = {
   // A Terminal node's session id as the layout has it now (the last run's until the card is reopened); undefined when
   // the node is gone.
   card(workspaceId: string, nodeId: string): { sessionId?: string } | undefined
+  fileOrigin?(workspaceId: string, nodeId: string): boolean
 }
 type Held = Request & { hold: RestartHold }
 type Decision = 'wait' | { fail: string } | { origin: string; binding: DeliveryBinding }
@@ -89,6 +96,10 @@ export class HeldRequests {
   }
   // The sender's card as it runs now: its agent once started, else its shell.
   private origin(workspaceId: string, row: Held): { id: string } | Exclude<Decision, { origin: string }> {
+    if (row.hold.originKind === 'file') {
+      const id = row.hold.originNode
+      return id && this.deps.fileOrigin?.(workspaceId, id) ? { id } : { fail: 'origin_exited' }
+    }
     const node = row.hold.originNode ? this.deps.card(workspaceId, row.hold.originNode) : undefined
     if (!node) return { fail: 'origin_exited' }
     if (!this.resumed(workspaceId, row.hold.originNode!)) return 'wait'

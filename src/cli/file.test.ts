@@ -41,3 +41,21 @@ it('passes the work path and summary as literal values and rejects extra proposa
   await expect(runFileCli(['propose', 'Carta', path, '--summary'], credentials, call).then(decode)).resolves.toMatchObject({ exit: 1, error: 'file_invalid_arguments' })
   expect(commandHelp(['file', '--help'])).toContain('ZipArchiveMode')
 })
+
+it('accepts a file read anchor as JSON or base64url and exposes no agent edit or delete verb', async () => {
+  const call = vi.fn<FileCliCall>().mockResolvedValue({ ok: true, untrusted: true, comments: [], next: null })
+  const revision = 'a'.repeat(64)
+  const anchor = { unit: 'line', number: 2, offset: 3, quote: 'ação' }
+  const json = JSON.stringify(anchor), token = Buffer.from(json).toString('base64url')
+  for (const value of [json, token]) {
+    const args = ['comment', 'add', 'Notas', 'Ajustar a data', '--revision', revision, '--anchor', value]
+    await expect(runFileCli(args, credentials, call).then(decode)).resolves.toMatchObject({ exit: 0 })
+    expect(call).toHaveBeenLastCalledWith(credentials, 'file.comment.add',
+      expect.objectContaining({ target: 'Notas', text: 'Ajustar a data', revision, anchor }), { timeoutMs: 3000 })
+  }
+  await runFileCli(['comment', 'list', 'Notas', '--from', '4'], credentials, call)
+  expect(call).toHaveBeenLastCalledWith(credentials, 'file.comment.list', { target: 'Notas', from: 4 }, { timeoutMs: 3000 })
+  await expect(runFileCli(['comment', 'delete', 'Notas', 'x'], credentials, call).then(decode))
+    .resolves.toMatchObject({ exit: 1, error: 'file_invalid_arguments' })
+  expect(commandHelp(['file', '--help'])).toContain('stcore file comment add')
+})

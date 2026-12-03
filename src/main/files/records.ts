@@ -12,7 +12,7 @@ export type FileRecord = {
   verified: number | null
   proposals: string
 }
-export type SavedProposal = Omit<FileProposal, 'stale'> & { source: string; zone: string | null; workId: string }
+export type SavedProposal = Omit<FileProposal, 'stale'> & { source: string; zone: string | null; workId: string; workFile?: string }
 export const pendingProposals = (record: FileRecord): SavedProposal[] => JSON.parse(record.proposals)
 export type SavedFile = Pick<FileRecord, 'source_path' | 'format'>
 export type FileSnapshot = { hash: string; fingerprint: string; bytes: number; verified: boolean }

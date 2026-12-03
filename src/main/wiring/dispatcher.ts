@@ -26,7 +26,7 @@ export function createDispatcher(core: Core, launches: Launches) {
   const { store, requests, registry, terminals, roleList } = core
   // Card names for `stcore` targets, read from the saved layout of the caller's workspace only (Plano §16, L1.2).
   const workspaceNames = (workspaceId: string): WorkspaceName[] => store.workspace(workspaceId).layout.nodes.flatMap(node =>
-    node.type === 'terminal' || node.type === 'note' || node.type === 'portal' ? [{ nodeId: node.id, title: node.data.title, type: node.type, ...(node.type === 'terminal' && node.data.sessionId ? { sessionId: node.data.sessionId } : {}) }] : [])
+    node.type === 'terminal' || node.type === 'note' || node.type === 'portal' || node.type === 'file' ? [{ nodeId: node.id, title: node.data.title, type: node.type, ...(node.type === 'terminal' && node.data.sessionId ? { sessionId: node.data.sessionId } : {}) }] : [])
   // Adapters and `stcore check` address the agent (invocation id); its screen is its shell's PTY (agentTerminal).
   const agentScreens = agentTerminal(registry, terminals)
   // `stcore notify` (5.62): a system notification, only when the user asked to be told (the skill says so).

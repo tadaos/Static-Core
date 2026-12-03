@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import type { NodeProps } from '@xyflow/react'
-import type { FileState, FileViewBinding, FileViewCommand, FileViewEvent, FileViewReservation } from '../../../packages/protocol/file'
+import type { FileAgentRequestState, FileComment, FileSelectionInput, FileState, FileViewBinding, FileViewCommand, FileViewEvent, FileViewReservation } from '../../../packages/protocol/file'
 import { stepZoom } from '../../file-viewer/layout'
 import { api } from '../api'
 import { CardTitle } from '../card-title'
@@ -10,6 +10,9 @@ import { attachInTurn } from './attach-queue'
 import { CardHeader, Context, Ports, Shield, useDropTarget, type CardBodyProps } from './context'
 import { ACTION_LABEL, BLOCKED, STATUS, formatNotice, newerState, nodeFormat, previewKey, previewProblem, proposalError, proposalTitle, proposalView, revisionLabel, shownProposal, stepMatch, unitName, unitStep, zoomLabel, type FileAction, type PreviewError, type ProposalAction, type ProposalResult, type ProposalView } from './file-state'
 import { FileProposals } from './FileProposals'
+import { FileComments } from './FileComments'
+import { FileAsk } from './FileAsk'
+import { anchorTarget, freshSnapshot, requestLine, selectionAnchor, sortComments, untilReady, type AnchorTarget, type Selected } from './file-notes'
 
 const clean = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 const ATTACH_TIMEOUT = 35000
@@ -88,7 +91,7 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
   const [scale, setScale] = useState(1)
   const [query, setQuery] = useState(''), [results, setResults] = useState<Results | null>(null), [showResults, setShowResults] = useState(false)
   const [position, setPosition] = useState<{ page: number; total: number } | null>(null), [typedPage, setTypedPage] = useState<string | null>(null)
-  const [selected, setSelected] = useState(0)
+  const [selected, setSelected] = useState<Selected | null>(null)
   // Fitted to the width until the reader picks a zoom (the page refits on every resize while fitted); the scale shown
   // is the one the page reports.
   const [fitting, setFitting] = useState(true)
@@ -112,14 +115,18 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
       if (!sent.current.wrap) command({ type: 'wrap', on: false })
       command(sent.current.fitting ? { type: 'fit' } : { type: 'zoom', scale: sent.current.scale })
       if (sent.current.query.trim()) { searched.current = sent.current.query; command({ type: 'search', query: sent.current.query }) }
+      // F5: a note clicked while a proposal was shown goes to its place once the original is back.
+      const target = pendingTarget.current
+      pendingTarget.current = null
+      if (target && !binding.current?.proposalId) goToTarget(target)
     } else if (event.type === 'error') setProblem(event.code)
     else if (event.type === 'pages') setPosition({ page: event.page, total: event.total })
     else if (event.type === 'searchResults') { setResults(event); setHit(event.matches.length ? 0 : -1) }
-    else if (event.type === 'selection') setSelected(event.text.length)
+    else if (event.type === 'selection') setSelected(event.text ? { text: event.text, page: event.page } : null)
     else if (event.type === 'zoom') setScale(event.scale)
     else if (event.type === 'noText') setNoText(true)
   }), [])
-  useEffect(() => { setResults(null); setPosition(null); setSelected(0); setNoText(false); setHit(-1) }, [reservation?.binding.viewId])
+  useEffect(() => { setResults(null); setPosition(null); setSelected(null); setNoText(false); setHit(-1) }, [reservation?.binding.viewId])
   // The webview's element tells when it attached: the next card may then attach its own.
   const view = useRef<HTMLWebViewElement>(null)
   useEffect(() => {
@@ -177,6 +184,60 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
     if (!saved) return
     void api.fileProposalFollowCopy({ ...ref, receipt: saved.receipt }).then(() => setSaved(null), fail)
   }
+  // F5 · Observações (contrato 6.6, F5): main's list for this card, read again on each change event; a reply older than
+  // the newest event is dropped. Notes and requests anchor to the original's preview only (a proposal has its own
+  // revision): the selection there, else the unit on screen.
+  const [comments, setComments] = useState<FileComment[]>([])
+  const [panel, setPanel] = useState<'comments' | 'ask' | null>(null)
+  // Closing a panel (✕, Esc, a request sent) gives the focus back to its button in the bar, never to the page's body.
+  const toggles = { comments: useRef<HTMLButtonElement>(null), ask: useRef<HTMLButtonElement>(null) }
+  const closePanel = (which: 'comments' | 'ask') => { setPanel(null); requestAnimationFrame(() => toggles[which].current?.focus()) }
+  useEffect(() => {
+    let alive = true, newest = 0
+    const load = () => void api.fileComments({ workspaceId, nodeId: id }).then(snapshot => {
+      if (alive && freshSnapshot(snapshot.seq, newest)) setComments(sortComments(snapshot.comments))
+    }, () => {})
+    const off = api.onFileCommentsChanged(change => {
+      if (change.workspaceId !== workspaceId || change.nodeId !== id) return
+      newest = Math.max(newest, change.seq); load()
+    })
+    void context.settled?.().then(load)
+    return () => { alive = false; off() }
+  }, [workspaceId, id])
+  const original = !shown && !blocked ? hash : null
+  const anchorHere = selectionAnchor(fileFormat, original, shown ? null : selected, shown ? null : position?.page ?? null)
+  const unitHere = selectionAnchor(fileFormat, original, null, shown ? null : selected?.page ?? position?.page ?? null, true)
+  const anchorBlocked = shown ? 'Volte ao Original para anotar: a proposta tem revisão própria.' : !original ? 'Sem prévia do arquivo para anotar.' : null
+  const pendingTarget = useRef<AnchorTarget>(null)
+  const goToTarget = (target: AnchorTarget) => {
+    if (!target) return
+    if ('page' in target) command({ type: 'goTo', page: target.page })
+    else { setQuery(target.search); searched.current = target.search; command({ type: 'search', query: target.search }) }
+  }
+  const openComment = (comment: FileComment) => {
+    const target = anchorTarget(comment.anchor, fileFormat)
+    if (shown) { pendingTarget.current = target; setPicked(null) } else goToTarget(target)
+  }
+  const createComment = async (selection: FileSelectionInput, text: string) => {
+    const commentId = crypto.randomUUID()
+    await untilReady(() => api.fileCommentCreate({ ...ref, ...selection, id: commentId, text }))
+  }
+  // F5 · Pedir ao agente: the last request of this card, followed by its UUID until it settles (the contract has no
+  // event for it: asked again every 3 s, and on any change of the card's notes or proposals).
+  const [request, setRequest] = useState<{ state: FileAgentRequestState; agent: string } | null>(null)
+  const requestId = request && !requestLine(request.state, request.agent).done ? request.state.requestId : null
+  const proposalsKey = proposals.map(item => item.id).join()
+  useEffect(() => {
+    if (!requestId) return
+    let alive = true
+    const check = () => void api.fileAgentRequestState({ ...ref, requestId }).then(next => {
+      if (alive) setRequest(current => current && current.state.requestId === next.requestId ? { ...current, state: next } : current)
+    }, () => {})
+    check()
+    const timer = setInterval(check, 3000)
+    return () => { alive = false; clearInterval(timer) }
+  }, [requestId, comments.length, proposalsKey])
+  const line = request ? requestLine(request.state, request.agent) : null
   const end = { label: 'Remover' as const, confirm: true, run: () => void api.fileRemove(ref).then(() => context.remove(id), fail) }
   const [renaming, setRenaming] = useState(false)
   const menu = useCardMenu({ id, title: String(data.title), end, onRename: () => setRenaming(true), duplicable: false })
@@ -212,7 +273,7 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
       <span className="file-group file-search">
         <input type="search" aria-label="Buscar no arquivo" placeholder="Buscar" spellCheck={false} disabled={!ready} value={query} maxLength={512}
           onChange={event => search(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') enter(event.shiftKey); else if (event.key === 'Escape') search('', true) }}/>
-        {results && <button type="button" className="file-count" aria-expanded={showResults} aria-label="Resultados da busca" title="Mostrar a lista de resultados (Enter vai ao próximo)" onClick={() => setShowResults(value => !value)}>
+        {results && <button type="button" className="file-count" aria-expanded={showResults && panel !== 'comments'} aria-label="Resultados da busca" title="Mostrar a lista de resultados (Enter vai ao próximo)" onClick={() => { setPanel(value => value === 'comments' ? null : value); setShowResults(value => panel === 'comments' || !value) }}>
           {results.matches.length ? `${hit >= 0 ? `${hit + 1}/` : ''}${results.matches.length}${results.truncated ? '+' : ''}` : 'nenhum'}</button>}
       </span>
       <span className="file-group file-actions">
@@ -221,8 +282,18 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
         <button type="button" title="Mostra o original no Explorador de Arquivos" onClick={() => act('showInFolder')} disabled={!state}>Mostrar na pasta</button>
         <button type="button" title="Escolher onde o arquivo está agora" onClick={() => act('locate')}>Localizar…</button>
       </span>
+      <span className="file-group file-notes">
+        <button type="button" ref={toggles.comments} aria-expanded={panel === 'comments'} title="Observações deste arquivo (ficam no staticCore, não no arquivo)" onClick={() => { setShowResults(false); setPanel(value => value === 'comments' ? null : 'comments') }}>Observações ({comments.length})</button>
+        <button type="button" ref={toggles.ask} aria-expanded={panel === 'ask'} title="Pedir algo a um agente ligado a este card, com o trecho selecionado" onClick={() => { setShowResults(false); setPanel(value => value === 'ask' ? null : 'ask') }}>Pedir ao agente…</button>
+      </span>
     </div>
     <FileProposals proposals={views} revision={state?.revision ?? null} shown={shown?.id ?? null} onShow={setPicked} act={actOnProposal} message={error => proposalError(clean(error))}/>
+    {panel === 'ask' && <FileAsk targets={() => api.fileAgentTargets(ref)} selection={anchorHere} unitOnly={unitHere} message={clean} close={() => closePanel('ask')}
+      preview={async input => { const result = await untilReady(() => api.fileAgentRequestPreview({ ...ref, ...input })); return { body: result.body, hash: result.hash } }}
+      send={input => untilReady(() => api.fileAskAgent({ ...ref, ...input }))}
+      onSent={(state, agent) => { setRequest({ state, agent }); closePanel('ask') }}/>}
+    {line && request && <p className={`card-hint file-hint file-request tone-${line.tone}`} role="status">{line.text}
+      {line.done && <button className="nodrag" aria-label="Fechar aviso do pedido" onClick={() => setRequest(null)}>✕</button>}</p>}
     {saved && <p className="card-hint file-hint file-follow" role="group" aria-label="Continuar na cópia salva">Continuar trabalhando na cópia salva ({saved.name})? O card passa a acompanhar o arquivo novo; o original fica como está.
       <button className="nodrag primary" onClick={follow}>Continuar na cópia</button><button className="nodrag" onClick={() => setSaved(null)}>Agora não</button></p>}
     {status?.hint && <p className="card-hint file-hint" role="status">{status.hint}{status.actions.map(action => <button key={action} className="nodrag" onClick={() => act(action)}>{ACTION_LABEL[action]}</button>)}</p>}
@@ -233,13 +304,15 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
     {ports}<div className="card-body nodrag nowheel">
       {reservation && <webview key={reservation.binding.viewId} ref={view} className="file-view" partition={reservation.partition} src={reservation.src}/>}
       {!hash && <p className="file-empty">{state ? (status?.hint ?? 'Sem prévia ainda.') : 'Abrindo o arquivo…'}</p>}
-      {showResults && results && <aside className="file-results nowheel" aria-label="Resultados da busca">
+      {panel === 'comments' && <FileComments comments={comments} target={anchorBlocked ? null : anchorHere} unitOnly={anchorBlocked ? null : unitHere} blockedReason={anchorBlocked}
+        create={createComment} remove={commentId => api.fileCommentDelete({ ...ref, id: commentId })} open={openComment} close={() => closePanel('comments')} message={clean}/>}
+      {showResults && results && panel !== 'comments' && <aside className="file-results nowheel" aria-label="Resultados da busca">
         <header><span>{results.matches.length ? `${results.matches.length}${results.truncated ? ' primeiros' : ''} resultados` : 'Nenhum resultado'}</span><button type="button" aria-label="Fechar resultados" onClick={() => setShowResults(false)}>✕</button></header>
         <ol>{results.matches.map((match, index) => <li key={index}><button type="button" className={index === hit ? 'current' : undefined} aria-current={index === hit || undefined} onClick={() => goToMatch(index)}><small>{match.label ?? `${unit} ${match.page}`}</small>{match.text}</button></li>)}</ol>
       </aside>}
       <Shield active={active}/>
     </div>
-    <footer className="card-foot"><span title={state?.name}>{state?.name ?? String(data.title)}</span><span>{selected ? `${selected} caracteres selecionados · ` : ''}{shown
+    <footer className="card-foot"><span title={state?.name}>{state?.name ?? String(data.title)}</span><span>{selected ? `${selected.text.length} caracteres selecionados · ` : ''}{shown
       ? `${proposalTitle({ author: shown.author.name })} · ${revisionLabel({ hash: shown.hash, bytes: shown.bytes, verified: true })}`
       : <>{revisionLabel(state?.revision ?? null)}{state?.revision && !state.revision.verified ? ' · não confirmada' : ''}</>}</span></footer>
   </article>
