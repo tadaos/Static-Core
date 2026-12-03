@@ -71,4 +71,6 @@ it('accepts a file read anchor as JSON or base64url and exposes no agent edit or
   await expect(runFileCli(['comment', 'delete', 'Notas', 'x'], credentials, call).then(decode))
     .resolves.toMatchObject({ exit: 1, error: 'file_invalid_arguments' })
   expect(commandHelp(['file', '--help'])).toContain('stcore file comment add')
+  expect(commandHelp(['file', '--help'])).toContain('--anchor <anchor64>')
+  expect(commandHelp(['file', '--help'])).not.toContain('JSON-ou-base64url')
 })

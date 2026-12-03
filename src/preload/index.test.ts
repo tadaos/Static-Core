@@ -58,7 +58,7 @@ it('forwards the File observations and agent request IPC', async () => {
   const api = electron.contextBridge.exposeInMainWorld.mock.calls.find(call => call[0] === 'stcore')![1] as DesktopApi
   const ref = { workspaceId: 'workspace', nodeId: 'file' }
   const add = { ...ref, id: 'comment', revision: 'hash', anchor: { unit: 'line' as const, number: 1, quote: '' }, text: 'Observação' }
-  const ask = { ...ref, requestId: 'request', target: { nodeId: 'terminal', agentId: 'agent', generation: 1 }, text: 'Revise' }
+  const ask = { ...ref, requestId: 'request', target: { nodeId: 'terminal', agentId: 'agent', generation: 1 }, text: 'Revise', previewHash: 'a'.repeat(64) }
   await api.fileCommentCreate(add)
   expect(electron.ipcRenderer.invoke).toHaveBeenLastCalledWith('file:comment-create', add)
   await api.fileAskAgent(ask)

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
-import { FILE_CLI_BYTES, fileCliJson, type FileAnchor, type FileAskAgentInput, type FileFormat, type FileRef, type FileState } from '../../../packages/protocol/file'
+import { FILE_CLI_BYTES, FILE_COMMENT_AUTHOR_LIMIT, FILE_COMMENT_AGENT_LIMIT, FileAskAgentInput, fileCliJson,
+  type FileAnchor, type FileAgentRequestPreviewInput, type FileFormat, type FileRef, type FileState } from '../../../packages/protocol/file'
 import { edgeConnections } from '../connections'
 import { Dispatcher } from '../dispatcher'
 import { Requests } from '../requests'
@@ -125,7 +126,7 @@ it('previews and enqueues the same bounded File prompt, tracks the linked result
   const f = fixture()
   try {
     const { name: _name, ...target } = f.terminalTarget
-    const request: FileAskAgentInput = { ...f.ref, target, requestId: randomUUID(), text: 'Revise a seleção.',
+    const request: FileAgentRequestPreviewInput = { ...f.ref, target, requestId: randomUUID(), text: 'Revise a seleção.',
       selection: { revision: f.hash, anchor: f.anchor } }
     const preview = f.agentRequests.preview(request)
     if (preview.status !== 'ready') throw new Error('preview missing')
@@ -134,6 +135,8 @@ it('previews and enqueues the same bounded File prompt, tracks the linked result
     expect(preview.body).toContain(f.anchor.quote)
     expect(preview.body).toContain('stcore file comment add')
     expect(preview.body).toContain('stcore file propose')
+    expect(FileAskAgentInput.safeParse(request).success).toBe(false)
+    expect(f.requests.pendingTarget(f.target.id)).toEqual([])
     expect(() => f.agentRequests.send({ ...request, previewHash: '9'.repeat(64) })).toThrow('file_request_changed')
     const input = { ...request, previewHash: preview.hash }
     expect(f.agentRequests.send(input)).toMatchObject({ status: 'queued', observation: false, proposal: false })
@@ -160,6 +163,23 @@ it('previews and enqueues the same bounded File prompt, tracks the linked result
     expect(f.agentRequests.list(f.ref)).toMatchObject([{ requestId: input.requestId, status: 'replied', observation: true }])
     expect(() => f.agentRequests.send({ ...input, requestId: randomUUID() })).toThrow('file_not_connected')
     expect(() => f.dispatcher.fileDispatch({ ...input, requestId: randomUUID() }, preview.body)).toThrow('file_not_connected')
+  } finally { await f.close() }
+})
+
+it('reserves the person’s observation quota when several agents fill their combined allowance', async () => {
+  const f = fixture()
+  try {
+    const input = { revision: f.hash, anchor: f.anchor, text: 'Observação' }
+    const add = (author: { kind: 'person' } | { kind: 'agent'; id: string; name: string }) =>
+      f.comments.add(f.ref, { ...input, id: randomUUID() }, author, () => true)
+    for (let count = 0; count < FILE_COMMENT_AGENT_LIMIT; count += FILE_COMMENT_AUTHOR_LIMIT) {
+      const agent = { kind: 'agent' as const, id: randomUUID(), name: 'Original' }
+      for (let each = 0; each < FILE_COMMENT_AUTHOR_LIMIT; each++) add(agent)
+      expect(() => add({ ...agent, name: 'Renamed' })).toThrow('file_limit_exceeded')
+    }
+    expect(() => add({ kind: 'agent', name: 'Novo', id: randomUUID() })).toThrow('file_limit_exceeded')
+    for (let each = 0; each < FILE_COMMENT_AUTHOR_LIMIT; each++) add({ kind: 'person' })
+    expect(f.comments.list(f.ref).comments.filter(item => item.author.kind === 'person')).toHaveLength(FILE_COMMENT_AUTHOR_LIMIT)
   } finally { await f.close() }
 })
 

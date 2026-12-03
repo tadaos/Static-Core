@@ -1,15 +1,15 @@
 import { useEffect, useState } from 'react'
-import type { FileAgentRequestState, FileAgentTarget, FileAskAgentInput, FileSelectionInput } from '../../../packages/protocol/file'
+import type { FileAgentRequestPreviewInput, FileAgentRequestState, FileAgentTarget, FileAskAgentInput, FileSelectionInput } from '../../../packages/protocol/file'
 import { anchorRefused, notesError, selectionLine } from './file-notes'
 
-type Ask = Omit<FileAskAgentInput, 'workspaceId' | 'nodeId'>
+type Ask = Omit<FileAgentRequestPreviewInput, 'workspaceId' | 'nodeId'>
 type Props = {
   targets(): Promise<FileAgentTarget[]>
   // The selection or the unit on screen of the original's preview (null: none, or a proposal is shown), and the unit alone.
   selection: FileSelectionInput | null
   unitOnly: FileSelectionInput | null
   preview(input: Ask): Promise<{ body: string; hash: string }>
-  send(input: Ask): Promise<FileAgentRequestState>
+  send(input: Omit<FileAskAgentInput, 'workspaceId' | 'nodeId'>): Promise<FileAgentRequestState>
   onSent(state: FileAgentRequestState, agent: string): void
   close(): void
   message(error: unknown): string

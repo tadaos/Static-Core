@@ -1,6 +1,6 @@
 import { app, dialog, session, shell } from 'electron'
 import { join } from 'node:path'
-import { FileAgentRequestRef, FileAskAgentInput, FileCommentCreateInput, FileCommentDeleteInput, FileDropInput,
+import { FileAgentRequestPreviewInput, FileAgentRequestRef, FileAskAgentInput, FileCommentCreateInput, FileCommentDeleteInput, FileDropInput,
   FileOpenInput, FileProposalInput, FileRef, FileReserveViewInput, FileSavedCopyInput, FileViewBinding, FileViewCommandInput,
   fileCliError, type FileAgentTarget } from '../../../packages/protocol/file'
 import { validateSelection } from '../files/paths'
@@ -198,7 +198,7 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
     return comments.remove({ workspaceId, nodeId }, id)
   })
   handle('file:agent-targets', raw => targets(FileRef.parse(raw)))
-  handle('file:agent-request-preview', raw => agentRequests.preview(FileAskAgentInput.parse(raw)))
+  handle('file:agent-request-preview', raw => agentRequests.preview(FileAgentRequestPreviewInput.parse(raw)))
   handle('file:ask-agent', raw => agentRequests.send(FileAskAgentInput.parse(raw)))
   handle('file:agent-request-state', raw => agentRequests.state(FileAgentRequestRef.parse(raw)))
   handle('file:agent-requests', raw => agentRequests.list(FileRef.parse(raw)))

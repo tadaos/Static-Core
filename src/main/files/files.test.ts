@@ -3,7 +3,7 @@ import { copyFile, link, mkdtemp, open, readFile, readdir, rename, rm, symlink, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
-import { FILE_MAX_BYTES, FileState, type XlsxDiff } from '../../../packages/protocol/file'
+import { FILE_MAX_BYTES, FILE_PROPOSAL_AUTHOR_LIMIT, FileState, type XlsxDiff } from '../../../packages/protocol/file'
 import { Store } from '../store'
 import { inspectLocal, localPath, selectedSource, validateSelection } from './paths'
 import { FileRecords, reconcileFileCards } from './records'
@@ -367,6 +367,48 @@ it('validates XLSX proposals against the pinned base and publishes their cell di
     expect(proposed).toMatchObject({ ok: true, proposal: { format: 'xlsx', stale: true, base: initial.revision?.hash, xlsxDiff: diff } })
     expect(f.cards.state(ref)?.proposals).toMatchObject([{ xlsxDiff: diff }])
     expect(f.changed).toHaveBeenLastCalledWith(expect.objectContaining({ proposals: [expect.objectContaining({ xlsxDiff: diff })] }))
+  } finally {
+    proposals.close()
+    await f.dispose()
+  }
+})
+
+it('sets a per-author proposal allowance and leaves other authors and human discard available', async () => {
+  const helper: FileCopyHelper = { close: vi.fn(), async run(source, target) {
+    if (target) await copyFile(source, target)
+    return 'ok'
+  } }
+  const f = await fixtureWithHelper(helper)
+  const root = await prepareWorkRoot(f.root, f.workspace.id)
+  const actor = { workspaceId: f.workspace.id, agentId: randomUUID(), generation: 1 }
+  const proposals = new FileProposals({
+    cards: f.cards, snapshots: f.snapshots, extractor: { validateProposal: vi.fn() },
+    grant: acting => ({ root, author: { id: acting.agentId, name: 'Terminal' } }), revokeView: vi.fn(),
+    previewRoot: join(f.root, 'previews'), publishWindows: vi.fn()
+  })
+  try {
+    const { ref } = f.create()
+    await f.cards.refresh(ref)
+    const edit = (acting: typeof actor, input?: { path: string }) => vi.waitFor(() => {
+      const result = proposals.edit(acting, ref, input, () => true)
+      expect(result).not.toMatchObject({ status: 'processing' })
+      return result
+    })
+    const propose = async (acting: typeof actor, text: string) => {
+      const copy = await edit(acting)
+      if (!('path' in copy)) throw new Error('missing work copy')
+      await writeFile(copy.path, text)
+      return edit(acting, { path: copy.path })
+    }
+    for (let index = 0; index < FILE_PROPOSAL_AUTHOR_LIMIT; index++) {
+      expect(await propose(actor, 'proposta ' + index)).toMatchObject({ ok: true, proposal: { author: { id: actor.agentId } } })
+    }
+    expect(await propose({ ...actor, generation: 2 }, 'excedente')).toMatchObject({ error: 'file_limit_exceeded' })
+    const other = { ...actor, agentId: randomUUID() }
+    expect(await propose(other, 'proposta de outro agente')).toMatchObject({ ok: true, proposal: { author: { id: other.agentId } } })
+    const first = f.cards.state(ref)!.proposals![0]
+    await proposals.discard({ ...ref, proposalId: first.id })
+    expect(await propose(actor, 'nova vaga')).toMatchObject({ ok: true, proposal: { author: { id: actor.agentId } } })
   } finally {
     proposals.close()
     await f.dispose()

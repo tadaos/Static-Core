@@ -586,9 +586,21 @@ async function checkProposal(zip: OfficeZip, book: Book, baseZip: OfficeZip, bas
   const mutable = new Set([book.path])
   const root = await spreadsheetXml(zip, book.path, 'workbook')
   const baseRoot = await spreadsheetXml(baseZip, base.path, 'workbook')
+  const chain = base.chain && !book.chain ? base.chain : undefined
+  const recalcFlags = ['fullCalcOnLoad', 'forceFullCalc']
+  const recalculate = !!chain || tags(root, 'calcPr').some(calc => recalcFlags.some(flag => {
+    const value = calc.getAttribute(flag)?.trim().toLowerCase()
+    return !!value && value !== '0' && value !== 'false'
+  }))
   const definedNames = tags(baseRoot, 'definedName')
   const unsafeNames = definedNames.some(name => ['xlm', 'vbProcedure', 'function'].some(attr => ['1', 'true'].includes(name.getAttribute(attr) ?? '')) ||
     !safeFormula(name.textContent ?? ''))
+  if (recalculate && (unsafeNames || base.sheets.some(sheet => {
+    for (const { formula } of sheet.cells.values()) {
+      if (formula && (formula.kind === 'dataTable' || !safeFormula(formula.text))) return true
+    }
+    return false
+  }))) throw activeContent()
   if (!await samePart(book.path) && normalizedWorkbook(root, true) !== normalizedWorkbook(baseRoot, false)) throw activeContent()
   for (const [index, sheet] of book.sheets.entries()) {
     const prior = base.sheets[index]
@@ -610,7 +622,6 @@ async function checkProposal(zip: OfficeZip, book: Book, baseZip: OfficeZip, bas
 
   // Only recalculation can remove a part. In particular, every external relationship, connection,
   // external-link cache and OLE part must be identical to the base.
-  const chain = base.chain && !book.chain ? base.chain : undefined
   if (chain) {
     const typesPath = '[Content_Types].xml', relPath = relationshipsPart(book.path)
     const relationNs = ['http://schemas.openxmlformats.org/package/2006/relationships']

@@ -245,13 +245,15 @@ export async function digest(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
 
 const serialize = (node: Node) => new XMLSerializer().serializeToString(node)
 
-const officeRelationNs = officeRelationships.map(uri => uri.slice(0, -1))
-const dangerousPart = /(?:^|\/)(?:activex|embeddings)(?:\/|$)/i
-const dangerousType = /activex|oleobject|attachedtemplate/i
-const dangerousElement = new Set(['object', 'altChunk', 'control', 'attachedTemplate', 'subDoc', 'subDocument', 'frame'])
-const dangerousField = /^\s*(?:DDEAUTO|DDE|INCLUDETEXT|INCLUDEPICTURE)\b/i
+const dangerousElement = new Set(['object', 'altChunk', 'control', 'attachedTemplate', 'subDoc', 'subDocument',
+  'frame', 'mailMerge', 'dataSource', 'recipientData'])
 const revisionElements = new Set(['ins', 'del', 'moveFrom', 'moveTo'])
 const compatibility = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
+const xmlns = 'http://www.w3.org/2000/xmlns/'
+const xmlSpace = 'http://www.w3.org/XML/1998/namespace'
+const word2010 = 'http://schemas.microsoft.com/office/word/2010/wordml'
+const safeFields = new Set(['PAGE', 'NUMPAGES', 'DATE', 'TIME', 'REF', 'PAGEREF', 'TOC', 'SEQ', 'STYLEREF', 'SECTION', 'SECTIONPAGES'])
+const bookmark = /^[\p{L}_][\p{L}\p{N}_.-]*$/u
 
 function withoutAdditions(candidate: string[], base: string[]): void {
   const counts = new Map<string, number>()
@@ -261,6 +263,22 @@ function withoutAdditions(candidate: string[], base: string[]): void {
     if (!remaining) throw activeContent()
     counts.set(value, remaining - 1)
   }
+}
+
+function safeWordField(instruction: string): boolean {
+  const match = /^\s*([a-z]+)(?=\s|$)/i.exec(instruction)
+  if (!match || instruction.includes('\0')) return false
+  const keyword = match[1].toUpperCase()
+  if (safeFields.has(keyword)) return true
+  if (keyword !== 'HYPERLINK') return false
+  const operand = instruction.slice(match[0].length).trim()
+  const local = /^\\l\s+(?:"([^"\\]+)"|([^\s"\\]+))$/i.exec(operand)
+  if (local) return bookmark.test(local[1] ?? local[2])
+  const target = /^(?:"([^"\\]+)"|([^\s"\\]+))$/.exec(operand)
+  if (!target) return false
+  const address = target[1] ?? target[2]
+  if (address.startsWith('#')) return bookmark.test(address.slice(1))
+  return /^https?:\/\/[^/\\]/i.test(address) && !/[\\\s\p{Cc}]/u.test(address) && URL.canParse(address)
 }
 
 function activationContext(node: Element): string[] {
@@ -273,169 +291,234 @@ function activationContext(node: Element): string[] {
   return context
 }
 
-type WordItems = { active: string[]; refs: Map<string, string[]> }
-function wordItems(root: Element): WordItems {
-  const active: string[] = [], refs = new Map<string, string[]>()
-  type Field = { current: string; previous: string; all: string; reading: boolean }
-  const fields: Field[] = []
-  const start = (): Field => ({ current: '', previous: '', all: '', reading: true })
-  const other = start()
-  const inspect = (field: Field) => {
-    if (!field.reading) return
-    for (const [state, value] of Object.entries({ current: field.current, previous: field.previous, all: field.all })) {
-      if (dangerousField.test(value)) active.push('field:' + state + ':' + value)
-    }
-    field.reading = false
-  }
-  for (const node of [root, ...Array.from(root.getElementsByTagNameNS('*', '*'))]) {
-    for (const attr of Array.from(node.attributes)) {
-      if (!officeRelationNs.includes(attr.namespaceURI ?? '') && attr.namespaceURI !== 'urn:schemas-microsoft-com:office:office') continue
-      const ids = refs.get(attr.value) ?? []
-      ids.push(JSON.stringify([node.namespaceURI, node.localName, attr.namespaceURI, attr.localName, activationContext(node)]))
-      refs.set(attr.value, ids)
-    }
-    if (!word.includes(node.namespaceURI ?? '')) continue
-    if (dangerousElement.has(node.localName) ||
-        (node.localName === 'fldSimple' && dangerousField.test(attribute(node, word, 'instr') ?? '')))
-      active.push(JSON.stringify([serialize(node), activationContext(node)]))
-    if (node.localName === 'fldChar') {
-      const kind = attribute(node, word, 'fldCharType')
-      if (kind === 'begin') fields.push(start())
-      if (kind === 'separate' || kind === 'end') {
-        const field = kind === 'end' ? fields.pop() : fields.at(-1)
-        if (field) inspect(field)
-      }
-    }
-    if (node.localName !== 'instrText' && node.localName !== 'delInstrText') continue
-    const field = fields.at(-1) ?? other, text = node.textContent ?? ''
-    if (!field.reading) continue
-    field.all += text
-    const context = activationContext(node)
-    const inserted = context.some(kind => kind === 'ins' || kind === 'moveTo')
-    const deleted = node.localName === 'delInstrText' || context.some(kind => kind === 'del' || kind === 'moveFrom')
-    if (!deleted) field.current += text
-    if (!inserted) field.previous += text
-    if (field === other && dangerousField.test(text)) active.push('orphan:' + text)
-  }
-  for (const field of [...fields, other]) inspect(field)
-  return { active, refs }
+const commentMarkers = new Set(['commentRangeStart', 'commentRangeEnd', 'commentReference'])
+const commentId = (node: Element) => {
+  const id = attribute(node, word, 'id')
+  return id && /^\d{1,10}$/.test(id) ? String(Number(id)) : undefined
 }
 
-type ProposalRelation = { owner?: string; id: string; local?: string; story: boolean; active: boolean; signature: string }
-const relationOwner = (path: string) => path === '_rels/.rels' ? '' : /^(.*?)_rels\/([^/]+)\.rels$/i.exec(path)?.slice(1).join('')
-async function proposalRelations(zip: OfficeZip, path: string): Promise<ProposalRelation[]> {
-  if (!zip.has(path)) return []
-  const root = await xml(zip, path, [relationships], 'Relationships')
-  const owner = relationOwner(path)
-  const context = Array.from(root.attributes, attr => [attr.namespaceURI, attr.localName, attr.value])
-    .filter(([ns]) => ns !== 'http://www.w3.org/2000/xmlns/').sort()
-  const ids = new Set<string>()
-  return children(root).map(node => {
-    const id = node.getAttribute('Id'), kind = node.getAttribute('Type'), target = node.getAttribute('Target')
-    if (!is(node, [relationships], 'Relationship') || !id || !kind || !target || ids.has(id)) throw invalid()
-    ids.add(id)
-    const mode = node.getAttribute('TargetMode')?.trim().toLowerCase()
-    const external = !!mode && mode !== 'internal'
-    const webLink = mode === 'external' && officeRelationships.some(ns => kind === ns + 'hyperlink') &&
-      /^https?:\/\/[^/\\]/i.test(target) && !/[\\\s\p{Cc}]/u.test(target) && URL.canParse(target)
-    let decoded = target
-    try { decoded = decodeURIComponent(target) } catch { /* Compare the original spelling. */ }
-    const active = external ? !webLink : /^(?:[a-z][a-z\d+.-]*:|\/\/)|\\/i.test(decoded)
-    let local: string | undefined
-    if (!external && !active && owner !== undefined) {
-      try { local = partPath(decoded.split('#', 1)[0], owner) } catch { /* Some Office parts include fragment-only references. */ }
+function processingInstructions(node: Node): string[] {
+  return Array.from(node.childNodes)
+    .filter(child => child.nodeType === 7 && child.nodeName !== 'xml').map(serialize)
+}
+
+function wordRestrictions(root: Element, newComments: ReadonlySet<string> = new Set()): string[] {
+  const restricted = root.ownerDocument.documentElement === root ? processingInstructions(root.ownerDocument) : []
+  const events: string[] = []
+  type Field = { current: string; previous: string; all: string; start: number; context: string[]; reading: boolean }
+  const fields: Field[] = []
+  const finish = (field: Field) => {
+    if (!field.reading) return
+    field.reading = false
+    if (![field.current, field.previous, field.all].every(text => !text.trim() || safeWordField(text)) || !field.all.trim())
+      restricted.push(JSON.stringify(['complex', field.context, events.slice(field.start)]))
+  }
+  const append = (field: Field, text: string, inserted: boolean, deleted: boolean) => {
+    if (!field.reading) return
+    field.all += text
+    if (!deleted) field.current += text
+    if (!inserted) field.previous += text
+  }
+  for (const node of [root, ...Array.from(root.getElementsByTagNameNS('*', '*'))]) {
+    restricted.push(...processingInstructions(node))
+    const name = node.localName
+    const w = word.includes(node.namespaceURI ?? '')
+    if (!w || dangerousElement.has(name)) {
+      restricted.push(JSON.stringify(['element', activationContext(node), serialize(node)]))
+      continue
     }
-    const story = /\/(?:officeDocument|header|footer|footnotes|endnotes|comments|settings|webSettings|glossaryDocument)$/i.test(kind)
-    return { owner, id, local, story, active: active || macro.test(kind) || /\/(?:attachedTemplate|subDocument|frame|aFChunk|oleObject|control)$/i.test(kind),
-      signature: JSON.stringify([context, serialize(node)]) }
-  })
+    for (const attr of Array.from(node.attributes)) {
+      if (word.includes(attr.namespaceURI ?? '') ||
+          (attr.namespaceURI === xmlns && (word.includes(attr.value) || attr.value === word2010)) ||
+          (name === 'p' && attr.namespaceURI === word2010 && ['paraId', 'textId'].includes(attr.localName) && /^[\da-f]{8}$/i.test(attr.value)) ||
+          (attr.namespaceURI === xmlSpace && attr.localName === 'space')) continue
+      // This covers relationship IDs, compatibility directives and foreign attributes on Word elements.
+      restricted.push(JSON.stringify(['attribute', name, activationContext(node), attr.namespaceURI, attr.localName, attr.value]))
+    }
+    if (name === 'hyperlink') {
+      const target = attribute(node, word, 'anchor')
+      if (attribute(node, word, 'docLocation') || (target && !bookmark.test(target)))
+        restricted.push(JSON.stringify(['hyperlink', activationContext(node), serialize(node)]))
+    }
+    if (commentMarkers.has(name) && !newComments.has(commentId(node) ?? ''))
+      restricted.push(JSON.stringify(['comment-marker', activationContext(node), serialize(node)]))
+    if ((name === 't' || name === 'delText') && !fields.length) continue
+    if (!['fldSimple', 'fldChar', 'instrText', 'delInstrText', 't', 'delText'].includes(name)) continue
+    const context = activationContext(node)
+    const inserted = context.some(kind => kind === 'ins' || kind === 'moveTo')
+    const deleted = name === 'delInstrText' || context.some(kind => kind === 'del' || kind === 'moveFrom')
+    const field = fields.at(-1)
+    if (name === 'fldSimple') {
+      const instruction = attribute(node, word, 'instr') ?? ''
+      if (!safeWordField(instruction)) restricted.push(JSON.stringify(['simple', context, serialize(node)]))
+      if (field?.reading) {
+        events.push(serialize(node))
+        append(field, '\0', inserted, deleted)
+      }
+      continue
+    }
+    if (name === 'fldChar') {
+      const kind = attribute(node, word, 'fldCharType')
+      if (kind === 'begin') {
+        if (fields.length >= 64) throw new Error('file_limit_exceeded')
+        if (field?.reading) append(field, '\0', inserted, deleted)
+        fields.push({ current: '', previous: '', all: '', start: events.length, context, reading: true })
+      }
+      if (fields.length) events.push(JSON.stringify([kind, context]))
+      if (kind === 'separate' && field) finish(field)
+      if (kind === 'end' && field) { finish(field); fields.pop() }
+      if ((kind !== 'begin' && !field) || (kind !== 'begin' && kind !== 'separate' && kind !== 'end'))
+        restricted.push(JSON.stringify(['malformed', context, serialize(node)]))
+      continue
+    }
+    if (fields.length) events.push(JSON.stringify([name, context, node.textContent]))
+    if (name === 'instrText' || name === 'delInstrText') {
+      if (field?.reading) append(field, node.textContent ?? '', inserted, deleted)
+      else restricted.push(JSON.stringify(['orphan', context, serialize(node)]))
+    }
+  }
+  for (const field of fields) {
+    finish(field)
+    restricted.push(JSON.stringify(['unclosed', field.context, events.slice(field.start)]))
+  }
+  return restricted
+}
+
+const microsoftOffice = 'http://schemas.microsoft.com/office/'
+const commentTypes = [
+  { file: /^comments\d*\.xml$/, name: 'comments', relations: officeRelationships, ns: word, root: 'comments', item: 'comment' },
+  { file: /^commentsExtended\.xml$/, name: 'commentsExtended', relations: [microsoftOffice + '2011/relationships/'],
+    ns: [microsoftOffice + 'word/2012/wordml'], root: 'commentsEx', item: 'commentEx' },
+  { file: /^people\.xml$/, name: 'people', relations: [microsoftOffice + '2011/relationships/'],
+    ns: [microsoftOffice + 'word/2012/wordml'], root: 'people', item: 'person' },
+  { file: /^commentsIds\.xml$/, name: 'commentsIds', relations: [microsoftOffice + '2016/09/relationships/'],
+    ns: [microsoftOffice + 'word/2016/wordml/cid'], root: 'commentsIds', item: 'commentId' },
+  { file: /^commentsExtensible\.xml$/, name: 'commentsExtensible', relations: [microsoftOffice + '2018/08/relationships/'],
+    ns: [microsoftOffice + 'word/2018/wordml/cex'], root: 'commentsExtensible', item: 'commentExtensible' }
+]
+const wordType = (kind: string) => 'application/vnd.openxmlformats-officedocument.wordprocessingml.' + kind + '+xml'
+const wordStories = { header: 'hdr', footer: 'ftr', footnotes: 'footnotes', endnotes: 'endnotes' } as const
+
+function relationPart(part: string): string {
+  return part.replace(/(^|\/)([^/]+)$/, '$1_rels/$2.rels')
+}
+
+const namespaceDeclarationsOnly = (node: Element) => Array.from(node.attributes).every(attr => attr.namespaceURI === xmlns)
+
+async function checkCommentPart(zip: OfficeZip, base: OfficeZip, path: string, rule: typeof commentTypes[number], newComments: Set<string>) {
+  const root = await xml(zip, path, rule.ns, rule.root)
+  const previous = base.has(path) ? await xml(base, path, rule.ns, rule.root) : undefined
+  const old = previous ? children(previous) : []
+  const items = children(root)
+  withoutAdditions([...processingInstructions(root.ownerDocument), ...processingInstructions(root)],
+    previous ? [...processingInstructions(previous.ownerDocument), ...processingInstructions(previous)] : [])
+  if (previous ? serialize(root.cloneNode(false)) !== serialize(previous.cloneNode(false)) : !namespaceDeclarationsOnly(root))
+    throw activeContent()
+  if (items.length < old.length || old.some((item, index) => serialize(item) !== serialize(items[index]))) throw activeContent()
+  const existingIds = new Set(old.map(commentId))
+  for (const item of items.slice(old.length)) {
+    if (!is(item, rule.ns, rule.item)) throw activeContent()
+    if (rule.name === 'comments') {
+      withoutAdditions(wordRestrictions(item), [])
+      const id = commentId(item)
+      if (!id || existingIds.has(id) || newComments.has(id)) throw activeContent()
+      newComments.add(id)
+      continue
+    }
+    const nodes = [item, ...Array.from(item.getElementsByTagNameNS('*', '*'))]
+    if (nodes.some(node => !rule.ns.includes(node.namespaceURI ?? '') || processingInstructions(node).length > 0 ||
+        (node !== item && !(rule.name === 'people' && node.localName === 'presenceInfo' &&
+          node.parentNode === item && (node.getAttributeNS(rule.ns[0], 'providerId') || 'None') === 'None')) ||
+        Array.from(node.attributes).some(attr => attr.namespaceURI !== xmlns && !rule.ns.includes(attr.namespaceURI ?? ''))))
+      throw activeContent()
+  }
 }
 
 async function wordProposal(zip: OfficeZip, base: OfficeZip, typeOf: (path: string) => string | undefined): Promise<void> {
   const baseType = await packageTypes(base)
-  const activeParts = new Set<string>()
-  const references = new Map<string, { current: WordItems; previous: WordItems }>()
-  const links: { relation: ProposalRelation; unchanged: boolean }[] = []
-  const names = [...zip.names()]
-  const actualNames = new Map(names.map(name => [name.toLowerCase(), name]))
-  const stories = new Set<string>()
-  const opaqueOwners = new Set<string>()
-  const activeDeclarations = async (archive: OfficeZip) => children(await xml(archive, '[Content_Types].xml', [contentTypes], 'Types'))
-    .filter(node => dangerousType.test(node.getAttribute('ContentType') ?? '')).map(serialize)
-  withoutAdditions(await activeDeclarations(zip), await activeDeclarations(base))
-  const unchanged = async (name: string) => zip.has(name) === base.has(name) &&
-    (!zip.has(name) || await digest(await zip.xml(name)) === await digest(await base.xml(name)))
-
-  for (const path of names.filter(path => /\.rels$/i.test(path))) {
-    const current = await proposalRelations(zip, path).catch(async error => {
-      if (!await unchanged(path)) throw error
-      const owner = relationOwner(path)
-      if (owner !== undefined) {
-        const name = actualNames.get(owner.toLowerCase()) ?? owner
-        activeParts.add(name)
-        opaqueOwners.add(name)
-      }
-      return []
-    })
-    if (!current.length) continue
-    const previous = new Set((await proposalRelations(base, path).catch(() => [])).map(relation => relation.signature))
-    for (const relation of current) {
-      if (relation.owner) relation.owner = actualNames.get(relation.owner.toLowerCase()) ?? relation.owner
-      if (relation.local) {
-        relation.local = actualNames.get(relation.local.toLowerCase()) ?? relation.local
-        if (relation.story && zip.has(relation.local)) stories.add(relation.local)
-      }
-      const same = previous.has(relation.signature)
-      if (relation.active) {
-        if (!same || (relation.local && !await unchanged(relation.local))) throw activeContent()
-        if (relation.owner !== undefined) activeParts.add(relation.owner)
-      }
-      links.push({ relation, unchanged: same })
+  const equal = async (path: string) => zip.has(path) && base.has(path) &&
+    await digest(await zip.xml(path)) === await digest(await base.xml(path))
+  const main = related(await relations(base), '', 'officeDocument')
+  if (!main || baseType(main) !== documentType) throw invalid()
+  const original = await relations(base, main)
+  const directory = main.slice(0, main.lastIndexOf('/') + 1)
+  const commentRule = (path: string, type: (path: string) => string | undefined) => commentTypes.find(rule =>
+    path.startsWith(directory) && rule.file.test(path.slice(directory.length)) && type(path) === wordType(rule.name))
+  const stories = new Map<string, string>([[main, 'document']])
+  const comments = new Map<string, typeof commentTypes[number]>()
+  for (const rel of original) {
+    const story = Object.entries(wordStories).find(([kind]) => officeRelationships.some(prefix => rel.kind === prefix + kind))
+    if (story) {
+      const path = related(original, main, story[0], rel.id)
+      if (path && base.has(path) && baseType(path) === wordType(story[0])) stories.set(path, story[1])
     }
-  }
-  for (const path of names) {
-    const type = typeOf(path) ?? ''
-    if (dangerousPart.test(path) || dangerousType.test(type)) {
-      if (typeOf(path) !== baseType(path) || !await unchanged(path)) throw activeContent()
-      activeParts.add(path)
-    }
-    if (!/\.rels$/i.test(path) && (stories.has(path) || /\.(?:xml|vml)$/i.test(path) || /(?:\+|\/)xml$/i.test(type))) {
-      const bytes = await zip.xml(path)
-      let current: WordItems
-      try { current = wordItems(parseXml(bytes)) }
-      catch (error) {
-        if (!await unchanged(path)) throw error
-        activeParts.add(path)
-        continue
-      }
-      if (!current.active.length && !current.refs.size) continue
-      const previousBytes = base.has(path) ? await base.xml(path) : undefined
-      const previous = previousBytes && await digest(bytes) === await digest(previousBytes) ? current
-        : previousBytes ? wordItems(parseXml(previousBytes)) : { active: [], refs: new Map<string, string[]>() }
-      withoutAdditions(current.active, previous.active)
-      if (opaqueOwners.has(path)) {
-        for (const [id, refs] of current.refs) withoutAdditions(refs, previous.refs.get(id) ?? [])
-      }
-      if (current.active.length) activeParts.add(path)
-      references.set(path, { current, previous })
+    const rule = commentTypes.find(entry => entry.relations.some(prefix => rel.kind === prefix + entry.name))
+    if (rule && !rel.external) {
+      const path = partPath(rel.target, main)
+      if (base.has(path) && commentRule(path, baseType) === rule) comments.set(path, rule)
     }
   }
 
-  // A new route or r:id use can reactivate an otherwise unchanged part of the base.
-  const incoming = new Map<string, ProposalRelation[]>()
-  for (const { relation } of links) if (relation.local) {
-    const edges = incoming.get(relation.local) ?? []
-    edges.push(relation)
-    incoming.set(relation.local, edges)
+  const added = new Map<string, typeof commentTypes[number]>()
+  const kinds = new Set(commentTypes.filter(rule => original.some(rel => rule.relations.some(prefix => rel.kind === prefix + rule.name))))
+  for (const path of zip.names()) {
+    if (base.has(path)) continue
+    const rule = commentRule(path, typeOf)
+    if (!rule || kinds.has(rule)) throw activeContent()
+    kinds.add(rule)
+    added.set(path, rule)
   }
-  for (const path of activeParts) for (const rel of incoming.get(path) ?? []) {
-    if (rel.owner !== undefined) activeParts.add(rel.owner)
+  const typesPath = '[Content_Types].xml', relPath = relationPart(main)
+  const allowed = new Set([...stories.keys(), ...comments.keys(), ...added.keys()])
+  if (added.size) {
+    const types = await xml(zip, typesPath, [contentTypes], 'Types')
+    const declared = new Set<string>()
+    for (const node of children(types)) {
+      const part = node.getAttribute('PartName') ?? ''
+      const rule = added.get(part.slice(1))
+      if (!rule || !part.startsWith('/') || !is(node, [contentTypes], 'Override') ||
+          node.getAttribute('ContentType') !== wordType(rule.name) || node.attributes.length !== 2 || children(node).length) continue
+      declared.add(part.slice(1))
+      types.removeChild(node)
+    }
+    if (declared.size !== added.size ||
+        serialize(types.ownerDocument) !== serialize((await xml(base, typesPath, [contentTypes], 'Types')).ownerDocument)) throw activeContent()
+    const current = await xml(zip, relPath, [relationships], 'Relationships')
+    const candidate = await relations(zip, main)
+    const linked = new Set<string>()
+    for (const node of children(current)) {
+      const rel = candidate.find(entry => entry.id === node.getAttribute('Id'))!
+      if (rel.external || original.some(entry => entry.id === rel.id)) continue
+      if (!commentTypes.some(rule => rule.relations.some(prefix => rel.kind === prefix + rule.name))) continue
+      const path = partPath(rel.target, main)
+      const rule = added.get(path)
+      if (!rule || !rule.relations.some(prefix => rel.kind === prefix + rule.name) || linked.has(path) ||
+          node.attributes.length !== 3 || children(node).length) throw activeContent()
+      linked.add(path)
+      current.removeChild(node)
+    }
+    if (linked.size !== added.size || (base.has(relPath)
+      ? serialize(current.ownerDocument) !== serialize((await xml(base, relPath, [relationships], 'Relationships')).ownerDocument)
+      : children(current).length > 0 || !namespaceDeclarationsOnly(current) ||
+        processingInstructions(current.ownerDocument).length > 0 || processingInstructions(current).length > 0)) throw activeContent()
+    allowed.add(typesPath)
+    allowed.add(relPath)
   }
-  for (const { relation, unchanged: same } of links) {
-    if (!relation.active && (!relation.local || !activeParts.has(relation.local))) continue
-    if (!same) throw activeContent()
-    const part = relation.owner && references.get(relation.owner)
-    if (part) withoutAdditions(part.current.refs.get(relation.id) ?? [], part.previous.refs.get(relation.id) ?? [])
+
+  for (const path of new Set([...base.names(), ...zip.names()])) {
+    if (!zip.has(path)) throw activeContent()
+    if (!allowed.has(path) && !await equal(path)) throw activeContent()
+  }
+  const newComments = new Set<string>()
+  for (const [path, rule] of [...comments, ...added]) {
+    if (await equal(path)) continue
+    await checkCommentPart(zip, base, path, rule, newComments)
+  }
+  for (const [path, root] of stories) {
+    if (await equal(path)) continue
+    const old = await xml(base, path, word, root)
+    const current = await xml(zip, path, word, root)
+    withoutAdditions(wordRestrictions(current, newComments), wordRestrictions(old))
   }
 }
 

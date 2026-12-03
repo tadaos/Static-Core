@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { FILE_CLI_BYTES, FILE_COMMENT_LIMIT, FileExtractionError, fileCliError, fileCliJson,
+import { FILE_CLI_BYTES, FILE_COMMENT_AGENT_LIMIT, FILE_COMMENT_AUTHOR_LIMIT, FileExtractionError, fileCliError, fileCliJson,
   type FileCliCommentAdd, type FileCliResult, type FileComment, type FileCommentAuthor,
   type FileCommentsSnapshot, type FileProcessing, type FileRef, type FileSelectionInput, type FileState } from '../../../packages/protocol/file'
 import type { FileAnchors } from './anchors'
@@ -65,9 +65,12 @@ export class FileComments {
       author.kind === 'agent' ? author.id : 'person:' + fileKey(ref), authorized)
     if ('status' in anchor) return anchor
     if (!authorized()) throw new Error('file_not_connected')
-    const { count } = this.deps.db.prepare('SELECT count(*) AS count FROM file_comments WHERE workspace_id=? AND node_id=?')
-      .get(ref.workspaceId, ref.nodeId) as { count: number }
-    if (count >= FILE_COMMENT_LIMIT) throw new Error('file_limit_exceeded')
+    const { own, agents } = this.deps.db.prepare(`SELECT
+      count(*) FILTER (WHERE json_extract(author,'$.kind')=? AND json_extract(author,'$.id') IS ?) AS own,
+      count(*) FILTER (WHERE json_extract(author,'$.kind')='agent') AS agents
+      FROM file_comments WHERE workspace_id=? AND node_id=?`)
+      .get(author.kind, author.kind === 'agent' ? author.id : null, ref.workspaceId, ref.nodeId) as { own: number; agents: number }
+    if (own >= FILE_COMMENT_AUTHOR_LIMIT || (author.kind === 'agent' && agents >= FILE_COMMENT_AGENT_LIMIT)) throw new Error('file_limit_exceeded')
     const row: Row = { id, author: JSON.stringify(author), revision: input.revision, anchor: JSON.stringify(anchor),
       text: input.text, request_id: input.requestId ?? null, created_at: Date.now(), input_hash: inputHash }
     this.deps.db.prepare('INSERT INTO file_comments(workspace_id,node_id,id,author,revision,anchor,text,created_at,request_id,input_hash) VALUES(?,?,?,?,?,?,?,?,?,?)')

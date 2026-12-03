@@ -93,6 +93,9 @@ export const FILE_EXTRACT_SLICE_CHARS = 32 * 1024
 export const FILE_RETRY_AFTER_MS = 500
 export const FILE_ANCHOR_QUOTE = 512
 export const FILE_COMMENT_LIMIT = 200
+export const FILE_COMMENT_AUTHOR_LIMIT = 40
+export const FILE_COMMENT_AGENT_LIMIT = FILE_COMMENT_LIMIT - FILE_COMMENT_AUTHOR_LIMIT
+export const FILE_PROPOSAL_AUTHOR_LIMIT = 2
 
 const fileTarget = z.string().min(1).max(200)
 const fileStart = z.number().int().min(1).max(FILE_EXTRACT_UNITS)
@@ -121,7 +124,7 @@ export const FileAnchor = z.object({
   offset: FileReadQuery.shape.offset, quote: z.string().max(FILE_ANCHOR_QUOTE), path: z.union([FileOfficeAnchor, XlsxAnchor]).optional()
 }).strict()
 export type FileAnchor = z.infer<typeof FileAnchor>
-export type FileReadItem = { anchor: FileAnchor; text: string }
+export type FileReadItem = { anchor: FileAnchor; anchor64: string; text: string }
 const AnchorInput = FileAnchor.partial({ offset: true })
 const selectionInput = z.object({ revision: FileHash, anchor: AnchorInput }).strict()
 export type FileSelectionInput = z.infer<typeof selectionInput>
@@ -144,16 +147,18 @@ export const FileCliCommentAdd = FileCliInfo.extend({
   revision: FileHash, anchor: FileAnchor, text: commentText, id: commentId.optional(), requestId: z.string().uuid().optional()
 })
 export type FileCliCommentAdd = z.infer<typeof FileCliCommentAdd>
-export const FileCliCommentList = FileCliInfo.extend({ from: z.number().int().min(1).max(FILE_COMMENT_LIMIT + 1).optional() })
+export const FileCliCommentList = FileCliInfo.extend({ from: z.number().int().min(1).max(FILE_COMMENT_LIMIT + FILE_COMMENT_AUTHOR_LIMIT + 1).optional() })
 export type FileCommentsSnapshot = FileRef & { seq: number; comments: FileComment[] }
 export type FileProcessing = { status: 'processing'; revision: string | null; retry_after_ms: number }
 export type FileAgentTarget = { nodeId: string; agentId: string; generation: number; name: string }
-export const FileAskAgentInput = FileRef.extend({
+export const FileAgentRequestPreviewInput = FileRef.extend({
   target: z.object({ nodeId: z.string().uuid(), agentId: z.string().uuid(), generation: z.number().int().positive() }).strict(),
   requestId: z.string().uuid(),
   text: z.string().trim().min(1).max(4000).regex(/^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]*$/),
-  selection: selectionInput.optional(), previewHash: FileHash.optional()
+  selection: selectionInput.optional()
 })
+export type FileAgentRequestPreviewInput = z.infer<typeof FileAgentRequestPreviewInput>
+export const FileAskAgentInput = FileAgentRequestPreviewInput.extend({ previewHash: FileHash })
 export type FileAskAgentInput = z.infer<typeof FileAskAgentInput>
 export const FileAgentRequestRef = FileRef.extend({ requestId: z.string().uuid() })
 export type FileAgentRequestRef = z.infer<typeof FileAgentRequestRef>
@@ -190,7 +195,7 @@ export type FileCliResult = { untrusted: true } & (
   | { ok: true; comments: FileComment[]; next: number | null }
   | { ok: true; status: 'ready' | 'no_text'; revision: string; total: number; items: FileReadItem[]; truncated: boolean; cursor: string | null }
   | { ok: true; status: 'ready'; revision: string; sheet: string; range: string; total: number; fromRow: number; toRow: number;
-      items: Array<XlsxCell & { anchor: FileAnchor; truncated: boolean }>; truncated: boolean; cursor: string | null }
+      items: Array<XlsxCell & { anchor: FileAnchor; anchor64: string; truncated: boolean }>; truncated: boolean; cursor: string | null }
 )
 
 export const fileCliError = (error: FileCliError): FileCliResult => ({ ok: false, untrusted: true, error })

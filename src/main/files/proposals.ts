@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, readdir, rmdir } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
-import { FILE_RETRY_AFTER_MS, FileExtractionError, fileCliError, type FileCliError, type FileCliResult,
+import { FILE_PROPOSAL_AUTHOR_LIMIT, FILE_RETRY_AFTER_MS, FileExtractionError, fileCliError, type FileCliError, type FileCliResult,
   type FileFormat, type FileProposalInput, type FileRef, type FileSavedCopyInput } from '../../../packages/protocol/file'
 import type { FileExtractor } from './extractor'
 import { fileProblem, fingerprint, inspectLocal, inspectSource, localPath, validateSelection } from './paths'
@@ -205,7 +205,8 @@ export class FileProposals {
         const summary = input.summary ?? ''
         let saved = proposals.find(p => p.workId === work.id && p.hash === stage.hash && p.summary === summary && p.requestId === input.requestId)
         if (!saved) {
-          if (proposals.length >= limit) throw new Error('file_limit_exceeded')
+          if (proposals.length >= limit || proposals.filter(proposal => proposal.author.id === grant.author.id).length >= FILE_PROPOSAL_AUTHOR_LIMIT)
+            throw new Error('file_limit_exceeded')
           const installed = await this.deps.snapshots.install(ref, stage, proposalPrefix)
           saved = { id: randomUUID(), hash: stage.hash, bytes: stage.bytes, format, base: work.base,
             summary, author: grant.author, zone: work.zone, source: work.source, workId: work.id, workFile: basename(path),

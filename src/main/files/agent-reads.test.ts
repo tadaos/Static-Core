@@ -89,6 +89,25 @@ it('resumes a wide XLSX row at the next cell and keeps escaped text within the b
   expect(read).toEqual(cells.map(cell => cell.cell))
 })
 
+it('encodes document quotes and literal XLSX sheet names into shell-safe anchor64 tokens', () => {
+  const f = fixture()
+  const payload = "'; example; '$" + String.fromCharCode(96)
+  f.setDocument([payload])
+  const check = (reply: ReturnType<typeof f.read>) => {
+    if (!('items' in reply)) throw new Error('missing file read')
+    const { anchor, anchor64 } = reply.items[0]
+    expect(anchor.quote).toBe(payload)
+    expect(anchor64).toMatch(/^[A-Za-z0-9_-]+$/)
+    expect(JSON.parse(Buffer.from(anchor64, 'base64url').toString('utf8'))).toEqual(anchor)
+  }
+  check(f.read())
+  const name = "x';example;'"
+  const cell = { cell: 'A1', formula: null, savedValue: { type: 'string' as const, text: payload }, state: 'value' as const }
+  f.setSheets([{ info: { name, dimension: 'A1', rows: 1, columns: 1 }, cells: new Map([['A1', cell]]),
+    ordered: [{ row: 1, column: 1, cell }] }])
+  check(f.read({ sheet: name, range: 'A1' }))
+})
+
 it('forwards a scoped XLSX page and resumes an extractor continuation without reading the whole sheet', () => {
   const f = fixture()
   const info = { name: 'Dados', dimension: 'A1:Z100001', rows: 100001, columns: 26 }

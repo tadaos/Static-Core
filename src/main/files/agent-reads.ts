@@ -2,13 +2,13 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import {
   FILE_CLI_BYTES, FileCliCommentAdd, FileCliCommentList, FileCliInfo, FileCliPropose, FileCliRead, FileReadQuery, fileCliError, fileCliJson, officeStatusErrors,
   XLSX_PAGE_CELLS, XLSX_READ_PART_BYTES, XlsxReadQuery, fileJsonString,
-  type FileCliCard, type FileCliMethod, type FileCliResult, type FileReadItem, type XlsxCell
+  type FileAnchor, type FileCliCard, type FileCliMethod, type FileCliResult, type FileReadItem, type XlsxCell
 } from '../../../packages/protocol/file'
 import { xlsxAnchorText, xlsxBounds, xlsxPoint } from '../../../packages/protocol/xlsx-address'
 import type { FileRef, FileState } from '../../../packages/protocol/file'
 import type { ExtractionRevision, ExtractedText, ExtractedSheet } from './extractor'
 import type { FileJobs } from './jobs'
-import { anchorUnit, fileProcessing } from './anchors'
+import { anchorUnit, encodeFileAnchor, fileProcessing } from './anchors'
 
 type Actor = { workspaceId: string; agentId: string; generation: number }
 type Node = Pick<FileCliCard, 'nodeId' | 'title'>
@@ -151,8 +151,8 @@ function xlsxItem(sheet: string, row: number, cell: XlsxCell): XlsxItem {
   const boundedFormula = formula && { ...formula, text: clip(formula.text, 3500) }
   const boundedValue = savedValue && { ...savedValue, text: clip(savedValue.text, 3500) }
   const truncated = formula?.text !== boundedFormula?.text || savedValue?.text !== boundedValue?.text
-  return { ...cell, formula: boundedFormula, savedValue: boundedValue, truncated,
-    anchor: { unit: 'cell', number: row, offset: 0, quote: clip(xlsxAnchorText(cell), 160), path: sheet + '!' + cell.cell } }
+  const anchor: FileAnchor = { unit: 'cell', number: row, offset: 0, quote: clip(xlsxAnchorText(cell), 160), path: sheet + '!' + cell.cell }
+  return { ...cell, formula: boundedFormula, savedValue: boundedValue, truncated, anchor, anchor64: encodeFileAnchor(anchor) }
 }
 
 function lowerRow(cells: ExtractedSheet['ordered'], row: number) {
@@ -225,10 +225,10 @@ function readPage(revision: ExtractionRevision, doc: ExtractedText, query: FileR
     const text = doc.units[number - 1], offset = number === query.from ? query.offset : 0
     const path = doc.anchors?.[number - 1]
     const unit = anchorUnit(revision.format, path)
-    const item = (end: number): FileReadItem => ({
-      anchor: { unit, number, offset, quote: text.slice(offset, safeEnd(text, offset, Math.min(offset + 160, end))), ...(path ? { path } : {}) },
-      text: text.slice(offset, end)
-    })
+    const item = (end: number): FileReadItem => {
+      const anchor: FileAnchor = { unit, number, offset, quote: text.slice(offset, safeEnd(text, offset, Math.min(offset + 160, end))), ...(path ? { path } : {}) }
+      return { anchor, anchor64: encodeFileAnchor(anchor), text: text.slice(offset, end) }
+    }
     if (text.length - offset <= FILE_CLI_BYTES) {
       items.push(item(text.length))
       // Reserve byte space for the truncation flag if another item will be attempted.

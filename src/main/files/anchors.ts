@@ -16,6 +16,8 @@ export function anchorUnit(format: FileFormat, path?: string): FileAnchor['unit'
 export const fileProcessing = (revision: string | null): FileProcessing =>
   ({ status: 'processing', revision, retry_after_ms: FILE_RETRY_AFTER_MS })
 
+export const encodeFileAnchor = (anchor: FileAnchor): string => Buffer.from(JSON.stringify(anchor)).toString('base64url')
+
 function cellQuery(anchor: FileSelectionInput['anchor']): XlsxReadQuery {
   const separator = anchor.path?.lastIndexOf('!') ?? -1
   const range = anchor.path?.slice(separator + 1)
