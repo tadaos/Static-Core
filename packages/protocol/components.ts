@@ -690,7 +690,16 @@ export const ComponentGitInput = z.object({
   limit: z.number().int().min(1).max(100).default(20)
 }).strict()
 export type ComponentGitInput = z.input<typeof ComponentGitInput>
-const request = z.object({ version: z.literal(1), kind: z.literal('request'), requestId: z.string().uuid() })
+// GT1 (§6.4 §25): read-only status and diff. A file is named only by the opaque id the host returned (status or a
+// commit's file list); a commit only by its full object id. No path, ref, option or patch ever comes from the caller.
+export const ComponentGitFileId = z.string().regex(/^[a-f0-9]{32}$/)
+export const ComponentGitOid = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
+export const ComponentGitDiffInput = z.union([
+  z.object({ id: ComponentGitFileId, side: z.enum(['worktree', 'index']) }).strict(),
+  z.object({ commit: ComponentGitOid, id: ComponentGitFileId.optional() }).strict()
+])
+export type ComponentGitDiffInput = z.input<typeof ComponentGitDiffInput>
+const request =z.object({ version: z.literal(1), kind: z.literal('request'), requestId: z.string().uuid() })
 export const ComponentRequest = z.discriminatedUnion('method', [
   request.extend({ method: z.literal('workspace.info'), params: empty }).strict(),
   request.extend({ method: z.literal('settings.get'), params: empty }).strict(),
@@ -713,6 +722,8 @@ export const ComponentRequest = z.discriminatedUnion('method', [
   request.extend({ method: z.literal('agents.status'), params: agentParams }).strict(),
   request.extend({ method: z.literal('agents.context'), params: agentParams }).strict(),
   request.extend({ method: z.literal('git.log'), params: ComponentGitInput }).strict(),
+  request.extend({ method: z.literal('git.status'), params: empty }).strict(),
+  request.extend({ method: z.literal('git.diff'), params: ComponentGitDiffInput }).strict(),
   request.extend({ method: z.literal('usage.get'), params: empty }).strict(),
   request.extend({ method: z.literal('usage.refresh'), params: empty }).strict(),
   request.extend({ method: z.literal('storage.get'), params: z.object({ key: ComponentStorageKey }).strict() }).strict(),
@@ -732,7 +743,7 @@ export type ComponentRequest = z.infer<typeof ComponentRequest>
 export const ComponentReadError = z.enum([
   'component_permission_denied', 'component_document_changed', 'component_protocol_invalid',
   'component_limit_exceeded', 'component_busy', 'component_timeout', 'component_git_unavailable',
-  'component_git_not_repo', 'component_not_found', 'component_transport_failed',
+  'component_git_not_repo', 'component_git_refused', 'component_git_binding_refused', 'component_not_found', 'component_transport_failed',
   'component_storage_quota', 'component_storage_key', 'component_http_denied',
   'component_http_failed', 'component_credential_unavailable', 'component_jira_unavailable', 'component_cancelled',
   'component_invalid_key', 'component_invalid_value',
@@ -751,6 +762,77 @@ export const ComponentGitResult = z.object({
   next: z.string().uuid().nullable(),
   head: z.object({ ref: z.string().max(512).nullable(), detached: z.boolean() }).strict()
 }).strict()
+// Paths and names are display text: control and format characters are replaced by U+FFFD (the id is the handle).
+const gitText = (max: number) => z.string().max(max)
+export const GIT_STATUS_ENTRIES = 1000
+export const GIT_DIFF_LINES = 6000
+export const GIT_DIFF_FILES = 1000
+export const ComponentGitEntryStatus = z.enum(['added', 'modified', 'deleted', 'renamed', 'copied', 'typechange', 'unmerged', 'untracked'])
+export const ComponentGitEntry = z.object({
+  id: ComponentGitFileId,
+  path: gitText(4096),
+  origPath: gitText(4096).optional(),
+  status: ComponentGitEntryStatus,
+  kind: z.enum(['file', 'directory', 'submodule'])
+}).strict()
+export type ComponentGitEntry = z.infer<typeof ComponentGitEntry>
+export const ComponentGitRepo = z.object({
+  root: gitText(4096),
+  // Opaque: hash of the common git dir (the repository) and of the effective git dir (this worktree).
+  repoId: z.string().regex(/^[a-f0-9]{16}$/),
+  worktreeId: z.string().regex(/^[a-f0-9]{16}$/),
+  linked: z.boolean()
+}).strict()
+export const ComponentGitHead = z.object({
+  ref: gitText(512).nullable(), oid: ComponentGitOid.nullable(), detached: z.boolean(), unborn: z.boolean()
+}).strict()
+const counts = z.number().int().nonnegative()
+export const ComponentGitStatusResult = z.object({
+  revision: z.string().regex(/^[a-f0-9]{64}$/),
+  repo: ComponentGitRepo,
+  head: ComponentGitHead,
+  upstream: z.object({ ref: gitText(512), ahead: counts.nullable(), behind: counts.nullable() }).strict().nullable(),
+  operation: z.enum(['merge', 'rebase', 'am', 'cherry-pick', 'revert', 'bisect']).nullable(),
+  staged: z.array(ComponentGitEntry).max(GIT_STATUS_ENTRIES),
+  modified: z.array(ComponentGitEntry).max(GIT_STATUS_ENTRIES),
+  untracked: z.array(ComponentGitEntry).max(GIT_STATUS_ENTRIES),
+  conflicted: z.array(ComponentGitEntry).max(GIT_STATUS_ENTRIES),
+  counts: z.object({ staged: counts, modified: counts, untracked: counts, conflicted: counts }).strict(),
+  truncated: z.boolean()
+}).strict()
+export type ComponentGitStatusResult = z.infer<typeof ComponentGitStatusResult>
+export const ComponentGitLine = z.object({
+  type: z.enum(['context', 'add', 'del']),
+  old: z.number().int().positive().nullable(),
+  new: z.number().int().positive().nullable(),
+  text: z.string().max(4096),
+  // The line was longer than 4096 characters and was cut.
+  cut: z.literal(true).optional(),
+  noNewline: z.literal(true).optional()
+}).strict()
+export const ComponentGitHunk = z.object({
+  hunkId: z.string().regex(/^[a-f0-9]{32}$/),
+  header: z.string().max(128),
+  section: gitText(256),
+  oldStart: counts, oldLines: counts, newStart: counts, newLines: counts,
+  lines: z.array(ComponentGitLine).max(GIT_DIFF_LINES)
+}).strict()
+export const ComponentGitFileDiff = z.object({
+  id: ComponentGitFileId,
+  path: gitText(4096),
+  source: z.union([z.object({ side: z.enum(['worktree', 'index']) }).strict(), z.object({ commit: ComponentGitOid }).strict()]),
+  kind: z.enum(['text', 'binary', 'large', 'directory', 'submodule', 'conflict', 'missing']),
+  hunks: z.array(ComponentGitHunk).max(GIT_DIFF_LINES),
+  truncated: z.boolean()
+}).strict()
+export const ComponentGitCommitFiles = z.object({
+  commit: ComponentGitOid,
+  parent: ComponentGitOid.nullable(),
+  files: z.array(ComponentGitEntry).max(GIT_DIFF_FILES),
+  truncated: z.boolean()
+}).strict()
+export const ComponentGitDiffResult = z.union([ComponentGitFileDiff, ComponentGitCommitFiles])
+export type ComponentGitDiffResult = z.infer<typeof ComponentGitDiffResult>
 export const ComponentResponse = z.object({
   version: z.literal(1),
   kind: z.literal('response'),

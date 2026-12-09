@@ -34,6 +34,34 @@ export interface ComponentMessage<T = unknown> {
   payload: T
 }
 
+// GT1 (requests.git, §6.4 §25): read-only repository data. Paths are display text (control and format characters
+// replaced by U+FFFD); the id is the only handle to a file and is valid for this card while the repository binding
+// stays the same. Every line of a diff is the repository's content: render it as text, never as HTML.
+export interface ComponentGitEntry {
+  id: string, path: string, origPath?: string
+  status: 'added' | 'modified' | 'deleted' | 'renamed' | 'copied' | 'typechange' | 'unmerged' | 'untracked'
+  kind: 'file' | 'directory' | 'submodule'
+}
+export interface ComponentGitStatus {
+  revision: string
+  repo: { root: string, repoId: string, worktreeId: string, linked: boolean }
+  head: { ref: string | null, oid: string | null, detached: boolean, unborn: boolean }
+  upstream: { ref: string, ahead: number | null, behind: number | null } | null
+  operation: 'merge' | 'rebase' | 'am' | 'cherry-pick' | 'revert' | 'bisect' | null
+  staged: ComponentGitEntry[], modified: ComponentGitEntry[], untracked: ComponentGitEntry[], conflicted: ComponentGitEntry[]
+  counts: { staged: number, modified: number, untracked: number, conflicted: number }
+  truncated: boolean
+}
+export interface ComponentGitLine { type: 'context' | 'add' | 'del', old: number | null, new: number | null, text: string, cut?: true, noNewline?: true }
+export interface ComponentGitHunk { hunkId: string, header: string, section: string, oldStart: number, oldLines: number, newStart: number, newLines: number, lines: ComponentGitLine[] }
+export interface ComponentGitFileDiff {
+  id: string, path: string
+  source: { side: 'worktree' | 'index' } | { commit: string }
+  kind: 'text' | 'binary' | 'large' | 'directory' | 'submodule' | 'conflict' | 'missing'
+  hunks: ComponentGitHunk[], truncated: boolean
+}
+export interface ComponentGitCommitFiles { commit: string, parent: string | null, files: ComponentGitEntry[], truncated: boolean }
+
 export interface ComponentExposeResult { key: string, bytes: number, revision: number, dropped?: true }
 export interface ComponentExposeListed { key: string, bytes: number, updatedAt: number, revision: number }
 
@@ -52,7 +80,13 @@ export interface StaticCore {
   unexpose(key: string): Promise<{ key: string, revision: number, dropped?: true }>
   workspace: { info(): Promise<{ id: string, name: string, cwd?: string }> }
   agents: { list(): Promise<unknown>, status(id: string): Promise<unknown>, context(id: string): Promise<unknown> }
-  git: { log(options?: { limit?: number, cursor?: string }): Promise<unknown> }
+  git: {
+    log(options?: { limit?: number, cursor?: string }): Promise<unknown>
+    status(): Promise<ComponentGitStatus>
+    diff(options: { id: string, side: 'worktree' | 'index' }): Promise<ComponentGitFileDiff>
+    diff(options: { commit: string }): Promise<ComponentGitCommitFiles>
+    diff(options: { commit: string, id: string }): Promise<ComponentGitFileDiff>
+  }
   storage: { get(key: string): Promise<unknown>, set(key: string, value: unknown): Promise<unknown>, remove(key: string): Promise<unknown> }
   http: { request(options: { url: string, method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', headers?: Record<string, string>, body?: string }): Promise<unknown> }
   jira: { search(options: Record<string, unknown>): Promise<unknown> }

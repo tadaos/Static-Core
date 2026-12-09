@@ -62,6 +62,8 @@ export const SDK_METHODS: readonly [string, string][] = [
   ['agents.status(id)', 'O estado de um terminal (concessão agents).'],
   ['agents.context(id)', 'O estado de contexto de um agente (concessão context).'],
   ['git.log(opts)', 'Os commits recentes do projeto (concessão git).'],
+  ['git.status()', 'Estado do repositório: branch, upstream, operação em andamento e arquivos por grupo, cada um com id opaco (concessão git).'],
+  ['git.diff(opts)', 'Diff de um arquivo por id: {id, side: "worktree" | "index"} ou {commit, id}; {commit} sozinho lista os arquivos do commit (concessão git).'],
   ['storage.get(key)', 'Lê um valor guardado por este componente neste projeto (concessão storage).'],
   ['storage.set(key, value)', 'Guarda um valor (até 64 KiB; 1 MiB e 256 chaves no total).'],
   ['storage.remove(key)', 'Apaga um valor guardado.'],

@@ -79,7 +79,7 @@ export class ComponentRouter {
   private capability(request: ComponentRequest): ComponentReadCapability | undefined {
     if (request.method === 'agents.context') return 'context'
     if (request.method.startsWith('agents.')) return 'agents'
-    if (request.method === 'git.log') return 'git'
+    if (request.method.startsWith('git.')) return 'git'
     if (request.method.startsWith('storage.')) return 'storage'
     if (request.method.startsWith('usage.')) return 'usage'
     if (request.method.startsWith('dispatch.')) return 'dispatch'
@@ -183,7 +183,7 @@ export class ComponentRouter {
         const workspace = this.api.workspace(connection.binding)
         value = { id: workspace.id, name: workspace.name.slice(0, 128) }
       }
-      respond({ ok: true, value, ...(mutable ? { mayHaveActed: true } : {}) }, request.method === 'http.request' ? 7 * 1024 * 1024 : request.method === 'git.log' ? 1024 * 1024 : request.method === 'storage.get' ? 270336 : request.method === 'actions.propose' ? 69632 : 65536)
+      respond({ ok: true, value, ...(mutable ? { mayHaveActed: true } : {}) }, request.method === 'http.request' ? 7 * 1024 * 1024 : request.method.startsWith('git.') ? 1024 * 1024 : request.method === 'storage.get' ? 270336 : request.method === 'actions.propose' ? 69632 : 65536)
       if (request.method === 'on' && request.params.event !== 'message') this.notify(connection.binding.workspaceId, request.params.event, request.params.event === 'settings' ? connection.binding.componentId : undefined)
     } catch (error) {
       const code = ComponentReadError.safeParse((error as Error)?.message)

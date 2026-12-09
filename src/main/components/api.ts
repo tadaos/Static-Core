@@ -151,6 +151,11 @@ export class ComponentReadApi {
         return { state: 'unknown' as const }
       case 'git.log':
         return this.git.log(workspace.cwd, binding.instance, request.params, signal)
+      // GT1 (§25): the repository is always resolved from the workspace by the main; GT2 adds the terminal binding.
+      case 'git.status':
+        return this.git.status(workspace.cwd, binding.instance, signal)
+      case 'git.diff':
+        return this.git.diff(workspace.cwd, binding.instance, request.params, signal)
       case 'storage.get':
       case 'storage.set':
       case 'storage.remove': {
