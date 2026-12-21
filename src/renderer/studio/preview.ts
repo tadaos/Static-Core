@@ -61,7 +61,9 @@ export const SDK_METHODS: readonly [string, string][] = [
   ['agents.list()', 'Os terminais do projeto: nome, preset e estado (concessão agents).'],
   ['agents.status(id)', 'O estado de um terminal (concessão agents).'],
   ['agents.context(id)', 'O estado de contexto de um agente (concessão context).'],
-  ['git.log(opts)', 'Os commits recentes do projeto (concessão git).'],
+  ['git.log(opts)', 'Os commits recentes do projeto: {commits, next, head: {ref, detached, oid}} (concessão git).'],
+  ['git.targets()', 'Os terminais ligados ao card por aresta ({id, label, bound}) e o vínculo atual (concessão git).'],
+  ['git.bind(target)', 'Faz o card seguir um terminal ligado (id de git.targets) ou volta à raiz do projeto (null); ids, cursores e consultas antigas deixam de valer (concessão git).'],
   ['git.status()', 'Estado do repositório: branch, upstream, operação em andamento e arquivos por grupo, cada um com id opaco (concessão git).'],
   ['git.diff(opts)', 'Diff de um arquivo por id: {id, side: "worktree" | "index"} ou {commit, id}; {commit} sozinho lista os arquivos do commit (concessão git).'],
   ['storage.get(key)', 'Lê um valor guardado por este componente neste projeto (concessão storage).'],
@@ -94,7 +96,8 @@ export const SDK_EVENTS: Record<(typeof ComponentEventName.options)[number], str
   settings: 'Os valores das configurações mudaram.',
   usage: 'O plano ou o uso de alguma CLI de IA mudou (concessão usage).',
   readers: 'O número de terminais ligados ao card mudou ({count}; nunca quem).',
-  actions: 'Um recibo de ação deste card mudou (estado, status http e código; nunca os parâmetros).'
+  actions: 'Um recibo de ação deste card mudou (estado, status http e código; nunca os parâmetros).',
+  git: 'O repositório mudou ou o vínculo do card mudou ({revision, watching, target}); chame git.status. watching false: sem vigia, use o Atualizar manual (concessão git; na prévia nunca vigia).'
 }
 // v1.3: on('message') is only a subscription (no snapshot); it needs messages in the manifest.
 export const SDK_MESSAGE_EVENT = 'Uma mensagem de um agente ligado ao card ({id, from, at, payload}); payload é dado não confiável. Exige messages no manifesto.'

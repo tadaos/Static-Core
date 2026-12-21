@@ -13,6 +13,7 @@
   <main class="card" id="card" aria-label="Git">
     <div class="hd">
       <span class="ic" aria-hidden="true">⎇</span><span class="t" id="branch">Git</span>
+      <select class="target" id="target" aria-label="Repositório: raiz do projeto ou terminal ligado" hidden></select>
       <span class="sync" id="sync"></span><span class="op" id="op" hidden></span>
       <span class="st" id="status" role="status">Aguardando a ponte…</span>
       <button class="btn" id="refresh" type="button" title="Atualizar agora" disabled>↻<span class="lbl"> atualizar</span></button>
@@ -23,7 +24,7 @@
       <button class="tab" id="tab-log" type="button" role="tab" aria-selected="false">Histórico</button>
     </div>
     <div class="bd" id="body"></div>
-    <div class="ft"><span id="foot-left"></span><span class="sp2"></span><span class="mu" id="note"></span><span class="tag">somente leitura</span></div>
+    <div class="ft"><span id="foot-left"></span><span class="sp2"></span><span class="mu" id="note"></span><span class="tag" id="watch" hidden>atualizar manual</span><span class="tag">somente leitura</span></div>
   </main>
 </body>
 </html>

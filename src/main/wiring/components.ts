@@ -249,6 +249,8 @@ export function wireComponents(core: Core, launches: Launches, services: Service
       for (const [at, card] of cards) if (at.startsWith(`${workspaceId}:`)) { cards.delete(at); epoch(at); card.stop(); end(card.instance) }
       previews.workspaceClosed(workspaceId)
     }
+    // GT2: a new folder moves the git cards on the default binding (generation, aborts, watch).
+    if (topic === 'workspace') host.router.workspaceChanged(workspaceId)
     host.router.notify(workspaceId, topic)
   }
   core.links.componentCards = cardProjections(workspaceId => store.workspace(workspaceId).layout, workspaceId => host.router.notify(workspaceId, 'agents'))

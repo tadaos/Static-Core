@@ -21,6 +21,7 @@ import { componentScheme } from './components/protocol'
 import { fileScheme } from './files/views'
 import { extractorScheme } from './files/extractor'
 import { wireFiles } from './wiring/files'
+import { wireEngine } from './wiring/engine'
 import { WebviewAttach } from './webview-attach'
 
 // The main process, composed in the order its parts must exist (each module's comments say why):
@@ -32,7 +33,8 @@ import { WebviewAttach } from './webview-attach'
 // 5. the card data main writes, kept in step with the registry;
 // 6. the CLI's pipe, which starts the dispatcher and then the boot's auto-resume;
 // 7. the renderer's IPC (workspaces, terminals, the boot, delivery, custom components; their scheme is registered
-//    before the app is ready), and last the ordered shutdown and the load.
+//    before the app is ready; the agent engine, started only when an agent card asks), and last the ordered shutdown
+//    and the load.
 // A module that needs a later one gets it through core.links or a getter, read only at run time.
 const env = configureInstance()
 protocol.registerSchemesAsPrivileged([componentScheme, fileScheme, extractorScheme])
@@ -57,6 +59,7 @@ else void app.whenReady().then(() => {
   autoResume = wireBoot(core, launches, services, reopen)
   wireDelivery(core, services, pipe)
   const components = wireComponents(core, launches, services)
-  wireShutdown(core, launches, services, autoResume, pipe, { close() { files.close(); components.close() } })
+  const engine = wireEngine(core, services.dispatcher)
+  wireShutdown(core, launches, services, autoResume, pipe, { close() { engine.close(); files.close(); components.close() } })
 })
 app.on('window-all-closed', () => app.quit())

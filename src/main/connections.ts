@@ -18,8 +18,11 @@ export function edgeConnections(store: Store, registry: SessionRegistry) {
     return layout
   }
   // A session (a shell, or an agent's invocation in it) belongs to its Terminal card.
-  const cardOf = (id: string) => { try { const session = registry.get(id); return { workspaceId: session.workspaceId, cardId: session.shellId ?? session.id } } catch { return undefined } }
-  const terminalNode = (layout: Layout, cardId: string) => layout.nodes.find(node => node.type === 'terminal' && node.data.sessionId === cardId)?.id
+  // An agent card of the engine (engine-access.ts) belongs to its own node, an agent node of the same layout.
+  const cardOf = (id: string) => { try { const session = registry.get(id); return { workspaceId: session.workspaceId, cardId: session.shellId ?? session.id, agentNode: session.engineNode } } catch { return undefined } }
+  const cardNode = (layout: Layout, card: { cardId: string; agentNode?: string }) => card.agentNode
+    ? layout.nodes.find(node => node.type === 'agent' && node.id === card.agentNode)?.id
+    : layout.nodes.find(node => node.type === 'terminal' && node.data.sessionId === card.cardId)?.id
   // origin: a session id. target: a session id (a terminal) or a node id (a note, a Portal, a component).
   function resolve(origin: string, target: string): LinkActivity | undefined {
     if (origin === target) return
@@ -35,10 +38,10 @@ export function edgeConnections(store: Store, registry: SessionRegistry) {
     }
     const layout = layoutOf(from.workspaceId)
     if (!layout) return
-    const a = terminalNode(layout, from.cardId)
+    const a = cardNode(layout, from)
     if (!a) return
     const to = cardOf(target)
-    const b = to ? (to.workspaceId === from.workspaceId ? terminalNode(layout, to.cardId) : undefined) : layout.nodes.some(node => node.id === target) ? target : undefined
+    const b = to ? (to.workspaceId === from.workspaceId ? cardNode(layout, to) : undefined) : layout.nodes.some(node => node.id === target) ? target : undefined
     if (!b || a === b) return
     if (layout.edges.some(edge => (edge.source === a && edge.target === b) || (edge.source === b && edge.target === a))) {
       return { workspace: from.workspaceId, from: a, to: b }

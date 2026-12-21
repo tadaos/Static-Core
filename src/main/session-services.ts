@@ -5,8 +5,8 @@ import type { ManagedSession } from './session-registry'
 import type { Role } from './roles'
 // notify: a system notification to the user (Electron Notification), titled "staticCore".
 export function sessionServices(store: Store, requests: Requests, roleList: (workspace:string)=>Role[], inspect?: (id:string)=>Promise<{lines:string[];cols:number;rows:number;exited:boolean}>, notify?: (title:string, body:string)=>void) {
-  // The caller's card: an invocation typed in a Terminal is that Terminal.
-  const callerCard = (session: ManagedSession) => store.workspace(session.workspaceId).layout.nodes.find(n=>n.type==='terminal' && n.data.sessionId===(session.shellId??session.id))
+  // The caller's card: an invocation typed in a Terminal is that Terminal; an agent card of the engine is its node.
+  const callerCard = (session: ManagedSession) => store.workspace(session.workspaceId).layout.nodes.find(n=>session.engineNode ? n.type==='agent' && n.id===session.engineNode : n.type==='terminal' && n.data.sessionId===(session.shellId??session.id))
   // 5.62 (the Maestri's answers): an unknown note is 404, a note not linked to the caller's card 403.
   const connectedNote = (session: ManagedSession, noteId: string) => {
     const node=store.workspace(session.workspaceId).layout.nodes.find(n=>n.id===noteId && n.type==='note')

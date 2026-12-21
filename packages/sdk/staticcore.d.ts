@@ -1,7 +1,7 @@
 // The component SDK's types (window.staticcore, contract v1.3). A module: nothing here is global, so the app's own code
 // never sees a window.staticcore. A component's code can use it as `/** @type {import('./staticcore').StaticCore} */`.
 
-export type ComponentEvent = 'theme' | 'agents' | 'workspace' | 'settings' | 'usage' | 'message'
+export type ComponentEvent = 'theme' | 'agents' | 'workspace' | 'settings' | 'usage' | 'git' | 'message'
 
 // v1.5 (requests.usage): plan and usage of the user's AI CLIs. Counters and metadata only. usedPercent is 0–100
 // (may pass 100 when over the allowance); resetsAt and sampledAt are ISO strings; limitsApply false = API mode
@@ -60,6 +60,18 @@ export interface ComponentGitFileDiff {
   kind: 'text' | 'binary' | 'large' | 'directory' | 'submodule' | 'conflict' | 'missing'
   hunks: ComponentGitHunk[], truncated: boolean
 }
+// git.log: commits newest first; next is an opaque cursor (null at the end); head.oid is the commit the listing
+// started from (HEAD when the first page was read), null on a branch without commits.
+export interface ComponentGitLog {
+  commits: { hash: string, short: string, author: string, at: string, subject: string }[]
+  next: string | null
+  head: { ref: string | null, detached: boolean, oid: string | null }
+}
+// GT2: the 'git' event. watching false = no live watch (card not visible, not a repository, watch failed): use the
+// manual refresh. target = the bound terminal's id (git.targets) or null; when it changes, every id, cursor and
+// query of the old binding is void.
+export interface ComponentGitEvent { revision: string | null, watching: boolean, target: string | null }
+export interface ComponentGitTargets { targets: { id: string, label: string, bound: boolean }[], bound: string | null }
 export interface ComponentGitCommitFiles { commit: string, parent: string | null, files: ComponentGitEntry[], truncated: boolean }
 
 export interface ComponentExposeResult { key: string, bytes: number, revision: number, dropped?: true }
@@ -71,6 +83,7 @@ export interface ComponentEventValue {
   workspace: { id: string, name: string, cwd?: string }
   settings: Record<string, unknown>
   usage: ComponentUsageState
+  git: ComponentGitEvent
   // unknown on purpose: narrow the payload yourself.
   message: ComponentMessage<unknown>
 }
@@ -81,8 +94,11 @@ export interface StaticCore {
   workspace: { info(): Promise<{ id: string, name: string, cwd?: string }> }
   agents: { list(): Promise<unknown>, status(id: string): Promise<unknown>, context(id: string): Promise<unknown> }
   git: {
-    log(options?: { limit?: number, cursor?: string }): Promise<unknown>
+    log(options?: { limit?: number, cursor?: string }): Promise<ComponentGitLog>
     status(): Promise<ComponentGitStatus>
+    // GT2: the terminals linked to this card and the current binding; bind(null) = the workspace's root.
+    targets(): Promise<ComponentGitTargets>
+    bind(target: string | null): Promise<ComponentGitTargets>
     diff(options: { id: string, side: 'worktree' | 'index' }): Promise<ComponentGitFileDiff>
     diff(options: { commit: string }): Promise<ComponentGitCommitFiles>
     diff(options: { commit: string, id: string }): Promise<ComponentGitFileDiff>

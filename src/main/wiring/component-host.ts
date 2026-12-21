@@ -8,7 +8,9 @@ import { ComponentReadApi } from '../components/api'
 import type { ComponentInstance, ComponentInstanceKind } from '../components/bridge'
 import { ComponentExposed } from '../components/exposed'
 import { ComponentActions } from '../components/actions'
-import { dispatchTargets as dispatchTargetsOf, exposedReaders, linkedNotes } from '../components/exposed-view'
+import { dispatchTargets as dispatchTargetsOf, exposedReaders, gitTerminals, linkedNotes } from '../components/exposed-view'
+import { effectiveCwd } from '../presets'
+import { engineDispatchTargets } from '../engine-access'
 import { ComponentCredentials, componentCredentialHandlers } from '../components/credentials'
 import { ComponentDecisions } from '../components/decisions'
 import { ComponentHttp, type ComponentFetch } from '../components/http'
@@ -121,7 +123,9 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
   // live agent now, each with an opaque id (per instance, never a session id), its label and idle/busy when known.
   // v2 V6 (§6.4 §24): the notes linked to the instance's node (opaque ids, labels), nothing else of the workspace.
   const noteTargets = (binding: ComponentBinding) => linkedNotes(store.workspace(binding.workspaceId).layout, binding)
-  const dispatchTargets = (binding: ComponentBinding) => dispatchTargetsOf(store.workspace(binding.workspaceId).layout, binding, sessionId => agents.status(binding.workspaceId, sessionId))
+  // Contrato 6.7: the linked agent cards too (Dispatcher.componentDispatch hands their dispatch to the engine).
+  const dispatchTargets = (binding: ComponentBinding) => { const layout = store.workspace(binding.workspaceId).layout
+    return [...dispatchTargetsOf(layout, binding, sessionId => agents.status(binding.workspaceId, sessionId)), ...engineDispatchTargets(layout, binding, node => registry.engineSession(binding.workspaceId, node))] }
   // Uso das IAs (U3): one service per app, its cache, locks and preferences shared by every instance on this account.
   // It reads only while a visible, granted card holds a retain (router.cardVisible); the preview never does.
   const usageDir = sharedUsageDir()
@@ -158,6 +162,8 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
       bump(binding.componentId, binding.workspaceId)
       try { if (actions.grants.settle(binding, live(binding)?.pkg.manifest.actions ?? []).granted) actions.recheck(binding.workspaceId) } catch { /* the grants stay as they were */ }
     },
+    // GT2 (§25.12): the terminal cards linked by an edge and the cwd each shell starts in, from the saved layout.
+    gitTerminals: binding => { const saved = store.workspace(binding.workspaceId); return gitTerminals(saved.layout, binding.nodeId, saved.cwd, (cwd, workspaceCwd) => effectiveCwd(cwd, workspaceCwd)) },
     // v2 V1 (§20): only the count of terminal cards linked by an edge, from the saved layout.
     readers: (workspaceId, nodeId) => exposedReaders(store.workspace(workspaceId).layout, nodeId).length,
     // snapshot: without a retain it is detection and the shared cache only (no CLI run); refresh is the button.

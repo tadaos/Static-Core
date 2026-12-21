@@ -19,7 +19,7 @@ export function staticCoreRunning() {
 // restored from it first.
 // `ops` lets the tests inject failures.
 export function installStable({ source, target, running = staticCoreRunning, ops = { copy: cpSync, rename: renameSync } }) {
-  for (const file of [EXE, join('resources', 'cli', 'index.cjs')]) {
+  for (const file of [EXE, join('resources', 'cli', 'index.cjs'), join('resources', 'engine', 'index.mjs')]) {
     if (!existsSync(join(source, file))) throw new Error(`Pacote incompleto: falta ${join(source, file)}. Rode npm run pack.`)
   }
   if (resolve(source).toLowerCase() === resolve(target).toLowerCase()) throw new Error('Origem e destino são a mesma pasta')

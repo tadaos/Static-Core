@@ -6,6 +6,7 @@ import { PORTAL_RESPONSE_LIMIT } from '../../packages/protocol/portal'
 import { COMPONENT_READ_FRAME_LIMIT } from '../../packages/protocol/components'
 import type { ManagedSession, SessionRegistry } from './session-registry'
 import type { Invocations, InvocationConnection } from './invocations'
+import { ENGINE_METHODS } from './engine-access'
 export function instancePipe(instance: string) {
   if (!/^[\w-]{1,32}$/.test(instance)) throw new Error('Invalid instance')
   return `\\\\.\\pipe\\stcore-${instance}`
@@ -53,6 +54,8 @@ export async function startPipe(options: { pipe: string; registry: SessionRegist
             if (frame.method === 'hook.event') options.registry.hookAuthFailed(frame.auth)
             throw error
           }
+          // An agent card's credential (engine-access.ts) only reaches its allowlist: never the invocation lifecycle below.
+          if (session.engineNode && !ENGINE_METHODS.has(frame.method)) throw new Error('Unknown RPC method')
           options.registry.pipeConnected(session.id)
           if (frame.method === 'portal.command' || frame.method === 'component.act') socket.setTimeout(20000, () => socket.destroy())
           let lifecycle = lifecycles.get(socket)

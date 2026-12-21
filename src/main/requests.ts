@@ -20,6 +20,15 @@ export function normalizePrompt(provider: string, prompt: string) {
   if (provider !== 'claude') return prompt
   return /^\s*<pasted_content id="([A-Za-z0-9_-]{1,64})">\r?\n([\s\S]*?)\r?\n<\/pasted_content id="\1">\s*$/.exec(prompt)?.[2] ?? prompt
 }
+// A reply kept within 128 KiB, cut at a whole character, with a marker saying so.
+function capped(result: string, marker: string) {
+  if (Buffer.byteLength(result) <= 131072) return result
+  const bytes = Buffer.from(result)
+  let end = 131072 - Buffer.byteLength(marker)
+  // If the next byte continues a character, exclude its incomplete prefix.
+  while ((bytes[end] & 0xc0) === 0x80) end--
+  return bytes.subarray(0, end).toString('utf8') + marker
+}
 export class Requests {
   readonly delivery: DeliveryRecords
   constructor(private db: DatabaseSync) {
@@ -156,19 +165,49 @@ export class Requests {
     this.db.prepare("UPDATE agent_requests SET candidate=? WHERE target=? AND turn=? AND delivery_state='submitted'").run(candidate.slice(0, 32768), target, turn)
   }
   screenReply(id: string, result: string) {
-    const marker = '\n[stcore: viewport truncated]'
-    if (Buffer.byteLength(result) > 131072) {
-      const bytes = Buffer.from(result)
-      let end = 131072 - Buffer.byteLength(marker)
-      // If the next byte continues a character, exclude its incomplete prefix.
-      while ((bytes[end] & 0xc0) === 0x80) end--
-      result = bytes.subarray(0, end).toString('utf8') + marker
-    }
+    result = capped(result, '\n[stcore: viewport truncated]')
     // An explicit reply/cancel/deadline during inspection wins this compare-and-set.
     const update = this.db.prepare("UPDATE agent_requests SET outcome='replied',result=?,reason=? WHERE id=? AND outcome='pending' AND delivery_phase='confirmed' AND result IS NULL AND resolution IS NULL AND operator_resolved_at IS NULL").run(result, SCREEN_REPLY_REASON, id)
     const row = this.get(id)
     if (update.changes) this.linkActivity?.(row.target, row.origin)
     return row
+  }
+  // Contrato 6.7, Terminais e cards de agente: a request to an agent card goes to the engine, not to a screen.
+  // An ask became the engine task `task` (kept in turn, for a cancel): handed over, as a confirmed delivery.
+  engineStarted(id: string, task: string) {
+    const now = Date.now()
+    this.db.prepare("UPDATE agent_requests SET delivery_state='submitted',delivery_phase='confirmed',turn=?,attempted_at=COALESCE(attempted_at,?),confirmation=? WHERE id=? AND delivery_state='queued' AND outcome IN ('pending','cancelled')")
+      .run(task, now, JSON.stringify({ source: 'engine', at: now, task }), id)
+    return this.get(id)
+  }
+  // A send handed to the engine: nothing comes back for it, so it ends here; reason says whether it started a turn,
+  // went into the running one (steered) or waits in the agent's queue (delivery_state stays queued for the CLI's note).
+  engineDelivered(id: string, delivery: 'started' | 'queued' | 'steered') {
+    const now = Date.now()
+    this.db.prepare("UPDATE agent_requests SET delivery_state=?,delivery_phase='confirmed',outcome='replied',reason=?,attempted_at=COALESCE(attempted_at,?),confirmation=? WHERE id=? AND outcome='pending' AND delivery_state='queued'")
+      .run(delivery === 'queued' ? 'queued' : 'submitted', `engine_${delivery}`, now, JSON.stringify({ source: 'engine', at: now, delivery }), id)
+    return this.get(id)
+  }
+  // The task's answer. After the sender's deadline (or a stop) it is still its reply, late; after an ask back or a
+  // cancel, it is kept as late_result.
+  engineReply(id: string, result: string) {
+    result = capped(result, '\n[stcore: answer truncated]')
+    const update = this.db.prepare("UPDATE agent_requests SET outcome='replied',result=?,reason=CASE WHEN outcome='unknown' OR client_deadline_at IS NOT NULL THEN 'late_reply' ELSE NULL END WHERE id=? AND outcome IN ('pending','unknown') AND result IS NULL").run(result, id)
+    if (!update.changes) this.db.prepare('UPDATE agent_requests SET late_result=? WHERE id=? AND late_result IS NULL').run(result, id)
+    const row = this.get(id)
+    if (update.changes) this.linkActivity?.(row.target, row.origin)
+    return row
+  }
+  // The task ended without an answer: reason is the class (engine_task_failed, _interrupted, _cancelled, _lost),
+  // result the engine's own words.
+  engineFailed(id: string, reason: string, detail: string) {
+    this.db.prepare("UPDATE agent_requests SET outcome='failed',reason=?,result=? WHERE id=? AND outcome IN ('pending','unknown') AND result IS NULL").run(reason, capped(detail, '\n[stcore: truncated]'), id)
+    return this.get(id)
+  }
+  // A cancelled ask whose engine task could not be cancelled: the task may still run, and the request says so.
+  engineCancelFailed(id: string) {
+    this.db.prepare("UPDATE agent_requests SET reason='engine_cancel_failed' WHERE id=? AND outcome='cancelled'").run(id)
+    return this.get(id)
   }
   stopScreenReply(id: string, reason: ScreenReplyStopReason) {
     this.db.prepare("UPDATE agent_requests SET outcome='unknown',reason=? WHERE id=? AND outcome='pending' AND delivery_phase='confirmed'").run(ScreenReplyStopReason.parse(reason), id)

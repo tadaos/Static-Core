@@ -8,6 +8,7 @@ import { commandHelp } from './help'
 import { runAgent } from './agent'
 import { debugTransport } from './debug'
 import { runFileCli } from './file'
+import { serveMcp } from './mcp'
 async function main() {
   const argv = process.argv.slice(2)
   const help=commandHelp(argv)
@@ -29,6 +30,8 @@ async function main() {
     return
   }
   if (!credentials) throw new Error('No valid staticCore session credentials in environment')
+  // Contrato 6.7, Servidor MCP stcore: the tools of an agent card of the engine, on stdio, until stdin closes.
+  if (argv[0] === 'mcp') { await serveMcp({ input: process.stdin, output: process.stdout, credentials, call: rpcCall }); return }
   if (argv[0] === 'agent') { process.exitCode = await runAgent(argv.slice(1), credentials); return }
   const readStdin = async () => {
     const chunks: Buffer[] = []; let size=0

@@ -101,7 +101,7 @@ export function agentQueue({ registry, requests, delivery }: AgentQueueDeps) {
     snapshot(cardId: string): QueueSnapshot {
       const agent = registry.agentForCard(cardId)
       const historical = blockers(cardId)
-      if (!agent || agent.provider === 'pwsh') return { agent: null, paused: false, requests: historical.map(view), delivery: { enabled: false, reason: historical.length ? 'delivery_unknown' : registry.get(cardId).active ? NO_AGENT : 'Sessão encerrada.' } }
+      if (!agent || agent.provider === 'pwsh' || agent.provider === 'engine') return { agent: null, paused: false, requests: historical.map(view), delivery: { enabled: false, reason: historical.length ? 'delivery_unknown' : registry.get(cardId).active ? NO_AGENT : 'Sessão encerrada.' } }
       const provider = agent.provider
       // Identity confirmed: started (an invocation) and its SessionStart; delivery has gates of its own.
       const confirmed = queueAgentActive(agent)

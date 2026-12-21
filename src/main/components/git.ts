@@ -25,7 +25,7 @@ const OWNERS = 256
 type Cursor = { owner: string, cwd: string, hash: string, skip: number, ref: string | null, expires: number }
 // root, gitDir and commonDir are canonical (realpath). pin: the global options every later call uses, so git never
 // rediscovers the repository (or a core.worktree) on its own.
-type Repo = { root: string, gitDir: string, commonDir: string, repoId: string, worktreeId: string, linked: boolean, pin: string[] }
+export type Repo = { root: string, gitDir: string, commonDir: string, repoId: string, worktreeId: string, linked: boolean, pin: string[] }
 // What an opaque file id stands for. Bound to the worktree it came from: another binding never resolves it.
 // untracked: the revision of the status that listed this path as untracked; only such an id may be read by the fs.
 type FileRef = { worktreeId: string, raw: string, origRaw?: string, untracked?: string }
@@ -142,6 +142,7 @@ export class ComponentGit {
   private files = new Map<string, Map<string, FileRef>>()
   // owner + worktreeId → revision of the last status this card received for that worktree.
   private latest = new Map<string, string>()
+  private retired = new Set<string>()
   private secret = randomBytes(32)
   constructor(readonly exec = new GitExecutor()) {}
   private run(cwd: string, args: string[], ctx: Ctx, maxBytes = SMALL_BYTES): Promise<GitOutput> {
@@ -157,6 +158,7 @@ export class ComponentGit {
   // A status replaces what an id stands for (untracked or not, in that revision); a commit's file list never grants
   // or removes the untracked mark of an id the card already has.
   private remember(owner: string, entries: Array<[string, FileRef]>, fromStatus: boolean) {
+    if (this.retired.has(owner)) return
     let map = this.files.get(owner)
     if (!map) {
       if (this.files.size >= OWNERS) this.files.delete(this.files.keys().next().value!)
@@ -242,6 +244,23 @@ export class ComponentGit {
       this.latest.set(`${owner}\0${value.repo.worktreeId}`, value.revision)
       if (this.latest.size > OWNERS * 4) this.latest.delete(this.latest.keys().next().value!)
       return value
+    } catch (error) {
+      throw translate(error)
+    }
+  }
+  // GT2: the watch's reading. The same shared status computation, without handing ids to anyone.
+  async revision(cwd: string, signal?: AbortSignal) {
+    try {
+      const { value } = await this.exec.shared(`status\0${cwd}`, shared => this.computeStatus(cwd, { deadline: Date.now() + STATUS_MS, signal: shared, forbid: [cwd] }), signal)
+      return value.revision
+    } catch (error) {
+      throw translate(error)
+    }
+  }
+  // GT2: the checked binding of a cwd (the watch needs root, git dir and common dir), or a closed error.
+  async binding(cwd: string, signal?: AbortSignal) {
+    try {
+      return await this.repo(cwd, { deadline: Date.now() + STATUS_MS, signal, forbid: [cwd] })
     } catch (error) {
       throw translate(error)
     }
@@ -526,7 +545,7 @@ export class ComponentGit {
         try {
           await run(['show-ref', '--verify', '--quiet', `refs/heads/${ref}`])
         } catch (missing) {
-          if ((missing as { code?: unknown }).code === 1) return ComponentGitResult.parse({ commits: [], next: null, head: { ref, detached: false } })
+          if ((missing as { code?: unknown }).code === 1) return ComponentGitResult.parse({ commits: [], next: null, head: { ref, detached: false, oid: null } })
         }
         throw new Error('component_git_unavailable')
       }
@@ -550,14 +569,23 @@ export class ComponentGit {
     if (more) {
       if (this.cursors.size >= 256) this.cursors.delete(this.cursors.keys().next().value!)
       next = randomUUID()
-      this.cursors.set(next, { ...cursor, skip: cursor.skip + params.limit })
+      if (!this.retired.has(owner)) this.cursors.set(next, { ...cursor, skip: cursor.skip + params.limit })
     }
-    return ComponentGitResult.parse({ commits: commits.slice(0, params.limit), next, head: { ref: cursor.ref, detached: cursor.ref === null } })
+    return ComponentGitResult.parse({ commits: commits.slice(0, params.limit), next, head: { ref: cursor.ref, detached: cursor.ref === null, oid: cursor.hash } })
   }
+  // owner is an instance or `${instance}#${generation}` (GT2): forgetting an instance drops every generation of it.
   forget(owner: string) {
+    const ours = (key: string) => key === owner || key.startsWith(`${owner}#`)
     for (const [key, cursor] of this.cursors) {
-      if (cursor.owner === owner) this.cursors.delete(key)
+      if (ours(cursor.owner)) this.cursors.delete(key)
     }
-    this.files.delete(owner)
+    for (const key of [...this.files.keys()]) if (ours(key)) this.files.delete(key)
+  }
+  // GT2: an owner whose generation ended. Its ids and cursors go, and an answer still running for it registers
+  // nothing (a late response never repopulates a voided binding).
+  retire(owner: string) {
+    this.forget(owner)
+    this.retired.add(owner)
+    if (this.retired.size > 4096) this.retired.delete(this.retired.values().next().value!)
   }
 }

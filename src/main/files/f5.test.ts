@@ -166,6 +166,34 @@ it('previews and enqueues the same bounded File prompt, tracks the linked result
   } finally { await f.close() }
 })
 
+it('a request to an agent card names its MCP tools, is bound to its node and its observation answers it', async () => {
+  const f = fixture()
+  try {
+    const agentNode = { id: randomUUID(), type: 'agent', schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title: 'Card agente', engineAgent: 'card-1' } }
+    const layout = f.store.workspace(f.ref.workspaceId).layout
+    f.store.saveLayout(f.ref.workspaceId, { nodes: [...layout.nodes, agentNode], edges: [...layout.edges, { id: 'agent-edge', source: f.node.id, target: agentNode.id }] })
+    const card = f.registry.engineCard(f.ref.workspaceId, agentNode.id, randomUUID(), 'c'.repeat(64))
+    const target = { nodeId: agentNode.id, agentId: card.id, generation: card.generation }
+    const requests = new FileAgentRequests({
+      requests: f.requests, anchors: f.anchors, comments: f.comments, state: ref => f.records.get(ref) ? { ...ref, name: 'x.txt', seq: 1, revision: { hash: f.hash, bytes: 24, verified: true }, format: 'txt', status: 'ready' } : null,
+      title: () => 'Card de teste', targets: () => [{ ...target, name: 'Card agente' }], send: (input, body) => f.dispatcher.fileDispatch(input, body), engine: id => id === card.id
+    })
+    const request: FileAgentRequestPreviewInput = { ...f.ref, target, requestId: randomUUID(), text: 'Revise.' }
+    const preview = requests.preview(request)
+    if (preview.status !== 'ready') throw new Error('preview missing')
+    expect(preview.body).toContain(`request_id "${request.requestId}"`)
+    expect(preview.body).toContain('file_comment_add')
+    expect(preview.body).not.toContain('stcore file')
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    requests.send({ ...request, previewHash: preview.hash })
+    expect(JSON.parse(f.requests.get(request.requestId).target_binding!)).toMatchObject({ nodeId: agentNode.id, agentId: card.id })
+    expect(() => requests.validateResponse(f.ref, card.id, request.requestId)).not.toThrow()
+    expect(() => requests.validateResponse(f.ref, f.target.id, request.requestId)).toThrow('file_request_not_found')
+    // No engine in this run: the request fails instead of waiting.
+    await vi.waitFor(() => expect(f.requests.get(request.requestId)).toMatchObject({ outcome: 'failed', reason: 'engine_unavailable' }))
+  } finally { vi.restoreAllMocks(); await f.close() }
+})
+
 it('reserves the person’s observation quota when several agents fill their combined allowance', async () => {
   const f = fixture()
   try {

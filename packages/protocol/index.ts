@@ -139,6 +139,8 @@ export * from './note-link'
 export * from './note-image'
 export type LinkActivity = { workspace: string; from: string; to: string }
 
+// An MCP server as the agent engine takes one for an agent (staticrelay's McpServer, in the shapes main gives).
+export type EngineMcpServer = { type: 'stdio'; command: string; args?: string[]; env?: Record<string, string> } | { type: 'http'; url: string; headers?: Record<string, string> }
 export interface DesktopApi {
   loadNoteImage(url: string): Promise<import('./note-image').NoteImageResult>
   openNoteLink(url: string): Promise<import('./note-link').NoteLinkResult>
@@ -199,6 +201,19 @@ export interface DesktopApi {
   // screen/active (revision grows per instance); navigate/history: the human's own navigation, under the same policy as
   // an agent's; state: the last progress (null before create); destroy: the card's guest goes. Events: progress, and
   // deactivate (Esc in the page gives the card up).
+  // The agent engine of the agent cards (staticRelay): main starts it on the first call and answers with where its
+  // local WebSocket server listens and the token it takes. Rejects with the reason when it cannot be started.
+  engineConnect(): Promise<{ port: number; token: string }>
+  // engineNotify: a system notification that an agent card's agent waits for the person (false where the system has
+  // none); onEngineReveal: the person clicked one, with the agent's name in the engine.
+  engineNotify(input: { agent: string; title: string; body: string }): Promise<boolean>
+  onEngineReveal(callback: (agent: string) => void): () => void
+  // engineAccess: the renderer tells main every agent card of the open projects (the agent's name in the engine and
+  // where its card is) and gets, per agent name, the MCP server named `stcore` to give that agent in the engine
+  // (mcpServers.stcore): the card's own way to this app's notes, Portals, files, components and other agents, limited
+  // by the card's edges as a Terminal's stcore CLI is. The same card gets the same definition on every call; a card
+  // left out of a call loses its access; an agent absent from the answer gets no server.
+  engineAccess(input: { agents: { name: string; workspace: string; node: string }[] }): Promise<Record<string, EngineMcpServer>>
   portalCreate(workspace: string, node: string): Promise<z.infer<typeof PortalAttachResult>>
   portalBounds(input: PortalBounds): Promise<boolean>
   portalNavigate(input: z.infer<typeof PortalNavigateInput>): Promise<void>

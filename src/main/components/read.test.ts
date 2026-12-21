@@ -364,7 +364,7 @@ describe('component git log (real temporary repository)', () => {
       await run(['commit', '--allow-empty', '-m', 'Third'])
       const first = await git.log(root, 'owner', { limit: 2 })
       expect(first.commits.map(commit => commit.subject)).toEqual(['Third', 'Second'])
-      expect(first.head).toEqual({ ref: 'main', detached: false })
+      expect(first.head).toEqual({ ref: 'main', detached: false, oid: first.commits[0].hash })
       expect(first.next).not.toBeNull()
       await expect(git.log(root, 'other', { cursor: first.next! })).rejects.toThrow('component_protocol_invalid')
       await run(['commit', '--allow-empty', '-m', 'Fourth'])
@@ -372,7 +372,7 @@ describe('component git log (real temporary repository)', () => {
       expect(second.commits.map(commit => commit.subject)).toEqual(['First'])
       expect(second.next).toBeNull()
       await run(['checkout', '--detach'])
-      expect((await git.log(root, 'owner', {})).head).toEqual({ ref: null, detached: true })
+      expect((await git.log(root, 'owner', {})).head).toMatchObject({ ref: null, detached: true, oid: expect.stringMatching(/^[a-f0-9]{40}$/) })
       git.forget('owner')
       await expect(git.log(root, 'owner', { cursor: first.next! })).rejects.toThrow('component_protocol_invalid')
     } finally {

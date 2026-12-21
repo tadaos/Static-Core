@@ -78,6 +78,11 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
   const targets = (ref: FileRef): FileAgentTarget[] => {
     cards.editing(ref)
     return store.workspace(ref.workspaceId).layout.nodes.flatMap(node => {
+      // Contrato 6.7: an agent card linked to the File card is a target through its card session (engine-access.ts).
+      if (node.type === 'agent') {
+        const card = registry.engineSession(ref.workspaceId, node.id)
+        return card && requests.connected(ref.nodeId, card.id) ? [{ nodeId: node.id, agentId: card.id, generation: card.generation, name: node.data.title }] : []
+      }
       if (node.type !== 'terminal' || !node.data.sessionId) return []
       try {
         const agent = registry.agentForCard(node.data.sessionId)
@@ -91,8 +96,9 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
     requests, anchors, comments, targets, state: ref => cards.state(ref),
     title: ref => store.workspace(ref.workspaceId).layout.nodes.find(node => node.id === ref.nodeId)?.data.title ?? ref.nodeId,
     agentName: (workspaceId, nodeId) => store.workspace(workspaceId).layout.nodes.find(node =>
-      node.id === nodeId && node.type === 'terminal')?.data.title ?? 'Agente',
-    send: (input, body) => dispatcher.fileDispatch(input, body)
+      node.id === nodeId && (node.type === 'terminal' || node.type === 'agent'))?.data.title ?? 'Agente',
+    send: (input, body) => dispatcher.fileDispatch(input, body),
+    engine: agentId => { try { return !!registry.get(agentId).engineNode } catch { return false } }
   })
   const stopRequestChanges = requests.watchBoundChanges((nodeId, workspaceId) => {
     const ref = { workspaceId, nodeId }
@@ -112,7 +118,7 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
       const agent = registry.get(actor.agentId)
       if (!registry.invocationEligible(agent.id) || (agent.provider === 'pwsh' && !agent.rawPreset))
         return fileCliError('file_unauthorized')
-      const node = store.workspace(ref.workspaceId).layout.nodes.find(node =>
+      const node = store.workspace(ref.workspaceId).layout.nodes.find(node => agent.engineNode ? node.type === 'agent' && node.id === agent.engineNode :
         node.type === 'terminal' && node.data.sessionId === (agent.shellId ?? agent.id))
       return comments.cli(ref, input, { kind: 'agent', id: agent.id, name: node?.data.title ?? agent.provider }, authorized)
     }

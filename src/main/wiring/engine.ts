@@ -1,0 +1,114 @@
+import { app, Notification } from 'electron'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { agentEnvironment } from '../terminals'
+import type { Core } from './core'
+import { EngineAccess, installationSecret } from '../engine-access'
+import { EngineClient } from '../engine-client'
+import type { Dispatcher } from '../dispatcher'
+
+// The agent engine (staticRelay, another repository): a local WebSocket server that runs the agents of the agent
+// cards. Main only starts it, on the first engine:connect (or a Terminal's ask or send to an agent card), and hands the
+// renderer its port and token; the renderer is its client, and main has one of its own (engine-client.ts). The token
+// goes to the engine on stdin (never on the command line or the disk), and the engine ends by itself when that stdin
+// closes: with this process, however it ends. Its state (conversations, history) is in <userData>/engine. The engine
+// comes with the app: the build bundles the staticrelay package into one file (scripts/build.mjs), a resource of the
+// package. STCORE_RELAY_DIR runs the engine's source from that folder (a clone of its repository) instead, to work on
+// the engine itself.
+type Target = { port: number; token: string }
+const START_TIMEOUT = 30_000
+
+export function wireEngine(core: Core, dispatcher: Dispatcher) {
+  let running: { child: ChildProcess; target: Promise<Target> } | undefined
+  const start = () => {
+    const source = process.env.STCORE_RELAY_DIR
+    const cli = source ? join(resolve(source), 'src', 'cli.ts') : app.isPackaged ? join(process.resourcesPath, 'engine', 'index.mjs') : join(__dirname, '../engine/index.mjs')
+    const node = core.env.externalNode()
+    if (!existsSync(cli)) throw new Error(source ? `O motor de agentes não foi encontrado em ${source} (STCORE_RELAY_DIR).` : 'Esta cópia do app foi montada sem o motor de agentes. Rode npm install e monte-a de novo.')
+    if (!node) throw new Error('O motor de agentes precisa do Node 24 no PATH.')
+    const directory = join(app.getPath('userData'), 'engine')
+    mkdirSync(directory, { recursive: true })
+    const token = randomBytes(24).toString('hex')
+    // The agents the engine starts must not take this app's own environment for theirs (as a Terminal's do not).
+    const child = spawn(node, ['--disable-warning=ExperimentalWarning', cli, 'serve', '--dir', directory, '--token-stdin'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: agentEnvironment(process.env) })
+    const entry = { child, target: new Promise<Target>((ready, failed) => {
+      let output = '', errors = ''
+      const timer = setTimeout(() => { failed(new Error('O motor de agentes não respondeu ao iniciar.')); kill(child) }, START_TIMEOUT)
+      child.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
+        // Its first line of JSON says where it listens; the rest is its own log.
+        if (output.length < 65536) output += chunk
+        const port = /\{"listening":(\d+)\}/.exec(output)?.[1]
+        if (port) { clearTimeout(timer); ready({ port: Number(port), token }) }
+      })
+      child.stderr!.setEncoding('utf8').on('data', (chunk: string) => { errors = (errors + chunk).slice(-2000) })
+      child.on('error', error => { clearTimeout(timer); failed(new Error(`O motor de agentes não iniciou: ${error.message}`)) })
+      child.on('exit', code => {
+        clearTimeout(timer)
+        if (running === entry) running = undefined
+        failed(new Error(`O motor de agentes encerrou ao iniciar (código ${code}). ${errors.trim().split('\n').at(-1) ?? ''}`.trim()))
+        if (!core.state.shuttingDown) console.log(`[engine] encerrou (código ${code})`)
+      })
+    }) }
+    child.stdin!.on('error', () => {})
+    child.stdin!.write(`${token}\n`)
+    // A failed start is reported to whoever asked; the next request starts another.
+    entry.target.catch(() => { if (running === entry) running = undefined })
+    return entry
+  }
+  // One engine for the app: a request while it starts waits for the same one, and one after it died starts another.
+  const target = () => (running ??= start()).target
+  // Contrato 6.7, Terminais e cards de agente: main's own client, for a Terminal's ask, send, check and list of an
+  // agent card, and for a component's dispatch or a File card's request to one. It connects once the engine runs; only
+  // those requests start it from here (list and check never do).
+  const client = new EngineClient({ running: () => running?.target, start: target })
+  dispatcher.useEngine(client, (workspaceId, nodeId) => core.store.workspace(workspaceId).layout.nodes.find(node => node.id === nodeId)?.data.title)
+  core.handle('engine:connect', () => { const started = target(); void started.then(() => client.wake(), () => {}); return started })
+  // An agent stopped to ask the person something and its card is not in front of them: a system notification, as
+  // `stcore notify` gives. Clicking it brings the window forward and tells the renderer which agent to show.
+  core.handle('engine:notify', (input: unknown) => {
+    const { agent, title, body } = (input ?? {}) as Record<string, unknown>
+    if (typeof agent !== 'string' || !/^[\w-]{1,64}$/.test(agent) || typeof title !== 'string' || typeof body !== 'string') throw new Error('Aviso inválido')
+    if (!Notification.isSupported()) return false
+    const notification = new Notification({ title: title.slice(0, 120), body: body.slice(0, 500) })
+    notification.on('click', () => {
+      if (core.window.isDestroyed()) return
+      if (core.window.isMinimized()) core.window.restore()
+      core.window.show(); core.window.focus()
+      core.window.webContents.send('engine:reveal', agent)
+    })
+    notification.show()
+    return true
+  })
+  // Contrato 6.7, Servidor MCP stcore: per agent card, the `stcore` server the renderer gives its agent (engine-access.ts
+  // says what the credential is worth). The server is this app's own CLI (`stcore mcp`), out/cli in dev and
+  // resources/cli in the package, run by the external Node as the hooks are.
+  const access = new EngineAccess({
+    registry: core.registry,
+    secret: installationSecret(join(app.getPath('userData'), 'engine-access.key')),
+    workspaceOpen: workspaceId => !core.store.workspace(workspaceId).closed,
+    server: () => {
+      const node = core.env.externalNode()
+      return node && existsSync(core.env.cliScript) ? { command: node, args: [core.env.cliScript, 'mcp'] } : undefined
+    }
+  })
+  core.handle('engine:access', (input: unknown) => access.grant(input))
+  return {
+    // Its stdin closed, the engine closes its agents and its state by itself; the tree is ended if it does not.
+    close() {
+      client.close()
+      access.close()
+      const child = running?.child
+      running = undefined
+      if (!child || child.exitCode !== null) return
+      child.stdin?.end()
+      setTimeout(() => kill(child), 4000).unref()
+    }
+  }
+}
+function kill(child: ChildProcess) {
+  if (child.pid === undefined || child.exitCode !== null) return
+  if (process.platform === 'win32') execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {})
+  else child.kill('SIGTERM')
+}

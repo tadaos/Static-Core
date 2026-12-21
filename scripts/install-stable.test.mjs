@@ -12,6 +12,8 @@ function setup(installed) {
   mkdirSync(join(source, 'resources', 'cli'), { recursive: true })
   writeFileSync(join(source, 'staticCore.exe'), 'v2')
   writeFileSync(join(source, 'resources', 'cli', 'index.cjs'), 'v2')
+  mkdirSync(join(source, 'resources', 'engine'), { recursive: true })
+  writeFileSync(join(source, 'resources', 'engine', 'index.mjs'), 'v2')
   if (installed) { mkdirSync(target, { recursive: true }); writeFileSync(join(target, 'staticCore.exe'), installed) }
   return { root, source, target }
 }

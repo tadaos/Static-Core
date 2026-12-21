@@ -23,6 +23,7 @@ const REASONS: Record<string, string> = {
   client_deadline: 'o prazo de espera do cliente acabou',
   app_restarted: 'o app foi reiniciado',
   origin_cancelled: 'cancelado pela origem',
+  engine_cancel_failed: 'cancelado pela origem, mas a tarefa do card de agente pode continuar rodando',
   operator_cancelled: 'cancelado pelo operador',
   provider_session_changed: 'a sessão do agente mudou',
   queue_unconfirmed: 'o codex queue não confirmou a entrega',

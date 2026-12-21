@@ -49,6 +49,7 @@
     "electron": "44.9.2",
     "electron-builder": "26.15.3",
     "sax": "1.6.1",
+    "staticrelay": "github:tadaos/staticrelay#v0.18.0",
     "typescript": "^5.9.0",
     "vite": "^7.0.0",
     "vitest": "^4.0.0"
@@ -76,6 +77,10 @@
       {
         "from": "components",
         "to": "components"
+      },
+      {
+        "from": "out/engine",
+        "to": "engine"
       },
       {
         "from": "assets/icon.ico",

@@ -13,6 +13,7 @@ import { useContextMenu } from '../menus/ContextMenu'
 import { NoteNode } from '../cards/NoteCard'
 import { TerminalNode } from '../cards/TerminalCard'
 import { PortalNode } from '../cards/PortalCard'
+import { AgentNode } from '../cards/AgentCard'
 import { FileNode } from '../cards/FileCard'
 import { ComponentNode } from '../cards/ComponentCard'
 import { api } from '../api'
@@ -36,8 +37,8 @@ function resizable(Card: ComponentType<NodeProps>, minWidth: number, minHeight: 
   }
 }
 // Internal registry only; no external plugin execution.
-const MINIMUM = { terminal: [320, 180], note: [200, 140], portal: [320, 200], file: [300, 240], component: [220, 140], unknown: [200, 100] } as const
-const nodeTypes = { terminal: resizable(TerminalNode, ...MINIMUM.terminal), note: resizable(NoteNode, ...MINIMUM.note), portal: resizable(PortalNode, ...MINIMUM.portal), file: resizable(FileNode, ...MINIMUM.file), component: resizable(ComponentNode, ...MINIMUM.component), unknown: resizable(UnknownNode, ...MINIMUM.unknown) }
+const MINIMUM = { terminal: [320, 180], note: [200, 140], portal: [320, 200], file: [300, 240], component: [220, 140], agent: [300, 260], unknown: [200, 100] } as const
+const nodeTypes = { terminal: resizable(TerminalNode, ...MINIMUM.terminal), note: resizable(NoteNode, ...MINIMUM.note), portal: resizable(PortalNode, ...MINIMUM.portal), file: resizable(FileNode, ...MINIMUM.file), component: resizable(ComponentNode, ...MINIMUM.component), agent: resizable(AgentNode, ...MINIMUM.agent), unknown: resizable(UnknownNode, ...MINIMUM.unknown) }
 const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
 const edgeTypes = { capability: CapabilityEdge }
 // React Flow's own buttons and regions, named in the app's language (the zoom buttons are icons only).
@@ -189,6 +190,7 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
         } },
         { label: 'Nota', onSelect: () => create('note', area('note')) },
         { label: 'Portal', onSelect: () => create('portal', area('portal')) },
+        { label: 'Agente', hint: 'Claude ou Codex pelo motor de agentes', onSelect: () => create('agent', area('agent')) },
         { label: 'Arquivo…', hint: 'PDF, TXT, Word ou PowerPoint da máquina', onSelect: () => create('file', area('file')) },
         { label: 'Componente', children: async () => (await api.componentsList().catch(() => [])).map(item => ({ label: item.name, onSelect: () => create(`component:${item.id}`, area('component')) })) }
       ] },
@@ -683,7 +685,7 @@ function GridEmpty({ cells, selected, onSelect, onCreate }: { cells: GridCellRec
     style={{ left: cell.x, top: cell.y, width: cell.width, height: cell.height }} onClick={event => { event.stopPropagation(); onSelect(cell.id) }}>
     <span className="grid-empty-label">célula vazia</span>
     <span className="grid-empty-kinds">
-      {([['terminal', '>_ Terminal'], ['note', '≡ Nota'], ['portal', '◎ Portal'], ['file', '▤ Arquivo']] as [ToolKind, string][]).map(([kind, label]) =>
+      {([['terminal', '>_ Terminal'], ['note', '≡ Nota'], ['portal', '◎ Portal'], ['file', '▤ Arquivo'], ['agent', '✦ Agente']] as [ToolKind, string][]).map(([kind, label]) =>
         <button key={kind} onClick={event => { event.stopPropagation(); onCreate(kind, cell.id) }}>{label}</button>)}
       {presets.map(preset => <button key={preset.id} title={preset.startup || 'Só o PowerShell'} onClick={event => { event.stopPropagation(); onCreate('terminal', cell.id, preset) }}>{preset.label}</button>)}
     </span>

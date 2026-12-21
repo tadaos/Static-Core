@@ -1,6 +1,8 @@
 import { ComponentUsageState, componentOpenUrl, componentSettingsStatus, type ComponentReaders, type ComponentDispatchTarget, type ComponentBinding, type ComponentManifest, type ComponentRequest } from '../../../packages/protocol/components'
 import type { ComponentAgents } from './agents'
 import { ComponentGit } from './git'
+import { GitWatchHub } from './git-watch'
+import { createHash } from 'node:crypto'
 import type { ComponentStorage, ComponentStorageLike } from './storage'
 import type { ComponentHttp } from './http'
 import type { ComponentSettings } from './settings'
@@ -10,8 +12,25 @@ import type { ComponentActions } from './actions'
 export type ComponentUsageSource = { get(): unknown, refresh(): Promise<unknown> }
 export type ComponentDecision =Pick<ComponentBinding, 'componentId' | 'manifestHash' | 'workspaceId'> & { capability: string }
 export type ComponentWorkspace = { id: string, name: string, cwd: string, closed?: boolean }
+// GT2 (§25.12): a terminal card linked to the component's node by an edge, with the cwd its shell starts in (the
+// card's main-owned data.cwd when it is an existing absolute folder, else the workspace's).
+export type ComponentGitTerminal = { nodeId: string, label: string, cwd: string }
+// GT2: what a card's git queries use now. target: the bound terminal node (null = the workspace's root); cwd: the
+// resolved cwd; generation: bumped by every change of target or cwd (one place: GitState.change); binding: the card's
+// latest live instance seen.
+type GitCard = { target: string | null, cwd: string, generation: number, binding: ComponentBinding }
+// GT2: the router's side of a binding change: abort the instance's git calls in flight (but `except`, the bind
+// itself) and say whether the instance is still live with the git grant.
+export type ComponentGitRouterHooks = { abort(instance: string, except?: string): void, live(binding: ComponentBinding): boolean }
 export class ComponentReadApi {
   readonly git = new ComponentGit()
+  // GT2: the router sets these; the watch hub tells which instance's 'git' state changed.
+  gitListener?: (instance: string) => void
+  gitRouter?: ComponentGitRouterHooks
+  readonly gitWatch = new GitWatchHub({ git: this.git, notify: instance => this.gitListener?.(instance) })
+  // GT2: each card's binding and generation (workspace + node), in memory; ids and cursors are owned per generation.
+  private gitCards = new Map<string, GitCard>()
+  private gitWanted = new Set<string>()
   constructor(private deps: {
     workspace: (workspaceId: string) => ComponentWorkspace
     // Must read the persisted decision for this exact tuple; no instance-only or id-only fallback.
@@ -37,6 +56,8 @@ export class ComponentReadApi {
       targets(binding: ComponentBinding): ComponentDispatchTarget[]
       propose(binding: ComponentBinding, target: string, requestId: string, text: string): unknown
     }
+    // GT2 (§25.12): the terminal cards linked to the instance's node. Absent: no targets, git.bind refused.
+    gitTerminals?: (binding: ComponentBinding) => ComponentGitTerminal[]
     // v2 V6 (§24): the linked notes (opaque ids) and an append proposal for the band.
     notes?: {
       targets(binding: ComponentBinding): { id: string, label: string }[]
@@ -149,13 +170,26 @@ export class ComponentReadApi {
       case 'agents.context':
         this.deps.agents.status(workspace.id, request.params.id)
         return { state: 'unknown' as const }
+      // GT1/GT2 (§25): the repository is resolved by the main from the card's binding (the workspace's cwd or the
+      // bound terminal's); an answer computed under a binding that changed meanwhile is never delivered.
       case 'git.log':
-        return this.git.log(workspace.cwd, binding.instance, request.params, signal)
-      // GT1 (§25): the repository is always resolved from the workspace by the main; GT2 adds the terminal binding.
       case 'git.status':
-        return this.git.status(workspace.cwd, binding.instance, signal)
-      case 'git.diff':
-        return this.git.diff(workspace.cwd, binding.instance, request.params, signal)
+      case 'git.diff': {
+        const card = this.gitCard(binding, workspace)
+        const generation = card.generation
+        // ids and cursors belong to this generation: a later one never resolves them, and this answer, if late,
+        // registers nothing (ComponentGit.retire).
+        const owner = `${binding.instance}#${generation}`
+        const value = request.method === 'git.log' ? await this.git.log(card.cwd, owner, request.params, signal)
+          : request.method === 'git.status' ? await this.git.status(card.cwd, owner, signal)
+          : await this.git.diff(card.cwd, owner, request.params, signal)
+        if (this.gitCards.get(this.gitKey(binding))?.generation !== generation) throw new Error('component_document_changed')
+        return value
+      }
+      case 'git.targets':
+        return this.gitTargets(binding)
+      case 'git.bind':
+        return this.gitBind(binding, request.params.target, signal, request.requestId)
       case 'storage.get':
       case 'storage.set':
       case 'storage.remove': {
@@ -186,6 +220,104 @@ export class ComponentReadApi {
         throw new Error('component_protocol_invalid')
     }
   }
+  private gitKey(binding: ComponentBinding) { return `${binding.workspaceId}\0${binding.nodeId}` }
+  private gitTargetId(binding: ComponentBinding, nodeId: string) { return createHash('sha256').update(`git:${binding.instance}:${nodeId}`).digest('hex').slice(0, 24) }
+  private gitLinked(binding: ComponentBinding) {
+    if (this.deps.preview?.is(binding) || !this.deps.gitTerminals) return []
+    return this.deps.gitTerminals(binding).slice(0, 64)
+  }
+  // The card's current binding, resolved now: the bound terminal while it stays linked (its cwd as it is now), else
+  // the workspace's cwd (which may have changed). Any difference from what the card had goes through gitChange, the
+  // one rebind point: edge lost, terminal cwd changed, workspace folder changed, bind.
+  gitCard(binding: ComponentBinding, workspace = this.workspace(binding)): GitCard {
+    const key = this.gitKey(binding)
+    let card = this.gitCards.get(key)
+    let target = card?.target ?? null
+    let cwd = workspace.cwd
+    if (target !== null) {
+      const terminal = this.gitLinked(binding).find(each => each.nodeId === target)
+      if (terminal) cwd = terminal.cwd
+      else target = null
+    }
+    if (!card) {
+      card = { target, cwd, generation: 0, binding }
+      this.gitCards.set(key, card)
+      return card
+    }
+    card.binding = binding
+    if (card.target !== target || card.cwd !== cwd) this.gitChange(card, target, cwd)
+    return card
+  }
+  // A new generation: the old one's ids and cursors are retired (a late answer registers nothing), the instance's git
+  // calls in flight are aborted (except the bind that caused it), the watch follows the new cwd and the 'git' event
+  // carries the new target.
+  private gitChange(card: GitCard, target: string | null, cwd: string, except?: string) {
+    const instance = card.binding.instance
+    this.git.retire(`${instance}#${card.generation}`)
+    card.target = target
+    card.cwd = cwd
+    card.generation++
+    this.gitRouter?.abort(instance, except)
+    if (this.gitWanted.has(instance)) void this.gitWatch.want(instance, cwd)
+    this.gitListener?.(instance)
+  }
+  gitTargets(binding: ComponentBinding) {
+    const card = this.gitCard(binding)
+    const targets = this.gitLinked(binding).map(each => ({ id: this.gitTargetId(binding, each.nodeId), label: (each.label || 'Terminal').slice(0, 80), bound: each.nodeId === card.target }))
+    return { targets, bound: targets.find(each => each.bound)?.id ?? null }
+  }
+  // The person's explicit choice in the card: a linked terminal (its cwd must pass the same repository binding as
+  // the workspace's) or null for the workspace's root. A preview never binds. No host confirmation (§25.12): the edge
+  // the person drew is the permission, and only terminals linked to this very card can be chosen.
+  async gitBind(binding: ComponentBinding, target: string | null, signal?: AbortSignal, requestId?: string) {
+    if (this.deps.preview?.is(binding) || !this.deps.gitTerminals) throw new Error('component_permission_denied')
+    const workspace = this.workspace(binding)
+    const start = this.gitCard(binding, workspace)
+    const generation = start.generation
+    if (target === null) {
+      if (start.target !== null) this.gitChange(start, null, workspace.cwd, requestId)
+      return this.gitTargets(binding)
+    }
+    const find = () => this.gitLinked(binding).find(each => this.gitTargetId(binding, each.nodeId) === target)
+    const chosen = find()
+    if (!chosen) throw new Error('component_not_found')
+    await this.git.binding(chosen.cwd, signal)
+    // Right before writing: the call is still wanted, the instance live with the grant, nothing rebound meanwhile and
+    // the edge (and the terminal's cwd) as it was checked.
+    if (signal?.aborted) throw new Error('component_document_changed')
+    if (this.gitRouter && !this.gitRouter.live(binding)) throw new Error('component_document_changed')
+    if (!this.permits(binding, 'git')) throw new Error('component_permission_denied')
+    const now = this.gitCard(binding)
+    if (now.generation !== generation) throw new Error('component_document_changed')
+    const still = find()
+    if (!still || still.cwd !== chosen.cwd) throw new Error('component_document_changed')
+    if (now.target !== still.nodeId || now.cwd !== still.cwd) this.gitChange(now, still.nodeId, still.cwd, requestId)
+    return this.gitTargets(binding)
+  }
+  // The router: this live instance wants (or no longer wants) the watch of its current binding.
+  gitInterest(binding: ComponentBinding, want: boolean) {
+    if (!want) {
+      this.gitWanted.delete(binding.instance)
+      void this.gitWatch.want(binding.instance, null)
+      return
+    }
+    this.gitWanted.add(binding.instance)
+    let cwd: string | null = null
+    try { cwd = this.gitCard(binding).cwd } catch { /* closed workspace: no watch */ }
+    void this.gitWatch.want(binding.instance, cwd)
+  }
+  // The workspace's layout was saved or its folder changed: every card of it is resolved again (gitCard rebinds).
+  gitRecheck(workspaceId: string) {
+    for (const card of [...this.gitCards.values()]) {
+      if (card.binding.workspaceId !== workspaceId) continue
+      try { this.gitCard(card.binding) } catch { /* closed or removed workspace: its instances end */ }
+    }
+  }
+  // The event's value for this instance.
+  gitEvent(binding: ComponentBinding) {
+    const card = this.gitCards.get(this.gitKey(binding))
+    return { ...this.gitWatch.state(binding.instance), target: card?.target ? this.gitTargetId(binding, card.target) : null }
+  }
   // Only the schema's fields leave the main: a service value of another shape is a transport failure, never forwarded.
   private usageState(value: unknown) {
     const parsed = ComponentUsageState.safeParse(value)
@@ -206,8 +338,9 @@ export class ComponentReadApi {
     const count = this.deps.readers(binding.workspaceId, binding.nodeId)
     return { count: Number.isInteger(count) && count > 0 ? count : 0 }
   }
-  async snapshot(binding: ComponentBinding, event: 'theme' | 'agents' | 'workspace' | 'settings' | 'usage' | 'readers' | 'actions', manifest?: ComponentManifest) {
+  async snapshot(binding: ComponentBinding, event: 'theme' | 'agents' | 'workspace' | 'settings' | 'usage' | 'readers' | 'actions' | 'git', manifest?: ComponentManifest) {
     this.workspace(binding)
+    if (event === 'git') return this.gitEvent(binding)
     if (event === 'theme') return this.deps.theme()
     if (event === 'actions') return this.receipts(binding)
     if (event === 'readers') return this.readers(binding)

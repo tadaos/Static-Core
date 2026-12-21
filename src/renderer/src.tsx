@@ -15,12 +15,14 @@ import { CardOptions, type OptionsTarget } from './menus/CardOptions'
 import { Toolbar } from './menus/Toolbar'
 import { WorkspaceNav } from './workspaces/WorkspaceNav'
 import { RemoveWorkspace, WorkspaceOptions } from './workspaces/WorkspaceOptions'
-import { CommandPalette } from './menus/CommandPalette'
+import { CommandPalette, canvasCommands } from './menus/CommandPalette'
 import { CredentialManager } from './menus/ComponentGrants'
 import { ThemeEditor } from './menus/ThemeEditor'
 import { Settings } from './menus/Settings'
 import { StudioHost } from './studio/StudioHost'
 import { setVisibleWorkspace } from './agent-count'
+import { engine } from './engine/client'
+import { agentData, agentName, desiredAgents } from './engine/model'
 import { acceptSummary, nodeSummary } from './menus/component-exposed'
 import type { ComponentActionsView, ComponentCardSummary } from '../../packages/protocol/components'
 import { applyTheme, loadTheme } from './theme'
@@ -89,6 +91,24 @@ function App() {
     if (active) void api.componentActionsList(active).then(next => { if (alive && next.workspaceId === activeRef.current) setActionsView(next) }, () => {})
     return () => { alive = false }
   }, [active])
+  // The agent engine's agents follow the agent cards of the open projects and their connections (engine/client). Not
+  // before the projects are loaded: an empty list would take every agent out of the engine.
+  const loaded = useRef(false)
+  useEffect(() => { if (loaded.current) engine.want(desiredAgents(workspaces)) }, [workspaces])
+  // Going to the card of an agent that waits for the person: from the system notification (main) or from the topbar's
+  // count. Its project is shown first; the canvas's own focus (the palette's "go to card") then brings the card in view.
+  useEffect(() => {
+    const reveal = (agent: string) => {
+      const card = engine.card(agent)
+      if (!card?.workspace) return
+      setActive(card.workspace)
+      setTimeout(() => canvasCommands.current?.focus(card.node), 80)
+    }
+    const listener = (event: Event) => reveal(String((event as CustomEvent).detail))
+    window.addEventListener('stcore:agent-reveal', listener)
+    const off = api.onEngineReveal(reveal)
+    return () => { window.removeEventListener('stcore:agent-reveal', listener); off() }
+  }, [])
   const [live, setLive] = useState<Record<string, number>>({})
   useEffect(() => { const unsubscribe = api.onLiveTerminals(setLive); void api.liveTerminals().then(setLive, () => {}); return unsubscribe }, [])
   // 5.62: a note an agent created (`stcore note create`, linked to its card) or deleted; a Terminal an agent created
@@ -110,7 +130,7 @@ function App() {
   useEffect(() => {
     const unsubscribe = api.onAutoResume(follow)
     void api.workspaces().then(async rows => {
-      workspacesRef.current = rows; setWorkspaces(rows); setActive(lastWorkspace(rows))
+      loaded.current = true; workspacesRef.current = rows; setWorkspaces(rows); setActive(lastWorkspace(rows))
       for (const workspace of rows) if (!workspace.closed) for (const progress of (await api.autoResumeState(workspace.id)).items) follow(progress)
     }).catch(error => setError(String(error)))
     return unsubscribe
@@ -228,6 +248,15 @@ function App() {
       const node: CanvasNode = { id: crypto.randomUUID(), type: 'portal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title: freeName(layout, 'Portal') } }
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
     }
+    // An agent card is drawn like a Portal; its agent's name in the engine is made here, once (engine/model), and its
+    // CLI, model and role are chosen in the card's own settings.
+    const addAgent = (area: Area) => {
+      const layout = layouts.get(workspaceId)
+      if (!layout) return
+      const id = crypto.randomUUID(), title = freeName(layout, 'Agente')
+      const node: CanvasNode = { id, type: 'agent', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title, engineAgent: agentName(title, id), adapter: 'claude' } }
+      updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
+    }
     // A File (plano-arquivos F1, contrato 6.6) is main's from the start: its picker chooses the file (no path comes back
     // here), main saves node and association together and also announces the card (canvas:card); whichever arrives
     // first adds it, the other finds it there. Cancelling the picker creates nothing.
@@ -270,6 +299,12 @@ function App() {
         if (current) layouts.set(workspaceId, { ...current, nodes: [...current.nodes, { id: created.nodeId, type: 'terminal', schemaVersion: 1, position: { x: area.x, y: area.y }, width, height, data: { ...options, title: created.title, program: 'pwsh', sessionId: created.sessionId } }] })
         return
       }
+      // An agent card's copy is another agent, with the same CLI, model, role and options and a conversation of its own.
+      if (node.type === 'agent') {
+        const id = crypto.randomUUID(), from = agentData(node.data)
+        updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, { id, type: 'agent', schemaVersion: 1, position: { x: area.x, y: area.y }, width, height, data: { title, engineAgent: agentName(title, id), adapter: from?.adapter ?? 'claude', ...(from?.model ? { model: from.model } : {}), ...(from?.role ? { role: from.role } : {}), ...from?.options } } as CanvasNode] })
+        return
+      }
       const data = node.type === 'note' ? { title, content: node.data.content ?? '', revision: 0, ...(node.data.color ? { color: node.data.color } : {}) }
         : node.type === 'component' ? { title, componentId: node.data.componentId, ...(typeof node.data.componentOrigin === 'string' ? { componentOrigin: node.data.componentOrigin } : {}) } : { title }
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, { id: crypto.randomUUID(), type: node.type, schemaVersion: 1, position: { x: area.x, y: area.y }, width, height, data } as CanvasNode] })
@@ -293,6 +328,7 @@ function App() {
       noteSaved: (id, content, revision) => replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, content, revision } } : n) } } : w)),
       // K1: a note's Ler/Editar mode is the renderer's own data (like its color), saved with the layout.
       setNoteMode: (nodeId, mode) => { const layout = layouts.get(workspaceId); if (layout) layouts.set(workspaceId, { ...layout, nodes: layout.nodes.map(n => n.id === nodeId ? { ...n, data: { ...n.data, mode } } : n) }) },
+      setData: (nodeId, patch) => { const layout = layouts.get(workspaceId); if (layout) layouts.set(workspaceId, { ...layout, nodes: layout.nodes.map(n => n.id === nodeId ? { ...n, data: { ...n.data, ...patch } } : n) }) },
       options: nodeId => setOptions({ workspaceId, nodeId }),
       autoResume: nodeId => resumes[`${workspaceId}/${nodeId}`],
       cancelAutoResume: nodeId => api.cancelAutoResume(workspaceId, nodeId).then(() => {}, error => setError(String(error)))
@@ -312,7 +348,7 @@ function App() {
       if (tool.startsWith('component:')) return void addComponent(tool.slice('component:'.length), area)
       if (tool === 'terminal' && preset) return void addPreset(preset, area).catch(error => setError(String(error)))
       if (tool === 'file') return void addFile(area).catch(error => setError(ipcMessage(error)))
-      return tool === 'note' ? addNote(area) : tool === 'portal' ? addPortal(area) : setOptions({ workspaceId, area })
+      return tool === 'note' ? addNote(area) : tool === 'portal' ? addPortal(area) : tool === 'agent' ? addAgent(area) : setOptions({ workspaceId, area })
     }
     return { context, connect, create }
   }

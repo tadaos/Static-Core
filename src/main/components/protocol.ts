@@ -196,7 +196,9 @@ addEventListener('message', e => {
       targets: () => call('dispatch.targets'),
       dispatch: (target, text, requestId = (crypto.randomUUID ? crypto.randomUUID() : ([1e7]+-1e3+-4e3+-8e3+-1e11).replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)))) => call('dispatch.send', {requestId, target, text})}),
     // GT1 (§25): status() and diff({id, side} | {commit, id?}); ids come from status or a commit's file list.
-    git: Object.freeze({log: (opts = {}) => call('git.log', opts), status: () => call('git.status'), diff: opts => call('git.diff', opts)}),
+    // GT2 (§25.12): targets() and bind(target | null).
+    git: Object.freeze({log: (opts = {}) => call('git.log', opts), status: () => call('git.status'), diff: opts => call('git.diff', opts),
+      targets: () => call('git.targets'), bind: target => call('git.bind', {target: target === undefined ? null : target})}),
     // v2 V6: the notes linked to this card ({id, label}) and an append to the end of one (approved in the host's band).
     notes: Object.freeze({targets: () => call('notes.targets'),
       append: (target, text, requestId = (crypto.randomUUID ? crypto.randomUUID() : ([1e7]+-1e3+-4e3+-8e3+-1e11).replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)))) => call('notes.append', {requestId, target, text})}),
@@ -221,7 +223,7 @@ addEventListener('message', e => {
     // v1.3 'message': the host's envelope {id, from:{agentId, name, provider}, at, payload}; payload is untrusted data.
     // The host delivers only while this connection has at least one listener (on at the first, off after the last).
     on: (event, listener) => {
-      if (!['theme','agents','workspace','settings','usage','readers','actions','message'].includes(event) || typeof listener !== 'function') throw new Error('component_protocol_invalid');
+      if (!['theme','agents','workspace','settings','usage','readers','actions','git','message'].includes(event) || typeof listener !== 'function') throw new Error('component_protocol_invalid');
       const set = listeners.get(event) || new Set();
       const first = set.size === 0;
       set.add(listener);

@@ -533,7 +533,8 @@ export const ComponentContext = z.object({ state: z.literal('unknown') }).strict
 export const ComponentWorkspaceInfo = z.object({
   id: z.string().uuid(), name: z.string().max(128), cwd: z.string().optional()
 }).strict()
-export const ComponentEventName = z.enum(['theme', 'agents', 'workspace', 'settings', 'usage', 'readers', 'actions'])
+// GT2 (§25.11): 'git' needs the git grant; its value is ComponentGitWatchState.
+export const ComponentEventName = z.enum(['theme', 'agents', 'workspace', 'settings', 'usage', 'readers', 'actions', 'git'])
 // v2 V1 (Trello, §6.4 §20): basic, no grant. How many terminal cards are linked to this card by an edge of the
 // layout (who can read what it exposes): only the count, never ids, names or agents. A preview has no node: 0.
 export const ComponentReaders = z.object({ count: z.number().int().min(0) }).strict()
@@ -724,6 +725,9 @@ export const ComponentRequest = z.discriminatedUnion('method', [
   request.extend({ method: z.literal('git.log'), params: ComponentGitInput }).strict(),
   request.extend({ method: z.literal('git.status'), params: empty }).strict(),
   request.extend({ method: z.literal('git.diff'), params: ComponentGitDiffInput }).strict(),
+  // GT2 (§25.12): the terminals linked to this card by an edge, and the card's explicit choice (null = workspace).
+  request.extend({ method: z.literal('git.targets'), params: empty }).strict(),
+  request.extend({ method: z.literal('git.bind'), params: z.object({ target: z.string().regex(/^[a-f0-9]{24}$/).nullable() }).strict() }).strict(),
   request.extend({ method: z.literal('usage.get'), params: empty }).strict(),
   request.extend({ method: z.literal('usage.refresh'), params: empty }).strict(),
   request.extend({ method: z.literal('storage.get'), params: z.object({ key: ComponentStorageKey }).strict() }).strict(),
@@ -760,8 +764,20 @@ export const ComponentGitResult = z.object({
     subject: z.string().max(2048)
   }).strict()).max(100),
   next: z.string().uuid().nullable(),
-  head: z.object({ ref: z.string().max(512).nullable(), detached: z.boolean() }).strict()
+  // GT2: oid = the commit the listing started from (HEAD when the first page was read); null on an unborn branch.
+  head: z.object({ ref: z.string().max(512).nullable(), detached: z.boolean(), oid: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).nullable() }).strict()
 }).strict()
+// GT2 (§25.11): what the 'git' event and its snapshot carry. watching false = no live watch (not visible, not a
+// repository, or the watch failed): the card falls back to its manual refresh. revision is status's, null if unknown.
+export const ComponentGitWatchState = z.object({ revision: z.string().regex(/^[a-f0-9]{64}$/).nullable(), watching: z.boolean() }).strict()
+export type ComponentGitWatchState = z.infer<typeof ComponentGitWatchState>
+// The event's value: the watch state plus the card's current binding (the target id from git.targets, null = the
+// workspace's root). A changed target means every id, cursor and pending query of the card is void: call status again.
+export const ComponentGitEvent = ComponentGitWatchState.extend({ target: z.string().regex(/^[a-f0-9]{24}$/).nullable() }).strict()
+export type ComponentGitEvent = z.infer<typeof ComponentGitEvent>
+export const ComponentGitTarget = z.object({ id: z.string().regex(/^[a-f0-9]{24}$/), label: z.string().max(80), bound: z.boolean() }).strict()
+export const ComponentGitTargets = z.object({ targets: z.array(ComponentGitTarget).max(64), bound: z.string().regex(/^[a-f0-9]{24}$/).nullable() }).strict()
+export type ComponentGitTargets = z.infer<typeof ComponentGitTargets>
 // Paths and names are display text: control and format characters are replaced by U+FFFD (the id is the handle).
 const gitText = (max: number) => z.string().max(max)
 export const GIT_STATUS_ENTRIES = 1000

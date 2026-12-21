@@ -1,0 +1,305 @@
+import type { Layout } from '../../../packages/protocol'
+import type { AgentCommand, AgentDefinition, AgentRecord, AgentStatus, Command, ConversationRecord, EngineEvent, ItemRecord, McpServer, MessageRecord, RequestRecord, Snapshot, TaskRecord, ToolDetail, TurnRecord } from './protocol'
+
+// The agent card's logic, apart from React and from the socket: the engine's state as the card keeps it (built from a
+// snapshot and the events after it), which engine agents the canvas asks for, and one agent's conversation.
+export const USER = 'user'
+export type EngineState = { seq: number; agents: Map<string, AgentRecord>; messages: Map<number, MessageRecord>; turns: Map<number, TurnRecord>; requests: Map<number, RequestRecord>; items: Map<number, ItemRecord>; commands: Map<string, AgentCommand[]>; conversations: Map<number, ConversationRecord>; tasks: Map<number, TaskRecord> }
+export const emptyState = (): EngineState => ({ seq: 0, agents: new Map(), messages: new Map(), turns: new Map(), requests: new Map(), items: new Map(), commands: new Map(), conversations: new Map(), tasks: new Map() })
+export function fromSnapshot(snapshot: Snapshot): EngineState {
+  const byId = <T extends { id: number }>(rows: T[] | undefined) => new Map((rows ?? []).map(row => [row.id, row]))
+  return { seq: snapshot.seq, agents: new Map(snapshot.agents.map(agent => [agent.name, agent])), messages: byId(snapshot.messages), turns: byId(snapshot.turns), requests: byId(snapshot.requests), items: byId(snapshot.items),
+    // An engine from before the commands record (or conversations, tasks) sends none.
+    commands: new Map((snapshot.commands ?? []).map(row => [row.agent, row.commands])), conversations: byId(snapshot.conversations), tasks: byId(snapshot.tasks) }
+}
+// Every event carries its whole record: one already seen (a repeat after a reconnection) changes nothing. The maps are
+// changed in place; the returned state is a new object, so a reader comparing by identity sees the change. A kind of
+// record this card does not use (schedules, models, projects...) only moves the cursor.
+export function applyEvent(state: EngineState, event: EngineEvent): EngineState {
+  if (event.seq <= state.seq) return state
+  if (event.type === 'agent') state.agents.set(event.record.name, event.record)
+  else if (event.type === 'message') state.messages.set(event.record.id, event.record)
+  else if (event.type === 'turn') state.turns.set(event.record.id, event.record)
+  else if (event.type === 'request') state.requests.set(event.record.id, event.record)
+  else if (event.type === 'item') state.items.set(event.record.id, event.record)
+  else if (event.type === 'commands') state.commands.set(event.record.agent, event.record.commands)
+  else if (event.type === 'conversation') state.conversations.set(event.record.id, event.record)
+  else if (event.type === 'task') state.tasks.set(event.record.id, event.record)
+  return { ...state, seq: event.seq }
+}
+
+// What an agent card keeps in its node's data (the renderer's own, saved with the layout). engineAgent is the agent's
+// name in the engine, fixed when the card is created: renaming the card keeps its conversation.
+export const ADAPTERS = ['claude', 'codex'] as const
+export type Adapter = (typeof ADAPTERS)[number]
+// The options of an agent's CLI that the card sets (the others, if the engine has any, are left as they are). Each is
+// absent unless the person chose it: the CLI's own default then holds, and none of the defaults stops asking.
+export const OPTIONS: Record<Adapter, readonly string[]> = { claude: ['effort', 'permissionMode'], codex: ['effort', 'sandbox', 'approvalPolicy'] }
+// allowedTools is set by the card too, never by the person: the tools of the host's own MCP server (withAccess).
+const MANAGED = [...new Set(Object.values(OPTIONS).flat()), 'allowedTools']
+export type AgentData = { engineAgent: string; adapter: Adapter; model?: string; role?: string; options?: Record<string, string> }
+export function agentData(data: Record<string, unknown>): AgentData | undefined {
+  const { engineAgent, adapter, model, role } = data
+  if (typeof engineAgent !== 'string' || !/^[\w-]+$/.test(engineAgent)) return undefined
+  const cli: Adapter = adapter === 'codex' ? 'codex' : 'claude'
+  const options = Object.fromEntries(OPTIONS[cli].flatMap(key => { const value = data[key]; return typeof value === 'string' && value.trim() ? [[key, value.trim()]] : [] }))
+  return { engineAgent, adapter: cli, ...(typeof model === 'string' && model.trim() ? { model: model.trim() } : {}), ...(typeof role === 'string' && role.trim() ? { role: role.trim() } : {}), ...(Object.keys(options).length ? { options } : {}) }
+}
+// A name the engine accepts ([\w-]+) and the other agents can read: the card's title without accents or spaces, and a
+// piece of the node's id, which makes it unique across projects.
+export function agentName(title: string, nodeId: string): string {
+  const slug = title.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24).replace(/-+$/, '')
+  return `${slug || 'agente'}-${nodeId.replace(/-/g, '').slice(0, 6)}`
+}
+
+// The engine agents the canvas asks for: one per agent card of an open project, working in the project's folder. An
+// agent may contact the agents of the cards its card is connected to (in either direction), and the user. canvas (the
+// canvas project's id, not the engine's AgentDefinition.workspace, which is a project registered in the engine) and
+// node say where its card is (for what the card asks of the person to be shown from anywhere); neither goes to the engine.
+export type Desired = Omit<AgentDefinition, 'workspace'> & { title: string; peers: string[]; canvas?: string; node: string }
+export function desiredAgents(workspaces: { id?: string; cwd: string; closed?: boolean; layout: Layout }[]): Desired[] {
+  const seen = new Set<string>()
+  return workspaces.filter(workspace => !workspace.closed).flatMap(({ id: canvas, cwd, layout }) => {
+    const cards = new Map(layout.nodes.flatMap(node => { const data = node.type === 'agent' ? agentData(node.data) : undefined; return data ? [[node.id, { ...data, title: String(node.data.title) }] as const] : [] }))
+    return [...cards].flatMap(([id, card]) => {
+      // Two cards with one name (a layout copied by hand): the first one is the agent.
+      if (seen.has(card.engineAgent)) return []
+      seen.add(card.engineAgent)
+      const peers = layout.edges.flatMap(edge => edge.source === id ? [edge.target] : edge.target === id ? [edge.source] : []).flatMap(other => cards.get(other)?.engineAgent ?? []).filter(name => name !== card.engineAgent)
+      return [{ name: card.engineAgent, title: card.title, canvas, node: id, adapter: card.adapter, model: card.model, role: card.role, options: card.options, cwd, peers: [...new Set(peers)].sort().concat(USER) }]
+    })
+  })
+}
+// The host's own MCP server main gives each card's agent (api.engineAccess): the card's way to the app's notes,
+// Portals, files, components and Terminal agents, limited by its edges as a Terminal's stcore CLI is. On Claude its
+// tools are pre-approved (the edge of the canvas is the whole permission; main checks it on every call). Codex has no
+// such option outside full access: each call asks, and "always in this session" holds until its process reopens.
+export const HOST_MCP = 'stcore'
+export function withAccess(desired: Desired[], servers: Record<string, McpServer>): Desired[] {
+  return desired.map(agent => {
+    const server = servers[agent.name]
+    if (!server) return agent
+    return { ...agent, mcpServers: { [HOST_MCP]: server }, ...(agent.adapter === 'claude' ? { options: { ...agent.options, allowedTools: [`mcp__${HOST_MCP}`] } } : {}) }
+  })
+}
+const same = (a: string[] | undefined, b: string[]) => !!a && a.length === b.length && [...a].sort().join('\n') === [...b].sort().join('\n')
+// Equal as JSON, whatever the order of the keys (the engine keeps a definition as given, not in this one's order).
+const stable = (value: unknown): string | undefined => value === undefined ? undefined : JSON.stringify(value, (_key, inner: unknown) => inner && typeof inner === 'object' && !Array.isArray(inner) ? Object.fromEntries(Object.entries(inner).sort(([a], [b]) => a < b ? -1 : 1)) : inner)
+const equal = (a: unknown, b: unknown) => stable(a) === stable(b)
+// What to tell the engine so that its agents are the desired ones. The folder is not compared (the engine keeps the
+// path its own way, and a project's folder does not change under its cards). Another model, role, option or stcore
+// server of the same CLI is an update, which keeps the conversation; the engine refuses one in the middle of a turn,
+// so it waits: the agent's own event at the end of the turn starts the next round. The children an agent creates with
+// `delegate` (records with `parent`) are the engine's own: never removed here (they go with their root), and kept
+// among their parent's peers, where the engine put them.
+export function syncCommands(desired: Desired[], agents: Iterable<AgentRecord>): Command[] {
+  const known = new Map([...agents].map(agent => [agent.name, agent]))
+  const wanted = new Set(desired.map(agent => agent.name))
+  const commands: Command[] = [...known.values()].filter(agent => !agent.removed && !agent.parent && !wanted.has(agent.name)).map(agent => ({ type: 'agent.remove', name: agent.name }))
+  for (const { title: _title, canvas: _canvas, node: _node, ...agent } of desired) {
+    const existing = known.get(agent.name), live = existing && !existing.removed ? existing : undefined
+    if (live && live.adapter === agent.adapter) {
+      const options = Object.fromEntries(MANAGED.flatMap(key => { const want = agent.options?.[key], has = live.options?.[key]; return equal(want, has) ? [] : [[key, want ?? null]] }))
+      // Only the host's server is compared: any other the engine has stays as it is.
+      const server = agent.mcpServers?.[HOST_MCP], { [HOST_MCP]: had, ...others } = live.mcpServers ?? {}
+      const servers = { ...others, ...(server ? { [HOST_MCP]: server } : {}) }
+      const change = { ...(live.model === agent.model ? {} : { model: agent.model ?? null }), ...(live.role === agent.role ? {} : { role: agent.role ?? null }), ...(Object.keys(options).length ? { options } : {}),
+        ...(equal(server, had) ? {} : { mcpServers: Object.keys(servers).length ? servers : null }) }
+      if (Object.keys(change).length && !live.busy) commands.push({ type: 'agent.update', name: agent.name, ...change })
+      const peers = [...agent.peers, ...(live.peers ?? []).filter(peer => known.get(peer)?.parent === agent.name && !agent.peers.includes(peer))]
+      if (!same(live.peers, peers)) commands.push({ type: 'agent.setPeers', name: agent.name, peers })
+      continue
+    }
+    if (live) commands.push({ type: 'agent.remove', name: agent.name })
+    commands.push({ type: 'agent.add', agent })
+    // Another CLI cannot continue the conversation the engine kept under this name.
+    if (existing?.sessionId && existing.adapter !== agent.adapter) commands.push({ type: 'session.reset', agent: agent.name })
+  }
+  return commands
+}
+
+// Delegation: the agents an agent created with `delegate` (and those created by them), and the card that answers for
+// one of them. An agent without a card (a child) is shown, asks and is answered on its nearest ancestor that has one.
+export function descendants(state: EngineState, root: string): string[] {
+  return [...state.agents.values()].filter(agent => agent.parent && ancestors(state, agent.name).includes(root)).map(agent => agent.name)
+}
+function ancestors(state: EngineState, name: string): string[] {
+  const chain: string[] = []
+  // The engine's own depth limit is 3; the bound only guards against a broken record.
+  for (let parent = state.agents.get(name)?.parent; parent && chain.length < 16 && !chain.includes(parent); parent = state.agents.get(parent)?.parent) chain.push(parent)
+  return chain
+}
+export function cardAgent(state: EngineState, name: string, cards: ReadonlySet<string>): string | undefined {
+  return cards.has(name) ? name : ancestors(state, name).find(ancestor => cards.has(ancestor))
+}
+
+// Which of an agent's records belong to the conversation its card shows: the current one (AgentRecord.sessionId, by
+// its ConversationRecord), not the earlier ones it keeps in its history. A turn says its conversation once its CLI
+// told it (an older engine's turn only its sessionId); a turn that says neither yet, and a record of no turn of the
+// agent, belong to it when they came after the last turn of another conversation.
+function currentView(state: EngineState, name: string) {
+  const agent = state.agents.get(name)
+  const current = agent?.sessionId ? [...state.conversations.values()].find(row => row.agent === name && row.adapter === agent.adapter && row.sessionId === agent.sessionId)?.id : undefined
+  const known = (turn: TurnRecord) => turn.conversation !== undefined ? turn.conversation === current : turn.sessionId !== undefined ? !!agent?.sessionId && turn.sessionId === agent.sessionId : undefined
+  let since = -Infinity
+  for (const turn of state.turns.values()) if (turn.agent === name && known(turn) === false) since = Math.max(since, turn.endedAt ?? turn.startedAt)
+  const turnIn = (turn: TurnRecord) => known(turn) ?? turn.startedAt >= since
+  return { known, since, turnIn, inTurn: (id: number | undefined, ts: number) => { const turn = id === undefined ? undefined : state.turns.get(id); return turn && turn.agent === name ? turnIn(turn) : ts >= since } }
+}
+
+// One agent's conversation, oldest first: what it was told (and by whom, of which kind), what it said, reasoned,
+// planned and did, what it asked another agent and the answer, what it and its children asked the person, how its
+// turns failed. The engine's own tools that carry a message to another agent show as that message, not as a tool call.
+export type Origin = 'user' | 'agent' | 'engine' | 'schedule'
+export type Entry = { key: string; ts: number } & (
+  | { kind: 'message'; messageId: number; from: string; origin: Origin; label?: string; text: string; status: MessageRecord['status']; steered?: boolean }
+  | { kind: 'sent'; to: string; label: string; text: string; answer?: string; failed?: string; waiting: boolean }
+  | { kind: 'said'; text: string; toUser?: boolean }
+  | { kind: 'plan'; text: string }
+  | { kind: 'reasoning'; text: string }
+  | { kind: 'notice'; level: 'info' | 'warning' | 'error'; text: string }
+  | { kind: 'tool'; name: string; input: unknown; detail?: ToolDetail }
+  | { kind: 'tool-error'; text: string }
+  | { kind: 'request'; request: RequestRecord; by?: string }
+  | { kind: 'problem'; text: string; turn?: TurnRecord })
+const RANK: Record<Entry['kind'], number> = { message: 0, sent: 1, said: 1, plan: 1, reasoning: 1, notice: 1, tool: 1, 'tool-error': 1, request: 2, problem: 3 }
+const KINDS: Record<MessageRecord['kind'], string> = { ask: 'pergunta', send: 'aviso', task: 'tarefa', task_result: 'resultado de tarefa', scheduled: 'agendada', continuation: 'continuação de turno cortado' }
+export function messageOrigin(message: MessageRecord): Origin {
+  return message.from === USER ? 'user' : message.kind === 'scheduled' ? 'schedule' : message.kind === 'continuation' || message.auto ? 'engine' : 'agent'
+}
+export const messageLabel = (message: MessageRecord) => message.auto === 'compact' ? 'compactação automática' : message.from === USER && (message.kind === 'ask' || message.kind === 'send') ? undefined : KINDS[message.kind]
+// The engine's tools whose call is shown as the message it sends (relay is the engine's own MCP server).
+const RELAY_SENDS = /^mcp__relay__(ask|send|delegate)$/
+export function conversation(state: EngineState, name: string, limit = 300): Entry[] {
+  if (!name) return []
+  const view = currentView(state, name)
+  const entries: (Entry & { id: number })[] = []
+  for (const message of state.messages.values()) {
+    if (message.to === name) {
+      if (message.status !== 'queued' && !view.inTurn(message.turn, message.ts)) continue
+      const base = { key: `m${message.id}`, id: message.id, ts: message.ts }
+      if (message.status === 'rejected') { if (message.from === USER) entries.push({ ...base, kind: 'problem', text: `Mensagem recusada: ${message.reason ?? ''}` }) }
+      else if (message.status === 'dropped') entries.push({ ...base, kind: 'problem', text: `Mensagem descartada (${message.reason ?? 'motor reiniciado'}): ${message.text}` })
+      // One that went into a running turn shows where it went in (its item), not where it was sent.
+      else if (!message.steered && (message.status !== 'cancelled' || message.from === USER)) entries.push({ ...base, kind: 'message', messageId: message.id, from: message.from, origin: messageOrigin(message), label: messageLabel(message), text: message.text, status: message.status })
+    } else if (message.from === name && message.ts >= view.since) {
+      const base = { key: `m${message.id}`, id: message.id, ts: message.ts }
+      // A question to the user shows as its request; a plain message to the user is what the agent said to them.
+      if (message.to === USER) { if (message.kind === 'send' && message.status === 'delivered') entries.push({ ...base, kind: 'said', text: message.text, toUser: true }) }
+      else if (message.kind === 'ask' || message.kind === 'send' || message.kind === 'task') {
+        const task = message.kind === 'task' ? [...state.tasks.values()].find(row => row.messageId === message.id) : undefined
+        const turn = message.kind === 'ask' && message.turn !== undefined ? state.turns.get(message.turn) : undefined
+        const answer = task ? task.status === 'completed' ? task.result : undefined : turn?.status === 'completed' ? turn.text : undefined
+        const failed = message.status === 'rejected' ? message.reason ?? 'recusada' : message.status === 'cancelled' ? 'cancelada' : task && task.status !== 'running' && task.status !== 'completed' ? task.result ?? task.status : turn?.failure ? turn.text ?? turn.failure.kind : undefined
+        entries.push({ ...base, kind: 'sent', to: message.to, label: KINDS[message.kind], text: message.text, ...(answer !== undefined ? { answer } : {}), ...(failed !== undefined ? { failed } : {}),
+          waiting: answer === undefined && failed === undefined && (message.kind !== 'send' ? true : message.status === 'queued') })
+      }
+    }
+  }
+  for (const item of state.items.values()) {
+    if (item.agent !== name || !view.inTurn(item.turn, item.ts)) continue
+    const event = item.event, base = { key: `i${item.id}`, id: item.id, ts: item.ts }
+    if (event.type === 'text') entries.push({ ...base, kind: 'said', text: event.text })
+    else if (event.type === 'reasoning') entries.push({ ...base, kind: 'reasoning', text: event.text })
+    else if (event.type === 'plan') entries.push({ ...base, kind: 'plan', text: event.text })
+    else if (event.type === 'notice') entries.push({ ...base, kind: 'notice', level: event.level, text: event.text })
+    else if (event.type === 'message') entries.push({ ...base, kind: 'message', messageId: event.messageId, from: USER, origin: 'user', text: event.text, status: 'started', steered: true })
+    else if (event.type === 'tool_use') { if (!RELAY_SENDS.test(event.name)) entries.push({ ...base, kind: 'tool', name: event.name, input: event.input, ...(event.detail ? { detail: event.detail } : {}) }) }
+    else if (event.type === 'tool_result' && event.isError) entries.push({ ...base, kind: 'tool-error', text: event.text })
+  }
+  // What the agent's children ask comes up to it: nobody would see it elsewhere.
+  const children = new Set(descendants(state, name))
+  for (const request of state.requests.values()) {
+    if (request.agent === name ? request.status === 'pending' || view.inTurn(request.turn, request.ts) : children.has(request.agent) && (request.status === 'pending' || request.ts >= view.since))
+      entries.push({ key: `r${request.id}`, id: request.id, ts: request.ts, kind: 'request', request, ...(request.agent === name ? {} : { by: request.agent }) })
+  }
+  for (const turn of state.turns.values()) if (turn.agent === name && turn.failure && view.turnIn(turn)) entries.push({ key: `t${turn.id}`, id: turn.id, ts: turn.endedAt ?? turn.startedAt, kind: 'problem', text: turn.text ?? '', turn })
+  return entries.sort((a, b) => a.ts - b.ts || RANK[a.kind] - RANK[b.kind] || a.id - b.id).slice(-limit).map(({ id: _id, ...entry }) => entry as Entry)
+}
+export const FAILURES: Record<string, string> = { usage_limit: 'limite de uso', provider: 'erro do provedor', transport: 'processo do agente', permission: 'sem permissão', interrupted: 'interrompido', output: 'saída estruturada ausente ou inválida', unknown: 'erro' }
+export type AgentPhase = 'offline' | 'starting' | 'idle' | 'working' | 'waiting'
+// An agent waits for the person when it, or one of its children, has a request pending: the child's turn runs while
+// the parent's may have ended.
+export function agentPhase(state: EngineState, name: string, connected: boolean): AgentPhase {
+  const agent = state.agents.get(name)
+  if (!connected) return 'offline'
+  if (!agent || agent.removed) return 'starting'
+  const family = new Set([name, ...descendants(state, name)])
+  for (const request of state.requests.values()) if (request.status === 'pending' && family.has(request.agent)) return 'waiting'
+  return agent.busy ? 'working' : 'idle'
+}
+
+// The work an agent (with its children) handed out: one row per task, newest last, with the state of who carries it
+// out. The agent of a row is a child the engine created for it, or a peer of the delegating agent.
+export type DelegationState = 'queued' | 'working' | 'waiting' | 'completed' | 'failed' | 'interrupted' | 'cancelled'
+export type Delegation = { task: TaskRecord; agent: string; from: string; state: DelegationState }
+export function delegations(state: EngineState, root: string): Delegation[] {
+  const family = new Set([root, ...descendants(state, root)]), view = currentView(state, root)
+  const pending = new Set([...state.requests.values()].filter(request => request.status === 'pending').map(request => request.agent))
+  return [...state.tasks.values()].filter(task => family.has(task.from) && (task.status === 'running' || (task.from === root ? view.inTurn(task.turn, task.createdAt) : task.createdAt >= view.since))).sort((a, b) => a.id - b.id).map(task => ({
+    task, agent: task.to, from: task.from,
+    state: task.status !== 'running' ? task.status : pending.has(task.to) ? 'waiting' : state.turns.get(state.messages.get(task.messageId)?.turn ?? -1)?.status === 'running' ? 'working' : 'queued'
+  }))
+}
+export const DELEGATION_LABELS: Record<DelegationState, string> = { queued: 'na fila', working: 'trabalhando', waiting: 'aguardando você', completed: 'terminou', failed: 'falhou', interrupted: 'interrompida', cancelled: 'cancelada' }
+
+// What the agents wait for the person to answer (approvals, questions, secrets), oldest first: whoever started the
+// turn, the user or another agent.
+export const pendingRequests = (state: EngineState): RequestRecord[] => [...state.requests.values()].filter(request => request.status === 'pending').sort((a, b) => a.id - b.id)
+export const requestSummary = (request: RequestRecord) => (request.kind === 'approval' ? `Pede permissão para usar ${request.tool}.` : request.kind === 'secret' ? `Pede um segredo: ${request.label}.` : `Pergunta: ${request.questions[0]?.question ?? ''}`).slice(0, 300)
+
+// A tool call in words: what it runs, changes, searches or tracks, as the engine describes it for both CLIs (detail);
+// a tool it does not describe shows its input. body: what a closer look shows (the whole command, the diffs, the steps).
+export type ToolView = { label: string; text: string; body?: string }
+const MARKS: Record<string, string> = { pending: '·', running: '▸', completed: '✓' }
+const FILE_OPS: Record<string, string> = { add: 'Cria', update: 'Edita', delete: 'Apaga' }
+export function toolView(name: string, input: unknown, detail?: ToolDetail): ToolView {
+  const raw = () => JSON.stringify(input) ?? ''
+  if (!detail) return { label: name, text: raw() }
+  switch (detail.kind) {
+    case 'command': return { label: 'Comando', text: detail.command, ...(detail.command.length > 120 || detail.command.includes('\n') ? { body: detail.command } : {}) }
+    case 'file_change': {
+      const ops = new Set(detail.changes.map(change => change.operation))
+      const body = detail.changes.flatMap(change => change.diff ? [`${change.path}\n${change.diff}`] : []).join('\n\n')
+      return { label: ops.size === 1 ? FILE_OPS[[...ops][0]] ?? 'Arquivos' : 'Arquivos', text: detail.changes.map(change => change.path).join(', '), ...(body ? { body } : {}) }
+    }
+    case 'web_search': return { label: 'Busca', text: detail.query }
+    case 'todo': return { label: 'Tarefas', text: `${detail.steps.filter(step => step.status === 'completed').length}/${detail.steps.length}`, body: detail.steps.map(step => `${MARKS[step.status] ?? '·'} ${step.text}`).join('\n') }
+    case 'subagent': return { label: 'Subagente', text: detail.description ?? detail.prompt, body: detail.prompt }
+    case 'mcp': return { label: detail.server === HOST_MCP ? 'staticCore' : detail.server === 'relay' ? 'motor' : detail.server, text: `${detail.tool} ${raw()}` }
+  }
+  return { label: name, text: raw() }
+}
+
+// The commands of the agent's CLI that fit what is written in the message field: only while it is one word that starts
+// with a slash. Those that start with what was typed come first, then those that contain it. null: no menu.
+export function commandMatches(commands: AgentCommand[] | undefined, draft: string): AgentCommand[] | null {
+  const typed = /^\/(\S*)$/.exec(draft)?.[1]?.toLowerCase()
+  if (typed === undefined || !commands?.length) return null
+  const starts = commands.filter(command => command.name.toLowerCase().startsWith(typed))
+  return [...starts, ...commands.filter(command => !starts.includes(command) && command.name.toLowerCase().includes(typed))]
+}
+
+// What the card's footer says of an agent: what its CLI's status line would, and what its conversation cost (only
+// Claude tells). A field the agent did not tell is absent.
+const tokens = (count: number) => count >= 1e6 ? `${(count / 1e6).toFixed(1).replace('.0', '').replace('.', ',')}M` : count >= 1000 ? `${Math.round(count / 1000)}k` : String(count)
+const percent = (value: number) => `${Math.round(value)}%`
+export type StatusView = { model?: string; effort?: string; permissionMode?: string; context?: { text: string; percent?: number }; limits: { text: string; title: string }[]; cost?: string }
+export function statusView(status: AgentStatus | undefined, costUsd: number | undefined): StatusView {
+  const context = status?.context, max = context?.maxTokens
+  const used = context && max ? Math.min(100, context.usedTokens / max * 100) : undefined
+  return {
+    model: status?.model, effort: status?.effort, permissionMode: status?.permissionMode,
+    ...(context ? { context: { text: max ? `${tokens(context.usedTokens)}/${tokens(max)} ${percent(used!)}` : tokens(context.usedTokens), percent: used } } : {}),
+    limits: (status?.limits ?? []).map(limit => ({ text: `${limit.name} ${percent(limit.usedPercent)}`, title: limit.resetsAt ? `Franquia de ${limit.name}: renova em ${new Date(limit.resetsAt).toLocaleString('pt-BR')}` : `Franquia de ${limit.name}` })),
+    ...(costUsd ? { cost: `US$ ${costUsd.toFixed(costUsd < 1 ? 3 : 2).replace('.', ',')}` } : {})
+  }
+}
+// The cost of the agent's current conversation: its turns that ran in it (by TurnRecord.conversation; an older
+// engine's turn by its sessionId). A turn that says neither is left out.
+export function agentCost(state: EngineState, name: string): number | undefined {
+  const view = currentView(state, name)
+  let total: number | undefined
+  for (const turn of state.turns.values()) if (turn.agent === name && view.known(turn) && turn.costUsd !== undefined) total = (total ?? 0) + turn.costUsd
+  return total
+}

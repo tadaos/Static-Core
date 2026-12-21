@@ -23,6 +23,11 @@ type Model = {
   operationText(status: Status): string
   totalCount(status: Status): number
   sideFor(status: Status, id: string): string | null
+  hasSide(status: Status, id: string, side: string): boolean
+  bindProblem(error: unknown): string
+  targetLabel(target: { label: string }): string
+  parseTargets(raw: unknown): null | { targets: { id: string, label: string, bound: boolean }[], bound: string | null }
+  parseGitEvent(value: unknown): null | { revision: string | null, watching: boolean, target: string | null }
   entryLabel(entry: Entry): string
   statusValue(status: Status, info: { sampledAt: string }): Record<string, unknown>
   changesValue(status: Status, sampledAt: string): Record<string, unknown> & Record<'staged' | 'modified' | 'untracked' | 'conflicted', unknown[]>
@@ -72,7 +77,9 @@ describe('components/git', () => {
   it('accepts only the two strict message shapes', () => {
     expect(M.parseRequest({ op: 'refresh' })).toEqual({ op: 'refresh' })
     expect(M.parseRequest({ op: 'diff', id: id(7) })).toEqual({ op: 'diff', id: id(7) })
-    for (const bad of [null, [], 'diff', {}, { op: 'refresh', x: 1 }, { op: 'diff' }, { op: 'diff', id: 'abc' }, { op: 'diff', id: 'A'.repeat(32) }, { op: 'diff', id: id(7), side: 'index' }, { op: 'diff', id: `${id(7)}\n` }, { op: 'log' }, { op: 'diff', id: 5 }]) {
+    expect(M.parseRequest({ op: 'diff', id: id(7), side: 'index' })).toEqual({ op: 'diff', id: id(7), side: 'index' })
+    expect(M.parseRequest({ op: 'diff', id: id(7), side: 'worktree' })).toEqual({ op: 'diff', id: id(7), side: 'worktree' })
+    for (const bad of [null, [], 'diff', {}, { op: 'refresh', x: 1 }, { op: 'diff' }, { op: 'diff', id: 'abc' }, { op: 'diff', id: 'A'.repeat(32) }, { op: 'diff', id: id(7), side: 'both' }, { op: 'diff', id: id(7), side: 'index', x: 1 }, { op: 'diff', side: 'index' }, { op: 'diff', id: `${id(7)}\n` }, { op: 'log' }, { op: 'diff', id: 5 }]) {
       expect(M.parseRequest(bad)).toBeNull()
     }
   })
@@ -117,6 +124,33 @@ describe('components/git', () => {
     const stagedOnly = M.parseStatus(status({ modified: [], counts: { staged: 1 } }))!
     expect(M.sideFor(stagedOnly, id(1))).toBe('index')
     expect(M.sideFor(parsed, id(99))).toBeNull()
+    // The id is in staged and modified: the message may name the side, and only a side that has the id counts.
+    expect(M.hasSide(parsed, id(1), 'index')).toBe(true)
+    expect(M.hasSide(parsed, id(1), 'worktree')).toBe(true)
+    expect(M.hasSide(parsed, id(2), 'index')).toBe(false)
+    expect(M.hasSide(parsed, id(3), 'index')).toBe(false)
+    expect(M.hasSide(parsed, id(1), 'other')).toBe(false)
+  })
+
+  it('reads the git event and the terminal targets defensively', () => {
+    expect(M.parseGitEvent({ revision: 'r', watching: true, target: 'a'.repeat(24) })).toEqual({ revision: 'r', watching: true, target: 'a'.repeat(24) })
+    expect(M.parseGitEvent({ revision: null, watching: 'yes', target: 5 })).toEqual({ revision: null, watching: false, target: null })
+    expect(M.parseGitEvent(null)).toBeNull()
+    const ok = 'b'.repeat(24)
+    expect(M.parseTargets({ targets: [{ id: ok, label: 'Terminal 1', bound: true }, { id: 'nope', label: 'x' }, null], bound: ok })).toEqual({ targets: [{ id: ok, label: 'Terminal 1', bound: true }], bound: ok })
+    // A bound id that is not in the list is not believed.
+    expect(M.parseTargets({ targets: [], bound: ok })!.bound).toBeNull()
+    expect(M.parseTargets({ targets: 'x' })).toBeNull()
+    expect(M.targetLabel({ label: 'Terminal 1' })).toBe('Terminal 1 · pasta de origem')
+    expect(M.bindProblem(new Error('component_not_found'))).toContain('não está mais ligado')
+    expect(M.bindProblem(new Error('component_git_not_repo'))).toContain('nasceu')
+    expect(M.bindProblem(new Error('component_git_binding_refused'))).toContain('recusado')
+    expect(M.problem(new Error('component_git_binding_refused')).phase).toBe('refused')
+  })
+
+  it('keeps the head oid of a log page', () => {
+    const parsed = M.parseLog({ commits: [], next: null, head: { ref: 'main', detached: false, oid: 'a'.repeat(40) } })!
+    expect(parsed.head).toEqual({ ref: 'main', detached: false, oid: 'a'.repeat(40) })
   })
 
   it('keeps the values agents read inside the host budgets, flagging what it cut', () => {

@@ -1,11 +1,22 @@
 import { build } from 'vite'
 import react from '@vitejs/plugin-react'
 import { builtinModules } from 'node:module'
-import { existsSync, copyFileSync, cpSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, copyFileSync, cpSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 const external = ['electron', 'node-pty', '@xterm/headless', '@xterm/addon-serialize', ...builtinModules, ...builtinModules.map(name => `node:${name}`)]
 for (const part of ['main', 'preload', 'cli']) {
   await build({ configFile: false, build: { target: 'node24', outDir: `out/${part}`, lib: { entry: `src/${part}/index.ts`, formats: ['cjs'], fileName: () => 'index.cjs' }, rollupOptions: { external } } })
 }
+// The agent engine of the agent cards (contrato 6.7) is another repository, staticRelay: its CLI and everything it
+// imports go into one file, out/engine/index.mjs, which the app runs with the external Node (`serve`) and the package
+// carries as a resource. It comes from the staticrelay package (a devDependency, a tag of its git repository, compiled
+// on install): without it there is no build.
+const relay = 'node_modules/staticrelay'
+if (!existsSync(`${relay}/dist/cli.js`)) throw new Error(`Motor de agentes ausente: ${relay}/dist/cli.js não existe. Rode npm install.`)
+rmSync('out/engine', { recursive: true, force: true })
+// ws only tries these two native helpers; it works without them. Resolved as Node does: a package's browser build
+// (ws has one, a stub) is not for here.
+await build({ configFile: false, resolve: { mainFields: ['module', 'main'], conditions: ['node'] }, build: { target: 'node24', outDir: 'out/engine', emptyOutDir: true, minify: false, lib: { entry: `${relay}/dist/cli.js`, formats: ['es'], fileName: () => 'index.mjs' }, rollupOptions: { external: [...external, 'bufferutil', 'utf-8-validate'] } } })
+for (const name of ['LICENSE', 'LICENSE.md']) if (existsSync(`${relay}/${name}`)) copyFileSync(`${relay}/${name}`, `out/engine/${name}`)
 copyFileSync('src/main/pipe-acl.ps1','out/main/pipe-acl.ps1')
 copyFileSync('src/cli/pipe-client.ps1','out/cli/pipe-client.ps1')
 writeFileSync('out/cli/stcore.cmd', '@echo off\r\nnode "%~dp0index.cjs" %*\r\n')

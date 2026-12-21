@@ -1,0 +1,178 @@
+import { api } from '../api'
+import { ipcMessage } from '../card-title'
+import { reportRequests } from '../agent-count'
+import { applyEvent, cardAgent, emptyState, fromSnapshot, pendingRequests, requestSummary, syncCommands, withAccess, type Desired, type EngineState } from './model'
+import { PROTOCOL, type Command, type McpServer, type RequestRecord, type ServerFrame } from './protocol'
+
+// The renderer's one connection to the agent engine (staticRelay): main starts the engine and hands its port and
+// token (engine:connect); this keeps a WebSocket to it, the engine's state built from its events, and the engine's
+// agents in step with the canvas's agent cards. Nothing starts until a canvas has an agent card.
+// phase: off (no agent card yet), connecting (also between attempts), ready, failed (main could not start the engine;
+// retried only on request).
+export type EngineView = { phase: 'off' | 'connecting' | 'ready' | 'failed'; error?: string; state: EngineState }
+let view: EngineView = { phase: 'off', state: emptyState() }
+const listeners = new Set<() => void>()
+const set = (change: Partial<EngineView>) => { view = { ...view, ...change }; attend(); for (const listener of listeners) listener() }
+
+let socket: WebSocket | null = null
+let nextId = 1
+const waiting = new Map<number, { resolve(result: unknown): void; reject(error: Error): void }>()
+let attempts = 0
+let desired: Desired[] = []
+let titles = new Map<string, string>()
+
+// What an agent waits for the person to answer must reach them wherever they are: an agent nobody answers stays
+// stopped. Besides the card itself, each pending request marks its project in the sidebar (the Terminals' own
+// attention mark) and counts in the topbar; and one whose card is not in front of the person when it comes (another
+// project, off the canvas's view, the window hidden or without focus) gives a system notification, once. A request of
+// an agent without a card (a child an agent created with `delegate`) belongs to the card of its nearest ancestor.
+const watched = new Set<string>(), notified = new Set<number>(), marked = new Map<string, string>()
+let asking: { agent: string; workspace?: string; node: string }[] = []
+function attend() {
+  const pending = view.phase === 'off' ? [] : pendingRequests(view.state)
+  const cards = new Map(desired.map(agent => [agent.name, agent])), names = new Set(cards.keys())
+  const owner = (request: RequestRecord) => { const name = cardAgent(view.state, request.agent, names); return name ? cards.get(name) : undefined }
+  const owned = pending.flatMap(request => { const card = owner(request); return card ? [{ request, card }] : [] })
+  for (const agent of desired) if (agent.canvas) {
+    reportRequests(agent.canvas, agent.node, owned.filter(({ card }) => card === agent).map(({ request }) => ({ id: String(request.id), outcome: 'waiting' })))
+    marked.set(agent.node, agent.canvas)
+  }
+  const nodes = new Set(desired.map(agent => agent.node))
+  for (const [node, workspace] of marked) if (!nodes.has(node)) { reportRequests(workspace, node, null); marked.delete(node) }
+  const next = owned.map(({ card }) => ({ agent: card.name, workspace: card.canvas, node: card.node }))
+  const changed = JSON.stringify(next) !== JSON.stringify(asking)
+  if (changed) asking = next
+  for (const { request, card } of owned) {
+    if (notified.has(request.id)) continue
+    notified.add(request.id)
+    if (watched.has(card.name) && document.hasFocus()) continue
+    const summary = requestSummary(request)
+    void api.engineNotify({ agent: card.name, title: `${card.title} espera a sua resposta`, body: request.agent === card.name ? summary : `Subagente ${request.agent}: ${summary}` }).catch(() => {})
+  }
+  return changed
+}
+
+function call(method: string, params: unknown): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return reject(new Error('O motor de agentes não está conectado.'))
+    const id = nextId++
+    waiting.set(id, { resolve, reject })
+    socket.send(JSON.stringify({ id, method, params }))
+  })
+}
+// The same id is sent again by nobody here; it is what lets the engine drop a repeat.
+const command = (body: Command) => call('command', { commandId: crypto.randomUUID(), command: body })
+
+// The host's MCP server of each card's agent (stcore), from main: asked again only when the set of agent cards
+// changes (a card added, removed, moved to another project, its project closed), never in a loop. Main without the
+// handler, or failing, means no server: the agents run without it and nothing is retried until the set changes.
+let access: Record<string, McpServer> = {}, accessKey: string | undefined, accessing: Promise<void> = Promise.resolve()
+function askAccess() {
+  const agents = desired.flatMap(agent => agent.canvas ? [{ name: agent.name, workspace: agent.canvas, node: agent.node }] : [])
+  const key = JSON.stringify(agents)
+  if (key === accessKey || (accessKey === undefined && !agents.length)) return
+  accessKey = key
+  accessing = (async () => {
+    let next: Record<string, McpServer> = {}
+    try { next = (typeof api.engineAccess === 'function' ? await api.engineAccess({ agents }) : undefined) ?? {} } catch (error) { console.warn('[engine] access', ipcMessage(error)) }
+    // A later call (the set changed meanwhile) wins.
+    if (key === accessKey) access = next
+  })()
+  void accessing.then(() => sync())
+}
+
+// The engine's agents follow the agent cards: after every change of either side, one round at a time. A round that
+// changes something is followed by the engine's own events, which start the next one; in step, there is nothing to send.
+// A round waits for the stcore servers asked for the current cards, so an agent is added with its server.
+let syncing = false, again = false
+async function sync() {
+  if (view.phase !== 'ready') return
+  if (syncing) { again = true; return }
+  syncing = true
+  try {
+    await accessing
+    for (const each of syncCommands(withAccess(desired, access), view.state.agents.values())) await command(each).catch(error => console.warn('[engine]', each.type, error))
+  } finally {
+    syncing = false
+    if (again) { again = false; void sync() }
+  }
+}
+
+async function connect() {
+  set({ phase: 'connecting', error: undefined })
+  let target: { port: number; token: string }
+  try { target = await api.engineConnect() } catch (error) { return set({ phase: 'failed', error: ipcMessage(error) }) }
+  const ws = new WebSocket(`ws://127.0.0.1:${target.port}`)
+  socket = ws
+  ws.onopen = async () => {
+    try {
+      // With the protocol version, an engine that speaks another refuses clearly (incompatible) instead of misreading.
+      await call('auth', { token: target.token, protocol: PROTOCOL })
+      // What was seen before a reconnection is kept: the engine sends only what came after it. A cursor the engine does
+      // not reach (its log pruned, its state replaced) gets a snapshot instead.
+      const cursor = view.state.seq
+      const result = await call('subscribe', cursor ? { afterSequence: cursor } : {}) as { mode: string; seq: number }
+      if (result.mode === 'events' && result.seq < cursor) await call('subscribe', {})
+      attempts = 0
+      set({ phase: 'ready' })
+      void sync()
+    } catch (error) {
+      // An engine of another protocol would refuse every attempt: failed, retried only on request.
+      if (error instanceof Error && /protocol|incompatib/i.test(error.message)) {
+        socket = null
+        for (const pending of waiting.values()) pending.reject(error)
+        waiting.clear()
+        set({ phase: 'failed', error: `O motor de agentes fala outra versão do protocolo: ${error.message}` })
+      }
+      ws.close()
+    }
+  }
+  ws.onmessage = message => {
+    const frame = JSON.parse(String(message.data)) as ServerFrame
+    if ('stream' in frame) {
+      // Pieces of text (deltas) are not asked for; any other stream is a newer engine's.
+      if (frame.stream !== 'events') return
+      const before = view.state, item = frame.item
+      const state = item.kind === 'snapshot' ? fromSnapshot(item.snapshot) : applyEvent(before, item.event)
+      if (state === before) return
+      set({ state })
+      if (item.kind === 'snapshot' || item.event.type === 'agent') void sync()
+    } else if (typeof frame.id === 'number') {
+      const pending = waiting.get(frame.id)
+      waiting.delete(frame.id)
+      if ('error' in frame) pending?.reject(new Error(frame.error.message)); else pending?.resolve(frame.result)
+    }
+  }
+  ws.onclose = () => {
+    if (socket !== ws) return
+    socket = null
+    for (const pending of waiting.values()) pending.reject(new Error('A conexão com o motor de agentes caiu.'))
+    waiting.clear()
+    // Main starts the engine again if it died; the state kept here catches up from its cursor.
+    set({ phase: 'connecting' })
+    setTimeout(() => { if (!socket && view.phase === 'connecting') void connect() }, Math.min(5000, 500 * 2 ** attempts++))
+  }
+}
+
+export const engine = {
+  subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
+  view: () => view,
+  // The agent cards as they are now, of every open project.
+  want(next: Desired[]) {
+    desired = next
+    titles = new Map(next.map(agent => [agent.name, agent.title]))
+    if (attend()) for (const listener of listeners) listener()
+    askAccess()
+    if (view.phase === 'off' && next.length) void connect(); else void sync()
+  },
+  retry() { if (view.phase === 'failed') void connect() },
+  command,
+  // The card's title of an engine agent, for who a message came from; a child without a card keeps its engine name.
+  title: (name: string) => titles.get(name) ?? name,
+  // The cards whose agents wait for the person, oldest request first (the same array until it changes).
+  waiting: () => asking,
+  // Where an agent's card is (workspace: the canvas project).
+  card: (name: string) => { const agent = desired.find(agent => agent.name === name); return agent && { workspace: agent.canvas, node: agent.node } },
+  // A card says whether it is in front of the person (on screen, its project shown, the window not hidden).
+  watch(name: string, onScreen: boolean) { if (onScreen) watched.add(name); else watched.delete(name) }
+}

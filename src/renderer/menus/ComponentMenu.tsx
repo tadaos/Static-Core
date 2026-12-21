@@ -34,6 +34,7 @@ export function ComponentMenu({ tool, disabled, choose }: { tool: ToolKind | nul
       <button role="menuitem" onClick={() => pick('terminal')}>Terminal</button>
       <button role="menuitem" onClick={() => pick('note')}>Nota</button>
       <button role="menuitem" onClick={() => pick('portal')}>Portal</button>
+      <button role="menuitem" onClick={() => pick('agent')}>Agente</button>
       <button role="menuitem" onClick={() => pick('file')}>Arquivo (PDF, Word, Excel, PowerPoint, TXT)</button>
       <p>Customizados</p>
       {custom === null ? <p className="component-menu-empty">Lendo…</p>
@@ -70,4 +71,4 @@ function DeleteComponent({ component, onClose }: { component: ComponentListing; 
     <div className="modal-actions"><button type="button" onClick={onClose}>Cancelar</button><button type="submit" disabled={busy}>Excluir</button></div>
   </Modal>
 }
-const QUICK: [ToolKind, string, string][] = [['terminal', '>_', 'Terminal'], ['note', '≡', 'Nota'], ['portal', '◎', 'Portal'], ['file', '▤', 'Arquivo']]
+const QUICK: [ToolKind, string, string][] = [['terminal', '>_', 'Terminal'], ['note', '≡', 'Nota'], ['portal', '◎', 'Portal'], ['file', '▤', 'Arquivo'], ['agent', '✦', 'Agente']]

@@ -6,7 +6,7 @@ import { ComponentExposed } from './exposed'
 import { ComponentInbox } from './messages'
 
 // 'message' is only a subscription (the connection listens); it never has a snapshot to emit.
-type Topic = 'theme' | 'agents' | 'workspace' | 'settings' | 'usage' | 'readers' | 'actions'
+type Topic = 'theme' | 'agents' | 'workspace' | 'settings' | 'usage' | 'readers' | 'actions' | 'git'
 type Subscription = Topic | 'message'
 type Connection = {
   binding: ComponentBinding
@@ -27,6 +27,9 @@ type Connection = {
   usageRelease?: () => void
   // v2 V1: the readers count last sent (a layout save that keeps it sends nothing); reset by a new on('readers').
   readers?: number
+  // GT2: whether this connection holds a git watch (card, visible, on('git'), grant) and the last 'git' value sent.
+  gitWanted?: boolean
+  gitSent?: string
 }
 export type ComponentUsageInterest = { retain(): () => void }
 export class ComponentRouter {
@@ -40,6 +43,18 @@ export class ComponentRouter {
   constructor(private api: ComponentReadApi, private now = Date.now, exposed?: ComponentExposed, private listeningChanged?: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) {
     this.exposed = exposed ?? new ComponentExposed({ now })
     this.messages = new ComponentInbox({ now, target: instance => this.target(instance) })
+    this.api.gitListener = instance => this.notifyInstance(instance, 'git')
+    this.api.gitRouter = {
+      abort: (instance, except) => {
+        const connection = this.connections.get(instance)
+        if (!connection) return
+        for (const [id, other] of connection.inflight) if (id !== except && other.capability === 'git') other.controller.abort('component_document_changed')
+      },
+      live: binding => {
+        const connection = this.connections.get(binding.instance)
+        return !!connection && this.active(connection) && connection.binding.generation === binding.generation && this.allowed(connection, 'git')
+      }
+    }
   }
   // The live connection of an instance as the inbox sees it: listening is this connection's own on('message').
   private target(instance: string) {
@@ -67,6 +82,7 @@ export class ComponentRouter {
     this.connections.delete(instance)
     connection.usageRelease?.()
     connection.usageRelease = undefined
+    if (connection.gitWanted) { connection.gitWanted = false; this.api.gitInterest(connection.binding, false) }
     this.exposed.close(instance)
     this.messages.forget(instance)
     connection.abort.abort('component_document_changed')
@@ -86,6 +102,7 @@ export class ComponentRouter {
     if (request.method.startsWith('notes.')) return 'notes'
     if (request.method === 'on' && request.params.event === 'agents') return 'agents'
     if (request.method === 'on' && request.params.event === 'usage') return 'usage'
+    if (request.method === 'on' && request.params.event === 'git') return 'git'
   }
   private allowed(connection: Connection, capability?: ComponentReadCapability) {
     if (!capability) return true
@@ -149,6 +166,7 @@ export class ComponentRouter {
         if (request.method === 'off') connection.subscriptions.delete(request.params.event)
         else connection.subscriptions.add(request.params.event)
         if (request.params.event === 'readers') connection.readers = undefined
+        if (request.params.event === 'git') { connection.gitSent = undefined; this.interest(connection) }
         if (listened !== connection.subscriptions.has('message')) this.listeningChanged?.(connection.binding, connection.kind)
         value = null
       } else if (request.method === 'expose') {
@@ -213,6 +231,22 @@ export class ComponentRouter {
   // instances get the readers count again, sent only when it changed.
   readersChanged(workspaceId: string) {
     this.notify(workspaceId, 'readers')
+    // GT2: a bound terminal unlinked or moved ends that card's binding (its 'git' event carries the new target).
+    this.api.gitRecheck(workspaceId)
+  }
+  // GT2: the workspace's folder (or state) changed: cards on the default binding move to the new folder through the
+  // same rebind (generation, aborts, watch).
+  workspaceChanged(workspaceId: string) {
+    this.api.gitRecheck(workspaceId)
+  }
+  // GT2: one instance's topic (the git watch hub says whose state changed). 'git' goes only to a connection that
+  // holds the watch interest (live card, visible, on('git'), grant).
+  notifyInstance(instance: string, topic: Topic) {
+    const connection = this.connections.get(instance)
+    if (!connection || !connection.subscriptions.has(topic)) return
+    if (topic === 'git' && !connection.gitWanted) return
+    clearTimeout(connection.timers.get(topic))
+    connection.timers.set(topic, setTimeout(() => { void this.emit(connection, topic) }, 100))
   }
   // v2 V3 (§22): a receipt of this workspace changed; each subscribed instance gets its own card's receipts.
   actionsChanged(workspaceId: string) {
@@ -241,6 +275,12 @@ export class ComponentRouter {
     const want = !!this.usageInterest && connection.kind === 'card' && connection.visible && this.active(connection) && this.allowed(connection, 'usage')
     if (want && !connection.usageRelease) connection.usageRelease = this.usageInterest!.retain()
     else if (!want && connection.usageRelease) { connection.usageRelease(); connection.usageRelease = undefined }
+    // GT2: the git watch is held by a live card instance on screen that listens to 'git' and has the git grant.
+    const git = connection.kind === 'card' && connection.visible && this.active(connection) && connection.subscriptions.has('git') && this.allowed(connection, 'git')
+    if (git !== !!connection.gitWanted) {
+      connection.gitWanted = git
+      this.api.gitInterest(connection.binding, git)
+    }
   }
   // v1.5: the usage service's state changed (one per app): every subscribed instance with the grant gets a snapshot.
   usageChanged() {
@@ -278,11 +318,13 @@ export class ComponentRouter {
     }
   }
   private async emit(connection: Connection, topic: Topic) {
-    const capability = topic === 'agents' ? 'agents' : topic === 'usage' ? 'usage' : undefined
+    const capability = topic === 'agents' ? 'agents' : topic === 'usage' ? 'usage' : topic === 'git' ? 'git' : undefined
+    // GT2: 'git' only to a card that still holds the watch interest, checked before and after the snapshot.
+    const interested = () => topic !== 'git' || (!!connection.gitWanted && connection.kind === 'card' && connection.visible)
     try {
-      if (!this.active(connection) || !connection.subscriptions.has(topic) || !this.allowed(connection, capability)) return
+      if (!this.active(connection) || !connection.subscriptions.has(topic) || !this.allowed(connection, capability) || !interested()) return
       let value = await this.api.snapshot(connection.binding, topic, connection.manifest)
-      if (!this.active(connection) || !connection.subscriptions.has(topic) || !this.allowed(connection, capability)) return
+      if (!this.active(connection) || !connection.subscriptions.has(topic) || !this.allowed(connection, capability) || !interested()) return
       if (topic === 'workspace' && !this.allowed(connection, 'git')) {
         const workspace = this.api.workspace(connection.binding)
         value = { id: workspace.id, name: workspace.name.slice(0, 128) }
@@ -292,6 +334,11 @@ export class ComponentRouter {
         if (connection.readers === count) return
         connection.readers = count
       }
+      if (topic === 'git') {
+        const sent = JSON.stringify(value)
+        if (connection.gitSent === sent) return
+        connection.gitSent = sent
+      }
       this.send(connection, { version: 1, kind: 'event', event: topic, seq: ++connection.seq, value })
     } catch {
       // A revoked/closed workspace must never publish stale data or an unhandled rejection.
@@ -299,5 +346,6 @@ export class ComponentRouter {
   }
   close() {
     for (const instance of this.connections.keys()) this.detach(instance)
+    this.api.gitWatch.close()
   }
 }

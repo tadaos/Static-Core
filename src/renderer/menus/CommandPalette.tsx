@@ -23,7 +23,7 @@ export function CommandPalette({ workspaces, onSelect, onCreate, onCredentials, 
     const canvas = canvasCommands.current, list: Command[] = []
     if (canvas) {
       const add = (tool: ToolKind, label: string) => list.push({ id: `add:${tool}`, group: 'Componentes', label: `Adicionar ${label}`, run: () => canvas.add(tool) })
-      add('terminal', 'Terminal'); add('note', 'Nota'); add('portal', 'Portal'); add('file', 'Arquivo')
+      add('terminal', 'Terminal'); add('note', 'Nota'); add('portal', 'Portal'); add('file', 'Arquivo'); add('agent', 'Agente')
       for (const item of custom) if (!item.error) add(`component:${item.id}`, item.name)
       for (const command of canvas.gridCommands()) list.push({ ...command, group: 'Grade' })
       if (!canvas.grid) for (const card of canvas.cards()) list.push({ id: `focus:${card.id}`, group: 'No canvas', label: `Focar ${card.title}`, run: () => canvas.focus(card.id) })

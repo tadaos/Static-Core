@@ -1,7 +1,7 @@
 import type { Workspace } from '../../../packages/protocol'
 import { useAgentCounts, useAttention } from '../agent-count'
 
-const NOTICE = { reply: 'Resposta nova de um agente deste projeto', pending: 'Pedido pendente para um agente deste projeto' } as const
+const NOTICE = { waiting: 'Um agente deste projeto espera a sua resposta', reply: 'Resposta nova de um agente deste projeto', pending: 'Pedido pendente para um agente deste projeto' } as const
 
 // The sidebar (spec §8, 208 px, collapsed from the topbar): the open projects, each with its components and active
 // agents, and a hidden one with how many terminals keep running in it (A4); the closed ones, which open again or are

@@ -28,6 +28,8 @@
     const keys = Object.keys(payload).sort().join(',')
     if (payload.op === 'refresh' && keys === 'op') return { op: 'refresh' }
     if (payload.op === 'diff' && keys === 'id,op' && typeof payload.id === 'string' && ID.test(payload.id)) return { op: 'diff', id: payload.id }
+    // "side" is for a file that is staged and modified at once; without it the work tree is read (sideFor).
+    if (payload.op === 'diff' && keys === 'id,op,side' && typeof payload.id === 'string' && ID.test(payload.id) && (payload.side === 'worktree' || payload.side === 'index')) return { op: 'diff', id: payload.id, side: payload.side }
     return null
   }
 
@@ -41,6 +43,26 @@
     component_timeout: { phase: 'error', text: 'O Git demorou demais para responder.', agent: 'git_timeout' },
     component_busy: { phase: 'error', text: 'O host está ocupado; tente de novo.', agent: 'git_busy' },
     component_limit_exceeded: { phase: 'error', text: 'Limite de consultas; tente de novo daqui a pouco.', agent: 'git_busy' }
+  }
+  PROBLEMS.component_git_binding_refused = { phase: 'refused', text: 'O host recusou o vínculo deste repositório (a pasta não é aceita para este card).', agent: 'git_refused' }
+  PROBLEMS.component_document_changed = { phase: 'error', text: 'O vínculo mudou durante a leitura; tente de novo.', agent: 'git_busy' }
+  // Choosing a terminal (git.bind): what went wrong in the user's words.
+  const BIND_PROBLEMS = {
+    component_not_found: 'Esse terminal não está mais ligado a este card.',
+    component_git_not_repo: 'A pasta em que esse terminal nasceu não é um repositório Git.',
+    component_git_binding_refused: 'Vínculo recusado: o host não aceitou a pasta em que esse terminal nasceu.'
+  }
+  const bindProblem = error => BIND_PROBLEMS[code(error)] || problem(error).text
+  // The label of a target: the folder a terminal was born in, never a later cd.
+  const targetLabel = target => str(target && target.label, 80) + ' · pasta de origem'
+  function parseTargets(raw) {
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.targets)) return null
+    const targets = raw.targets.filter(each => each && typeof each.id === 'string' && /^[a-f0-9]{24}$/.test(each.id)).map(each => ({ id: each.id, label: str(each.label, 80), bound: each.bound === true })).slice(0, 32)
+    return { targets, bound: typeof raw.bound === 'string' && targets.some(each => each.id === raw.bound) ? raw.bound : null }
+  }
+  function parseGitEvent(value) {
+    if (!value || typeof value !== 'object') return null
+    return { revision: typeof value.revision === 'string' ? value.revision : null, watching: value.watching === true, target: typeof value.target === 'string' ? value.target : null }
   }
   function problem(error) {
     const found = PROBLEMS[code(error)]
@@ -92,6 +114,11 @@
     for (const key of ['conflicted', 'modified', 'untracked']) if (status[key].some(entry => entry.id === id)) return 'worktree'
     return status.staged.some(entry => entry.id === id) ? 'index' : null
   }
+  // Does the id exist on that side? The work tree side is modified, untracked or conflicted; the index side is staged.
+  function hasSide(status, id, side) {
+    const keys = side === 'index' ? ['staged'] : side === 'worktree' ? ['conflicted', 'modified', 'untracked'] : []
+    return keys.some(key => status[key].some(entry => entry.id === id))
+  }
   function entryFor(status, id) {
     for (const group of GROUPS) { const found = status[group.key].find(entry => entry.id === id); if (found) return found }
     return null
@@ -125,7 +152,7 @@
       if (!each || typeof each.hash !== 'string' || !/^[a-f0-9]{40,64}$/.test(each.hash)) continue
       commits.push({ hash: each.hash, short: str(each.short, 64), author: str(each.author, 256), at: str(each.at, 64), subject: str(each.subject, 2048) })
     }
-    const head = raw.head && typeof raw.head === 'object' ? { ref: typeof raw.head.ref === 'string' ? str(raw.head.ref, 512) : null, detached: raw.head.detached === true } : null
+    const head = raw.head && typeof raw.head === 'object' ? { ref: typeof raw.head.ref === 'string' ? str(raw.head.ref, 512) : null, detached: raw.head.detached === true, oid: typeof raw.head.oid === 'string' ? str(raw.head.oid, 64) : null } : null
     return { commits, next: typeof raw.next === 'string' ? raw.next : null, head }
   }
   // The files of a commit (git.diff({commit})): { commit, parent, files, truncated }.
@@ -227,8 +254,8 @@
   }
 
   globalThis.GitModel = Object.freeze({
-    ID, BUDGET, MAX_DIFFS, GROUPS, STATUS_LETTER, ROW, FOLD_LINES, bytes, parseRequest, code, problem, parseStatus, parseEntry, branchText, syncText, operationText,
-    totalCount, sideFor, entryFor, entryLabel, statusValue, problemValue, changesValue, parseLog, parseCommitFiles, logValue, parseDiff, diffValue, initialFolded, flatten,
+    bindProblem, targetLabel, parseTargets, parseGitEvent, ID, BUDGET, MAX_DIFFS, GROUPS, STATUS_LETTER, ROW, FOLD_LINES, bytes, parseRequest, code, problem, parseStatus, parseEntry, branchText, syncText, operationText,
+    totalCount, sideFor, hasSide, entryFor, entryLabel, statusValue, problemValue, changesValue, parseLog, parseCommitFiles, logValue, parseDiff, diffValue, initialFolded, flatten,
     windowFor, diffNote, requestsValue, evictDiffs, ago, when
   })
 })()

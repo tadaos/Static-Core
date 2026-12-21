@@ -1,15 +1,18 @@
 // Git (factory component, plano-git GT3): a read-only view of the workspace's repository and what agents connected to
 // the card read. The host resolves the repository and hands over data already parsed (status, diff, log); this code only
 // draws it. Everything from the repository (paths, branch names, authors, subjects, diff lines) is untrusted data and goes
-// in by textContent only. The diff is virtualized by row (fixed height) and a big one opens folded. There is
-// no watcher yet (GT2): the user's Atualizar, the start, the workspace event and coming back to the window re-read.
+// in by textContent only. The diff is virtualized by row (fixed height) and a big one opens folded. The host's watch
+// (GT2, on('git')) says when the revision moved and which terminal (if any) the repository follows; while it is not
+// watching, Atualizar, the workspace event and coming back to the window (after 15 s) re-read.
 // Exposes: status, changes, log (first page), requests, and diff.<id> only when an agent asks by message.
 const M = globalThis.GitModel
 const $ = id => document.getElementById(id)
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
-const REVISIT_MS = 15000, PAGE = 30
+const REVISIT_MS = 15000, PAGE = 30, RESUBSCRIBE_MS = 30000
 
 const S = {
+  watching: false, target: undefined, // the 'git' event: live watch on, and the bound terminal id (null = project root)
+  targets: { targets: [], bound: null },
   phase: 'bridge', // bridge | loading | ok | norepo | nogit | refused | denied | error
   problem: '', problemError: null, status: null, sampledAt: 0, tab: 'changes', inFlight: false, again: false, epoch: 0, note: '',
   sel: null, // { group, id }: the file shown in Alterações
@@ -30,6 +33,16 @@ function button(className, text, onClick, label) {
   if (label) node.setAttribute('aria-label', label)
   node.addEventListener('click', onClick)
   return node
+}
+
+// Any git.* call may answer component_document_changed when the binding moved in the middle: ask once more.
+async function again(call) {
+  try { return await call() } catch (error) { if (M.code(error) === 'component_document_changed') return call(); throw error }
+}
+const api = {
+  status: () => again(() => window.staticcore.git.status()),
+  diff: options => again(() => window.staticcore.git.diff(options)),
+  log: options => again(() => window.staticcore.git.log(options))
 }
 
 // ---- What agents read -------------------------------------------------------------------------------------------------
@@ -94,12 +107,12 @@ async function onMessage(envelope) {
     return S.phase === 'ok' && !S.problemError ? record(envelope, 'refresh', null, 'done') : record(envelope, 'refresh', null, 'error', M.problem(S.problemError).agent)
   }
   if (S.phase !== 'ok' || !S.status) return record(envelope, 'diff', request.id, 'error', 'git_unavailable')
-  const side = M.sideFor(S.status, request.id)
+  const side = request.side ? (M.hasSide(S.status, request.id, request.side) ? request.side : null) : M.sideFor(S.status, request.id)
   if (!side) return record(envelope, 'diff', request.id, 'error', 'git_unknown_file')
   record(envelope, 'diff', request.id, 'pending')
   const revision = S.status.revision
   let diff
-  try { diff = M.parseDiff(await window.staticcore.git.diff({ id: request.id, side })) } catch (error) {
+  try { diff = M.parseDiff(await api.diff({ id: request.id, side })) } catch (error) {
     return record(envelope, 'diff', request.id, 'error', M.code(error) === 'component_not_found' ? 'git_unknown_file' : M.problem(error).agent)
   }
   if (!diff) return record(envelope, 'diff', request.id, 'error', 'git_failed')
@@ -121,11 +134,12 @@ async function refresh(reason) {
   const epoch = ++S.epoch
   if (S.phase === 'bridge') S.phase = 'loading'
   render()
+  void loadTargets()
   try {
     let status
-    try { status = M.parseStatus(await window.staticcore.git.status()) } catch (error) { return fail(error) }
-    if (!status) return fail(new Error('component_protocol_invalid'))
+    try { status = M.parseStatus(await api.status()) } catch (error) { return epoch === S.epoch ? fail(error) : undefined }
     if (epoch !== S.epoch) return
+    if (!status) return fail(new Error('component_protocol_invalid'))
     const previous = S.status
     S.status = status; S.phase = 'ok'; S.problem = ''; S.problemError = null; S.sampledAt = Date.now(); S.note = ''
     // The selection survives while the file is still in its group; its diff is re-read when the snapshot changed.
@@ -149,6 +163,82 @@ function fail(error) {
   S.phase = found.phase; S.status = null; S.sel = null; S.log = { commits: [], next: null, head: null, loading: false, error: '', oid: undefined, token: S.log.token + 1 }
   S.open = null
   dropAgentDiffs(); publishState()
+}
+
+// ---- Which repository: the project root or a terminal linked to this card (GT2) -----------------------------------------
+async function loadTargets() {
+  let value
+  try { value = M.parseTargets(await window.staticcore.git.targets()) } catch { return }
+  if (!value) return
+  S.targets = value
+  renderTargets()
+}
+// The binding moved (the user chose, a terminal was unlinked, the host's event): every id, cursor and diff of the old one
+// is void. What is on screen is dropped and the status and the log are read again.
+function resetBinding() {
+  S.epoch++; S.diffToken++; S.log.token++
+  S.status = null; S.sel = null; S.open = null; S.diffRev = ''; S.note = ''
+  S.log = { commits: [], next: null, head: null, loading: false, error: '', oid: undefined, token: S.log.token + 1 }
+  changes = null; logView = null
+  dropAgentDiffs()
+  if (S.phase === 'ok') S.phase = 'loading'
+  $('body').dataset.view = ''
+  S.again = S.inFlight
+  render()
+  if (!S.inFlight) void refresh('target')
+}
+function onTarget(target) {
+  if (S.target === target) return
+  const first = S.target === undefined
+  S.target = target
+  if (!first) resetBinding()
+}
+async function choose(value) {
+  const target = value || null
+  const previous = S.targets.bound
+  if (target === previous) return
+  const select = $('target')
+  select.disabled = true
+  try {
+    const result = M.parseTargets(await window.staticcore.git.bind(target))
+    if (result) { S.targets = result; if (S.target === undefined) S.target = previous; onTarget(result.bound) }
+    S.note = ''
+  } catch (error) { S.note = M.bindProblem(error); if (M.code(error) === 'component_not_found') void loadTargets() }
+  select.disabled = false
+  renderTargets(); render()
+}
+function renderTargets() {
+  const select = $('target'), list = S.targets.targets
+  // Discreet: only when there is something to choose, or a terminal is followed (so the root can always be got back).
+  select.hidden = !list.length && S.targets.bound === null
+  // Rebuilt only when it changed, so a list the user has open is not closed by a refresh.
+  const signature = JSON.stringify([list, S.targets.bound])
+  if (signature === S.targetsSig) return
+  S.targetsSig = signature
+  select.replaceChildren()
+  const root = el('option', '', 'Raiz do projeto'); root.value = ''
+  select.append(root)
+  for (const each of list) { const option = el('option', '', M.targetLabel(each)); option.value = each.id; select.append(option) }
+  select.value = S.targets.bound || ''
+  select.title = 'Repositório: a raiz do projeto ou a pasta em que um terminal ligado nasceu (não vale um cd feito depois).'
+}
+
+// The host's 'git' event: only comes while the card is visible. The revision moved: read again. The target moved: start over.
+let unsubscribe = null, subscribedAt = 0
+function onGit(raw) {
+  const event = M.parseGitEvent(raw)
+  if (!event) return
+  const wasWatching = S.watching
+  S.watching = event.watching
+  if (S.target !== undefined && event.target !== S.targets.bound) void loadTargets()
+  const moved = S.target !== undefined && event.target !== S.target
+  onTarget(event.target)
+  if (!moved && event.revision && S.status && event.revision !== S.status.revision) void refresh('watch')
+  if (wasWatching !== S.watching) render()
+}
+function subscribe() {
+  if (unsubscribe) { try { unsubscribe() } catch { /* gone */ } unsubscribe = null }
+  try { unsubscribe = window.staticcore.on('git', onGit); subscribedAt = Date.now() } catch { unsubscribe = null }
 }
 
 // ---- Diff view (virtualized by row) -----------------------------------------------------------------------------------
@@ -184,7 +274,7 @@ function createDiffView(host) {
   function toggle(index) { if (folded.has(index)) folded.delete(index); else folded.add(index); layout() }
   function show(state) {
     if (observer) { observer.disconnect(); observer = null }
-    host.replaceChildren(); scroll = null; rows = []
+    host.replaceChildren(); scroll = null; rows = []; diff = null
     if (state.phase !== 'ok') { host.append(el('div', 'dn' + (state.phase === 'error' ? ' bad' : ''), state.text)); return }
     diff = state.diff
     const head = el('div', 'dh')
@@ -200,6 +290,13 @@ function createDiffView(host) {
     const note = M.diffNote(diff)
     if (note || !diff.hunks.length) { host.append(el('div', 'dn', note || 'Sem mudança de conteúdo (por exemplo, só o modo do arquivo).')); return }
     folded = M.initialFolded(diff)
+    // A re-read of the same file keeps what the user did: a hunk whose hunkId is still there keeps its fold.
+    const before = state.restore
+    if (before && before.id === diff.id) {
+      folded = new Set()
+      const initial = M.initialFolded(diff)
+      diff.hunks.forEach((hunk, index) => { if (before.seen.has(hunk.hunkId) ? before.folded.has(hunk.hunkId) : initial.has(index)) folded.add(index) })
+    }
     scroll = el('div', 'dscroll'); size = el('div', 'dsize'); win = el('div', 'dwin')
     scroll.tabIndex = 0; scroll.setAttribute('aria-label', 'Diff de ' + diff.path)
     size.append(win); scroll.append(size); host.append(scroll)
@@ -211,8 +308,16 @@ function createDiffView(host) {
     })
     if ('ResizeObserver' in window) { observer = new ResizeObserver(() => { if (scroll.clientHeight) layout() }); observer.observe(scroll) }
     layout()
+    if (before && before.id === diff.id) { scroll.scrollTop = before.top; scroll.scrollLeft = before.left; paint() }
   }
-  return { show }
+  // What a re-read of this same diff should keep: the scroll and which hunks (by hunkId) are folded.
+  function snapshot() {
+    if (!diff) return null
+    const seen = new Set(diff.hunks.map(hunk => hunk.hunkId)), kept = new Set()
+    diff.hunks.forEach((hunk, index) => { if (folded.has(index)) kept.add(hunk.hunkId) })
+    return { id: diff.id, top: scroll ? scroll.scrollTop : 0, left: scroll ? scroll.scrollLeft : 0, seen, folded: kept }
+  }
+  return { show, snapshot }
 }
 
 // ---- Alterações ----------------------------------------------------------------------------------------------------------
@@ -262,12 +367,16 @@ async function loadDiff() {
   const entry = S.status && S.status[sel.group].find(each => each.id === sel.id)
   if (!entry) return
   S.diffRev = S.status.revision
-  changes.view.show({ phase: 'idle', text: 'Carregando o diff…' })
+  // The same file read again (the watch saw a new revision): the old diff stays on screen until the new one arrives and
+  // keeps its scroll and folded hunks (by hunkId).
+  const kept = changes.view.snapshot()
+  const restore = kept && kept.id === sel.id ? kept : null
+  if (!restore) changes.view.show({ phase: 'idle', text: 'Carregando o diff…' })
   try {
-    const diff = M.parseDiff(await window.staticcore.git.diff({ id: sel.id, side: sel.group === 'staged' ? 'index' : 'worktree' }))
+    const diff = M.parseDiff(await api.diff({ id: sel.id, side: sel.group === 'staged' ? 'index' : 'worktree' }))
     if (token !== S.diffToken || !changes) return
     if (!diff) return changes.view.show({ phase: 'error', text: 'O host respondeu um diff que não é válido.' })
-    changes.view.show({ phase: 'ok', diff, title: M.entryLabel(entry) })
+    changes.view.show({ phase: 'ok', diff, title: M.entryLabel(entry), restore })
   } catch (error) {
     if (token !== S.diffToken || !changes) return
     if (M.code(error) === 'component_not_found') { S.sel = null; S.note = 'O arquivo mudou; a lista foi relida.'; changes.view.show({ phase: 'idle', text: 'Escolha um arquivo para ver o diff.' }); void refresh('stale'); return }
@@ -286,7 +395,7 @@ async function loadLog(more) {
   else L.loading = true
   renderLogChrome()
   try {
-    const result = M.parseLog(await window.staticcore.git.log(more && L.next ? { limit: PAGE, cursor: L.next } : { limit: PAGE }))
+    const result = M.parseLog(await api.log(more && L.next ? { limit: PAGE, cursor: L.next } : { limit: PAGE }))
     if (token !== L.token) return
     if (!result) throw new Error('component_protocol_invalid')
     if (more) { L.commits = L.commits.concat(result.commits); appendCommits(result.commits) }
@@ -355,7 +464,7 @@ async function toggleCommit(hash) {
   node.detail = el('div', 'cd'); node.wrap.append(node.detail)
   node.detail.append(el('div', 'more', 'Carregando os arquivos do commit…'))
   try {
-    const result = M.parseCommitFiles(await window.staticcore.git.diff({ commit: hash }))
+    const result = M.parseCommitFiles(await api.diff({ commit: hash }))
     if (S.open !== open) return
     if (!result) throw new Error('component_protocol_invalid')
     open.files = result.files; open.truncated = result.truncated
@@ -380,7 +489,7 @@ function renderCommit(node, open) {
 async function showCommitFile(open, entry, view) {
   view.show({ phase: 'idle', text: 'Carregando o diff…' })
   try {
-    const diff = M.parseDiff(await window.staticcore.git.diff({ commit: open.hash, id: entry.id }))
+    const diff = M.parseDiff(await api.diff({ commit: open.hash, id: entry.id }))
     if (S.open !== open || open.sel !== changeKey('commit', entry)) return
     view.show(diff ? { phase: 'ok', diff, title: M.entryLabel(entry) } : { phase: 'error', text: 'O host respondeu um diff que não é válido.' })
   } catch (error) {
@@ -407,13 +516,16 @@ function render() {
   $('status').textContent = statusText()
   $('refresh').disabled = S.inFlight || S.phase === 'bridge'
   const root = $('root')
-  root.hidden = !ok; root.textContent = ok ? S.status.root + (S.status.linked ? ' (worktree ligada)' : '') : ''
+  root.hidden = !ok; root.textContent = ok ? S.status.root + (S.status.linked ? ' (worktree ligada)' : '') + (S.targets.bound ? ' · pasta em que o terminal nasceu' : '') : ''
   root.title = ok ? S.status.root : ''
   $('tabs').hidden = !ok
   $('tab-changes').setAttribute('aria-selected', String(S.tab === 'changes')); $('tab-log').setAttribute('aria-selected', String(S.tab === 'log'))
   $('n-changes').textContent = ok && M.totalCount(S.status) ? String(M.totalCount(S.status)) : ''
   $('foot-left').textContent = S.sampledAt && ok ? 'atualizado ' + M.ago(S.sampledAt, Date.now()) + (S.status.truncated ? ' · lista cortada pelo limite' : '') : ''
   $('note').textContent = S.note
+  const live = $('watch')
+  live.hidden = !ok; live.textContent = S.watching ? 'ao vivo' : 'atualizar manual'
+  live.title = S.watching ? 'O app vigia o repositório e relê quando muda.' : 'Sem vigia ao vivo: use Atualizar.'
   const body = $('body')
   if (!ok) {
     changes = null; logView = null
@@ -444,7 +556,13 @@ function bind() {
     setTab(S.tab === 'changes' ? 'log' : 'changes')
     $(S.tab === 'changes' ? 'tab-changes' : 'tab-log').focus()
   })
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.phase !== 'bridge' && (!S.sampledAt || Date.now() - S.sampledAt > REVISIT_MS)) void refresh('visible') })
+  $('target').addEventListener('change', event => void choose(event.target.value))
+  // Without the host's watch, coming back to the window re-reads; with it, the revision event does.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || S.phase === 'bridge' || !window.staticcore) return
+    if (!S.watching && Date.now() - subscribedAt > 2000) subscribe()
+    if (!S.watching && (!S.sampledAt || Date.now() - S.sampledAt > REVISIT_MS)) void refresh('visible')
+  })
   const probe = el('span', 'probe', 'MMMMMMMMMMMMMMMMMMMM')
   document.body.append(probe)
   const width = probe.getBoundingClientRect().width / 20
@@ -460,9 +578,12 @@ addEventListener('DOMContentLoaded', () => {
     window.staticcore.on('message', envelope => { void onMessage(envelope) })
     // Another folder for the workspace: read again.
     try { window.staticcore.on('workspace', () => void refresh('workspace')) } catch { /* older host */ }
+    subscribe()
     void refresh('start')
-    // Waiting for a permission: look again now and then; only the clock text moves otherwise.
+    // Waiting for a permission: look again now and then; only the clock text moves otherwise. Not watching: asking for
+    // the 'git' event again is how the host tries the watch again.
     setInterval(() => {
+      if (!S.watching && S.phase !== 'bridge' && Date.now() - subscribedAt > RESUBSCRIBE_MS) subscribe()
       if (S.phase === 'denied' && !S.inFlight) void refresh('denied')
       else if (S.phase === 'ok' && !S.inFlight) $('foot-left').textContent = 'atualizado ' + M.ago(S.sampledAt, Date.now()) + (S.status.truncated ? ' · lista cortada pelo limite' : '')
     }, 5000)
