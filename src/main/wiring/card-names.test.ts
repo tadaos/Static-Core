@@ -23,7 +23,7 @@ function setup() {
   const noteCards = forwardNoteCards(store, window as never)
   const stopped: string[] = []
   let gate: Promise<void> | undefined, open: () => void = () => {}
-  const core = { store, id: z.string().uuid(), registry: { list: () => [] }, terminals: { stop: async (id: string) => { stopped.push(id) } }, roleList: () => [], links: { componentCards() {} }, noteCards,
+  const core = { store, id: z.string().uuid(), registry: { list: () => [] }, terminals: { stop: async (id: string) => { stopped.push(id) } }, roleList: () => [], links: {}, noteCards,
     handle: (name: string, handler: (...args: any[]) => any) => handlers.set(name, handler) }
   const launches = { closing: new Set(), launching: new Map(), launchStartup: async () => ({ prefilled: false, submitted: false }),
     launch: async () => { await gate; return { id: randomUUID() } } }

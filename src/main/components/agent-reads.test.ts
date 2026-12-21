@@ -293,7 +293,7 @@ describe('dispatcher component.list/read', () => {
   it('serves the caller as actor and adds its connected components to stcore list', async () => {
     const db = new DatabaseSync(':memory:'), requests = new Requests(db), registry = new SessionRegistry('pipe')
     const session = registry.create(randomUUID(), 'codex')
-    const dispatcher = new Dispatcher(registry, requests, {}, undefined, () => [])
+    const dispatcher = new Dispatcher(registry, requests, undefined, () => [])
     try {
       expect(await dispatcher.rpc(session, 'component.list', {})).toEqual([])
       await expect(dispatcher.rpc(session, 'component.read', { nodeId: randomUUID(), instance: randomUUID(), generation: 1 })).rejects.toThrow('component_not_connected')

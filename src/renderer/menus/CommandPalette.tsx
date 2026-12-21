@@ -13,7 +13,7 @@ export type CanvasCommands = { cards(): { id: string; title: string }[]; focus(n
   gridCommands(): { id: string; label: string; run(): void }[] }
 export const canvasCommands: { current: CanvasCommands | null } = { current: null }
 
-export function CommandPalette({ workspaces, onSelect, onCreate, onCredentials, onThemeEditor, onSettings }: { workspaces: { id: string; name: string }[]; onSelect(id: string): void; onCreate(): void; onCredentials(): void; onThemeEditor(): void; onSettings(): void }) {
+export function CommandPalette({ workspaces, onSelect, onCreate, onThemeEditor, onSettings }: { workspaces: { id: string; name: string }[]; onSelect(id: string): void; onCreate(): void; onThemeEditor(): void; onSettings(): void }) {
   const [open, setOpen] = useState(false)
   const [commands, setCommands] = useState<Command[]>([])
   const [query, setQuery] = useState(''), [index, setIndex] = useState(0)
@@ -40,7 +40,6 @@ export function CommandPalette({ workspaces, onSelect, onCreate, onCredentials, 
     list.push({ id: 'studio:new', group: 'Componentes', label: 'Novo componente…', run: () => openStudio({ kind: 'new' }) })
     list.push({ id: 'studio:edit', group: 'Componentes', label: 'Editar componente…', run: () => openStudio({ kind: 'pick' }) })
     list.push({ id: 'studio:import', group: 'Componentes', label: 'Importar componente…', run: () => openImport() })
-    list.push({ id: 'credentials', group: 'Ações', label: 'Credenciais…', run: onCredentials })
     list.push({ id: 'settings', group: 'Configurações', label: 'Configurações…', run: onSettings })
     for (const theme of PRESETS) list.push({ id: `theme:${theme.name}`, group: 'Temas', label: `Tema ${theme.name}`, run: () => applyTheme(theme) })
     list.push({ id: 'theme:editor', group: 'Temas', label: 'Editor de tema…', run: onThemeEditor })

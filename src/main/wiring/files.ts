@@ -23,7 +23,7 @@ import type { Launches } from './launches'
 import { liveAgent } from './portal'
 
 export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach, dispatcher: Pick<Dispatcher, 'fileDispatch'>) {
-  const { handle, store, window, state, links, requests, registry } = core
+  const { handle, store, window, state, requests, registry } = core
   const { closing } = launches
   const live = liveAgent(core, launches)
   const records = new FileRecords(store)
@@ -133,9 +133,7 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
     return result.canceled || !path ? null : validateSelection(path)
   }
   const create = (input: FileOpenInput, source: Awaited<ReturnType<typeof validateSelection>>) => {
-    const result = cards.create(input, source)
-    links.componentCards(input.workspaceId)
-    return result
+    return cards.create(input, source)
   }
   handle('file:open', async raw => {
     const input = FileOpenInput.parse(raw)
@@ -176,7 +174,6 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
     const ref = FileRef.parse(raw)
     proposals.revokeFiles(candidate => candidate.workspaceId === ref.workspaceId && candidate.nodeId === ref.nodeId)
     await cards.remove(ref)
-    links.componentCards(ref.workspaceId)
   })
   handle('file:proposals', raw => {
     const ref = FileRef.parse(raw)
@@ -206,7 +203,6 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
   handle('file:agent-targets', raw => targets(FileRef.parse(raw)))
   handle('file:agent-request-preview', raw => agentRequests.preview(FileAgentRequestPreviewInput.parse(raw)))
   handle('file:ask-agent', raw => agentRequests.send(FileAskAgentInput.parse(raw)))
-  handle('file:agent-request-state', raw => agentRequests.state(FileAgentRequestRef.parse(raw)))
   handle('file:agent-requests', raw => agentRequests.list(FileRef.parse(raw)))
   handle('file:reserve-view', raw => views.reserve(FileReserveViewInput.parse(raw)))
   handle('file:release-view', raw => views.release(FileViewBinding.parse(raw)))

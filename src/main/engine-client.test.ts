@@ -106,7 +106,7 @@ function setup(names = ['agente-1', 'solta-1']) {
   requests.connections = edgeConnections(store, registry).connected
   const workspaceNames = (workspaceId: string): WorkspaceName[] => store.workspace(workspaceId).layout.nodes.flatMap(each =>
     each.type === 'terminal' || each.type === 'agent' || each.type === 'file' ? [{ nodeId: each.id, title: each.data.title, type: each.type, ...(each.data.sessionId ? { sessionId: each.data.sessionId } : {}), ...(typeof each.data.engineAgent === 'string' ? { engineAgent: each.data.engineAgent } : {}) }] : [])
-  const dispatcher = new Dispatcher(registry, requests, {}, sessionServices(store, requests, () => []), workspaceNames)
+  const dispatcher = new Dispatcher(registry, requests, sessionServices(store, requests, () => []), workspaceNames)
   const access = new EngineAccess({ registry, secret: randomBytes(32), workspaceOpen: () => true, server: () => ({ command: 'node', args: ['cli.cjs', 'mcp'] }) })
   access.grant({ agents: [{ name: 'agente-1', workspace: W, node: AGENT }, { name: 'solta-1', workspace: W, node: LOOSE }, { name: 'fantasma-1', workspace: W, node: GHOST }] })
   const engine = new FakeEngine(names)

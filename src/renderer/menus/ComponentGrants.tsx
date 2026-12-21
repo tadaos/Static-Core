@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import type { ComponentCredentialInfo, ComponentGrant, ComponentStatus } from '../../../packages/protocol'
+import type { ComponentGrant, ComponentStatus } from '../../../packages/protocol'
 import { COMPONENT_MESSAGE_SEEN_LIMIT, componentSecretHelpUrl, type ComponentExposedView, type ComponentMessageSeen, type ComponentSecretsState, type ComponentSettingsState } from '../../../packages/protocol/components'
 import { api } from '../api'
 import { lineTime } from '../studio/preview'
@@ -14,16 +14,12 @@ const clean = (error: unknown) => String(error instanceof Error ? error.message 
 const failure = (error: unknown) => {
   const text = clean(error)
   if (text.includes('component_document_changed')) return 'O componente mudou desde que este diálogo abriu (recarregou ou trocou de manifesto). Feche e abra de novo.'
-  if (text.includes('component_credential_unavailable')) return 'O armazenamento seguro do sistema não está disponível ou a credencial não serve para este componente; nada foi salvo.'
-  if (/ZodError|invalid|Invalid/.test(text)) return 'Confira os campos: o endereço é só a origem (https://empresa.atlassian.net) e Jira Cloud pede o e-mail.'
   return 'A operação falhou; nada mudou.'
 }
 const CAPABILITIES: Record<string, [string, string]> = {
-  agents: ['Agentes', 'Ver os terminais deste projeto: nome, preset e se estão ocupados.'],
-  context: ['Contexto dos agentes', 'Ver o estado de contexto de cada agente.'],
   git: ['Git', 'Ver a pasta do projeto e o histórico de commits.'],
   storage: ['Armazenamento', 'Guardar dados deste componente neste projeto (até 1 MiB).'],
-  dispatch: ['Entregar a agentes', 'Ver os terminais ligados a este card (nome e se estão ocupados) e propor um texto curto a um deles. Cada envio aparece numa faixa sobre o card e só é entregue se você aprovar.'],
+  dispatch: ['Entregar a agentes', 'Ver os agentes ligados a este card (nome e, nos terminais, se estão ocupados) e propor um texto curto a um deles. Cada envio aparece numa faixa sobre o card e só é entregue se você aprovar.'],
   notes: ['Anexar a notas', 'Ver o nome das notas ligadas a este card e propor um texto para anexar ao fim de uma delas. Cada anexo aparece numa faixa sobre o card com a prévia exata e só é gravado se você aprovar; nada é substituído.'],
   usage: ['Uso das IAs', 'Ver plano e uso das suas CLIs de IA: nome, versão, plano, percentual usado e horário de reset. Nunca contas, e-mails nem credenciais.']
 }
@@ -38,7 +34,6 @@ const describe = (capability: string) => capability.startsWith('http:') ? `Fazer
   : capability.startsWith('open:') ? `Abrir páginas de ${capability.slice(5)} no seu navegador quando você clicar num link do componente.`
   : capability.startsWith('secret:') ? `Enviar esta chave, definida em Chaves, nas requisições às origens dela. ${SECRET_PROMISE}`
   : capability.startsWith('action:') ? 'Deixar os agentes ligados, e o próprio componente quando você clica nele, proporem esta escrita declarada no manifesto. Cada uso aparece numa faixa sobre o card e só é enviado se você aprovar.' : CAPABILITIES[capability]?.[1] ?? ''
-const KINDS = { 'jira-cloud': 'Jira Cloud', 'jira-dc': 'Jira Data Center' } as const
 // What the Configurações and Chaves tabs say for each closed code (§6.4 §9 §10).
 const valuesFailure = (error: unknown) => {
   const code = clean(error).match(/\bcomponent_[a-z_]+/)?.[0]
@@ -62,9 +57,7 @@ export function ComponentDialog({ workspaceId, componentId, name, card, node, ta
 }) {
   const tabs: ComponentDialogTab[] = [...(card ? ['grants' as const] : []), 'settings', 'secrets', ...(node ? ['agents' as const] : [])]
   const [tab, setTab] = useState<ComponentDialogTab>(initialTab && tabs.includes(initialTab) ? initialTab : tabs[0])
-  const [credentials, setCredentials] = useState(false)
   const [labels, setLabels] = useState<Record<string, string>>({})
-  const [refresh, setRefresh] = useState(0)
   // v1.3 (plan decision 7): Mensagens recebidas, watched for as long as this dialog is open (any tab) and kept only
   // here: they go when it closes. main sends only this node's, payloads already cut at 1 KiB.
   const [seen, setSeen] = useState<ComponentMessageSeen[]>([])
@@ -80,7 +73,6 @@ export function ComponentDialog({ workspaceId, componentId, name, card, node, ta
     void api.componentMessagesWatch(workspaceId, node).catch(() => {})
     return () => { alive = false; off(); setSeen([]); void api.componentMessagesUnwatch(workspaceId, node).catch(() => {}) }
   }, [workspaceId, node])
-  if (credentials) return <CredentialManager onBack={() => { setCredentials(false); setRefresh(value => value + 1) }}/>
   const keys = (event: KeyboardEvent, at: number) => {
     const next = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? at + 1 : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? at - 1 : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : null
     if (next === null) return
@@ -95,7 +87,7 @@ export function ComponentDialog({ workspaceId, componentId, name, card, node, ta
     </div>
     <div role="tabpanel" id={`component-panel-${tab}`} aria-labelledby={`component-tab-${tab}`} className="settings-panel">
       <h3 className="settings-title">{TAB_LABELS[tab]}</h3>
-      {tab === 'grants' && card && <GrantsTab key={refresh} workspaceId={workspaceId} nodeId={card.nodeId} initial={card.initial} labels={labels} onCredentials={() => setCredentials(true)}/>}
+      {tab === 'grants' && card && <GrantsTab workspaceId={workspaceId} nodeId={card.nodeId} initial={card.initial} labels={labels}/>}
       {tab === 'settings' && <SettingsTab workspaceId={workspaceId} componentId={componentId} submit={submit}/>}
       {tab === 'secrets' && <SecretsTab workspaceId={workspaceId} componentId={componentId} onLabels={setLabels}/>}
       {tab === 'agents' && node && <AgentsTab workspaceId={workspaceId} nodeId={node} seen={seen}/>}
@@ -106,9 +98,8 @@ export function ComponentDialog({ workspaceId, componentId, name, card, node, ta
 
 // The card's permissions: each capability its manifest asks for is allowed or denied on its own, saved for this
 // version of the component in this project. Main refuses once the instance changed. A denial or revocation cuts what
-// is in flight. The credential profile (for recipes such as Jira) is chosen here, among the saved ones for its origins.
-// Reopened after Credenciais (a new key), it reads the status again.
-function GrantsTab({ workspaceId, nodeId, initial, labels, onCredentials }: { workspaceId: string; nodeId: string; initial: ComponentStatus; labels: Record<string, string>; onCredentials(): void }) {
+// is in flight.
+function GrantsTab({ workspaceId, nodeId, initial, labels }: { workspaceId: string; nodeId: string; initial: ComponentStatus; labels: Record<string, string> }) {
   const proof = initial.proof
   const [status, setStatus] = useState(initial)
   const [problem, setProblem] = useState('')
@@ -123,7 +114,6 @@ function GrantsTab({ workspaceId, nodeId, initial, labels, onCredentials }: { wo
   useEffect(() => { void run(() => api.componentStatus(workspaceId, nodeId, proof.instance)) }, [])
   const decide = (grant: ComponentGrant, allowed: boolean) => run(() => allowed ? api.componentAuthorize(workspaceId, nodeId, proof, grant.capability, true)
     : grant.decision === 'allowed' ? api.componentRevoke(workspaceId, nodeId, proof, grant.capability) : api.componentAuthorize(workspaceId, nodeId, proof, grant.capability, false))
-  const network = status.grants.some(grant => grant.capability.startsWith('http:'))
   // W3 (decision 7): a factory package offers its preset in one click (main refuses any other package).
   const [factory, setFactory] = useState(false)
   const [preset, setPreset] = useState('')
@@ -154,14 +144,7 @@ function GrantsTab({ workspaceId, nodeId, initial, labels, onCredentials }: { wo
       </li>)}
     </ul>
     <ActionGrantsSection key={grantsKey} workspaceId={workspaceId} nodeId={nodeId} proof={proof} disabled={stale}/>
-    {network && <label>Credencial (receitas como o Jira)
-      <select aria-label="Credencial do componente" value={status.credential ?? ''} disabled={busy || stale || !status.credentials.length && !status.credential}
-        onChange={event => void run(() => event.target.value ? api.componentCredential(workspaceId, nodeId, proof, event.target.value) : api.componentCredentialUnselect(workspaceId, nodeId, proof))}>
-        <option value="">{status.credentials.length || status.credential ? 'Nenhuma' : 'Nenhuma credencial para estas origens'}</option>
-        {status.credentials.map(each => <option key={each.ref} value={each.ref}>{each.label} · {each.origin}</option>)}
-      </select></label>}
     {problem && <p className="modal-error" role="alert">{problem}</p>}
-    {network && <div className="settings-row"><button type="button" disabled={stale} onClick={onCredentials}>Credenciais…</button></div>}
   </>
 }
 
@@ -290,7 +273,7 @@ function AgentsTab({ workspaceId, nodeId, seen }: { workspaceId: string; nodeId:
       <p className="modal-note">{CONNECTED_NOTE}</p>
       <div className="component-exposed-readers">
         {view.readers.length ? <ul aria-label="Agentes conectados">{view.readers.map(reader => <li key={reader.nodeId}>{reader.title || 'Terminal sem nome'}</li>)}</ul>
-          : <small>Nenhum terminal ligado a este card. Ligue um por aresta para o agente dele ler e enviar mensagens.</small>}
+          : <small>Nenhum agente ligado a este card. Ligue um terminal ou um card de agente por aresta para o agente ler e enviar mensagens.</small>}
         <small role="status">{messagesLabel(view.messages)}{view.messages?.description ? ` · ${view.messages.description}` : ''}</small>
       </div>
     </section>
@@ -311,46 +294,4 @@ function AgentsTab({ workspaceId, nodeId, seen }: { workspaceId: string; nodeId:
       </li>)}</ol> : <p className="modal-note">Nenhuma mensagem desde que este diálogo abriu.</p>}
     </section>
   </>
-}
-
-// The user's credential profiles (B2(d)): created here, kept encrypted by main (safeStorage); the token is never shown
-// again, only its label, origin and kind. Deleting one takes it from every component that used it.
-// back: Voltar from a component's permissions, Fechar from the components menu.
-export function CredentialManager({ onBack, back = 'Voltar' }: { onBack(): void; back?: string }) {
-  const [list, setList] = useState<ComponentCredentialInfo[]>([])
-  const [form, setForm] = useState({ label: '', origin: '', kind: 'jira-cloud' as keyof typeof KINDS, email: '', token: '' })
-  const [deleting, setDeleting] = useState<string | null>(null)
-  const [problem, setProblem] = useState('')
-  const [busy, setBusy] = useState(false)
-  const load = () => api.credentialsList().then(setList, error => setProblem(failure(error)))
-  useEffect(() => { void load() }, [])
-  const field = (name: keyof typeof form) => (event: { target: { value: string } }) => setForm(value => ({ ...value, [name]: event.target.value }))
-  const create = async () => {
-    setBusy(true); setProblem('')
-    try {
-      await api.credentialsCreate({ label: form.label.trim(), origin: form.origin.trim().replace(/\/+$/, ''), kind: form.kind, ...(form.kind === 'jira-cloud' ? { email: form.email.trim() } : {}), token: form.token })
-      setForm(value => ({ ...value, label: '', origin: '', email: '', token: '' })); await load()
-    } catch (error) { setProblem(failure(error)) } finally { setBusy(false) }
-  }
-  const remove = async (ref: string) => {
-    setBusy(true); setProblem('')
-    try { await api.credentialsDelete(ref); setDeleting(null); await load() } catch (error) { setProblem(failure(error)) } finally { setBusy(false) }
-  }
-  return <Modal label="Credenciais" onClose={onBack} onSubmit={() => void create()}>
-    <ul className="credential-list" aria-label="Credenciais salvas">
-      {!list.length && <li className="modal-note">Nenhuma credencial salva.</li>}
-      {list.map(each => <li key={each.ref}><div><strong>{each.label}</strong><small>{each.origin} · {KINDS[each.kind]}</small></div>
-        {deleting === each.ref ? <button type="button" disabled={busy} onClick={() => void remove(each.ref)}>Confirmar: apagar {each.label}</button>
-          : <button type="button" disabled={busy} onClick={() => setDeleting(each.ref)}>Apagar {each.label}</button>}</li>)}
-    </ul>
-    <label>Nome<input aria-label="Nome da credencial" value={form.label} maxLength={128} onChange={field('label')}/></label>
-    <label>Endereço<input aria-label="Endereço da credencial" className="mono" value={form.origin} placeholder="https://empresa.atlassian.net" onChange={field('origin')}/></label>
-    <label>Tipo<select aria-label="Tipo da credencial" value={form.kind} onChange={field('kind')}>{Object.entries(KINDS).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}</select></label>
-    {form.kind === 'jira-cloud' && <label>E-mail<input aria-label="E-mail da credencial" type="email" value={form.email} onChange={field('email')}/></label>}
-    <label>Token<input aria-label="Token da credencial" type="password" autoComplete="off" value={form.token} onChange={field('token')}/></label>
-    <p className="modal-note">O token fica cifrado pelo sistema e não é mostrado de novo; só o app o usa, e nunca o entrega ao componente.</p>
-    {problem && <p className="modal-error" role="alert">{problem}</p>}
-    <div className="modal-actions"><button type="button" onClick={onBack}>{back}</button>
-      <button type="submit" disabled={busy || !form.label.trim() || !form.origin.trim() || !form.token || form.kind === 'jira-cloud' && !form.email.trim()}>Salvar credencial</button></div>
-  </Modal>
 }

@@ -16,7 +16,6 @@ import { Toolbar } from './menus/Toolbar'
 import { WorkspaceNav } from './workspaces/WorkspaceNav'
 import { RemoveWorkspace, WorkspaceOptions } from './workspaces/WorkspaceOptions'
 import { CommandPalette, canvasCommands } from './menus/CommandPalette'
-import { CredentialManager } from './menus/ComponentGrants'
 import { ThemeEditor } from './menus/ThemeEditor'
 import { Settings } from './menus/Settings'
 import { StudioHost } from './studio/StudioHost'
@@ -365,7 +364,7 @@ function App() {
   const reopenWorkspace = (workspaceId: string) => void api.reopenWorkspace(workspaceId).then(show, error => setError(String(error)))
   const removed = (workspaceId: string) => replaceWorkspaces(rows => rows.filter(w => w.id !== workspaceId))
   const open = workspaces.filter(w => !w.closed)
-  const [credentials, setCredentials] = useState(false), [themeEditor, setThemeEditor] = useState(false), [settings, setSettings] = useState(false)
+  const [themeEditor, setThemeEditor] = useState(false), [settings, setSettings] = useState(false)
   // The sidebar's collapsed state is the user's, kept in this renderer's localStorage.
   const [collapsed, setCollapsed] = useState(() => { try { return localStorage.getItem('stcore.sidebar') === 'collapsed' } catch { return false } })
   const toggleSidebar = () => setCollapsed(value => { try { localStorage.setItem('stcore.sidebar', value ? 'open' : 'collapsed') } catch { /* kept for this run */ } return !value })
@@ -387,11 +386,10 @@ function App() {
     }) : <div className="empty"><h2>Um canvas para cada projeto</h2><p>Abra uma pasta e adicione terminais ou notas.</p></div>}
     {workspaceModal?.kind === 'options' && modalWorkspace && <WorkspaceOptions workspace={modalWorkspace} live={live[modalWorkspace.id] ?? 0} onSaved={show} onClosed={() => closed(modalWorkspace.id)} onClose={() => setWorkspaceModal(null)}/>}
     {workspaceModal?.kind === 'remove' && modalWorkspace && <RemoveWorkspace workspace={modalWorkspace} onRemoved={() => removed(modalWorkspace.id)} onClose={() => setWorkspaceModal(null)}/>}
-    <CommandPalette workspaces={open} onSelect={setActive} onCreate={createWorkspace} onCredentials={() => setCredentials(true)} onThemeEditor={() => setThemeEditor(true)} onSettings={() => setSettings(true)}/>
+    <CommandPalette workspaces={open} onSelect={setActive} onCreate={createWorkspace} onThemeEditor={() => setThemeEditor(true)} onSettings={() => setSettings(true)}/>
     {themeEditor && <ThemeEditor onClose={() => setThemeEditor(false)}/>}
-    {settings && <Settings workspace={current} onClose={() => setSettings(false)} onThemeEditor={() => { setSettings(false); setThemeEditor(true) }} onCredentials={() => { setSettings(false); setCredentials(true) }}
+    {settings && <Settings workspace={current} onClose={() => setSettings(false)} onThemeEditor={() => { setSettings(false); setThemeEditor(true) }}
       onConnectionsChanged={(workspaceId, layout) => replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout } : w))}/>}
-    {credentials && <div className="nokey nodrag nowheel"><CredentialManager back="Fechar" onBack={() => setCredentials(false)}/></div>}
     {/* The component studio (T5): which package a card shows, so a change on disk reaches the studio editing it. */}
     <StudioHost workspaceId={current?.id} componentOf={(workspaceId, nodeId) => {
       const data = workspacesRef.current.find(w => w.id === workspaceId)?.layout.nodes.find(node => node.id === nodeId)?.data as { componentId?: unknown } | undefined

@@ -7,7 +7,6 @@ import { ComponentExposed } from './exposed'
 import { ComponentReads, type ComponentReadActor, type ComponentReadCard, type ComponentReadNode } from './agent-reads'
 import { ComponentActions, COMPONENT_ACTION_TTL, actionPath, canonicalParams } from './actions'
 import { ComponentHttp } from './http'
-import { ComponentAgents } from './agents'
 import { ComponentReadApi } from './api'
 import { appendToNote, appendedNote, dispatchTargets, linkedNotes } from './exposed-view'
 
@@ -164,7 +163,7 @@ describe('direct component writes', () => {
     let preview = false
     const api = new ComponentReadApi({
       workspace: id => ({ id, name: 'workspace', cwd: '.' }), decision: () => false, actions,
-      theme: () => ({}), agents: new ComponentAgents({ registry: { list: () => [], agentForCard: () => undefined }, cards: () => [] }),
+      theme: () => ({}),
       preview: { is: () => preview, permits: () => true, storage: () => undefined }
     })
     const reads = new ComponentReads({

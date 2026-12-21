@@ -5,7 +5,6 @@ import { migrate } from '../database'
 import { ComponentDecisions } from './decisions'
 import { ComponentStorage } from './storage'
 import { ComponentBinding } from '../../../packages/protocol/components'
-import { ComponentAgents } from './agents'
 import { ComponentReadApi } from './api'
 import { ComponentRouter } from './router'
 
@@ -19,7 +18,7 @@ function setup() {
 describe('component persistence', () => {
   it('routes storage only with a declared exact persisted grant and emits host decision changes', async () => {
     const s = setup()
-    const api = new ComponentReadApi({ workspace: id => ({ id, name: 'Test', cwd: '.' }), decision: key => s.decisions.permits(key), agents: new ComponentAgents({ registry: { list: () => [], agentForCard: () => undefined }, cards: () => [] }), theme: () => ({}), storage: s.storage })
+    const api = new ComponentReadApi({ workspace: id => ({ id, name: 'Test', cwd: '.' }), decision: key => s.decisions.permits(key), theme: () => ({}), storage: s.storage })
     const router = new ComponentRouter(api)
     const messages: any[] = []
     const manifest = { schemaVersion: 1 as const, id: 'demo', name: 'Demo', icon: 'storage' as const, defaultSize: { width: 200, height: 200 }, requests: { storage: true } }
@@ -48,14 +47,14 @@ describe('component persistence', () => {
   })
   it('defaults closed, persists exact decisions, isolates hashes and revokes with events', () => {
     const s = setup()
-    const key = { componentId: s.binding.componentId, manifestHash: s.binding.manifestHash, workspaceId: s.binding.workspaceId, capability: 'agents' }
+    const key = { componentId: s.binding.componentId, manifestHash: s.binding.manifestHash, workspaceId: s.binding.workspaceId, capability: 'git' }
     const events: unknown[] = []
     const off = s.decisions.onChange(event => events.push(event))
     expect(s.decisions.permits(key)).toBe(false)
     s.decisions.decide(key, true)
     expect(new ComponentDecisions(s.db).permits(key)).toBe(true)
     expect(s.decisions.permits({ ...key, manifestHash: 'b'.repeat(64) })).toBe(false)
-    expect(s.decisions.list(s.binding)).toEqual([{ capability: 'agents', allowed: true }])
+    expect(s.decisions.list(s.binding)).toEqual([{ capability: 'git', allowed: true }])
     s.decisions.revoke(key)
     expect(s.decisions.permits(key)).toBe(false)
     expect(events).toHaveLength(2)

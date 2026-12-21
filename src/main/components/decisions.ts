@@ -21,7 +21,7 @@ export class ComponentDecisions {
     this.decide(input, false)
   }
   list(binding: Pick<ComponentBinding, 'componentId' | 'manifestHash' | 'workspaceId'>) {
-    ComponentDecisionKey.parse({ componentId: binding.componentId, manifestHash: binding.manifestHash, workspaceId: binding.workspaceId, capability: 'agents' })
+    ComponentDecisionKey.parse({ componentId: binding.componentId, manifestHash: binding.manifestHash, workspaceId: binding.workspaceId, capability: 'storage' })
     return this.db.prepare('SELECT capability,allowed FROM component_decisions WHERE component_id=? AND manifest_hash=? AND workspace_id=? ORDER BY capability').all(binding.componentId, binding.manifestHash, binding.workspaceId).map(row => ({ capability: String(row.capability), allowed: row.allowed === 1 }))
   }
   onChange(listener: (key: ComponentDecisionKey) => void) {

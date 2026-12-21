@@ -26,7 +26,7 @@ function harness(packages: Record<string, SwitchPackage | undefined>, initial: {
   let node: SwitchNode | undefined = { workspaceId, nodeId, ...initial }
   let epoch = 0, closed = false, instance: string | undefined
   // The real router: detach aborts the connection's calls in flight (api.invoke is spied per test).
-  const api = new ComponentReadApi({ workspace: id => ({ id, name: 'W', cwd: '.' }), agents: {} as never, decision: () => true, theme: () => ({}) })
+  const api = new ComponentReadApi({ workspace: id => ({ id, name: 'W', cwd: '.' }), decision: () => true, theme: () => ({}) })
   const router = new ComponentRouter(api)
   vi.spyOn(router, 'detach')
   const port: ComponentPort = { on: vi.fn(), start: vi.fn(), close: vi.fn(), postMessage: vi.fn() }

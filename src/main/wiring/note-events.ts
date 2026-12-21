@@ -24,8 +24,7 @@ export function forwardNoteCards(store: Pick<Store, 'onNoteCard'>, window: View)
     if ('added' in change) {
       if (change.added.node.type !== 'file') of(change.workspaceId).added.set(change.added.node.id, change.added)
     } else { const known = of(change.workspaceId); known.added.delete(change.removed); known.removed.add(change.removed) }
-    // canvas:card (plano-migracao T) is the renderer's; note:card stays as its alias.
-    if (!window.isDestroyed()) { window.webContents.send('canvas:card', change); window.webContents.send('note:card', change) }
+    if (!window.isDestroyed()) { window.webContents.send('canvas:card', change) }
   })
   window.once('closed', stop)
   function reconcile(workspaceId: string, layout: Layout): Layout {

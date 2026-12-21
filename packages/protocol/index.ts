@@ -27,7 +27,7 @@ export type NoteChanged = z.infer<typeof NoteChanged>
 // 5.62: a note card main added (`stcore note create`, with its edge to the caller) or removed (`stcore note delete`).
 // A card main added or removed (a note `stcore note create/delete`, a Terminal `stcore terminal create`), with its edges.
 export type CanvasCardChanged = { workspaceId: string } & ({ added: { node: CanvasNode; edges: Layout['edges'] } } | { removed: string })
-// The name before plano-migracao T (note:card, kept as an alias of canvas:card).
+// The type's name before plano-migracao T (main's store still uses it).
 export type NoteCardChanged = CanvasCardChanged
 export const NodeSchema = z.object({
   id: z.string().uuid(), type: z.string().min(1).max(64), schemaVersion: z.literal(1),
@@ -50,7 +50,6 @@ export const GridDataSchema = z.object({ slot: z.number().int().nonnegative().ma
 export const LayoutSchema = z.object({ nodes: z.array(NodeSchema).max(100), edges: z.array(z.object({ id: z.string().max(200), source: z.string().uuid(), target: z.string().uuid(), data: z.record(z.string(), z.unknown()).optional() })).max(500), view: LayoutViewSchema.optional(), grid: GridSchema.optional() })
 export type GridSplit = z.infer<typeof GridSplitSchema>
 export type LayoutView = z.infer<typeof LayoutViewSchema>
-export const LaunchSchema = z.object({ workspaceId: z.string().uuid(), program: z.enum(['pwsh', 'claude', 'codex']), role: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).nullable().optional() })
 // Terminal card options and presets (contract §6.1 §1-2). preset/startup/cwd/autoResume belong to main: only
 // card:configure changes them, a layout save never does.
 export const PresetIdSchema = z.string().regex(/^[a-z0-9-]{1,32}$/)
@@ -124,15 +123,13 @@ export type ComponentListing = { id: string; name: string; icon: string; error?:
 // A component card's permissions (§6.4, B2 part 2). The proof is what the dialog froze when it opened: main grants only
 // while the card's live instance still has exactly this identity. grants: each capability the manifest asks for (http one
 // per origin, 'http:<origin>') with its persisted decision for this component, manifest and project (undecided: none
-// saved). credentials: the profiles whose origin the manifest asks for; credential: the one the host chose, if any.
+// saved).
 export type ComponentProof = { componentId: string; manifestHash: string; instance: string; generation: number }
 export type ComponentGrant = { capability: string; decision: 'allowed' | 'denied' | 'undecided' }
-export type ComponentCredentialInfo = { ref: string; label: string; origin: string; kind: 'jira-cloud' | 'jira-dc' }
-export type ComponentCredentialInput = { label: string; origin: string; kind: 'jira-cloud' | 'jira-dc'; email?: string; token: string }
 // The studio preview session's grants (§6.4 §12), for its live instance.
 export type StudioPreviewStatus = { instance: string; workspaceId: string; componentId: string; name: string; grants: ComponentGrant[] }
 export type UsageProviderSetting = { id: string; name: string; enabled: boolean }
-export type ComponentStatus = { proof: ComponentProof; name: string; grants: ComponentGrant[]; credentials: ComponentCredentialInfo[]; credential: string | null }
+export type ComponentStatus = { proof: ComponentProof; name: string; grants: ComponentGrant[] }
 export const CardAreaSchema = z.object({ x: z.number().finite(), y: z.number().finite(), width: z.number().finite().min(1).max(20000), height: z.number().finite().min(1).max(20000) })
 export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number } | { sessionId: string; reported: ProgramStatus | null }
 export * from './note-link'
@@ -160,10 +157,7 @@ export interface DesktopApi {
   saveLayout(id: string, layout: Layout): Promise<{ titles: Record<string, string>; grid?: Layout['grid']; gridAccepted?: boolean }>
   saveNote(workspace: string, id: string, content: string, revision: number): Promise<{ revision: number }>
   onNoteChanged(callback: (change: NoteChanged) => void): () => void
-  onNoteCard(callback: (change: NoteCardChanged) => void): () => void
   onCanvasCard(callback: (change: CanvasCardChanged) => void): () => void
-  roles(workspace: string): Promise<RoleInfo[]>
-  launch(input: z.infer<typeof LaunchSchema>): Promise<{ id: string; generation: number; version?: string | null; role?: RoleInfo }>
   snapshot(id: string): Promise<Snapshot>
   input(id: string, data: string): Promise<void>
   // Types `text` at the shell's idle prompt without Enter (L4.4); false when the shell was busy, the user typed or it ended.
@@ -247,7 +241,6 @@ export interface DesktopApi {
   fileAgentTargets(ref: FileRef): Promise<FileAgentTarget[]>
   fileAgentRequestPreview(input: FileAgentRequestPreviewInput): Promise<FileAgentRequestPreview>
   fileAskAgent(input: FileAskAgentInput): Promise<FileAgentRequestState | FileProcessing>
-  fileAgentRequestState(input: FileAgentRequestRef): Promise<FileAgentRequestState>
   fileAgentRequests(input: FileRef): Promise<FileAgentRequestEntry[]>
   onFileAgentRequestChanged(callback: (change: FileRef) => void): () => void
   fileReleaseView(binding: FileViewBinding): Promise<void>
@@ -274,8 +267,7 @@ export interface DesktopApi {
   // An instance ended outside the card's own flow (the component navigated itself, a protocol error): Desconectado.
   onComponentRevoked(callback: (event: { node: { workspaceId: string; nodeId: string }; instance: string }) => void): () => void
   // B2 part 2: the card's live instance's permissions; a decision (allowed or denied) or a revocation of one capability,
-  // and the credential profile it uses, each against the dialog's frozen proof (component_document_changed once the
-  // instance changed). Credentials: the user's saved profiles (the token is never returned).
+  // each against the dialog's frozen proof (component_document_changed once the instance changed).
   componentStatus(workspace: string, node: string, instance: string): Promise<ComponentStatus>
   // Uso das IAs (U3): whether this card instance is on screen as the host sees it (false: not its current instance);
   // the providers of the usage registry with the user's on/off preference, and setting one.
@@ -294,8 +286,6 @@ export interface DesktopApi {
   componentSecretAdopt(workspace: string, componentId: string, key: string, from: string): Promise<ComponentSecretsState>
   componentAuthorize(workspace: string, node: string, proof: ComponentProof, capability: string, allowed: boolean): Promise<ComponentStatus>
   componentRevoke(workspace: string, node: string, proof: ComponentProof, capability: string): Promise<ComponentStatus>
-  componentCredential(workspace: string, node: string, proof: ComponentProof, ref: string): Promise<ComponentStatus>
-  componentCredentialUnselect(workspace: string, node: string, proof: ComponentProof): Promise<ComponentStatus>
   // A component's settings for a project (§6.4 §9), no proof: the declared fields and the saved values still valid for
   // the installed manifest. Set replaces the whole set (a key left out goes back to its default) and tells the live
   // instances. Errors: component_manifest_invalid, component_settings_invalid, component_settings_quota (4 KiB).
@@ -386,9 +376,6 @@ export interface DesktopApi {
   onStudioPreviewEscape(callback: (event: { instance: string }) => void): () => void
   // What this window's preview exposes (plan decision 9), at most twice a second; it stays in the studio.
   onStudioPreviewExposed(callback: (view: StudioPreviewExposed) => void): () => void
-  credentialsList(): Promise<ComponentCredentialInfo[]>
-  credentialsCreate(input: ComponentCredentialInput): Promise<ComponentCredentialInfo>
-  credentialsDelete(ref: string): Promise<void>
   onPortalProgress(callback: (progress: PortalProgress) => void): () => void
   onPortalDeactivate(callback: (node: PortalNode) => void): () => void
   onLinkActivity(listener: (event: LinkActivity) => void): () => void

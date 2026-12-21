@@ -31,7 +31,7 @@ function fixture(options: { inspect?: () => Promise<Inspection>; shell?: Partial
     raw: { guard, write: (id, data) => { writes.push({ id, data }) } }
   }
   const checks: unknown[] = []
-  const dispatcher = new Dispatcher(registry, requests, {}, (_s, method, params) => { checks.push({ method, params }); return { lines: ['tela'], cols: 90, rows: 24, exited: false, diagnostic: true } }, () => names, tui)
+  const dispatcher = new Dispatcher(registry, requests, (_s, method, params) => { checks.push({ method, params }); return { lines: ['tela'], cols: 90, rows: 24, exited: false, diagnostic: true } }, () => names, tui)
   return { store, registry, requests, origin, shell, codex, dispatcher, writes, guards, guard, checks, close: async () => { await dispatcher.close(); store.close() } }
 }
 

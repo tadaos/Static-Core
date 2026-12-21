@@ -4,10 +4,16 @@ import {
   ComponentId, ComponentSecretAdopt, ComponentSecretRemove, ComponentSecretSet, ComponentSecretValue, ComponentSettingKey, componentSecretJoin,
   type ComponentManifest, type ComponentSecret, type ComponentSecretsState
 } from '../../../packages/protocol/components'
-import type { ComponentSafeStorage } from './credentials'
 import type { ComponentDecisions } from './decisions'
 import type { ComponentHttp } from './http'
 import { componentTarget, type ComponentTargetDeps } from './settings'
+
+export type ComponentSafeStorage = {
+  isEncryptionAvailable(): boolean
+  encryptString(value: string): Buffer
+  decryptString(value: Buffer): string
+  getSelectedStorageBackend?(): string
+}
 
 // The key that serves the action executor on an origin: a write key (use 'actions') or, W3, an http key that declares its
 // methods (one key for reading and writing). Never a key without either.
@@ -61,7 +67,7 @@ export function componentSecretsHandlers(deps: ComponentTargetDeps & { secrets: 
 }
 
 // A component's secrets (§6.4 §10): values the user fills in the host for one (component, workspace, key), encrypted
-// with safeStorage and failing closed like ComponentCredentials (no encryption, or the basic_text backend, saves and
+// with safeStorage and failing closed (no encryption, or the basic_text backend, saves and
 // reads nothing). Only the host's http injection reads a value (value()); no bridge method returns one. A write or a
 // removal tells the listeners, which cancel the calls in flight that carry that key.
 export class ComponentSecrets {

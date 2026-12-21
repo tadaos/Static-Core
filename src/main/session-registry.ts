@@ -6,7 +6,6 @@ import { agentIdentity } from './identity'
 import type { StartupLifecycle, RawReservation } from './startup-launch'
 import type { ShellPrompt, PrefillTicket } from './terminals'
 import { associate, validCwd, type Association } from './resume/identity'
-import type { DiscoveryResult, DiscoveryScope } from './resume/discovery'
 import { discoverSessionFile } from './resume/session-files'
 import { HookDiagnostics, type HookRejection } from '../../packages/protocol/hook-diagnostics'
 // provider 'engine' with engineNode: an agent card of the engine (contrato 6.7, Servidor MCP stcore), no PTY; its card
@@ -124,19 +123,6 @@ export class SessionRegistry {
     if (!agent.active || agent.generation !== generation || (agent.cwd && agent.cwd !== cwd) || !validCwd(cwd)) throw new Error('execution_changed')
     agent.cwd = cwd
     this.watchConversation(agent)
-  }
-  confirmDiscovered(scope: DiscoveryScope, result: DiscoveryResult): boolean {
-    if (!scope.agentId) return false
-    const agent = this.get(scope.agentId)
-    if (!agent.rawPreset || scope.provider !== agent.rawPreset || scope.workspaceId !== agent.workspaceId || scope.cardId !== agent.shellId || scope.nodeId !== this.rawNodes.get(agent.id) || scope.cwd !== agent.cwd || !agent.active || agent.generation !== scope.generation || agent.invocationState !== 'running' || !agent.shellId || this.activeInvocation(agent.shellId) !== agent || !this.get(agent.shellId).active || result.kind !== 'confirmed' || !result.evidenceKey) return false
-    const association = associate({ provider: agent.rawPreset, providerId: result.providerId, cwd: agent.cwd, authenticatedRoot: true, current: true })
-    if (association.state !== 'confirmed') return false
-    agent.providerId = result.providerId
-    agent.providerConfirmed = true
-    this.lastInvocations.set(agent.shellId, agent.id)
-    this.associationOwners.set(agent.shellId, agent.id)
-    this.publishAssociation(agent.shellId, association)
-    return true
   }
   // D32: the id a typed Codex printed when it exited (resume/harvest.ts), read before its end is recorded. A conversation
   // confirmed by a hook, or already held by another live agent, is never replaced.

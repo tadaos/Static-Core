@@ -38,7 +38,7 @@ function setup(pipe = instancePipe('engine-test')) {
   requests.connections = edgeConnections(store, registry).connected
   const names = (workspaceId: string): WorkspaceName[] => store.workspace(workspaceId).layout.nodes.flatMap(each =>
     each.type === 'terminal' || each.type === 'note' || each.type === 'agent' ? [{ nodeId: each.id, title: each.data.title, type: each.type, ...(each.data.sessionId ? { sessionId: each.data.sessionId } : {}) }] : [])
-  const dispatcher = new Dispatcher(registry, requests, {}, sessionServices(store, requests, () => []), names)
+  const dispatcher = new Dispatcher(registry, requests, sessionServices(store, requests, () => []), names)
   const secret = randomBytes(32)
   const access = (reg = registry, server: () => { command: string; args: string[] } | undefined = () => ({ command: 'node', args: ['cli.cjs', 'mcp'] })) =>
     new EngineAccess({ registry: reg, secret, workspaceOpen: id => !store.workspace(id).closed, server })

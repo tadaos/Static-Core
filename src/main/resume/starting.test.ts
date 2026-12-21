@@ -10,7 +10,7 @@ it('requires a running invocation; absent or rejected hooks remain diagnostics',
   const db = new DatabaseSync(':memory:'), registry = new SessionRegistry('pipe'), requests = new Requests(db)
   const workspaceId = randomUUID(), nodeId = randomUUID(), shell = registry.create(workspaceId, 'pwsh')
   const agent = registry.reserveInvocation(shell.id, 'codex', process.cwd())
-  const dispatcher = new Dispatcher(registry, requests, {}, undefined, () => [{ nodeId, title: 'Codex', type: 'terminal', sessionId: shell.id }], {
+  const dispatcher = new Dispatcher(registry, requests, undefined, () => [{ nodeId, title: 'Codex', type: 'terminal', sessionId: shell.id }], {
     terminal: { inspect: async () => codexInspection(), write() {} },
     deliveryLaunchBaseline: () => ({ promptRevision: 1, promptSeq: 1 }), preset: () => ({ delivery: 'tui', detector: 'codex', hooks: true })
   })

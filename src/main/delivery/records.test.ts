@@ -7,6 +7,7 @@ import { DeliveryQueueSnapshot } from '../../../packages/protocol/delivery'
 import { Dispatcher } from '../dispatcher'
 import { SessionRegistry } from '../session-registry'
 import { agentQueue } from '../agent-queue'
+import { fakeTui } from './test-tui'
 const databases:DatabaseSync[]=[]
 it('rejects removed binary trust/version fields in the delivery protocol', () => {
   const schema = DeliveryQueueSnapshot.shape.delivery
@@ -23,7 +24,7 @@ function fixture(){
   const origin=registry.create(workspaceId,'claude'),shell=registry.create(workspaceId,'pwsh'),agent=registry.reserveInvocation(shell.id,'codex',process.cwd())
   agent.invocationState='running';registry.invocationStarted(agent.id)
   const names=[{nodeId,title:'Target',type:'terminal' as const,sessionId:shell.id}]
-  const dispatcher=new Dispatcher(registry,requests,{},undefined,()=>names)
+  const dispatcher=new Dispatcher(registry,requests,undefined,()=>names)
   const binding={workspaceId,nodeId,cardId:shell.id,agentId:agent.id,generation:agent.generation}
   const row=requests.send(origin.id,agent.id,'body');requests.delivery.bind(row.id,binding)
   const prepare=()=>{requests.delivery.transition(row.id,'prepare');requests.delivery.transition(row.id,'write');requests.delivery.transition(row.id,'ambiguous','test_unknown')}
@@ -119,11 +120,13 @@ it('blocks replacement execution at the same node, including after a new PTY',as
   const f=fixture();f.prepare();f.registry.revoke(f.shell.id)
   const shell=f.registry.create(f.workspaceId,'pwsh'),agent=f.registry.reserveInvocation(shell.id,'claude',process.cwd())
   agent.invocationState='running';agent.providerConfirmed=true
-  let writes=0
-  const dispatcher=new Dispatcher(f.registry,f.requests,{claude:async input=>{input.onAttempt();writes++;return{state:'attempted'}}},undefined,()=>[{nodeId:f.nodeId,title:'same card',type:'terminal',sessionId:shell.id}])
-  await dispatcher.rpc(f.origin,'send',{target:f.nodeId,body:'new',requestId:randomUUID()})
-  await dispatcher.pump(agent.id)
-  expect(writes).toBe(1)
+  const tui=fakeTui(f.registry)
+  const dispatcher=new Dispatcher(f.registry,f.requests,undefined,()=>[{nodeId:f.nodeId,title:'same card',type:'terminal',sessionId:shell.id}],tui.tui)
+  const sent=await dispatcher.rpc(f.origin,'send',{target:f.nodeId,body:'new',requestId:randomUUID()}) as {id:string}
+  // The send itself started the pump (the fake TUI's waits are immediate).
+  for(let i=0;i<1000&&f.requests.get(sent.id).delivery_phase!=='confirmed';i++)await Promise.resolve()
+  expect(tui.pastes()).toEqual(['new'])
+  expect(f.requests.get(sent.id)).toMatchObject({target:agent.id,delivery_phase:'confirmed'})
   expect(dispatcher.queueState({workspaceId:f.workspaceId,nodeId:f.nodeId})).toMatchObject({agent:{binding:{agentId:agent.id}},delivery:{blockedBy:[]}})
   await dispatcher.close()
 })
@@ -208,12 +211,12 @@ it('shows and resolves a previous execution blocker in the current v4 Fila of a 
   f.requests.resolveUnknown(row.id)
   expect(queue.snapshot(replacement.id)).toMatchObject({requests:[],delivery:{enabled:true}})
   const pending=f.requests.send(f.origin.id,replacement.id,'next')
-  let attempts=0
-  const dispatcher=new Dispatcher(f.registry,f.requests,{claude:async input=>{input.onAttempt();attempts++;return{state:'attempted'}}},undefined,
-    ()=>[{nodeId:f.nodeId,title:'same node',type:'terminal',sessionId:replacement.id}])
+  const tui=fakeTui(f.registry)
+  const dispatcher=new Dispatcher(f.registry,f.requests,undefined,
+    ()=>[{nodeId:f.nodeId,title:'same node',type:'terminal',sessionId:replacement.id}],tui.tui)
   await dispatcher.pump(replacement.id)
-  expect(attempts).toBe(1)
-  expect(f.requests.get(pending.id).delivery_phase).toBe('attempted')
+  expect(tui.pastes()).toEqual(['next'])
+  expect(f.requests.get(pending.id).delivery_phase).toBe('confirmed')
   await dispatcher.close()
 })
 it('limits delivery history to the newest 200 while returning every unresolved blocker',()=>{
@@ -231,14 +234,13 @@ it('returns stable errors for a missing request or a target that no longer has a
   await expect(f.dispatcher.rpc(f.origin,'delivery.resolve',{...f.input,action:'resend',acknowledgeDuplicateRisk:true,newRequestId:randomUUID(),expectedTarget:f.binding})).rejects.toThrow('target_unavailable')
   expect(f.requests.delivery.blockedBy(f.workspaceId,f.nodeId)).toEqual([f.row.id])
 })
-it('turns failed after onAttempt into resolvable uncertainty instead of a pending injection',async()=>{
+it('turns a write the PTY refused, after the attempt was recorded, into resolvable uncertainty instead of a pending injection',async()=>{
   const f=fixture()
   f.agent.providerConfirmed=true
-  const dispatcher=new Dispatcher(f.registry,f.requests,{codex:async input=>{
-    input.onAttempt()
-    return {state:'failed',reason:'target_spawn_failed'}
-  }},undefined,()=>[{nodeId:f.nodeId,title:'target',type:'terminal',sessionId:f.shell.id}])
+  const tui=fakeTui(f.registry,{write:()=>{throw new Error('target_spawn_failed')}})
+  const dispatcher=new Dispatcher(f.registry,f.requests,undefined,()=>[{nodeId:f.nodeId,title:'target',type:'terminal',sessionId:f.shell.id}],tui.tui)
   await dispatcher.pump(f.agent.id)
+  expect(tui.writes).toEqual([])
   expect(f.requests.get(f.row.id)).toMatchObject({delivery_phase:'unknown',outcome:'unknown',reason:'target_spawn_failed'})
   expect(f.requests.resolveUnknown(f.row.id).operator_resolved_at).toBeTruthy()
   await dispatcher.close()
@@ -248,16 +250,15 @@ it.each(['mark_delivered','cancel','resend'] as const)('%s resolution schedules 
   f.prepare()
   f.agent.providerConfirmed=true
   const pending=action==='resend'?null:f.requests.send(f.origin.id,f.agent.id,'next')
-  let attempts=0
-  const dispatcher=new Dispatcher(f.registry,f.requests,{codex:async input=>{
-    input.onAttempt()
-    attempts++
-    return {state:'attempted'}
-  }},undefined,()=>[{nodeId:f.nodeId,title:'target',type:'terminal',sessionId:f.shell.id}])
+  const tui=fakeTui(f.registry)
+  const dispatcher=new Dispatcher(f.registry,f.requests,undefined,()=>[{nodeId:f.nodeId,title:'target',type:'terminal',sessionId:f.shell.id}],tui.tui)
   const input=action==='mark_delivered'?f.input:action==='cancel'?{...f.input,action,acknowledgeMayHaveBeenDelivered:true}:
     {...f.input,action,acknowledgeDuplicateRisk:true,newRequestId:randomUUID(),expectedTarget:f.binding}
   const result=await dispatcher.rpc(f.origin,'delivery.resolve',input) as {replacementRequestId:string|null}
-  expect(attempts).toBe(1)
-  expect(f.requests.get(pending?.id??result.replacementRequestId!).delivery_phase).toBe('attempted')
+  const next=pending?.id??result.replacementRequestId!
+  // The resolution itself started the pump; nothing here calls it (the fake TUI's waits are immediate).
+  for(let i=0;i<1000&&f.requests.get(next).delivery_phase!=='confirmed';i++)await Promise.resolve()
+  expect(tui.pastes()).toEqual([f.requests.get(next).body])
+  expect(f.requests.get(next).delivery_phase).toBe('confirmed')
   await dispatcher.close()
 })

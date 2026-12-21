@@ -35,7 +35,7 @@ it('records authenticated pipe contact, rejected SessionStart codes, acceptance 
   const shell = registry.create('w', 'pwsh'), agent = registry.reserveInvocation(shell.id, 'codex', process.cwd())
   agent.invocationState = 'running'
   const otherShell = registry.create('w', 'pwsh'), other = registry.reserveInvocation(otherShell.id, 'codex', process.cwd())
-  const dispatcher = new Dispatcher(registry, new Requests(db), {}, undefined, undefined, {
+  const dispatcher = new Dispatcher(registry, new Requests(db), undefined, undefined, {
     terminal: { inspect: async () => { throw new Error('must not inspect') }, write() {} },
     deliveryLaunchBaseline: () => ({ promptRevision: 1, promptSeq: 1 }), preset: () => ({ hooks: true, delivery: 'tui', detector: 'codex' })
   })
@@ -70,7 +70,7 @@ it.each(['invocation', 'legacy'] as const)('keeps a hookless fake %s queued and 
   const agent = kind === 'legacy' ? card : registry.reserveInvocation(card.id, 'codex', process.cwd())
   if (agent.shellId) { agent.invocationState = 'running'; registry.invocationStarted(agent.id) }
   let inspections = 0, writes = 0
-  const dispatcher = new Dispatcher(registry, new Requests(db), {}, undefined,
+  const dispatcher = new Dispatcher(registry, new Requests(db), undefined,
     () => [{ nodeId, title: 'Legado', type: 'terminal', sessionId: card.id }], {
       deliveryLaunchBaseline: () => ({ promptRevision: 1, promptSeq: 1 }),
       preset: () => ({ hooks: true, delivery: 'tui', detector: 'codex' }),

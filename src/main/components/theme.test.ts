@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto'
 import { ComponentThemeInput, ComponentManifest, type ComponentBinding } from '../../../packages/protocol/components'
 import { ComponentTheme } from './theme'
 import { ComponentReadApi } from './api'
-import { ComponentAgents } from './agents'
 import { ComponentRouter } from './router'
 import { SessionRegistry } from '../session-registry'
 
@@ -38,7 +37,7 @@ it('resolves C1 sRGB derivatives and leaves the current theme unchanged on inval
 it('resends theme to live instances across workspaces; new subscribers get the current theme', async () => {
   vi.useFakeTimers()
   const theme = new ComponentTheme(), registry = new SessionRegistry('pipe')
-  const api = new ComponentReadApi({ workspace: id => ({ id, name: 'Workspace', cwd: '/project' }), decision: () => false, agents: new ComponentAgents({ registry, cards: () => [] }), theme: theme.tokens })
+  const api = new ComponentReadApi({ workspace: id => ({ id, name: 'Workspace', cwd: '/project' }), decision: () => false, theme: theme.tokens })
   const router = new ComponentRouter(api), stop = theme.onChange(() => router.themeChanged())
   const manifest = ComponentManifest.parse({ schemaVersion: 1, id: 'demo', name: 'Demo', icon: 'component', defaultSize: { width: 300, height: 200 }, requests: {} })
   const connect = () => {

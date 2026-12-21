@@ -8,8 +8,8 @@ export type DeliveryWrite = { data: string; delayMs: number }
 export const PLAN_CHUNK = 1024
 export const PLAN_CHUNK_DELAY_MS = 30
 
-// agentBinary: the agent's launch binary, for a plan of its own later; every agent has the same plan for now.
-export function planDelivery({ text, bracketed }: { text: string; bracketed: boolean; agentBinary?: string | null }): { writes: DeliveryWrite[] } {
+// Every agent has the same plan.
+export function planDelivery({ text, bracketed }: { text: string; bracketed: boolean }): { writes: DeliveryWrite[] } {
   if (bracketed) return { writes: [{ data: '\x1b[200~' + text + '\x1b[201~', delayMs: 0 }] }
   const writes: DeliveryWrite[] = []
   // Split by code point, never inside a surrogate pair.

@@ -23,7 +23,7 @@ export function nodeSummary(summary: ComponentCardSummary | null, workspaceId: s
 // Exposto (v1.2 §13, plan decision 8): the labels of the table the card's dialog and the studio's panel share.
 export const NOT_LIVE = 'Instância não está ativa; nada exposto'
 // v1.3 (plan decision 7), the Agentes tab: one edge reads and writes.
-export const CONNECTED_NOTE = 'Os agentes dos terminais ligados a este card por aresta leem o que ele expõe (stcore component read) e, quando ele aceita mensagens, enviam mensagens a ele (stcore component send): a mesma conexão permite ao agente influenciar o componente. Tire a aresta para cortar as duas.'
+export const CONNECTED_NOTE = 'Os agentes ligados a este card por aresta (em terminais ou em cards de agente) leem o que ele expõe (stcore component read) e, quando ele aceita mensagens, enviam mensagens a ele (stcore component send): a mesma conexão permite ao agente influenciar o componente. Tire a aresta para cortar as duas.'
 // What the instance says about messages, as one line.
 export function messagesLabel(status: ComponentMessagesStatus | null) {
   if (!status) return 'Instância não está ativa; não recebe mensagens'

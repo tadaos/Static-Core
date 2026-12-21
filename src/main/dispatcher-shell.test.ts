@@ -21,7 +21,7 @@ function fixture() {
     submit(id, text, _ticket, beforeEnter) { calls.push(`submit:${text}`); if (echoes++ < 2) return { submitted: false, reason: 'changed' }; beforeEnter(); return { submitted: true, seq: 2 } },
     async inspect() { return screen }
   }
-  const dispatcher = new Dispatcher(registry, requests, {}, undefined, () => names, {
+  const dispatcher = new Dispatcher(registry, requests, undefined, () => names, {
     terminal: { inspect: async () => { throw new Error('unused') }, write() {} }, deliveryLaunchBaseline: () => undefined, preset: () => undefined, shell: fake
   })
   return { store, registry, requests, origin, shell, dispatcher, screen, calls, setPrefill: (value: typeof prefill) => { prefill = value }, close: async () => { await dispatcher.close(); store.close() } }
@@ -67,7 +67,7 @@ it('refuses what a shell cannot run as one line, defers while the shell is busy,
 it('without shell delivery wired, a plain shell is still no target', async () => {
   const store = new Store(':memory:'), workspace = store.create('p', process.cwd()), registry = new SessionRegistry('pipe'), requests = new Requests(store.db)
   const origin = registry.create(workspace.id, 'claude'), shell = registry.create(workspace.id, 'pwsh')
-  const dispatcher = new Dispatcher(registry, requests, {}, undefined, () => [{ nodeId: randomUUID(), title: 'Terminal', type: 'terminal', sessionId: shell.id }])
+  const dispatcher = new Dispatcher(registry, requests, undefined, () => [{ nodeId: randomUUID(), title: 'Terminal', type: 'terminal', sessionId: shell.id }])
   try { await expect(dispatcher.rpc(origin, 'send', { target: 'Terminal', body: 'dir', requestId: randomUUID() })).rejects.toThrow('Target unavailable') }
   finally { await dispatcher.close(); store.close() }
 })

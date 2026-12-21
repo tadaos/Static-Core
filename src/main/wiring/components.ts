@@ -2,7 +2,7 @@ import { app, dialog, MessageChannelMain, protocol, webContents, type MessagePor
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
-import { ActionGrantEdit, componentSwitchedData, ComponentCardSummaryTarget, ComponentCredentialRef, ComponentCredentialUnselect, ComponentExposedTarget, ComponentHandshake, ComponentId, type ComponentBinding, type ComponentExposedView, type ComponentMessages, type ComponentMessagesStatus, type ComponentConfigChanged, type ComponentMissing, type StudioPreviewExposed, ComponentActionDecision, type ComponentActionsView } from '../../../packages/protocol/components'
+import { ActionGrantEdit, componentSwitchedData, ComponentCardSummaryTarget, ComponentExposedTarget, ComponentHandshake, ComponentId, type ComponentBinding, type ComponentExposedView, type ComponentMessages, type ComponentMessagesStatus, type ComponentConfigChanged, type ComponentMissing, type StudioPreviewExposed, ComponentActionDecision, type ComponentActionsView } from '../../../packages/protocol/components'
 import { ComponentCardSummaries, ComponentMessageFeed, ExposedCardWatch, appendToNote, cardSummary, exposedKeys, exposedReaders, throttled } from '../components/exposed-view'
 import { componentSettingsHandlers, componentTarget } from '../components/settings'
 import { componentSecretsHandlers } from '../components/secrets'
@@ -18,7 +18,6 @@ import { ComponentReservationGate, ComponentStudio, forgetComponentGrants, packa
 import { switchComponent } from '../components/switch'
 import { asked, decisionKey, grants, proofOf, proven, sameInstance } from './component-grants'
 import { createComponentHost } from './component-host'
-import { cardProjections } from './component-events'
 import type { Core } from './core'
 import type { Launches } from './launches'
 import type { Services } from './dispatcher'
@@ -241,34 +240,26 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     if (!card) return
     cards.delete(at); card.stop(); end(card.instance)
   })
-  // What changes a component's snapshots (§6.4 §8), no polling: the terminals running, named or active in a project
-  // (agents), the project itself (workspace: name, cwd, closed); decisions go through router.decisionChanged. The theme
-  // is resent by the renderer through component:theme:set. A project closed or removed ends its instances.
-  core.links.componentEvent = (workspaceId, topic) => {
-    if (topic === 'workspace' && !store.list().some(each => each.id === workspaceId && !each.closed)) {
+  // What changes a component's snapshots (§6.4 §8), no polling: the project itself (workspace: name, cwd, closed);
+  // decisions go through router.decisionChanged. The theme is resent by the renderer through component:theme:set. A
+  // project closed or removed ends its instances.
+  core.links.componentEvent = workspaceId => {
+    if (!store.list().some(each => each.id === workspaceId && !each.closed)) {
       for (const [at, card] of cards) if (at.startsWith(`${workspaceId}:`)) { cards.delete(at); epoch(at); card.stop(); end(card.instance) }
       previews.workspaceClosed(workspaceId)
     }
     // GT2: a new folder moves the git cards on the default binding (generation, aborts, watch).
-    if (topic === 'workspace') host.router.workspaceChanged(workspaceId)
-    host.router.notify(workspaceId, topic)
+    host.router.workspaceChanged(workspaceId)
+    host.router.notify(workspaceId, 'workspace')
   }
-  core.links.componentCards = cardProjections(workspaceId => store.workspace(workspaceId).layout, workspaceId => host.router.notify(workspaceId, 'agents'))
   // B2 part 2: permissions. The card's current instance (the one its watcher follows), checked against the proof the
   // dialog froze; a decision is saved under the projected tuple only, and only for a capability its manifest asks for.
   const current = (workspace: unknown, nodeId: unknown) => {
     const target = node(workspace, nodeId), instance = cards.get(key(target.workspaceId, target.nodeId))?.instance
     return { target, value: instance ? bridge.card(instance) : undefined }
   }
-  const status = ({ binding, pkg }: ComponentInstance): ComponentStatus => {
-    const origins = pkg.manifest.requests.http ?? []
-    return {
-      proof: proofOf(binding), name: pkg.manifest.name,
-      grants: grants(pkg.manifest, host.decisions.list(binding)),
-      credentials: host.credentials.list().filter(each => origins.includes(each.origin)),
-      credential: host.credentials.selected(binding)?.ref ?? null
-    }
-  }
+  const status = ({ binding, pkg }: ComponentInstance): ComponentStatus =>
+    ({ proof: proofOf(binding), name: pkg.manifest.name, grants: grants(pkg.manifest, host.decisions.list(binding)) })
   const decide = (workspace: unknown, nodeId: unknown, proof: unknown, capability: unknown, allowed: boolean) => {
     const { target, value } = current(workspace, nodeId), binding = proven(value?.binding, target, proof)
     const asking = z.string().parse(capability)
@@ -321,23 +312,6 @@ export function wireComponents(core: Core, launches: Launches, services: Service
   })
   handle('component:authorize',(workspace, nodeId, proof, capability, allowed) => decide(workspace, nodeId, proof, capability, z.boolean().parse(allowed)))
   handle('component:revoke', (workspace, nodeId, proof, capability) => decide(workspace, nodeId, proof, capability, false))
-  // The credential profile a component uses: chosen here by the user, never named by the component; only one whose
-  // origin its manifest asks for. A new manifest inherits none.
-  handle('component:credential', (workspace, nodeId, proof, ref) => {
-    const { target, value } = current(workspace, nodeId), binding = proven(value?.binding, target, proof)
-    const chosen = host.credentials.list().find(each => each.ref === ComponentCredentialRef.parse(ref))
-    if (!chosen || !(value!.pkg.manifest.requests.http ?? []).includes(chosen.origin)) throw new Error('component_credential_unavailable')
-    host.credentials.select(binding, chosen.ref)
-    return status(value!)
-  })
-  // Nenhuma: the component keeps no profile (jira answers component_credential_unavailable). The same proof check; the
-  // profile itself stays saved, and other components keep theirs.
-  handle('component:credential:unselect', input => {
-    const request = ComponentCredentialUnselect.parse(input)
-    const { target, value } = current(request.workspaceId, request.nodeId), binding = proven(value?.binding, target, request.proof)
-    host.credentials.unselect(binding)
-    return status(value!)
-  })
   // T1 (§6.4 §17): any card of this (workspace, component) reads component:missing again when its settings are saved or
   // a secret is set or removed, from whichever card or the studio. Ids only, never a value.
   const configChanged = (change: ComponentConfigChanged) => send('component:config-changed', change)
@@ -486,7 +460,6 @@ export function wireComponents(core: Core, launches: Launches, services: Service
         send('component:changed', { node: { workspaceId: target.workspaceId, nodeId: target.nodeId }, reason: 'files' })
         throw error
       }
-      core.links.componentCards(target.workspaceId)
     },
     closed: () => closed
   }, input).catch(error => {

@@ -1,7 +1,20 @@
 // The component SDK's types (window.staticcore, contract v1.3). A module: nothing here is global, so the app's own code
 // never sees a window.staticcore. A component's code can use it as `/** @type {import('./staticcore').StaticCore} */`.
 
-export type ComponentEvent = 'theme' | 'agents' | 'workspace' | 'settings' | 'usage' | 'git' | 'message'
+export type ComponentEvent = 'theme' | 'workspace' | 'settings' | 'usage' | 'readers' | 'actions' | 'git' | 'message'
+
+// v2 V3 (§6.4 §22): the receipt of a proposal (a declared action, a dispatch or a note append). Nothing is sent
+// before the user approves it in the host's band; state says where it is, status is the service's http status when
+// there is one, code a closed error code. Never the parameters.
+export type ComponentActionState = 'pending' | 'denied' | 'expired' | 'sending' | 'confirmed' | 'rejected' | 'failed_unsent' | 'uncertain'
+export interface ComponentActionReceipt {
+  id: string, requestId: string, action: string, state: ComponentActionState, digest: string, duplicate: boolean
+  status: number | null, code: string | null, actorKind?: 'component' | 'agent', body?: unknown
+}
+// v2 V5 (requests.dispatch, §23): an agent linked to this card by an edge. id is opaque and valid for this instance.
+export interface ComponentDispatchTarget { id: string, label: string, state: 'idle' | 'busy' | 'unknown' }
+// v2 V6 (requests.notes, §24): a note linked to this card by an edge. id is opaque and valid for this instance.
+export interface ComponentNoteTarget { id: string, label: string }
 
 // v1.5 (requests.usage): plan and usage of the user's AI CLIs. Counters and metadata only. usedPercent is 0–100
 // (may pass 100 when over the allowance); resetsAt and sampledAt are ISO strings; limitsApply false = API mode
@@ -79,10 +92,13 @@ export interface ComponentExposeListed { key: string, bytes: number, updatedAt: 
 
 export interface ComponentEventValue {
   theme: Record<string, string>
-  agents: unknown
   workspace: { id: string, name: string, cwd?: string }
   settings: Record<string, unknown>
   usage: ComponentUsageState
+  // How many terminal and agent cards are linked to this card (never who).
+  readers: { count: number }
+  // This card's receipts, newest first.
+  actions: ComponentActionReceipt[]
   git: ComponentGitEvent
   // unknown on purpose: narrow the payload yourself.
   message: ComponentMessage<unknown>
@@ -92,7 +108,20 @@ export interface StaticCore {
   expose: ((key: string, value: unknown) => Promise<ComponentExposeResult>) & { list(): Promise<ComponentExposeListed[]> }
   unexpose(key: string): Promise<{ key: string, revision: number, dropped?: true }>
   workspace: { info(): Promise<{ id: string, name: string, cwd?: string }> }
-  agents: { list(): Promise<unknown>, status(id: string): Promise<unknown>, context(id: string): Promise<unknown> }
+  // requests.dispatch (§23): the agents linked to this card and a short text (up to 1 KiB) proposed to one of them;
+  // the host's band approves each send. Refused in the studio preview. agents.list/status/context and the 'agents'
+  // event were removed in 2026-12-21.
+  agents: { targets(): Promise<ComponentDispatchTarget[]>, dispatch(target: string, text: string, requestId?: string): Promise<ComponentActionReceipt> }
+  // requests.notes (§24): the notes linked to this card and a text (up to 8 KiB) proposed for the end of one.
+  notes: { targets(): Promise<ComponentNoteTarget[]>, append(target: string, text: string, requestId?: string): Promise<ComponentActionReceipt> }
+  // No grant: how many terminal and agent cards are linked to this card (0 in the studio preview).
+  readers: { get(): Promise<{ count: number }> }
+  // §22: propose an action declared in the manifest's actions (only inside a user gesture; grant action:<key>); the
+  // host's band approves each use. receipts(): this card's receipts.
+  actions: {
+    propose(key: string, params?: Record<string, string | boolean | number>, requestId?: string): Promise<ComponentActionReceipt>
+    receipts(): Promise<ComponentActionReceipt[]>
+  }
   git: {
     log(options?: { limit?: number, cursor?: string }): Promise<ComponentGitLog>
     status(): Promise<ComponentGitStatus>
@@ -105,7 +134,6 @@ export interface StaticCore {
   }
   storage: { get(key: string): Promise<unknown>, set(key: string, value: unknown): Promise<unknown>, remove(key: string): Promise<unknown> }
   http: { request(options: { url: string, method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', headers?: Record<string, string>, body?: string }): Promise<unknown> }
-  jira: { search(options: Record<string, unknown>): Promise<unknown> }
   // status (T1): each declared key, whether the manifest marks it required and whether it has a value; required && !set
   // is what is missing.
   settings: { get(): Promise<Record<string, unknown>>, status(): Promise<{ key: string, required: boolean, set: boolean }[]> }

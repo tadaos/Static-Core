@@ -17,7 +17,7 @@ import type { ManagedSession } from '../session-registry'
 
 const execute = promisify(execFile)
 const binding = () => ComponentBinding.parse({ workspaceId: randomUUID(), nodeId: randomUUID(), componentId: 'demo', manifestHash: 'a'.repeat(64), instance: randomUUID(), generation: 1 })
-const manifest = ComponentManifest.parse({ schemaVersion: 1, id: 'demo', name: 'Demo', icon: 'agents', defaultSize: { width: 300, height: 200 }, requests: { agents: true, context: true, git: true } })
+const manifest = ComponentManifest.parse({ schemaVersion: 1, id: 'demo', name: 'Demo', icon: 'agents', defaultSize: { width: 300, height: 200 }, requests: { usage: true, git: true } })
 function session(workspaceId: string, provider: 'pwsh' | 'claude' | 'codex' = 'pwsh'): ManagedSession {
   return { id: randomUUID(), workspaceId, provider, generation: 1, token: 'NEVER_RETURN', providerId: null, version: null, active: true, paused: false }
 }
@@ -32,14 +32,13 @@ function setup() {
     list: vi.fn(() => sessions.map(({ token: _token, ...value }) => value)),
     agentForCard: vi.fn((id: string) => id === shell.id ? agent : sessions.find(value => value.id === id && value.active))
   }
-  const activity = vi.fn(() => 'busy' as const)
-  const agents = new ComponentAgents({ registry, activity, cards: () => [{ sessionId: shell.id, name: 'Agent card', preset: 'claude' }] })
+  const agents = new ComponentAgents({ registry, cards: () => [{ sessionId: shell.id, name: 'Agent card', preset: 'claude' }] })
   const grants = new Set<string>()
   const key = (decision: ComponentDecision) => `${decision.componentId}:${decision.manifestHash}:${decision.workspaceId}:${decision.capability}`
   const grant = (capability: ComponentDecision['capability']) => grants.add(key({ ...target, capability }))
   const decision = vi.fn((value: ComponentDecision) => grants.has(key(value)))
   const workspace = vi.fn((id: string) => ({ id, name: 'Workspace', cwd: '/private/project' }))
-  const api = new ComponentReadApi({ workspace, agents, decision, theme: () => ({ '--stcore-color': '#fff' }) })
+  const api = new ComponentReadApi({ workspace, decision, theme: () => ({ '--stcore-color': '#fff' }) })
   const router = new ComponentRouter(api)
   const messages: { result?: { ok: boolean, value?: unknown, code?: string }, event?: string, seq?: number, value?: unknown }[] = []
   const send = vi.fn((message: unknown) => messages.push(message as typeof messages[number]))
@@ -49,14 +48,14 @@ function setup() {
     await router.receive(target.instance, { version: 1, kind: 'request', requestId: id, method, params })
     return messages.at(-1)?.result
   }
-  return { target, shell, agent, stopped, other, registry, activity, agents, api, router, messages, send, call, grant, grants, decision, workspace, expire: () => { alive = false } }
+  return { target, shell, agent, stopped, other, registry, agents, api, router, messages, send, call, grant, grants, decision, workspace, expire: () => { alive = false } }
 }
 afterEach(() => vi.useRealTimers())
 describe('component readonly bridge', () => {
   it('preserves requests on grants/unrelated revocations and cancels only the revoked capability', async () => {
     const s = setup()
     s.grant('git')
-    s.grant('agents')
+    s.grant('usage')
     const signals = new Map<string, AbortSignal>()
     let completeGit!: (value: unknown) => void
     vi.spyOn(s.api, 'invoke').mockImplementation((_binding, request, signal) => {
@@ -66,23 +65,23 @@ describe('component readonly bridge', () => {
       })
     })
     const git = s.call('git.log')
-    const agents = s.call('agents.list')
+    const usage = s.call('usage.get')
     const key = { componentId: s.target.componentId, manifestHash: s.target.manifestHash, workspaceId: s.target.workspaceId }
     s.grant('storage')
     s.router.decisionChanged({ ...key, capability: 'storage' })
     s.router.decisionChanged({ ...key, capability: 'git' })
     expect(signals.get('git.log')!.aborted).toBe(false)
-    expect(signals.get('agents.list')!.aborted).toBe(false)
-    for (const saved of s.grants) if (saved.endsWith(':agents')) s.grants.delete(saved)
-    s.router.decisionChanged({ ...key, capability: 'agents' })
-    expect((await agents)?.code).toBe('component_permission_denied')
-    expect(signals.get('agents.list')!.aborted).toBe(true)
+    expect(signals.get('usage.get')!.aborted).toBe(false)
+    for (const saved of s.grants) if (saved.endsWith(':usage')) s.grants.delete(saved)
+    s.router.decisionChanged({ ...key, capability: 'usage' })
+    expect((await usage)?.code).toBe('component_permission_denied')
+    expect(signals.get('usage.get')!.aborted).toBe(true)
     expect(signals.get('git.log')!.aborted).toBe(false)
     completeGit({ commits: [] })
     expect((await git)?.ok).toBe(true)
     s.router.close()
   })
-  it('groups HTTP and Jira for HTTP revocations while leaving git in flight', async () => {
+  it('cuts HTTP on an HTTP revocation while leaving git in flight', async () => {
     const s = setup()
     s.grant('git')
     s.grant('http:https://a.test')
@@ -95,15 +94,13 @@ describe('component readonly bridge', () => {
       })
     })
     const http = s.call('http.request', { url: 'https://a.test' })
-    const jira = s.call('jira.search', { jql: '', fields: [] })
     const git = s.call('git.log')
     const key = { componentId: s.target.componentId, manifestHash: s.target.manifestHash, workspaceId: s.target.workspaceId }
     s.router.decisionChanged({ ...key, capability: 'http:https://a.test' })
     expect(signals.get('http.request')!.aborted).toBe(false)
     s.router.decisionChanged({ ...key, capability: 'http:https://b.test' })
-    await Promise.all([http, jira])
+    await http
     expect(signals.get('http.request')!.aborted).toBe(true)
-    expect(signals.get('jira.search')!.aborted).toBe(true)
     expect(signals.get('git.log')!.aborted).toBe(false)
     completeGit({ commits: [] })
     await git
@@ -111,17 +108,17 @@ describe('component readonly bridge', () => {
   })
   it('aborts in-flight work on a persisted decision event while keeping the instance usable', async () => {
     const s = setup()
-    s.grant('agents')
+    s.grant('usage')
     let signal: AbortSignal | undefined
     const original = s.api.invoke.bind(s.api)
     vi.spyOn(s.api, 'invoke').mockImplementation((binding, request, inputSignal) => {
-      if (request.method !== 'agents.list') return original(binding, request, inputSignal)
+      if (request.method !== 'usage.get') return original(binding, request, inputSignal)
       signal = inputSignal
       return new Promise(() => {})
     })
-    const pending = s.call('agents.list')
+    const pending = s.call('usage.get')
     s.grants.clear()
-    s.router.decisionChanged({ componentId: s.target.componentId, manifestHash: s.target.manifestHash, workspaceId: s.target.workspaceId, capability: 'agents' })
+    s.router.decisionChanged({ componentId: s.target.componentId, manifestHash: s.target.manifestHash, workspaceId: s.target.workspaceId, capability: 'usage' })
     expect((await pending)?.code).toBe('component_permission_denied')
     expect(signal?.aborted).toBe(true)
     expect((await s.call('workspace.info'))?.ok).toBe(true)
@@ -137,33 +134,20 @@ describe('component readonly bridge', () => {
   })
   it('denies missing capability without detail and ignores grants for another hash', async () => {
     const s = setup()
-    expect(await s.call('agents.list')).toEqual({ ok: false, code: 'component_permission_denied' })
-    s.grants.add(`demo:${'b'.repeat(64)}:${s.target.workspaceId}:agents`)
-    expect(await s.call('agents.list')).toEqual({ ok: false, code: 'component_permission_denied' })
+    expect(await s.call('usage.get')).toEqual({ ok: false, code: 'component_permission_denied' })
+    s.grants.add(`demo:${'b'.repeat(64)}:${s.target.workspaceId}:usage`)
+    expect(await s.call('usage.get')).toEqual({ ok: false, code: 'component_permission_denied' })
     s.router.close()
   })
-  it('whitelists cards, filters foreign workspace/invocations and uses one state enum', async () => {
+  it('projects a card for the dispatch targets: no token, a foreign workspace is not found, one state enum', () => {
     const s = setup()
-    s.grant('agents')
-    const list = (await s.call('agents.list'))?.value
-    expect(list).toEqual([
-      { id: s.shell.id, name: 'Agent card', preset: 'claude', state: 'busy', agent: { id: s.agent.id, generation: 1 } },
-      { id: s.stopped.id, name: s.stopped.id, preset: 'codex', state: 'stopped', agent: null }
-    ])
-    expect(JSON.stringify(list)).not.toContain('NEVER_RETURN')
-    expect((await s.call('agents.status', { id: s.shell.id }))?.value).toEqual((list as unknown[])[0])
-    expect(await s.call('agents.status', { id: s.other.id })).toEqual({ ok: false, code: 'component_not_found' })
+    const status = s.agents.status(s.target.workspaceId, s.shell.id)
+    expect(status).toEqual({ id: s.shell.id, name: 'Agent card', preset: 'claude', state: 'unknown', agent: { id: s.agent.id, generation: 1 } })
+    expect(JSON.stringify(status)).not.toContain('NEVER_RETURN')
+    expect(s.agents.status(s.target.workspaceId, s.stopped.id)).toEqual({ id: s.stopped.id, name: s.stopped.id, preset: 'codex', state: 'stopped', agent: null })
+    expect(() => s.agents.status(s.target.workspaceId, s.other.id)).toThrow('component_not_found')
     s.registry.agentForCard.mockReturnValue(undefined)
-    expect((await s.call('agents.status', { id: s.shell.id }))?.value).toMatchObject({ agent: null, state: 'unknown' })
-    s.router.close()
-  })
-  it('never invents context and enforces the context decision independently', async () => {
-    const s = setup()
-    s.grant('agents')
-    expect(await s.call('agents.context', { id: s.shell.id })).toEqual({ ok: false, code: 'component_permission_denied' })
-    s.grant('context')
-    expect(await s.call('agents.context', { id: s.shell.id })).toEqual({ ok: true, value: { state: 'unknown' } })
-    expect(await s.call('agents.context', { id: s.other.id })).toEqual({ ok: false, code: 'component_not_found' })
+    expect(s.agents.status(s.target.workspaceId, s.shell.id)).toMatchObject({ agent: null, state: 'unknown' })
     s.router.close()
   })
   it('drops results after destruction and denies permission revoked during await', async () => {
@@ -185,7 +169,12 @@ describe('component readonly bridge', () => {
   })
   it('validates parameters strictly, refuses unsupported APIs and oversized messages', async () => {
     for (const bad of [
-      { method: 'agents.status', params: { id: randomUUID(), workspaceId: randomUUID() } },
+      { method: 'storage.get', params: { key: 'k', workspaceId: randomUUID() } },
+      // Removed in 2026-12-21: an unknown method like any other (the connection ends).
+      { method: 'agents.list', params: {} },
+      { method: 'agents.context', params: { id: randomUUID() } },
+      { method: 'jira.search', params: { jql: '', fields: [] } },
+      { method: 'on', params: { event: 'agents' } },
       { method: 'git.log', params: { limit: 101 } },
       { method: 'git.log', params: { cursor: '--all' } },
       { method: 'http.request', params: {} },
@@ -206,8 +195,8 @@ describe('component readonly bridge', () => {
     const t = setup()
     vi.spyOn(t.api, 'invoke').mockResolvedValue('x'.repeat(65536))
     expect(await t.call('workspace.info')).toMatchObject({ ok: true })
-    t.grant('agents')
-    expect(await t.call('agents.list')).toEqual({ ok: false, code: 'component_limit_exceeded' })
+    t.grant('usage')
+    expect(await t.call('usage.get')).toEqual({ ok: false, code: 'component_limit_exceeded' })
     const id = randomUUID()
     await t.call('workspace.info', {}, id)
     expect(await t.router.receive(t.target.instance, { version: 1, kind: 'request', requestId: id, method: 'workspace.info', params: {} })).toBe(false)
@@ -224,9 +213,9 @@ describe('component readonly bridge', () => {
     await Promise.all(pending)
     s.router.close()
     const t = setup()
-    t.grant('agents')
+    t.grant('usage')
     t.router.attach(t.target, { ...manifest, requests: {} }, t.send, () => true)
-    expect(await t.call('agents.list')).toEqual({ ok: false, code: 'component_permission_denied' })
+    expect(await t.call('usage.get')).toEqual({ ok: false, code: 'component_permission_denied' })
     t.router.close()
   })
   it('aborts in-flight providers and discards their response when the instance is detached', async () => {
@@ -275,18 +264,21 @@ describe('component readonly bridge', () => {
   it('debounces host events, filters workspace and rechecks revocation before publishing', async () => {
     vi.useFakeTimers()
     const s = setup()
-    s.grant('agents')
-    await s.call('on', { event: 'agents' })
-    s.router.notify(s.target.workspaceId, 'agents')
-    s.router.notify(s.other.workspaceId, 'agents')
-    s.router.notify(s.target.workspaceId, 'agents')
+    s.grant('usage')
+    // A granted topic (usage): its snapshot is the app's usage service, stubbed here.
+    const snapshot = s.api.snapshot.bind(s.api)
+    vi.spyOn(s.api, 'snapshot').mockImplementation((binding, event, own) => event === 'usage' ? Promise.resolve({ stub: true }) : snapshot(binding, event, own))
+    await s.call('on', { event: 'usage' })
+    s.router.notify(s.target.workspaceId, 'usage')
+    s.router.notify(s.other.workspaceId, 'usage')
+    s.router.notify(s.target.workspaceId, 'usage')
     await vi.advanceTimersByTimeAsync(100)
-    expect(s.messages.filter(value => value.event === 'agents')).toHaveLength(1)
+    expect(s.messages.filter(value => value.event === 'usage')).toHaveLength(1)
     expect(s.messages.at(-1)?.seq).toBe(1)
-    s.router.notify(s.target.workspaceId, 'agents')
+    s.router.notify(s.target.workspaceId, 'usage')
     s.grants.clear()
     await vi.advanceTimersByTimeAsync(100)
-    expect(s.messages.filter(value => value.event === 'agents')).toHaveLength(1)
+    expect(s.messages.filter(value => value.event === 'usage')).toHaveLength(1)
     await s.call('on', { event: 'theme' })
     await vi.advanceTimersByTimeAsync(100)
     expect(s.messages.at(-1)).toMatchObject({ event: 'theme', seq: 2 })

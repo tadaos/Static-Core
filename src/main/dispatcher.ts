@@ -53,8 +53,6 @@ export type ShellDelivery = {
 export const shellCommandOk = (text: string) => /^[^\p{Cc}\p{Cf}]{1,512}$/u.test(text)
 // engineAgent: an agent card's name in the engine (its node's data, set by the renderer).
 export type WorkspaceName = { nodeId: string; title: string; type: 'terminal'|'note'|'portal'|'file'|'agent'; sessionId?: string; engineAgent?: string }
-export type DeliveryResult = { state: 'not_ready'|'attempted'|'unknown'|'failed'; reason?: string }
-export type Deliver = (input: { sessionId: string; generation: number; envelope: string; signal: AbortSignal; onAttempt: () => void }) => Promise<DeliveryResult>
 // Why an active agent that is not eligible gets nothing: its typed invocation has not started, or it left its shell.
 const notRunning = (agent: ManagedSession) => agent.shellId && agent.invocationState !== 'running' ? 'awaiting_invocation_start' : 'target_exited'
 // D61: an agent with no shell prompt to compare (none was taken at its launch) is delivered without that guard; its
@@ -117,10 +115,14 @@ export class Dispatcher {
   private nodeTitle?: (workspaceId: string, nodeId: string) => string | undefined
   useEngine(link: EngineLink, nodeTitle?: (workspaceId: string, nodeId: string) => string | undefined): void { this.engine = link; this.nodeTitle = nodeTitle }
   private componentActor(session: ManagedSession) { return { workspaceId: session.workspaceId, agentId: session.id, generation: session.generation } }
-  constructor(readonly registry: SessionRegistry, readonly requests: Requests, private delivery: Partial<Record<'claude'|'codex', Deliver>> = {}, private services?: (session: ManagedSession, method: string, params: unknown) => unknown|Promise<unknown>, private names?: (workspaceId: string) => WorkspaceName[], tui?:TuiDelivery) {
+  constructor(readonly registry: SessionRegistry, readonly requests: Requests, private services?: (session: ManagedSession, method: string, params: unknown) => unknown|Promise<unknown>, private names?: (workspaceId: string) => WorkspaceName[], tui?:TuiDelivery) {
     if (tui) this.useTuiDelivery(tui)
     registry.onRevoke(id => {
       this.host?.forget(id)
+      // An ask to an agent card is an engine task: the task settles it (engineSettled), not the card's credential.
+      let engineCard = false
+      try { engineCard = !!this.registry.get(id).engineNode } catch { /* Unknown session: nothing of the engine. */ }
+      if (engineCard) return
       for (const row of this.requests.pendingTarget(id)) this.requests.stopScreenReply(row.id, 'target_exited')
     })
   }
@@ -142,8 +144,6 @@ export class Dispatcher {
         return undefined
       }
     } })
-    // The v5 host replaces, rather than races, any legacy transport supplied by main.
-    this.delivery = {}
   }
   observeResumeReady(binding: DeliveryBinding, signal: AbortSignal, onReadiness?: (reason: AutoResumeReadinessReason | null) => void): Promise<AutoResumeReadyResult> {
     if (!this.host) return Promise.resolve({ ready: false, reason: 'detector_unavailable', detailCode: 'adapter_absent' })
@@ -415,12 +415,12 @@ export class Dispatcher {
     }
     const generation = s.generation
     const binding=this.binding(id)
-    const deliver = s.provider === 'pwsh' || s.provider === 'engine' ? undefined : this.delivery[s.provider]
-    if (!this.host && !deliver) return
+    // Without the TUI delivery host (useTuiDelivery) nothing is written to any screen.
+    if (!this.host || !this.tui) return
     // Unknown attempts remain warnings. They are never retried automatically.
     const all = this.requests.pendingTarget(id)
     const confirmed = all.find(r => r.outcome === 'pending' && r.delivery_phase === 'confirmed')
-    if (confirmed && this.host && this.tui && binding) {
+    if (confirmed && binding) {
       const launch = s.launchBaseline ?? this.tui.deliveryLaunchBaseline(id)
       const preset = this.tui.preset(s)
       if (!sameBinding(readJson<DeliveryBinding>(confirmed.target_binding), binding)) { this.requests.stopScreenReply(confirmed.id, 'target_exited'); return }
@@ -455,73 +455,57 @@ export class Dispatcher {
     this.busy.add(id)
     let attempted = false
     try {
-      if (this.host && this.tui) {
-        const preset = this.tui.preset(s)
-        const adapter = preset?.delivery === 'tui' && preset.detector ?
-          (this.tui.adapters?.[preset.detector] ?? (preset.detector === 'claude' ? createClaudeAdapter() : preset.detector === 'codex' ? createCodexAdapter() : undefined)) : undefined
-        const launch = s.launchBaseline ?? this.tui.deliveryLaunchBaseline(id)
-        if (!binding || !adapter) {
-          if (s.deliveryReason == null) this.setDeliveryReason(s, !binding ? 'binding_unavailable' : 'detector_unavailable')
-          return
-        }
-        if (!row.target_binding) this.requests.delivery.bind(row.id, binding)
-        else if (!sameBinding(readJson<DeliveryBinding>(row.target_binding), binding)) {
-          this.setDeliveryReason(s, 'binding_changed')
-          return
-        }
-        const eligible = () => {
-          if (!s.active || s.generation !== generation || !this.registry.invocationEligible(id) || s.providerChanged) return 'agent_changed'
-          if (s.paused) return 'paused'
-          if (!this.requests.connected(row.origin, id)) return 'permission_revoked'
-          const live = this.binding(id)
-          if (!live || live.cardId !== binding.cardId || live.nodeId !== binding.nodeId || live.workspaceId !== binding.workspaceId || live.generation !== binding.generation) return 'binding_changed'
-          const current = this.requests.get(row.id)
-          if (current.resolution || current.operator_resolved_at || !['pending','unknown'].includes(current.outcome)) return 'request_closed'
-          return null
-        }
-        const result = await this.host.attempt(adapter, {
-          binding,
-          requestId: row.id,
-          envelope: this.planned(s, row),
-          signal: this.abort.signal,
-          launch: launch ?? NO_BASELINE,
-          hooks: preset!.hooks,
-          shellPromptGuard: !!launch && (!!s.shellId || s.provider === 'pwsh'),
-          eligible,
-          isConfirmed: () => this.requests.get(row.id).delivery_phase === 'confirmed',
-          prepare: () => { this.requests.delivery.transition(row.id, 'prepare') },
-          written: () => {
-            this.requests.delivery.transition(row.id, 'write')
-            attempted = true
-          },
-          confirmed: evidence => {
-            if (evidence.kind === 'screen') this.requests.delivery.transition(row.id, 'confirm')
-            // Exact hooks have already been persisted by Requests.submit, below.
-          },
-          unknown: reason => { this.requests.uncertain(row.id, reason) }
-        })
-        if (!s.providerChanged) {
-          const changed = this.setDeliveryReason(s, result.reason ?? null)
-          if (changed && result.state === 'not_ready' && result.reason) await this.captureNotReady(s, row.id, adapter.preset, result.reason)
-        }
-        const current = this.requests.get(row.id)
-        if (result.state === 'failed') this.requests.failDelivery(row.id, result.reason ?? 'delivery_failed')
-        if (result.state === 'not_ready' && current.delivery_phase === 'attempting' && current.attempted_at === null) this.requests.delivery.transition(row.id, 'defer', result.reason)
+      const preset = this.tui.preset(s)
+      const adapter = preset?.delivery === 'tui' && preset.detector ?
+        (this.tui.adapters?.[preset.detector] ?? (preset.detector === 'claude' ? createClaudeAdapter() : preset.detector === 'codex' ? createCodexAdapter() : undefined)) : undefined
+      const launch = s.launchBaseline ?? this.tui.deliveryLaunchBaseline(id)
+      if (!binding || !adapter) {
+        if (s.deliveryReason == null) this.setDeliveryReason(s, !binding ? 'binding_unavailable' : 'detector_unavailable')
         return
       }
-      const result = await deliver!({ sessionId: id, generation: s.generation, envelope: renderEnvelope(row, this.cardName(s, row.origin)), signal: this.abort.signal, onAttempt: () => {
-        const current = this.requests.get(row.id)
-        if (!s.active || s.generation!==generation || !this.registry.invocationEligible(id) || s.paused || s.providerChanged || this.abort.signal.aborted || current.outcome !== 'pending' || current.delivery_phase !== 'queued') throw new Error('Delivery no longer eligible')
-        if(binding && !this.requests.connected(row.origin,id))throw new Error('Delivery no longer eligible')
-        this.requests.attempted(row.id); attempted = true
-      } })
-      if(!s.active || s.generation!==generation || !this.registry.invocationEligible(id))return
-      if(!s.providerChanged)this.setDeliveryReason(s,result.reason??null)
-      if (result.state === 'failed') {
-        if (attempted) this.requests.uncertain(row.id, result.reason ?? 'delivery_failed_after_attempt')
-        else this.requests.failDelivery(row.id, result.reason ?? 'delivery_failed')
+      if (!row.target_binding) this.requests.delivery.bind(row.id, binding)
+      else if (!sameBinding(readJson<DeliveryBinding>(row.target_binding), binding)) {
+        this.setDeliveryReason(s, 'binding_changed')
+        return
       }
-      if (result.state === 'unknown' || (attempted && result.state === 'not_ready')) this.requests.uncertain(row.id, result.reason ?? 'delivery_uncertain')
+      const eligible = () => {
+        if (!s.active || s.generation !== generation || !this.registry.invocationEligible(id) || s.providerChanged) return 'agent_changed'
+        if (s.paused) return 'paused'
+        if (!this.requests.connected(row.origin, id)) return 'permission_revoked'
+        const live = this.binding(id)
+        if (!live || live.cardId !== binding.cardId || live.nodeId !== binding.nodeId || live.workspaceId !== binding.workspaceId || live.generation !== binding.generation) return 'binding_changed'
+        const current = this.requests.get(row.id)
+        if (current.resolution || current.operator_resolved_at || !['pending','unknown'].includes(current.outcome)) return 'request_closed'
+        return null
+      }
+      const result = await this.host.attempt(adapter, {
+        binding,
+        requestId: row.id,
+        envelope: this.planned(s, row),
+        signal: this.abort.signal,
+        launch: launch ?? NO_BASELINE,
+        hooks: preset!.hooks,
+        shellPromptGuard: !!launch && (!!s.shellId || s.provider === 'pwsh'),
+        eligible,
+        isConfirmed: () => this.requests.get(row.id).delivery_phase === 'confirmed',
+        prepare: () => { this.requests.delivery.transition(row.id, 'prepare') },
+        written: () => {
+          this.requests.delivery.transition(row.id, 'write')
+          attempted = true
+        },
+        confirmed: evidence => {
+          if (evidence.kind === 'screen') this.requests.delivery.transition(row.id, 'confirm')
+          // Exact hooks have already been persisted by Requests.submit, below.
+        },
+        unknown: reason => { this.requests.uncertain(row.id, reason) }
+      })
+      if (!s.providerChanged) {
+        const changed = this.setDeliveryReason(s, result.reason ?? null)
+        if (changed && result.state === 'not_ready' && result.reason) await this.captureNotReady(s, row.id, adapter.preset, result.reason)
+      }
+      const current = this.requests.get(row.id)
+      if (result.state === 'failed') this.requests.failDelivery(row.id, result.reason ?? 'delivery_failed')
+      if (result.state === 'not_ready' && current.delivery_phase === 'attempting' && current.attempted_at === null) this.requests.delivery.transition(row.id, 'defer', result.reason)
     } catch { if (attempted) this.requests.uncertain(row.id, 'delivery_error') }
     finally { this.busy.delete(id) }
   }
@@ -641,6 +625,14 @@ export class Dispatcher {
   private engineCard(target: ManagedSession) {
     const node = this.names?.(target.workspaceId).find(n => n.type === 'agent' && n.nodeId === target.engineNode)
     return node && { title: node.title, name: node.engineAgent }
+  }
+  // What a component reads as the sender's provider: a Terminal's preset, and for an agent card its adapter in the
+  // engine (claude, codex) while the engine's mirror has it, else 'engine'.
+  private senderProvider(session: ManagedSession): string {
+    if (!session.engineNode) return session.rawPreset ?? session.provider
+    const name = this.engineCard(session)?.name
+    const record = name && this.engine?.connected ? this.engine.mirror.agents.get(name) : undefined
+    return record && !record.removed ? record.adapter : session.provider
   }
   private async engineSend(session: ManagedSession, target: ManagedSession, p: { body: string; requestId: string; askBack?: boolean }) {
     const ask = p.askBack === true, engine = this.engine, card = this.engineCard(target)
@@ -848,7 +840,7 @@ export class Dispatcher {
     // v1.3 (plan decision 2): the actor and its labels come from this authenticated session, never from the input.
     if (method === 'component.send') {
       if (!this.components) throw new Error('component_not_connected')
-      return this.components.send(this.componentActor(session), { name: this.cardName(session, session.id), provider: session.rawPreset ?? session.provider }, input)
+      return this.components.send(this.componentActor(session), { name: this.cardName(session, session.id), provider: this.senderProvider(session) }, input)
     }
     // v2 V2 (§6.4 §21): the actor (workspace, agent, generation) and its label come from this session, never the input.
     if (method === 'component.act') {

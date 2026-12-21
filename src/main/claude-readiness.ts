@@ -29,13 +29,9 @@ function findBox(lines: string[]): InputBox | null {
   return null
 }
 
-export function claudeReadiness(screen: ClaudeScreen, _version: string | null): Readiness {
-  return claudeLayoutReadiness(screen)
-}
-
 // v5 recognizes the layout (the box, its blockers); version/trust are diagnostic metadata only. Idle is no longer read
-// here (D61): _previous is kept for callers that still pass one.
-export function claudeLayoutReadiness(screen: ClaudeScreen, _previous?: ClaudeScreen): Readiness {
+// here (D61).
+export function claudeLayoutReadiness(screen: ClaudeScreen): Readiness {
   if (screen.exited) return { ready: false, reasons: ['exited'], box: null }
   const { lines, cursor } = screen, reasons: string[] = []
   const text = lines.join('\n')
@@ -60,27 +56,4 @@ export function claudeLayoutReadiness(screen: ClaudeScreen, _previous?: ClaudeSc
   // 'busy' and 'busy-spinner' label a running turn; delivery does not wait on them (D61: idle is the settled screen).
   if (live(['hooks', 'spinner'])) reasons.push('busy-spinner')
   return { ready: reasons.length === 0, reasons, box }
-}
-
-// Reasons expected while our own paste sits in the input box.
-const PASTE_TOLERATED = new Set(['input-not-empty', 'cursor-not-in-input', 'cursor-not-at-start'])
-
-// Confirms the box holds our paste and nothing else, before Enter. This proves the format, not byte equality:
-// equality is proven only by the envelope in UserPromptSubmit (submitted).
-export function claudePasteLanded(screen: ClaudeScreen, text: string, version: string | null): { ok: boolean; mode: 'collapsed' | 'literal' | null; reason: string | null } {
-  const verdict = claudeReadiness(screen, version)
-  if (!verdict.box) return { ok: false, mode: null, reason: verdict.reasons.join(',') }
-  const hard = verdict.reasons.filter(reason => !PASTE_TOLERATED.has(reason) && !reason.startsWith('multiline-input'))
-  if (hard.length) return { ok: false, mode: null, reason: hard.join(',') }
-  const { top, bottom } = verdict.box
-  const input = screen.lines.slice(top + 1, bottom).map(line => line.replace(/^[❯>]\s?/, '').trimEnd()).filter(line => line.trim())
-  const extra = text.split('\n').length - 1
-  // Large multi-line pastes collapse to "[Pasted text #N +K lines]"; smaller ones render literally, soft-wrapped,
-  // with an NBSP after ❯ and a 2-space continuation indent, so whitespace is presentation there.
-  const collapsed = extra > 0 && input.length === 1 && screen.cursor.y === top + 1 && new RegExp(`^\\[Pasted text #\\d+ \\+${extra} lines?\\]$`).test(input[0].trim())
-  const squash = (value: string) => value.replace(/\s+/g, '')
-  const literal = squash(input.join('')) === squash(text) && screen.cursor.y === bottom - 1
-  if (collapsed) return { ok: true, mode: 'collapsed', reason: null }
-  if (literal) return { ok: true, mode: 'literal', reason: null }
-  return { ok: false, mode: null, reason: `input=${JSON.stringify(input).slice(0, 160)}` }
 }

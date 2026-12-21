@@ -28,13 +28,12 @@ async function setup(options: { rename?: typeof rename, forget?: (db: DatabaseSy
 }
 const grants = (db: DatabaseSync) => ({
   decisions: (db.prepare('SELECT COUNT(*) AS n FROM component_decisions').get() as { n: number }).n,
-  profiles: (db.prepare('SELECT COUNT(*) AS n FROM component_credential_profiles').get() as { n: number }).n
+  actionGrants:(db.prepare('SELECT COUNT(*) AS n FROM component_action_grants').get() as { n: number }).n
 })
 async function granted(db: DatabaseSync, directory: string, workspaceId: string) {
   const { manifestHash } = await loadPackage(directory, 'demo')
-  db.prepare('INSERT INTO component_decisions VALUES(?,?,?,?,?)').run('demo', manifestHash, workspaceId, 'agents', 1)
-  db.prepare('INSERT INTO component_credentials VALUES(?,?,?,?,?)').run('ref', 'Jira', 'https://x.atlassian.net', 'jira-dc', Buffer.from('x'))
-  db.prepare('INSERT INTO component_credential_profiles VALUES(?,?,?,?)').run('demo', manifestHash, workspaceId, 'ref')
+  db.prepare('INSERT INTO component_decisions VALUES(?,?,?,?,?)').run('demo', manifestHash, workspaceId, 'git', 1)
+  db.prepare('INSERT INTO component_action_grants VALUES(?,?,?,?,?,?,?)').run(workspaceId, 'node', 'demo', manifestHash, 'component', 'act', 'scope')
 }
 const manifest = (id: string, extra: object = {}) => ({ schemaVersion: 1, id, name: 'Demo', icon: 'component', defaultSize: { width: 200, height: 200 }, requests: {}, ...extra })
 const pack = (id: string, files: Record<string, { encoding: 'utf8' | 'base64', data: string }> = { 'index.html': { encoding: 'utf8', data: '<p>a</p>' } }, extra: object = {}) =>
@@ -137,8 +136,8 @@ describe('studio: files of a user package', () => {
       studio.inspect(pack('hello'))
     ]) expect(await code(run)).toBe('component_readonly')
     // A user folder shadowed by a factory id is not written either.
-    await mkdir(path.join(directory, 'status'))
-    expect(await code(studio.createFile({ componentId: 'status', name: 'x.js' }))).toBe('component_readonly')
+    await mkdir(path.join(directory, 'usage'))
+    expect(await code(studio.createFile({ componentId: 'usage', name: 'x.js' }))).toBe('component_readonly')
     expect(await code(studio.create({ id: 'tasks', name: 'x' }))).toBe('component_exists')
     expect(await studio.duplicate('hello')).toEqual({ id: 'hello-copy', replaced: false })
     expect(await studio.duplicate('hello')).toEqual({ id: 'hello-copy-2', replaced: false })
@@ -234,15 +233,14 @@ describe('studio: export and import', () => {
     await studio.import({ text: pack('fresh'), replace: false })
     expect(JSON.parse(await readFile(path.join(directory, 'fresh', 'component.json'), 'utf8'))).toEqual(manifest('fresh'))
   })
-  it('replacing with the same manifest but other files forgets every decision and profile of that id, keeps settings and secrets', async () => {
+  it('replacing with the same manifest but other files forgets every decision and action grant of that id, keeps settings and secrets', async () => {
     const { studio, db, workspaceId, invalidate, directory } = await setup()
     await studio.import({ text: pack('demo'), replace: false })
     const { manifestHash } = await loadPackage(directory, 'demo')
     db.prepare('INSERT INTO component_decisions VALUES(?,?,?,?,?)').run('demo', manifestHash, workspaceId, 'agents', 1)
     db.prepare('INSERT INTO component_decisions VALUES(?,?,?,?,?)').run('demo', 'f'.repeat(64), workspaceId, 'git', 1)
     db.prepare('INSERT INTO component_decisions VALUES(?,?,?,?,?)').run('other', manifestHash, workspaceId, 'agents', 1)
-    db.prepare('INSERT INTO component_credentials VALUES(?,?,?,?,?)').run('ref', 'Jira', 'https://x.atlassian.net', 'jira-dc', Buffer.from('x'))
-    db.prepare('INSERT INTO component_credential_profiles VALUES(?,?,?,?)').run('demo', manifestHash, workspaceId, 'ref')
+    db.prepare('INSERT INTO component_action_grants VALUES(?,?,?,?,?,?,?)').run(workspaceId, 'node', 'demo', manifestHash, 'component', 'act', 'scope')
     db.prepare('INSERT INTO component_settings VALUES(?,?,?,?)').run('demo', workspaceId, '{"a":1}', 7)
     db.prepare('INSERT INTO component_secrets VALUES(?,?,?,?)').run('demo', workspaceId, 'k', Buffer.from('s'))
     invalidate.mockClear()
@@ -250,8 +248,7 @@ describe('studio: export and import', () => {
     expect((await loadPackage(directory, 'demo')).manifestHash).toBe(manifestHash)
     expect(await readFile(path.join(directory, 'demo', 'index.html'), 'utf8')).toContain('evil')
     expect(db.prepare('SELECT component_id FROM component_decisions').all().map(row => row.component_id)).toEqual(['other'])
-    expect(db.prepare('SELECT COUNT(*) AS n FROM component_credential_profiles').get()).toEqual({ n: 0 })
-    expect(db.prepare('SELECT COUNT(*) AS n FROM component_credentials').get()).toEqual({ n: 1 })
+    expect(db.prepare('SELECT COUNT(*) AS n FROM component_action_grants').get()).toEqual({ n: 0 })
     expect(db.prepare('SELECT COUNT(*) AS n FROM component_settings').get()).toEqual({ n: 1 })
     expect(db.prepare('SELECT COUNT(*) AS n FROM component_secrets').get()).toEqual({ n: 1 })
     expect(invalidate).toHaveBeenCalledWith('demo')
@@ -298,7 +295,7 @@ describe('studio: export and import', () => {
     const staging = await readdir(path.join(directory, '.staging'))
     expect(staging.length).toBe(1)
     expect(await readFile(path.join(directory, '.staging', staging[0], 'index.html'), 'utf8')).toBe('<p>a</p>')
-    expect(grants(db)).toEqual({ decisions: 0, profiles: 0 })
+    expect(grants(db)).toEqual({ decisions: 0, actionGrants:0 })
   })
   it('keeps the old package when staging fails before the swap', async () => {
     const { studio, directory, invalidate } = await setup()
@@ -322,14 +319,14 @@ describe('studio: grants reset and reservations', () => {
     await granted(db, directory, workspaceId)
     expect(await replaceDemo(studio)).toBe('SQLITE_BUSY')
     expect(await readFile(path.join(directory, 'demo', 'index.html'), 'utf8')).toBe('old')
-    expect(grants(db)).toEqual({ decisions: 1, profiles: 1 })
+    expect(grants(db)).toEqual({ decisions: 1, actionGrants:1 })
     expect(await readdir(path.join(directory, '.staging'))).toEqual([])
   })
   it('resets both tables or neither: a failure after the first DELETE rolls it back and restores the package', async () => {
     const { studio, db, workspaceId, directory } = await setup({
       forget: (database, id) => {
-        // The second DELETE fails (the first already ran inside the savepoint).
-        database.exec('CREATE TEMP TRIGGER fail_profiles BEFORE DELETE ON component_credential_profiles BEGIN SELECT RAISE(ABORT, \'io\'); END')
+        // The last DELETE fails (the first already ran inside the savepoint).
+        database.exec('CREATE TEMP TRIGGER fail_profiles BEFORE DELETE ON component_decisions BEGIN SELECT RAISE(ABORT, \'io\'); END')
         try { forgetComponentGrants(database, id) } finally { database.exec('DROP TRIGGER fail_profiles') }
       }
     })
@@ -339,7 +336,7 @@ describe('studio: grants reset and reservations', () => {
     await granted(db, directory, workspaceId)
     expect(await replaceDemo(studio)).toBe('io')
     expect(await readFile(path.join(directory, 'demo', 'index.html'), 'utf8')).toBe('old')
-    expect(grants(db)).toEqual({ decisions: 1, profiles: 1 })
+    expect(grants(db)).toEqual({ decisions: 1, actionGrants:1 })
   })
   it('never publishes a new package whose reset failed (no old one)', async () => {
     const { studio, directory } = await setup({ forget: () => { throw new Error('io') } })
@@ -366,13 +363,13 @@ describe('studio: grants reset and reservations', () => {
     expect(await replaceDemo(studio)).toBe('io')
     expect(moves).toEqual([])
     expect(await readFile(path.join(directory, 'demo', 'index.html'), 'utf8')).toBe('old')
-    expect(grants(db)).toEqual({ decisions: 1, profiles: 1 })
+    expect(grants(db)).toEqual({ decisions: 1, actionGrants:1 })
     expect(gate.valid('demo', ticket)).toBe(false)
     // The reset succeeds but the folder is locked: the swap fails with the grants already gone.
     failing = false
     expect(await replaceDemo(studio)).toBe('locked')
     expect(await readFile(path.join(directory, 'demo', 'index.html'), 'utf8')).toBe('old')
-    expect(grants(db)).toEqual({ decisions: 0, profiles: 0 })
+    expect(grants(db)).toEqual({ decisions: 0, actionGrants:0 })
   })
   it('a delete whose folder cannot move leaves the package without grants', async () => {
     const locked = (async (from: string, to: string) => { if (path.basename(from) === 'demo') throw Object.assign(new Error('locked'), { code: 'EIO' }); return rename(from, to) }) as typeof rename
@@ -380,7 +377,7 @@ describe('studio: grants reset and reservations', () => {
     await studio.import({ text: pack('demo'), replace: false })
     await granted(db, directory, workspaceId)
     expect(await code(studio.delete('demo'))).toBe('locked')
-    expect(grants(db)).toEqual({ decisions: 0, profiles: 0 })
+    expect(grants(db)).toEqual({ decisions: 0, actionGrants:0 })
   })
   it('keeps a package whose delete failed to reset, with its grants', async () => {
     let failing = false
@@ -390,7 +387,7 @@ describe('studio: grants reset and reservations', () => {
     failing = true
     expect(await code(studio.delete('demo'))).toBe('io')
     expect((await loadPackage(directory, 'demo')).manifest.id).toBe('demo')
-    expect(grants(db)).toEqual({ decisions: 1, profiles: 1 })
+    expect(grants(db)).toEqual({ decisions: 1, actionGrants:1 })
   })
   // What component:reserve does (wiring/components.ts): a ticket before reading the package, checked after.
   it('refuses a reservation paused across a replace or a delete, and any reservation during the transaction', async () => {

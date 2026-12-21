@@ -1,10 +1,8 @@
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
-import { ComponentHttpInput, ComponentJiraInput, componentSecretHeaderValue, type ComponentBinding, type ComponentSecret } from '../../../packages/protocol/components'
-import type { ComponentCredentials } from './credentials'
+import { ComponentHttpInput, componentSecretHeaderValue, type ComponentBinding, type ComponentSecret } from '../../../packages/protocol/components'
 
 type HttpInput = ReturnType<typeof ComponentHttpInput.parse>
-type JiraInput = ReturnType<typeof ComponentJiraInput.parse>
 export type ComponentFetch = (url: string, options: RequestInit & { credentials: 'omit' }) => Promise<Response>
 const safeHeaders = new Set(['accept', 'content-type', 'accept-language'])
 const responseHeaders = new Set(['content-type', 'etag', 'last-modified', 'retry-after'])
@@ -41,7 +39,6 @@ export class ComponentHttp {
     fetch: ComponentFetch
     origins: (binding: ComponentBinding) => readonly string[]
     permits: (binding: ComponentBinding, capability: string) => boolean
-    credentials?: Pick<ComponentCredentials, 'selected' | 'authorization'>
     resolve?: (hostname: string) => Promise<string[]>
     // §6.4 §10: the live instance's declared secrets (its manifest, never the iframe's word) and the host-only value.
     secrets?: {
@@ -78,7 +75,7 @@ export class ComponentHttp {
     if (!this.granted(binding, url.origin)) throw new Error('component_permission_denied')
     return url
   }
-  private async perform(binding: ComponentBinding, input: HttpInput, parent: AbortSignal | undefined, authorization?: string) {
+  private async perform(binding: ComponentBinding, input: HttpInput, parent: AbortSignal | undefined) {
     if (input.body && Buffer.byteLength(input.body) > 262144) throw new Error('component_limit_exceeded')
     const timer = AbortSignal.timeout(15000)
     const own = new AbortController()
@@ -92,12 +89,11 @@ export class ComponentHttp {
       for (const [key, value] of Object.entries(input.headers)) {
         if (safeHeaders.has(key.toLowerCase()) && !/[\x00-\x1f\x7f]/.test(value)) headers[key.toLowerCase()] = value
       }
-      if (authorization) headers.authorization = authorization
-      // Secrets (§6.4 §10), generic http only: those declared for the first origin. If any applies, the iframe may not
+      // Secrets (§6.4 §10): those declared for the first origin. If any applies, the iframe may not
       // send the headers a secret uses (no silent mix); each one is injected only with the origin's http grant (checked
       // by authorize), the per-key decision secret:<key> of this hash and a filled value.
       // v2 V2 (§21): a write token (use 'actions') is never a candidate here, whatever the grants.
-      const applicable = authorization ? [] : (this.deps.secrets?.declared(binding) ?? []).filter(secret => secret.use !== 'actions' && secret.origins.includes(initialOrigin))
+      const applicable = (this.deps.secrets?.declared(binding) ?? []).filter(secret => secret.use !== 'actions' && secret.origins.includes(initialOrigin))
       if (applicable.length && Object.keys(input.headers).some(key => ['authorization', 'x-api-key'].includes(key.toLowerCase()))) throw new Error('component_http_denied')
       const injected: ComponentSecret[] = []
       for (const secret of applicable) {
@@ -120,8 +116,6 @@ export class ComponentHttp {
       let body = method === 'GET' ? undefined : input.body
       for (let redirects = 0; redirects <= 5; redirects++) {
         url = await this.authorize(binding, url.href, signal)
-        // Credential recipes never follow a redirect to another origin, even if separately granted.
-        if (authorization && url.origin !== initialOrigin) throw new Error('component_http_denied')
         // An injected secret never follows a redirect to another origin (even a granted one); once dropped, it stays
         // dropped for the rest of the chain.
         if (url.origin !== initialOrigin) for (const secret of injected) delete headers[secret.inject.header.toLowerCase()]
@@ -206,41 +200,5 @@ export class ComponentHttp {
   }
   request(binding: ComponentBinding, input: HttpInput, signal?: AbortSignal) {
     return this.perform(binding, ComponentHttpInput.parse(input), signal)
-  }
-  async jira(binding: ComponentBinding, raw: JiraInput, signal?: AbortSignal) {
-    const input = ComponentJiraInput.parse(raw)
-    const profile = this.deps.credentials?.selected(binding)
-    if (!profile || !this.deps.credentials) throw Object.assign(new Error('component_credential_unavailable'), { mayHaveActed: false })
-    const origin = profile.origin
-    if (!this.granted(binding, origin)) throw Object.assign(new Error('component_permission_denied'), { mayHaveActed: false })
-    const authorization = this.deps.credentials.authorization(origin, profile.ref)
-    const result = await this.perform(binding, { url: `${origin}/rest/api/3/search`, method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(input) }, signal, authorization)
-    if (result.truncated || result.status < 200 || result.status >= 300) throw Object.assign(new Error('component_jira_unavailable'), { mayHaveActed: true })
-    let value: any
-    try { value = JSON.parse(result.body) } catch { throw Object.assign(new Error('component_jira_unavailable'), { mayHaveActed: true }) }
-    if (!Array.isArray(value?.issues)) throw Object.assign(new Error('component_jira_unavailable'), { mayHaveActed: true })
-    const encoded = authorization.slice(authorization.indexOf(' ') + 1)
-    const decoded = authorization.startsWith('Basic ') ? Buffer.from(encoded, 'base64').toString('utf8') : encoded
-    const token = authorization.startsWith('Basic ') ? decoded.slice(decoded.indexOf(':') + 1) : decoded
-    const text = (item: unknown, max = 512) => {
-      if (typeof item !== 'string') return null
-      let safe = item
-      for (const secret of [authorization, encoded, token]) {
-        if (secret) safe = safe.split(secret).join('[redacted]')
-      }
-      return safe.replace(/[\x00-\x1f\x7f]/g, '').slice(0, max)
-    }
-    const issues = value.issues.slice(0, input.maxResults).map((issue: any) => {
-      const fields: Record<string, unknown> = {}
-      for (const field of input.fields) {
-        if (field === 'key') continue
-        const item = issue?.fields?.[field]
-        if (field === 'assignee') fields.assignee = item ? { displayName: text(item.displayName, 256) } : null
-        else if (['status', 'priority', 'issuetype'].includes(field)) fields[field] = item ? { name: text(item.name, 128) } : null
-        else fields[field] = text(item, field === 'summary' ? 2048 : 64)
-      }
-      return { key: text(issue?.key, 128), fields }
-    })
-    return { issues, startAt: input.startAt, maxResults: input.maxResults, total: Number.isSafeInteger(value.total) && value.total >= 0 ? Math.min(value.total, 1000000000) : null }
   }
 }

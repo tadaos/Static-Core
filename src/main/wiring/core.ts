@@ -23,10 +23,9 @@ import { forwardNoteCards, forwardNoteChanges } from './note-events'
 // main, a change custom components subscribe to), called only at run time, once every module is wired.
 export type Links = {
   publishLive(): void; persistCardData(workspaceId: string): void
-  componentEvent(workspaceId: string, topic: 'agents' | 'workspace'): void
-  // A project's layout saved by main or the renderer: notifies agents only if its terminal cards changed.
-  componentCards(workspaceId: string): void
-  // An agent's activity for components: a hook the dispatcher accepted.
+  // The project changed for its components (name, folder, closed or removed).
+  componentEvent(workspaceId: string): void
+  // An agent's activity (idle or busy, for a component's dispatch targets): a hook the dispatcher accepted.
   componentHook(session: ManagedSession, event: 'SessionStart' | 'UserPromptSubmit' | 'Stop', payload: Record<string, unknown>): void
 }
 
@@ -53,7 +52,7 @@ export function createCore(env: Environment) {
   forwardNoteChanges(store, window)
   const noteCards = forwardNoteCards(store, window)
   const state = { shuttingDown: false, closed: false }
-  const links: Links = { publishLive() {}, persistCardData() {}, componentEvent() {}, componentCards() {}, componentHook() {} }
+  const links: Links = { publishLive() {}, persistCardData() {}, componentEvent() {}, componentHook() {} }
   const id = z.string().uuid()
   const transport = { pipe: instancePipe(env.instance), cliDirectory: env.cliDirectory }
   const pipeName = transport.pipe

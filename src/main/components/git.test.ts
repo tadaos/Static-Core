@@ -9,7 +9,6 @@ import { promisify } from 'node:util'
 import { ComponentBinding, ComponentManifest, ComponentRequest, ComponentGitStatusResult } from '../../../packages/protocol/components'
 import { ComponentGit, parseDiff } from './git'
 import { GitExecutor, findGit, gitEnvironment } from './git-exec'
-import { ComponentAgents } from './agents'
 import { ComponentReadApi, type ComponentDecision } from './api'
 import { ComponentRouter } from './router'
 
@@ -395,8 +394,7 @@ describe('component git requests through the router', () => {
     const target = ComponentBinding.parse({ workspaceId: randomUUID(), nodeId: randomUUID(), componentId: 'demo', manifestHash: 'a'.repeat(64), instance: randomUUID(), generation: 1 })
     const manifest = ComponentManifest.parse({ schemaVersion: 1, id: 'demo', name: 'Demo', icon: 'git', defaultSize: { width: 300, height: 200 }, requests: { git: true } })
     const grants = new Set<string>()
-    const agents = new ComponentAgents({ registry: { list: () => [], agentForCard: () => undefined }, activity: () => 'idle', cards: () => [] })
-    const api = new ComponentReadApi({ workspace: id => ({ id, name: 'W', cwd: '/nowhere' }), agents, decision: (value: ComponentDecision) => grants.has(value.capability), theme: () => ({}) })
+    const api = new ComponentReadApi({ workspace: id => ({ id, name: 'W', cwd: '/nowhere' }), decision: (value: ComponentDecision) => grants.has(value.capability), theme: () => ({}) })
     const invoke = vi.spyOn(api, 'invoke').mockResolvedValue({ ok: 'stub' })
     const router = new ComponentRouter(api)
     const messages: { result?: { ok: boolean, code?: string } }[] = []

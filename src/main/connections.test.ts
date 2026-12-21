@@ -52,7 +52,7 @@ it('authorizes saved edges and reports successful note RPCs using layout node ID
       const edge = resolve(from, to)
       if (edge) emit(edge)
     }
-    const dispatcher = new Dispatcher(registry, requests, {}, services, () => [{ nodeId: NOTE, title: 'Nota', type: 'note' }])
+    const dispatcher = new Dispatcher(registry, requests, services, () => [{ nodeId: NOTE, title: 'Nota', type: 'note' }])
     await expect(dispatcher.rpc(b, 'note.read', { noteId: 'Nota' })).rejects.toThrow('No connection to note')
     await expect(dispatcher.rpc(invocation, 'note.edit', { noteId: 'Nota', old: 'missing', new: 'value' })).rejects.toThrow('old text not found')
     expect(send).not.toHaveBeenCalled()

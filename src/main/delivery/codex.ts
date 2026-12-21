@@ -1,5 +1,4 @@
-import type { DeliveryAdapter, DeliveryScreen, PasteEvidence } from './adapter'
-import { pastedCounts, pasteProof } from './paste-text'
+import type { DeliveryAdapter, DeliveryScreen } from './adapter'
 
 function composer(screen: DeliveryScreen) {
   // Synthetic negative fixture only. Recognition can stop an observer, never approve a hook.
@@ -36,17 +35,6 @@ function composer(screen: DeliveryScreen) {
   return { row, reason: null }
 }
 
-// The composer's rows, from its first to the cursor's, without the "› " and the continuation indent. A composer
-// scrolled past its first rows (a long paste) ends its first visible row with a dim "↑" (D49, Codex 0.164 capture
-// 2026-10-28): only that run, the row's last visible one and dim, is dropped; the same character in any other place
-// or style is text.
-function input(screen: DeliveryScreen, row: number): string[] {
-  const rows = screen.lines.slice(row, screen.cursor.y + 1).map((line, index) => index === 0 ? line.slice(2) : line.startsWith('  ') ? line.slice(2) : line)
-  const last = screen.styled.find(styled => styled.row === row)?.cells.filter(run => run.text.trim()).at(-1)
-  if (rows.length && last?.dim && last.text.trim() === '↑' && /↑\s*$/.test(rows[0])) rows[0] = rows[0].replace(/↑\s*$/, '')
-  return rows
-}
-
 // Maestri mode submits by screen evidence, independent of version fixtures.
 export function createCodexAdapter(): DeliveryAdapter {
   return {
@@ -61,28 +49,6 @@ export function createCodexAdapter(): DeliveryAdapter {
         if (text !== 'Ask Codex to do anything' && (!runs?.length || !runs.every(run => run.dim || run.italic))) return { ready: false, reason: 'human_draft' }
       }
       return { ready: true, reason: null }
-    },
-    verify(screen, context): PasteEvidence {
-      const no = (reason: string): PasteEvidence => ({ ok: false, proof: null, reason, seq: screen.seq })
-      const found = composer(screen)
-      if (found.reason) return no(found.reason)
-      if (screen.seq <= context.baseline.seq) return no('paste_not_redrawn')
-      if (screen.humanInputRevision !== context.humanInputRevision) return no('human_input_changed')
-      // Never infer ownership from a pre-existing draft, even if it resembles us.
-      if (!this.ready(context.baseline).ready) return no('baseline_not_ready')
-      // The cursor bounds the visible input even when the footer is absent. A
-      // footer-like string inside the envelope must not truncate our evidence.
-      if (screen.cursor.y < found.row || screen.cursor.y >= screen.rows) return no('cursor_not_in_input')
-      const rows = input(screen, found.row), proof = pasteProof(rows, context.envelope)
-      if (proof) return { ok: true, proof, reason: null, seq: screen.seq }
-      // A long paste collapses into "[Pasted Content N chars]" on the composer's row (D50). Only a marker the baseline
-      // did not show, alone on that row, whose N counts this envelope.
-      const marker = rows.length === 1 ? rows[0].trimEnd() : ''
-      const count = /^\[Pasted Content (\d+) chars\]$/.exec(marker)?.[1]
-      if (count && pastedCounts(context.envelope).includes(Number(count)) && !context.baseline.lines.some(line => line.includes(marker))) {
-        return { ok: true, proof: 'collapsed-marker', reason: null, seq: screen.seq }
-      }
-      return no('paste_mismatch')
     },
     confirm(evidence, context) {
       if (evidence.kind === 'screen') {

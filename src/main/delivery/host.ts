@@ -21,8 +21,6 @@ export type HostAttempt = {
   // Synchronous checks of identity, lifecycle, permissions, pause and persistent blockers.
   eligible(): string | null
   isConfirmed?(): boolean
-  // The agent's launch binary, for its delivery plan (plan.ts).
-  agentBinary?: string | null
   // These are durable operations. A failure must prevent the corresponding PTY write.
   prepare(): void
   written(): void
@@ -329,7 +327,7 @@ export class DeliveryHost {
       // stays queued; after one the text may sit in the composer, so it ends uncertain, never pasted twice.
       const stopped = (reason: string) => reason === 'human_input' ? 'human_control' : reason === 'generation_changed' ? 'agent_changed' : reason
       let latest = second
-      for (const [index, step] of planDelivery({ text, bracketed: second.bracketedPaste, agentBinary: input.agentBinary }).writes.entries()) {
+      for (const [index, step] of planDelivery({ text, bracketed: second.bracketedPaste }).writes.entries()) {
         if (step.delayMs) { await this.sleep(step.delayMs); latest = await look() }
         const stop = this.guard(input, latest, second)
         if (stop) return wrote ? uncertain(stopped(stop)) : { state: 'not_ready', reason: stopped(stop) }

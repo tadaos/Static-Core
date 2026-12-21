@@ -9,7 +9,7 @@ it('resolves unique names and ids within the caller workspace; only connected ca
   const a=registry.create('w','pwsh'),b=registry.create('w','codex'),foreign=registry.create('other','codex'),note=randomUUID(),hidden=randomUUID()
   const nodes:WorkspaceName[]=[{nodeId:randomUUID(),title:'Revisor',type:'terminal',sessionId:b.id},{nodeId:note,title:'Plano diário',type:'note'},{nodeId:hidden,title:'Privada',type:'note'}]
   const calls:unknown[]=[]
-  const dispatcher=new Dispatcher(registry,requests,{},(_s,m,p)=>{calls.push({m,p});return p},()=>nodes)
+  const dispatcher=new Dispatcher(registry,requests,(_s,m,p)=>{calls.push({m,p});return p},()=>nodes)
   // The connection is the whole permission (5.34): a's card is linked to b's and to the note, not to the hidden one.
   const linked=new Set([b.id,note])
   requests.connections=(origin,target)=>origin===a.id&&linked.has(target)
@@ -46,7 +46,7 @@ it('5.62: note verbs resolve the name; an unknown note is not found by that name
   const a=registry.create('w','pwsh'),note=randomUUID(),hidden=randomUUID()
   const nodes:WorkspaceName[]=[{nodeId:note,title:'Plano',type:'note'},{nodeId:hidden,title:'Privada',type:'note'}]
   const calls:{m:string;p:unknown}[]=[]
-  const dispatcher=new Dispatcher(registry,requests,{},(_s,m,p)=>{calls.push({m,p});return {}},()=>nodes)
+  const dispatcher=new Dispatcher(registry,requests,(_s,m,p)=>{calls.push({m,p});return {}},()=>nodes)
   requests.connections=(_origin,target)=>target===note
   try {
     for(const method of ['note.read','note.write','note.edit','note.delete']) {

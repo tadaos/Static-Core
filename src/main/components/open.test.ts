@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { ComponentBinding, ComponentDecisionKey, ComponentManifest, ComponentRequest, componentOpenUrl } from '../../../packages/protocol/components'
 import { ComponentReadApi } from './api'
-import { ComponentAgents } from './agents'
 import { componentSdk } from './protocol'
 import { asked } from '../wiring/component-grants'
 
@@ -28,7 +27,7 @@ describe('component open', () => {
   it('opens only with the grant, at most once a second per instance; the SDK asks for a user gesture', async () => {
     let now = 1000, allowed = false
     const openExternal = vi.fn(async () => {})
-    const api = new ComponentReadApi({ workspace: id => ({ id, name: 'T', cwd: '.' }), decision: key => allowed && key.capability === 'open:https://trello.com', agents: new ComponentAgents({ registry: { list: () => [] } as never, cards: () => [] }), theme: () => ({}), openExternal, now: () => now })
+    const api = new ComponentReadApi({ workspace: id => ({ id, name: 'T', cwd: '.' }), decision: key => allowed && key.capability === 'open:https://trello.com', theme: () => ({}), openExternal, now: () => now })
     const binding = ComponentBinding.parse({ workspaceId: randomUUID(), nodeId: randomUUID(), componentId: 'demo', manifestHash: 'a'.repeat(64), instance: randomUUID(), generation: 1 })
     const manifest = ComponentManifest.parse({ ...base, requests: { open: ['https://trello.com'] } })
     const open = (url: string) => api.invoke(binding, ComponentRequest.parse({ version: 1, kind: 'request', requestId: randomUUID(), method: 'open', params: { url } }), undefined, manifest)
@@ -40,7 +39,7 @@ describe('component open', () => {
     now += 1000
     await open('https://trello.com/c/2')
     expect(openExternal.mock.calls).toEqual([['https://trello.com/c/1'], ['https://trello.com/c/2']])
-    const none = new ComponentReadApi({ workspace: id => ({ id, name: 'T', cwd: '.' }), decision: () => true, agents: new ComponentAgents({ registry: { list: () => [] } as never, cards: () => [] }), theme: () => ({}) })
+    const none = new ComponentReadApi({ workspace: id => ({ id, name: 'T', cwd: '.' }), decision: () => true, theme: () => ({}) })
     await expect(none.invoke(binding, ComponentRequest.parse({ version: 1, kind: 'request', requestId: randomUUID(), method: 'open', params: { url: 'https://trello.com/' } }), undefined, manifest)).rejects.toThrow('component_permission_denied')
     expect(ComponentRequest.safeParse({ version: 1, kind: 'request', requestId: randomUUID(), method: 'open', params: { url: 'x', extra: 1 } }).success).toBe(false)
     expect(componentSdk).toContain("navigator.userActivation && !navigator.userActivation.isActive ? Promise.reject(new Error('component_permission_denied')) : call('open', {url})")

@@ -110,7 +110,7 @@ describe('D. prazos e CLI (5.56 / D58)', () => {
     const target = registry.reserveInvocation(shell.id, 'codex', process.cwd())
     registry.invocationStarted(target.id); target.invocationState = 'running'
     const nodeId = randomUUID()
-    const dispatcher = new Dispatcher(registry, requests, {}, undefined, () => [{ nodeId, title: 'GPT-Sol', type: 'terminal', sessionId: shell.id }], {
+    const dispatcher = new Dispatcher(registry, requests, undefined, () => [{ nodeId, title: 'GPT-Sol', type: 'terminal', sessionId: shell.id }], {
       deliveryLaunchBaseline: () => ({ promptRevision: 1, promptSeq: 1 }), preset: () => ({ delivery: 'tui', detector: 'codex', hooks: false }), adapters: { codex: createCodexAdapter() },
       // Alvo ocupado: nada é colado, o pedido fica queued (cancelável em tese).
       terminal: { async inspect() { return codexInspection(undefined, { lines: ['esc to interrupt', ...codexInspection().lines.slice(1)] }) }, write() {} }
@@ -200,7 +200,7 @@ describe('B. Enter atrasado do D53 (host + dispatcher), 5.53 / D56; desde o 5.60
     const B = 'Aqui é o Opus. Tarefa 10: ajustes em relatorios.js.'
     let clock = 100000, screen: Inspection = codexInspection()
     const writes: string[] = []
-    const dispatcher = new Dispatcher(registry, requests, {}, undefined, () => [{ nodeId, title: 'GPT-Sol', type: 'terminal', sessionId: shell.id }], {
+    const dispatcher = new Dispatcher(registry, requests, undefined, () => [{ nodeId, title: 'GPT-Sol', type: 'terminal', sessionId: shell.id }], {
       deliveryLaunchBaseline: () => ({ promptRevision: 1, promptSeq: 1 }), preset: () => ({ delivery: 'tui', detector: 'codex', hooks: false }), adapters: { codex: createCodexAdapter() },
       terminal: {
         now: () => clock, async sleep(ms) { clock += ms },

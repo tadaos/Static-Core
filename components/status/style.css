@@ -1,9 +1,0 @@
-body { margin: 0; padding: 14px; font: 13px var(--stcore-font, IBM Plex Sans, Segoe UI, system-ui, sans-serif); color: var(--stcore-fg, #e6f9f7); background: var(--stcore-bg, #090c10); }
-h1 { margin: 0 0 6px; font-size: 18px; }
-h1::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%; background: var(--stcore-muted, #778283); vertical-align: 1px; }
-h1[data-indicator=none]::before { background: var(--stcore-accent2, #4fd1c5); }
-h1[data-indicator=minor]::before, h1[data-indicator=maintenance]::before { background: var(--stcore-warn, #e6d94c); }
-h1[data-indicator=major]::before, h1[data-indicator=critical]::before { background: var(--stcore-danger, #ff4d6d); }
-p { margin: 0 0 8px; color: var(--stcore-muted, #778283); font-size: 12px; }
-button { font: inherit; color: inherit; background: var(--stcore-surface, #1d1f23); border: 1px solid var(--stcore-border, #35351c); border-radius: var(--stcore-radius, 3px); padding: 5px 10px; cursor: pointer; }
-button:focus-visible { outline: 2px solid var(--stcore-accent, #e6d94c); outline-offset: 1px; }

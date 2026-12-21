@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto'
 import { runInNewContext } from 'node:vm'
 import { ComponentBinding, ComponentManifest, COMPONENT_EXPOSE_RATE } from '../../../packages/protocol/components'
 import { ComponentReadApi } from './api'
-import { ComponentAgents } from './agents'
 import { ComponentRouter } from './router'
 import { ComponentBridge, type ComponentPort } from './bridge'
 import { ComponentExposed } from './exposed'
@@ -14,8 +13,7 @@ const binding = (workspaceId: string = randomUUID(), nodeId: string = randomUUID
 // A JSON string value whose JSON text is exactly n bytes (the quotes count).
 const sized = (n: number) => 'x'.repeat(n - 2)
 function setup() {
-  const agents = new ComponentAgents({ registry: { list: () => [], agentForCard: () => undefined }, activity: () => 'unknown', cards: () => [] })
-  const api = new ComponentReadApi({ workspace: id => ({ id, name: 'Workspace', cwd: '/w' }), decision: () => false, agents, theme: () => ({}) })
+  const api = new ComponentReadApi({ workspace: id => ({ id, name: 'Workspace', cwd: '/w' }), decision: () => false, theme: () => ({}) })
   const changed = vi.fn()
   let now = 1_000_000
   const exposed = new ComponentExposed({ now: () => now, changed })

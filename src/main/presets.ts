@@ -98,11 +98,6 @@ export function splitCommand(text: string): { tokens: { value: string; end: numb
 export function runsBinary(tokens: { value: string }[], binary: string) {
   return (tokens[0]?.value.split(/[\\/]/).pop() ?? '').replace(/\.(exe|cmd|ps1)$/i, '').toLowerCase() === binary.toLowerCase()
 }
-// A simple command (not compound) that starts with the preset's binary: a run the card can identify (§4).
-export function startsPreset(command: string, binary: string | null) {
-  const { tokens, compound, unclosed } = splitCommand(command)
-  return !!binary && !compound && !unclosed && runsBinary(tokens, binary)
-}
 const RESUME_FLAGS =new Set(['--resume', '-r', '--continue', '--session', '--conversation'])
 export type ResumeLine = { line: string; resume: 'exact' | 'none' | 'indeterminate'; reason?: AutoResumeReason; detailCode?: AutoResumeDetailCode }
 // The line Continuar (and the A3 boot) types for a card (§3). Indeterminate: the startup alone, with why as closed

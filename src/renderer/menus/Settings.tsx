@@ -5,11 +5,11 @@ import { withoutNoteText } from '../note-layout'
 import { PRESETS, applyTheme, loadTheme } from '../theme'
 import { Modal } from './Modal'
 
-// Configurações (spec §10): Temas and Conexões. Templates stay out (an open decision, §13). Credenciais and the theme
-// editor open their own dialogs from here.
+// Configurações (spec §10): Temas and Conexões. Templates stay out (an open decision, §13). The theme
+// editor opens its own dialog from here.
 const TABS = [['themes', 'Temas'], ['connections', 'Conexões'], ['usage', 'Uso das IAs']] as const
 type Tab = typeof TABS[number][0]
-export function Settings({ workspace, onClose, onThemeEditor, onCredentials, onConnectionsChanged }: { workspace?: Workspace; onClose(): void; onThemeEditor(): void; onCredentials(): void; onConnectionsChanged(workspaceId: string, layout: Workspace['layout']): void }) {
+export function Settings({ workspace, onClose, onThemeEditor, onConnectionsChanged }: { workspace?: Workspace; onClose(): void; onThemeEditor(): void; onConnectionsChanged(workspaceId: string, layout: Workspace['layout']): void }) {
   const [tab, setTab] = useState<Tab>('themes')
   const [theme, setTheme] = useState(loadTheme)
   const tabs = useRef<(HTMLButtonElement | null)[]>([])
@@ -31,7 +31,7 @@ export function Settings({ workspace, onClose, onThemeEditor, onCredentials, onC
       <div className="theme-cards">{PRESETS.map(preset => <button key={preset.name} type="button" className="theme-card" aria-pressed={theme.name === preset.name} onClick={() => { applyTheme(preset); setTheme(preset) }}
         style={{ background: preset.bg, color: preset.accent, borderColor: theme.name === preset.name ? preset.accent : undefined }}>
         <span>{preset.name}</span><i style={{ background: preset.accent }}/><i style={{ background: preset.accent2 }}/></button>)}</div>
-      <div className="settings-row"><button type="button" onClick={onThemeEditor}>Editor de tema…</button><button type="button" onClick={onCredentials}>Credenciais…</button></div>
+      <div className="settings-row"><button type="button" onClick={onThemeEditor}>Editor de tema…</button></div>
     </div>}
     {tab === 'connections' && <div role="tabpanel" id="settings-panel-connections" aria-labelledby="settings-tab-connections" className="settings-panel">
       <h3 className="settings-title">Conexões</h3>

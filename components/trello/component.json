@@ -602,7 +602,7 @@
     {
       "key": "actions",
       "label": "Ações",
-      "description": "Todas as escritas dos cartões, se estão disponíveis e exemplos de stcore component act. Com a concessão do usuário saem direto; sem ela, cada uso espera a faixa. Excluir pede sempre, salvo Excluir sem perguntar."
+      "description": "Todas as escritas dos cartões, se estão disponíveis e exemplos de stcore component act (num card de agente, a ferramenta component_act). Com a concessão do usuário saem direto; sem ela, cada uso espera a faixa. Excluir pede sempre, salvo Excluir sem perguntar."
     }
   ],
   "messages": {

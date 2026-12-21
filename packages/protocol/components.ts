@@ -437,6 +437,8 @@ export const ComponentManifest = z.object({
   icon: z.enum(['agents', 'context', 'git', 'storage', 'globe', 'jira', 'component']),
   defaultSize: z.object({ width: z.number().int().min(160).max(2048), height: z.number().int().min(160).max(2048) }).strict(),
   requests: z.object({
+    // Removed in 2026-12-21 (§6.4 §8): still accepted so an installed package that declares them keeps opening, and
+    // ignored: no grant is asked for them and no method or event answers to them.
     agents: z.boolean().optional(),
     context: z.boolean().optional(),
     git: z.boolean().optional(),
@@ -462,7 +464,7 @@ export const ComponentManifest = z.object({
   // package whose origin is that id (both ways); a -copy suffix alone proves nothing. In an exported package it is
   // documentation only: studio:import drops it (the review says so), so only the app's duplicate sets provenance.
   origin: ComponentId.optional()
-}).strict().refine(value => !value.requests.context || value.requests.agents === true)
+}).strict()
   .refine(value => !value.exposes || new Set(value.exposes.map(expose => expose.key)).size === value.exposes.length, { message: 'exposes keys must be unique', path: ['exposes'] })
   .refine(value => !value.settings || new Set(value.settings.map(setting => setting.key)).size === value.settings.length, { message: 'settings keys must be unique', path: ['settings'] })
   .refine(value => !value.secrets || new Set(value.secrets.map(secret => secret.key)).size === value.secrets.length, { message: 'secrets keys must be unique', path: ['secrets'] })
@@ -529,12 +531,11 @@ export const ComponentAgent = z.object({
   agent: z.object({ id: z.string().uuid(), generation: z.number().int().positive() }).strict().nullable()
 }).strict()
 export type ComponentAgent = z.infer<typeof ComponentAgent>
-export const ComponentContext = z.object({ state: z.literal('unknown') }).strict()
 export const ComponentWorkspaceInfo = z.object({
   id: z.string().uuid(), name: z.string().max(128), cwd: z.string().optional()
 }).strict()
 // GT2 (§25.11): 'git' needs the git grant; its value is ComponentGitWatchState.
-export const ComponentEventName = z.enum(['theme', 'agents', 'workspace', 'settings', 'usage', 'readers', 'actions', 'git'])
+export const ComponentEventName = z.enum(['theme', 'workspace', 'settings', 'usage', 'readers', 'actions', 'git'])
 // v2 V1 (Trello, §6.4 §20): basic, no grant. How many terminal cards are linked to this card by an edge of the
 // layout (who can read what it exposes): only the count, never ids, names or agents. A preview has no node: 0.
 export const ComponentReaders = z.object({ count: z.number().int().min(0) }).strict()
@@ -625,7 +626,7 @@ export type ComponentSecretsState = z.infer<typeof ComponentSecretsState>
 // T1: required too; missing = required && !set.
 export const ComponentSecretStatus = z.array(z.object({ key: ComponentSettingKey, set: z.boolean(), allowed: z.boolean(), required: z.boolean() }).strict())
 export type ComponentSecretStatus = z.infer<typeof ComponentSecretStatus>
-export const ComponentReadCapability = z.enum(['agents', 'context', 'git', 'storage', 'usage', 'dispatch', 'notes'])
+export const ComponentReadCapability = z.enum(['git', 'storage', 'usage', 'dispatch', 'notes'])
 // v2 V6 (§24): a note linked to this card (opaque id per instance, its card label); an append is at most this.
 export const COMPONENT_NOTE_APPEND_BYTES = 8192
 export type ComponentNoteTarget = { id: string, label: string }
@@ -634,7 +635,6 @@ export const COMPONENT_DISPATCH_BYTES = 1024
 export type ComponentDispatchTarget = { id: string, label: string, state: 'idle' | 'busy' | 'unknown' }
 export type ComponentReadCapability = z.infer<typeof ComponentReadCapability>
 const empty = z.object({}).strict()
-const agentParams = z.object({ id: z.string().uuid() }).strict()
 export const ComponentDecisionKey = z.object({
   componentId: ComponentId,
   manifestHash: z.string().regex(/^[a-f0-9]{64}$/),
@@ -651,41 +651,6 @@ export const ComponentHttpInput = z.object({
   headers: z.record(z.string().max(128), z.string().max(4096)).default({}),
   body: z.string().max(262144).optional()
 }).strict()
-export const ComponentJiraInput = z.object({
-  jql: z.string().max(2000).regex(/^[^\x00-\x1f\x7f]*$/),
-  fields: z.array(z.enum(['key', 'summary', 'status', 'assignee', 'priority', 'updated', 'issuetype'])).max(7),
-  startAt: z.number().int().min(0).max(1000000).default(0),
-  maxResults: z.number().int().min(1).max(50).default(20)
-}).strict()
-export const ComponentCredentialCreate = z.object({
-  label: z.string().min(1).max(128),
-  origin: ComponentOrigin.refine(value => {
-    try {
-      const url = new URL(value)
-      return url.protocol === 'https:' || url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)
-    } catch {
-      return false
-    }
-  }),
-  kind: z.enum(['jira-cloud', 'jira-dc']),
-  email: z.string().email().max(320).optional(),
-  token: z.string().min(1).max(8192).regex(/^[^\x00-\x1f\x7f]+$/)
-}).strict().refine(value => value.kind !== 'jira-cloud' || Boolean(value.email))
-export const ComponentCredentialRef = z.string().uuid()
-export const ComponentCredentialMetadata = z.object({
-  ref: ComponentCredentialRef,
-  label: z.string().min(1).max(128),
-  origin: ComponentOrigin,
-  kind: z.enum(['jira-cloud', 'jira-dc'])
-}).strict()
-export const ComponentCredentialDelete = z.object({ ref: ComponentCredentialRef }).strict()
-// The main resolves the live binding from workspace/node and checks the frozen proof before unselect.
-export const ComponentCredentialUnselect = z.object({
-  workspaceId: z.string().uuid(),
-  nodeId: z.string().uuid(),
-  proof: ComponentBinding.pick({ componentId: true, manifestHash: true, instance: true, generation: true }).strict()
-}).strict()
-export const ComponentCredentialList = z.array(ComponentCredentialMetadata)
 export const ComponentGitInput = z.object({
   cursor: z.string().uuid().optional(),
   limit: z.number().int().min(1).max(100).default(20)
@@ -719,9 +684,6 @@ export const ComponentRequest = z.discriminatedUnion('method', [
   request.extend({ method: z.literal('dispatch.send'), params: z.object({ requestId: z.string().uuid(), target: z.string().regex(/^[a-f0-9]{24}$/), text: z.string().max(4096) }).strict() }).strict(),
   request.extend({ method: z.literal('secrets.status'), params: empty }).strict(),
   request.extend({ method: z.literal('open'), params: ComponentOpenInput }).strict(),
-  request.extend({ method: z.literal('agents.list'), params: empty }).strict(),
-  request.extend({ method: z.literal('agents.status'), params: agentParams }).strict(),
-  request.extend({ method: z.literal('agents.context'), params: agentParams }).strict(),
   request.extend({ method: z.literal('git.log'), params: ComponentGitInput }).strict(),
   request.extend({ method: z.literal('git.status'), params: empty }).strict(),
   request.extend({ method: z.literal('git.diff'), params: ComponentGitDiffInput }).strict(),
@@ -734,7 +696,6 @@ export const ComponentRequest = z.discriminatedUnion('method', [
   request.extend({ method: z.literal('storage.set'), params: z.object({ key: ComponentStorageKey, value: z.json() }).strict() }).strict(),
   request.extend({ method: z.literal('storage.remove'), params: z.object({ key: ComponentStorageKey }).strict() }).strict(),
   request.extend({ method: z.literal('http.request'), params: ComponentHttpInput }).strict(),
-  request.extend({ method: z.literal('jira.search'), params: ComponentJiraInput }).strict(),
   request.extend({ method: z.literal('on'), params: z.object({ event: ComponentTopic }).strict() }).strict(),
   request.extend({ method: z.literal('off'), params: z.object({ event: ComponentTopic }).strict() }).strict(),
   // v1.2: key and value are checked by the host's exposed state (closed errors, never a protocol detach), so the
@@ -749,7 +710,7 @@ export const ComponentReadError = z.enum([
   'component_limit_exceeded', 'component_busy', 'component_timeout', 'component_git_unavailable',
   'component_git_not_repo', 'component_git_refused', 'component_git_binding_refused', 'component_not_found', 'component_transport_failed',
   'component_storage_quota', 'component_storage_key', 'component_http_denied',
-  'component_http_failed', 'component_credential_unavailable', 'component_jira_unavailable', 'component_cancelled',
+  'component_http_failed', 'component_credential_unavailable', 'component_cancelled',
   'component_invalid_key', 'component_invalid_value',
   // v1.3 messages (component.send, studio:preview-message): never sent to an iframe as a response.
   'component_not_accepting', 'component_not_listening'

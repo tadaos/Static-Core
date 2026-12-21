@@ -40,7 +40,7 @@ export function consoleReducer(state: ConsoleState, action: ConsoleAction): Cons
 export const filterLines = (lines: ConsoleLine[], shown: ReadonlySet<ComponentLogLevel>) => lines.filter(line => shown.has(line.level))
 export const lineTime = (at: number) => { const d = new Date(at); return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':') }
 
-// The bar of the session's requests: "A prévia pede: agents, http: <origem>, secret:<chave>". Secrets are a checkbox,
+// The bar of the session's requests: "A prévia pede: storage, http: <origem>, secret:<chave>". Secrets are a checkbox,
 // unchecked until the user checks it (undecided and denied both read as unchecked).
 export type RequestItem = { capability: string; label: string; secret: boolean; decision: ComponentGrant['decision'] }
 export function requestLabel(capability: string) {
@@ -58,9 +58,6 @@ export const requestSummary = (items: readonly RequestItem[]) => items.length ? 
 // only: the panel never has a value).
 export const SDK_METHODS: readonly [string, string][] = [
   ['workspace.info()', 'O projeto: id, nome e pasta (a pasta só com a concessão git).'],
-  ['agents.list()', 'Os terminais do projeto: nome, preset e estado (concessão agents).'],
-  ['agents.status(id)', 'O estado de um terminal (concessão agents).'],
-  ['agents.context(id)', 'O estado de contexto de um agente (concessão context).'],
   ['git.log(opts)', 'Os commits recentes do projeto: {commits, next, head: {ref, detached, oid}} (concessão git).'],
   ['git.targets()', 'Os terminais ligados ao card por aresta ({id, label, bound}) e o vínculo atual (concessão git).'],
   ['git.bind(target)', 'Faz o card seguir um terminal ligado (id de git.targets) ou volta à raiz do projeto (null); ids, cursores e consultas antigas deixam de valer (concessão git).'],
@@ -70,7 +67,6 @@ export const SDK_METHODS: readonly [string, string][] = [
   ['storage.set(key, value)', 'Guarda um valor (até 64 KiB; 1 MiB e 256 chaves no total).'],
   ['storage.remove(key)', 'Apaga um valor guardado.'],
   ['http.request(options)', 'Requisição a uma origem de requests.http concedida, sem cookies; injeta a chave só com secret:<chave>.'],
-  ['jira.search(options)', 'Receita Jira com o perfil de credencial escolhido (na prévia: indisponível).'],
   ['settings.get()', 'Os valores das configurações do manifesto neste projeto.'],
   ['settings.status()', 'Cada configuração: se é obrigatória (required) e se tem valor; obrigatória sem valor é o que falta.'],
   ['theme.get()', 'Os tokens --stcore-* atuais.'],
@@ -91,11 +87,10 @@ export const SDK_METHODS: readonly [string, string][] = [
 ]
 export const SDK_EVENTS: Record<(typeof ComponentEventName.options)[number], string> = {
   theme: 'O tema mudou (tokens novos).',
-  agents: 'A lista ou o estado dos terminais mudou.',
   workspace: 'O projeto mudou (nome, pasta).',
   settings: 'Os valores das configurações mudaram.',
   usage: 'O plano ou o uso de alguma CLI de IA mudou (concessão usage).',
-  readers: 'O número de terminais ligados ao card mudou ({count}; nunca quem).',
+  readers: 'O número de terminais e cards de agente ligados ao card mudou ({count}; nunca quem).',
   actions: 'Um recibo de ação deste card mudou (estado, status http e código; nunca os parâmetros).',
   git: 'O repositório mudou ou o vínculo do card mudou ({revision, watching, target}); chame git.status. watching false: sem vigia, use o Atualizar manual (concessão git; na prévia nunca vigia).'
 }

@@ -10,44 +10,16 @@ import hooksReview from '../fixtures/delivery/codex/hooks-review.synthetic.json'
 import scrolled from '../fixtures/delivery/codex/d49-scrolled-composer.json'
 // D50, the same test: a one-line ask of 1756 characters Codex showed as a marker.
 import pasted from '../fixtures/delivery/codex/d50-pasted-content.json'
-import type { DeliveryScreen } from './adapter'
 
 const realEnvelope = renderEnvelope({ id: '666d35fa-0000-4000-8000-000000000001', origin: 'claude-card', target: 'codex-card', body: 'diga oi; preserve  dois espaços e confira a ação; ' + 'conteúdo longo para testar omissão real. '.repeat(8), body_hash: 'a'.repeat(64) } as Request)
 const collapsed = realEnvelope.replace(/\n/g, '').slice(0, 96) + '[…]' + realEnvelope.replace(/\n/g, '').slice(-96)
 
-it.each([realEnvelope, collapsed])('recognizes synthetic Codex 0.164.0 wrapped/collapsed paste without mistaking it for a human draft (%#)', text => {
-  const adapter = createCodexAdapter(), ctx = context()
-  ctx.envelope = realEnvelope
-  ctx.baseline = deliveryScreen(codex164Inspection(), 0, null)
+it.each([realEnvelope, collapsed])('draws a synthetic Codex 0.164.0 wrapped/collapsed paste that is never an empty composer (%#)', text => {
+  const adapter = createCodexAdapter()
   const screen = deliveryScreen(codex164Inspection(text), 150, null)
   const start = screen.lines.findIndex(line => line.startsWith('› '))
   expect(screen.lines.slice(start, screen.cursor.y + 1).map(line => line.slice(2)).join('')).toBe(text.replace(/\n/g, ''))
   expect(adapter.ready(screen).ready).toBe(false)
-  expect(adapter.verify(screen, ctx)).toMatchObject({ ok: true, reason: null, proof: text === realEnvelope ? 'full-text' : 'collapsed-marker' })
-  const noFooter = structuredClone(screen)
-  noFooter.lines[noFooter.rows - 1] = ''
-  expect(adapter.verify(noFooter, ctx).ok).toBe(true)
-  expect(adapter.verify({ ...screen, humanInputRevision: 1 }, ctx)).toMatchObject({ ok: false, reason: 'human_input_changed' })
-  ctx.baseline = screen
-  expect(adapter.verify({ ...screen, seq: screen.seq + 1 }, ctx)).toMatchObject({ ok: false, reason: 'baseline_not_ready' })
-})
-
-it('rejects truncated endpoints, altered spaces and guessed collapsed markers on 0.164.0', () => {
-  const adapter = createCodexAdapter(), ctx = context()
-  ctx.envelope = realEnvelope; ctx.baseline = deliveryScreen(codex164Inspection(), 0, null)
-  // The envelope ends in a space no screen shows; truncation drops its last visible character.
-  for (const text of [realEnvelope.trimEnd().slice(0, -1), realEnvelope.replace('  dois', ' dois'), collapsed + 'extra', 'wrong' + collapsed, '[Pasted Content 1000 chars]', realEnvelope.slice(0, 20) + '…' + realEnvelope.slice(-20)]) {
-    expect(adapter.verify(deliveryScreen(codex164Inspection(text), 150, null), ctx).ok).toBe(false)
-  }
-})
-
-it('tolerates spaces trimmed by terminal inspection only at visual wrap boundaries', () => {
-  const adapter = createCodexAdapter(), ctx = context()
-  ctx.envelope = 'STCORE_REQUEST_V1 ' + 'a'.repeat(52) + ' ' + 'b'.repeat(100) + '\nReply exactly to this request.'
-  ctx.baseline = deliveryScreen(codex164Inspection(), 0, null)
-  const raw = codex164Inspection(ctx.envelope)
-  raw.lines = raw.lines.map(line => line.trimEnd())
-  expect(adapter.verify(deliveryScreen(raw, 150, null), ctx).proof).toBe('full-text')
 })
 
 it.each(['wrapped', 'collapsed', 'no-footer', 'human-draft', 'human-edit'] as const)('Codex 0.164.0 host sends Enter only for its visible paste: %s', async mode => {
@@ -94,15 +66,10 @@ it('enables screen submission and recognizes only an empty, styled, idle compose
   expect(adapter.ready(deliveryScreen(overlay, 0, null)).ready).toBe(false)
 })
 
-it('proves full text with whitespace and LF intact, never a truncated or guessed collapsed marker', () => {
+it('confirms only the exact correlated hook; an unchanged screen proves nothing', () => {
   const adapter = createCodexAdapter()
   const ctx = context()
   ctx.baseline = deliveryScreen(codexInspection(), 0, null)
-  expect(adapter.verify(deliveryScreen(codexInspection(ctx.envelope), 0, null), ctx).proof).toBe('full-text')
-  for (const text of [ctx.envelope.slice(0, -1), ctx.envelope.replace('  ', ' '), '[Pasted text #1 +1 lines]']) {
-    expect(adapter.verify(deliveryScreen(codexInspection(text), 0, null), ctx).ok).toBe(false)
-  }
-  expect(adapter.verify(ctx.baseline, ctx).ok).toBe(false)
   expect(adapter.confirm(hook(), ctx).ok).toBe(true)
   expect(adapter.confirm(hook({generation:2}), ctx).ok).toBe(false)
   expect(adapter.confirm(hook({prompt:ctx.envelope + 'x'}), ctx).ok).toBe(false)
@@ -120,7 +87,6 @@ it('classifies synthetic hook review before overlay/composer guards and never tr
   const adapter = createCodexAdapter()
   const screen = deliveryScreen(hooksReviewInspection(), 0, null)
   expect(adapter.ready(screen)).toEqual({ ready: false, reason: 'hooks_review' })
-  expect(adapter.verify(screen, context())).toMatchObject({ ok: false, reason: 'hooks_review' })
   const ordinary = codexInspection('Please review hooks in the project')
   expect(adapter.ready(deliveryScreen(ordinary, 0, null)).reason).toBe('cursor_not_at_start')
 })
@@ -130,7 +96,6 @@ it('recognizes the update menu and other numbered choices as waiting for the use
   for (const menu of [UPDATE_MENU, UPDATE_MENU.map(line => line.replace('enter continue · esc skip', 'Press enter to continue'))]) {
     const screen = deliveryScreen(codexMenuInspection(menu), 0, null)
     expect(adapter.ready(screen)).toEqual({ ready: false, reason: 'update_choice' })
-    expect(adapter.verify(screen, context())).toMatchObject({ ok: false, reason: 'update_choice' })
   }
   const other = deliveryScreen(codexMenuInspection(['  Allow Codex to work in this folder?', '', '› 1. Yes, continue', '  2. No, quit', '', '  Press enter to confirm']), 0, null)
   expect(adapter.ready(other)).toEqual({ ready: false, reason: 'numbered_choice' })
@@ -162,23 +127,11 @@ it('finds the end of a long paste in a scrolled composer before the cursor, neve
   expect(tailBeforeCursor('› ', text)).toBe(false)
 })
 
-it('proves a long paste Codex collapsed into "[Pasted Content N chars]", counted without the arrows it drops, only when new and alone on the composer row (D50)', () => {
-  const adapter = createCodexAdapter(), ctx = context()
-  ctx.envelope = pasted.envelope; ctx.baseline = deliveryScreen(codex164Inspection(), 0, null)
-  const screen: DeliveryScreen = { ...pasted, rows: pasted.viewport.rows, cols: pasted.viewport.cols, bracketedPaste: true, altScreen: true, parsedAt: 150, lastTypedAt: null, humanInputRevision: 0, promptRevision: 0, promptSeq: 0, exited: false }
-  // The capture: 1756 characters, four of them '→', shown as 1752.
-  expect([...pasted.envelope].length).toBe(1756)
-  expect(adapter.verify(screen, ctx)).toMatchObject({ ok: true, proof: 'collapsed-marker' })
-  const shown = (text: string) => { const s = structuredClone(screen); s.lines[24] = s.lines[24].replace('[Pasted Content 1752 chars]', text); return s }
-  expect(adapter.verify(shown('[Pasted Content 1756 chars]'), ctx).ok).toBe(true)
-  for (const text of ['[Pasted Content 1751 chars]', '[Pasted Content 1753 chars]', '[Pasted Content 1752 chars] x', '[Pasted text #1]', '[Pasted Content chars]']) {
-    expect(adapter.verify(shown(text), ctx)).toMatchObject({ ok: false, reason: 'paste_mismatch' })
-  }
-  // A marker the baseline already showed (in history or a draft) is not this paste.
-  const before = codex164Inspection()
-  before.lines[0] = '› [Pasted Content 1752 chars]'
-  expect(adapter.verify(screen, { ...ctx, baseline: deliveryScreen(before, 0, null) })).toMatchObject({ ok: false, reason: 'paste_mismatch' })
-  // Another envelope with the same marker does not count.
-  expect(adapter.verify(screen, { ...ctx, envelope: pasted.envelope.replace('→', '-') })).toMatchObject({ ok: false })
-  expect(adapter.verify(screen, { ...ctx, envelope: pasted.envelope + 'x' })).toMatchObject({ ok: false })
+// D50: a long one-line paste Codex collapsed into "[Pasted Content N chars]" (1756 characters, four of them '→', shown
+// as 1752): the marker before the cursor is the text still in the composer.
+it('finds the marker of a long paste Codex collapsed before the cursor (D50 capture)', () => {
+  const before = pasted.lines[pasted.cursor.y].slice(0, pasted.cursor.x)
+  expect(before).toBe('› [Pasted Content 1752 chars]')
+  expect(tailBeforeCursor(before, pasted.envelope)).toBe(true)
+  expect(tailBeforeCursor(before + ' x', pasted.envelope)).toBe(false)
 })

@@ -7,7 +7,6 @@ import { runInNewContext } from 'node:vm'
 import { migrate } from '../database'
 import { ComponentBinding, ComponentManifest, ComponentRequest, componentSettingsMissing, componentSettingsResolved } from '../../../packages/protocol/components'
 import { ComponentSettings, componentSettingsHandlers } from './settings'
-import { ComponentAgents } from './agents'
 import { ComponentReadApi } from './api'
 import { ComponentRouter } from './router'
 import { componentSdk } from './protocol'
@@ -33,7 +32,7 @@ function setup() {
 describe('component settings: manifest v1.1', () => {
   it('keeps v1 manifests (no settings) and the factory packages valid', async () => {
     expect(ComponentManifest.safeParse(base).success).toBe(true)
-    for (const id of ['hello', 'status', 'tasks']) {
+    for (const id of ['hello', 'tasks', 'usage', 'trello', 'git']) {
       const text = await readFile(path.join(__dirname, '..', '..', '..', 'components', id, 'component.json'), 'utf8')
       expect(ComponentManifest.safeParse(JSON.parse(text)).success).toBe(true)
     }
@@ -183,7 +182,7 @@ describe('component settings: router and SDK', () => {
   function route() {
     const s = setup()
     const theme = { '--stcore-bg': '#090c10', '--stcore-accent': '#e6d94c' }
-    const api = new ComponentReadApi({ workspace: id => ({ id, name: 'Test', cwd: '.' }), decision: () => false, agents: new ComponentAgents({ registry: { list: () => [], agentForCard: () => undefined }, cards: () => [] }), theme: () => theme, settings: s.settings })
+    const api = new ComponentReadApi({ workspace: id => ({ id, name: 'Test', cwd: '.' }), decision: () => false, theme: () => theme, settings: s.settings })
     const router = new ComponentRouter(api)
     const binding = (componentId = 'demo') => ComponentBinding.parse({ workspaceId: s.workspaceId, nodeId: randomUUID(), componentId, manifestHash: 'a'.repeat(64), instance: randomUUID(), generation: 1 })
     const connect = (value: ComponentBinding, own = manifest) => {

@@ -1,5 +1,4 @@
 import { ComponentUsageState, componentOpenUrl, componentSettingsStatus, type ComponentReaders, type ComponentDispatchTarget, type ComponentBinding, type ComponentManifest, type ComponentRequest } from '../../../packages/protocol/components'
-import type { ComponentAgents } from './agents'
 import { ComponentGit } from './git'
 import { GitWatchHub } from './git-watch'
 import { createHash } from 'node:crypto'
@@ -35,7 +34,6 @@ export class ComponentReadApi {
     workspace: (workspaceId: string) => ComponentWorkspace
     // Must read the persisted decision for this exact tuple; no instance-only or id-only fallback.
     decision: (key: ComponentDecision) => boolean
-    agents: ComponentAgents
     theme: () => Record<string, string>
     storage?: ComponentStorage
     http?: ComponentHttp
@@ -163,13 +161,6 @@ export class ComponentReadApi {
         await this.deps.openExternal(url.href)
         return null
       }
-      case 'agents.list':
-        return this.deps.agents.list(workspace.id)
-      case 'agents.status':
-        return this.deps.agents.status(workspace.id, request.params.id)
-      case 'agents.context':
-        this.deps.agents.status(workspace.id, request.params.id)
-        return { state: 'unknown' as const }
       // GT1/GT2 (§25): the repository is resolved by the main from the card's binding (the workspace's cwd or the
       // bound terminal's); an answer computed under a binding that changed meanwhile is never delivered.
       case 'git.log':
@@ -203,9 +194,6 @@ export class ComponentReadApi {
       case 'http.request':
         if (!this.deps.http) throw new Error('component_permission_denied')
         return this.deps.http.request(binding, request.params, signal)
-      case 'jira.search':
-        if (!this.deps.http) throw new Error('component_permission_denied')
-        return this.deps.http.jira(binding, request.params, signal)
       // The grant is the router's ('usage'). refresh asks the service for a reading (its cooldown applies) without
       // waiting for it: a CLI may take longer than the router's 10 s, so the call returns the current state and the
       // reading arrives as a 'usage' event.
@@ -338,7 +326,7 @@ export class ComponentReadApi {
     const count = this.deps.readers(binding.workspaceId, binding.nodeId)
     return { count: Number.isInteger(count) && count > 0 ? count : 0 }
   }
-  async snapshot(binding: ComponentBinding, event: 'theme' | 'agents' | 'workspace' | 'settings' | 'usage' | 'readers' | 'actions' | 'git', manifest?: ComponentManifest) {
+  async snapshot(binding: ComponentBinding, event: 'theme' | 'workspace' | 'settings' | 'usage' | 'readers' | 'actions' | 'git', manifest?: ComponentManifest) {
     this.workspace(binding)
     if (event === 'git') return this.gitEvent(binding)
     if (event === 'theme') return this.deps.theme()
@@ -346,7 +334,6 @@ export class ComponentReadApi {
     if (event === 'readers') return this.readers(binding)
     if (event === 'usage') return this.usage()
     if (event === 'settings') return this.settings(binding, manifest)
-    if (event === 'agents') return this.deps.agents.list(binding.workspaceId)
     return this.invoke(binding, { version: 1, kind: 'request', requestId: binding.instance, method: 'workspace.info', params: {} })
   }
 }

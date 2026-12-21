@@ -1,8 +1,0 @@
-{
-  "schemaVersion": 1,
-  "id": "status",
-  "name": "Status do GitHub",
-  "icon": "globe",
-  "defaultSize": { "width": 320, "height": 220 },
-  "requests": { "http": ["https://www.githubstatus.com"] }
-}

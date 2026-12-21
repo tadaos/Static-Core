@@ -35,7 +35,7 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
     const workspaceId = id.parse(workspace), { name, cwd } = z.object({ name: WorkspaceNameSchema, cwd: z.string().trim().min(1).max(1024) }).strict().parse(input)
     if (!isAbsolute(cwd) || !isDirectory(cwd)) throw new Error('A pasta do projeto precisa ser um caminho absoluto existente')
     store.rename(workspaceId, name); store.setCwd(workspaceId, cwd)
-    links.componentEvent(workspaceId, 'workspace')
+    links.componentEvent(workspaceId)
     return store.workspace(workspaceId)
   })
   handle('workspace:pick-folder', async (workspace) => {
@@ -62,7 +62,7 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
       if (left) throw new Error(`${left === 1 ? '1 terminal não encerrou' : `${left} terminais não encerraram`}: o projeto continua aberto; tente Fechar de novo`)
       store.setClosed(workspaceId, true)
       files?.deactivate(workspaceId)
-      links.componentEvent(workspaceId, 'workspace')
+      links.componentEvent(workspaceId)
     } finally { closing.delete(workspaceId); publishLive() }
   })
   handle('workspace:reopen', workspace => {
@@ -79,15 +79,13 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
     interruptPortals(workspaceId)
     if (files) await files.removeWorkspace(workspaceId)
     else store.remove(workspaceId)
-    links.componentEvent(workspaceId, 'workspace')
+    links.componentEvent(workspaceId)
   })
   // Live terminals by workspace (the sidebar's indicator), sent when a terminal starts or ends.
   handle('workspace:live', () => liveCounts())
   function liveCounts() { return Object.fromEntries(store.list().map(workspace => [workspace.id, registry.list(workspace.id).filter(session => session.active && !session.shellId).length])) }
-  // A terminal starting or ending also changes what a component sees of the project's agents.
   function publishLive() {
     if (!window.isDestroyed()) window.webContents.send('workspace:live', liveCounts())
-    for (const workspace of store.list()) links.componentEvent(workspace.id, 'agents')
   }
   links.publishLive = publishLive
   // Nodes main created (terminal:create) that the renderer has not saved yet: it learns them when the call returns,
@@ -106,8 +104,6 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
     // The title is main's (plano-nomes-unicos): a saved node keeps its own, a new one is made unique.
     const titles = settleTitles(final, saved, sent)
     const canonical = store.saveLayout(workspaceId, cards.withProviderIds(workspaceId, final))
-    // Card names are part of a component's agents; a move, a resize or an edge is not (componentCards compares).
-    links.componentCards(workspaceId)
     // The grid as saved (reconciled with main's cards) and whether the one sent was accepted: the renderer settles on it.
     return { titles, grid: canonical.grid, gridAccepted: canonical.gridAccepted }
   })

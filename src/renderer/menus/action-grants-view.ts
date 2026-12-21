@@ -4,7 +4,7 @@ import type { ActionGrantEdit, ActionGrantView, ComponentPresetResult } from '..
 export type GrantActor = ActionGrantEdit['actor']
 export const ACTORS: { actor: GrantActor, label: string, hint: string }[] = [
   { actor: 'component', label: 'Este card', hint: 'Quando o próprio componente pede (um clique dentro dele não prova que foi você).' },
-  { actor: 'agent', label: 'Agentes ligados', hint: 'Agentes de terminais ligados a este card por uma aresta, via stcore component act.' }
+  { actor: 'agent', label: 'Agentes ligados', hint: 'Agentes ligados a este card por uma aresta (terminais com agente e cards de agente), via stcore component act ou a ferramenta component_act.' }
 ]
 export const SCOPE_MISSING = 'Escolha o quadro no card primeiro: a permissão vale para o quadro escolhido.'
 export const DESTRUCTIVE_NOTE = 'Irreversível: com isto ligado, exclusões definitivas saem sem a faixa. Desligado, cada exclusão pede a sua aprovação.'

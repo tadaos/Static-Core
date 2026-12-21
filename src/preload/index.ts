@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { NOTE_OPEN_LINK } from '../../packages/protocol/note-link'
 import { NOTE_LOAD_IMAGE } from '../../packages/protocol/note-image'
-import type { AutoResumeProgress, CanvasCardChanged, DesktopApi, NoteCardChanged, NoteChanged, PortalNode, PortalProgress, TerminalEvent } from '../../packages/protocol'
+import type { AutoResumeProgress, CanvasCardChanged, DesktopApi, NoteChanged, PortalNode, PortalProgress, TerminalEvent } from '../../packages/protocol'
 const api: DesktopApi = {
   loadNoteImage: url => ipcRenderer.invoke(NOTE_LOAD_IMAGE, url),
   openNoteLink: url => ipcRenderer.invoke(NOTE_OPEN_LINK, url),
@@ -17,10 +17,7 @@ const api: DesktopApi = {
   saveLayout: (id, layout) => ipcRenderer.invoke('layout:save', id, layout),
   saveNote: (workspace, id, content, revision) => ipcRenderer.invoke('note:save', workspace, id, content, revision),
   onNoteChanged: callback => { const listener = (_event: unknown, change: NoteChanged) => callback(change); ipcRenderer.on('note:changed', listener); return () => ipcRenderer.removeListener('note:changed', listener) },
-  onNoteCard: callback => { const listener = (_event: unknown, change: NoteCardChanged) => callback(change); ipcRenderer.on('note:card', listener); return () => ipcRenderer.removeListener('note:card', listener) },
   onCanvasCard: callback => { const listener = (_event: unknown, change: CanvasCardChanged) => callback(change); ipcRenderer.on('canvas:card', listener); return () => ipcRenderer.removeListener('canvas:card', listener) },
-  launch: input => ipcRenderer.invoke('terminal:launch', input),
-  roles: workspace => ipcRenderer.invoke('role:list', workspace),
   snapshot: id => ipcRenderer.invoke('terminal:snapshot', id),
   input: (id, data) => ipcRenderer.invoke('terminal:input', id, data),
   prefill: (id, text) => ipcRenderer.invoke('terminal:prefill', id, text),
@@ -72,7 +69,6 @@ const api: DesktopApi = {
   fileAgentTargets: ref => ipcRenderer.invoke('file:agent-targets', ref),
   fileAgentRequestPreview: input => ipcRenderer.invoke('file:agent-request-preview', input),
   fileAskAgent: input => ipcRenderer.invoke('file:ask-agent', input),
-  fileAgentRequestState: input => ipcRenderer.invoke('file:agent-request-state', input),
   fileAgentRequests: input => ipcRenderer.invoke('file:agent-requests', input),
   onFileAgentRequestChanged: callback => {
     const listener = (_event: unknown, change: Parameters<typeof callback>[0]) => callback(change)
@@ -103,8 +99,6 @@ const api: DesktopApi = {
   componentSecretAdopt: (workspaceId, componentId, key, from) => ipcRenderer.invoke('component:secret-adopt', { workspaceId, componentId, key, from }),
   componentAuthorize: (workspace, node, proof, capability, allowed) => ipcRenderer.invoke('component:authorize', workspace, node, proof, capability, allowed),
   componentRevoke: (workspace, node, proof, capability) => ipcRenderer.invoke('component:revoke', workspace, node, proof, capability),
-  componentCredential: (workspace, node, proof, ref) => ipcRenderer.invoke('component:credential', workspace, node, proof, ref),
-  componentCredentialUnselect: (workspaceId, nodeId, proof) => ipcRenderer.invoke('component:credential:unselect', { workspaceId, nodeId, proof }),
   componentSettingsGet: (workspaceId, componentId) => ipcRenderer.invoke('component:settings-get', { workspaceId, componentId }),
   componentSettingsSet: (workspaceId, componentId, values) => ipcRenderer.invoke('component:settings-set', { workspaceId, componentId, values }),
   componentSecretsState: (workspaceId, componentId) => ipcRenderer.invoke('component:secrets-state', { workspaceId, componentId }),
@@ -152,9 +146,6 @@ const api: DesktopApi = {
   onStudioPreviewRevoked: callback => { const listener = (_event: unknown, revoked: Parameters<typeof callback>[0]) => callback(revoked); ipcRenderer.on('studio:preview-revoked', listener); return () => ipcRenderer.removeListener('studio:preview-revoked', listener) },
   onStudioPreviewEscape: callback => { const listener = (_event: unknown, event: Parameters<typeof callback>[0]) => callback(event); ipcRenderer.on('studio:preview-escape', listener); return () => ipcRenderer.removeListener('studio:preview-escape', listener) },
   onStudioPreviewExposed: callback => { const listener = (_event: unknown, view: Parameters<typeof callback>[0]) => callback(view); ipcRenderer.on('studio:preview-exposed', listener); return () => ipcRenderer.removeListener('studio:preview-exposed', listener) },
-  credentialsList: () => ipcRenderer.invoke('credentials:list'),
-  credentialsCreate: input => ipcRenderer.invoke('credentials:create', input),
-  credentialsDelete: ref => ipcRenderer.invoke('credentials:delete', { ref }),
   onComponentEscape: callback => { const listener = (_event: unknown, node: Parameters<typeof callback>[0]) => callback(node); ipcRenderer.on('component:escape', listener); return () => ipcRenderer.removeListener('component:escape', listener) },
   onPortalProgress: callback => { const listener = (_event: unknown, progress: PortalProgress) => callback(progress); ipcRenderer.on('portal:progress', listener); return () => ipcRenderer.removeListener('portal:progress', listener) },
   onPortalDeactivate: callback => { const listener = (_event: unknown, node: PortalNode) => callback(node); ipcRenderer.on('portal:deactivate', listener); return () => ipcRenderer.removeListener('portal:deactivate', listener) },

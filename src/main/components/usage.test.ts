@@ -2,9 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { ComponentDecisionKey, ComponentManifest, ComponentRequest, ComponentUsageState, type ComponentBinding } from '../../../packages/protocol/components'
 import { ComponentReadApi, type ComponentUsageSource } from './api'
-import { ComponentAgents } from './agents'
 import { ComponentRouter } from './router'
-import { SessionRegistry } from '../session-registry'
 import { asked } from '../wiring/component-grants'
 import type { UsageState } from '../usage/types'
 
@@ -25,7 +23,6 @@ function setup(options: { usage?: ComponentUsageSource | null; requests?: Record
   const api = new ComponentReadApi({
     workspace: id => ({ id, name: 'W', cwd: '/p' }),
     decision: key => granted.has(key.capability),
-    agents: new ComponentAgents({ registry: new SessionRegistry('pipe'), cards: () => [] }),
     theme: () => ({}),
     ...(options.usage === null ? {} : { usage: options.usage ?? source }),
   })

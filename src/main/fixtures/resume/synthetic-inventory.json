@@ -1,9 +1,0 @@
-{
-  "source": "Synthetic ownership fixture; no real conversation or filesystem capture",
-  "entry": {
-    "id": "11111111-1111-4111-8111-111111111111",
-    "cwd": "c:\\REPO",
-    "revision": "new",
-    "evidenceKey": "operation:agent:1"
-  }
-}

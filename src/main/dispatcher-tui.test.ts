@@ -22,7 +22,7 @@ it('captures not-ready reason transitions once per terminal, including a changed
   let reason = 'no_composer'
   const captured: CaptureEntry[] = []
   const raw = codexInspection()
-  const dispatcher = new Dispatcher(registry, requests, {}, undefined,
+  const dispatcher = new Dispatcher(registry, requests, undefined,
     () => [{ nodeId, title: 'target', type: 'terminal', sessionId: target.id }], {
       deliveryLaunchBaseline: () => ({ promptRevision: 1, promptSeq: 1 }),
       preset: () => ({ delivery: 'tui', detector: 'codex', hooks: true }),
@@ -71,7 +71,7 @@ for (const provider of ['claude','codex'] as const) {
     let content: string | undefined
     let entered = false
     const writes: string[] = []
-    const dispatcher = new Dispatcher(registry, requests, {}, undefined, () => [
+    const dispatcher = new Dispatcher(registry, requests, undefined, () => [
       {nodeId,title:'target',type:'terminal',sessionId:shell.id}
     ], {
       deliveryLaunchBaseline: () => ({promptRevision:1,promptSeq:1}),
@@ -130,7 +130,7 @@ it('a Codex update menu holds the queue without any key, and the card and the se
   const nodeId = randomUUID()
   let clock = 100000, menu = true
   const writes: string[] = []
-  const dispatcher = new Dispatcher(registry, requests, {}, undefined, () => [{nodeId,title:'GPT-Sol',type:'terminal',sessionId:shell.id}], {
+  const dispatcher = new Dispatcher(registry, requests, undefined, () => [{nodeId,title:'GPT-Sol',type:'terminal',sessionId:shell.id}], {
     deliveryLaunchBaseline: () => ({promptRevision:1,promptSeq:1}),
     preset: () => ({delivery:'tui',detector:'codex',hooks:true}),
     adapters: {codex:createCodexAdapter()},
@@ -182,7 +182,7 @@ it.each(['modal','truncated'] as const)('keeps %s safe without blind Enter or re
   let clock = 100000
   let content: string | undefined
   const writes:string[] = []
-  const dispatcher = new Dispatcher(registry,requests,{},undefined,()=>[{nodeId,title:'target',type:'terminal',sessionId:target.id}],{
+  const dispatcher = new Dispatcher(registry,requests,undefined,()=>[{nodeId,title:'target',type:'terminal',sessionId:target.id}],{
     deliveryLaunchBaseline:()=>({promptRevision:1,promptSeq:1}),
     preset:()=>({delivery:'tui',detector:'codex',hooks:true}),
     adapters:{codex:createCodexAdapter()},

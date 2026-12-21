@@ -1,11 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createServer, type Server, type RequestListener } from 'node:http'
 import { once } from 'node:events'
-import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
-import { ComponentBinding, ComponentHttpInput, ComponentJiraInput, ComponentCredentialCreate, ComponentCredentialUnselect } from '../../../packages/protocol/components'
-import { migrate } from '../database'
-import { ComponentCredentials } from './credentials'
+import { ComponentBinding, ComponentHttpInput } from '../../../packages/protocol/components'
 import { ComponentHttp } from './http'
 
 const servers: Server[] = []
@@ -24,14 +21,7 @@ async function serve(handler: RequestListener) {
   await once(server, 'listening')
   return `http://127.0.0.1:${(server.address() as { port: number }).port}`
 }
-function credentials() {
-  const db = new DatabaseSync(':memory:')
-  migrate(db)
-  db.prepare('INSERT INTO workspaces(id,name,cwd,layout) VALUES(?,?,?,?)').run(binding.workspaceId, 'Test', '.', '{}')
-  const safe = { isEncryptionAvailable: vi.fn(() => true), encryptString: vi.fn((value: string) => Buffer.from(`encrypted:${value}`)), decryptString: vi.fn((value: Buffer) => value.toString().slice(10)) }
-  return { db, safe, service: new ComponentCredentials(db, safe) }
-}
-describe('component mediated HTTP and host credentials', () => {
+describe('component mediated HTTP', () => {
   it('rejects non-global IPv6, 6to4 and .local. before contacting the transport', async () => {
     const fetcher = vi.fn(fetch)
     for (const address of ['2::1', '3:4::', '2002:7f00:1::', '2002:a00:1::']) {
@@ -57,28 +47,6 @@ describe('component mediated HTTP and host credentials', () => {
     await dispatched
     controller.abort('component_permission_denied')
     await asserted
-  })
-  it('requires HTTPS for credentials except explicit HTTP localhost and unselects only the profile tuple', () => {
-    const input = { label: 'Jira', origin: 'https://jira.test', kind: 'jira-dc', token: 'secret' }
-    for (const origin of ['http://jira.test', 'http://10.0.0.1', 'http://localhost.evil', 'http://[::1]']) {
-      expect(ComponentCredentialCreate.safeParse({ ...input, origin }).success).toBe(false)
-    }
-    for (const origin of ['https://jira.test', 'http://localhost:8080', 'http://127.0.0.1:8080']) {
-      expect(ComponentCredentialCreate.safeParse({ ...input, origin }).success).toBe(true)
-    }
-    const s = credentials()
-    const profile = s.service.create(input)
-    const other = { ...binding, manifestHash: 'b'.repeat(64) }
-    s.service.select(binding, profile.ref)
-    s.service.select(other, profile.ref)
-    s.service.unselect(binding)
-    s.service.unselect(binding)
-    expect(s.service.selected(binding)).toBeUndefined()
-    expect(s.service.selected(other)?.ref).toBe(profile.ref)
-    expect(s.service.list()).toEqual([profile])
-    const { componentId, manifestHash, instance, generation } = binding
-    expect(ComponentCredentialUnselect.parse({ workspaceId: binding.workspaceId, nodeId: binding.nodeId, proof: { componentId, manifestHash, instance, generation } })).toBeDefined()
-    s.db.close()
   })
   it('requires exact manifest and grant, omits credential headers and filters responses on a real local server', async () => {
     let received: any
@@ -148,69 +116,5 @@ describe('component mediated HTTP and host credentials', () => {
     await assertion
     const failed = new ComponentHttp({ fetch: async () => { throw new Error('/secret/file token=never') }, origins: () => ['http://localhost:1234'], permits: () => true })
     await expect(failed.request(binding, ComponentHttpInput.parse({ url: 'http://localhost:1234' }))).rejects.toThrow(/^component_http_failed$/)
-  })
-  it('persists encrypted secrets only, returns metadata, fails closed if encryption is unavailable', () => {
-    const s = credentials()
-    const meta = s.service.create({ label: 'Jira', origin: 'https://jira.test', kind: 'jira-cloud', email: 'user@example.com', token: 'TOP_SECRET' })
-    expect(s.service.list()).toEqual([meta])
-    expect(JSON.stringify(meta)).not.toContain('TOP_SECRET')
-    expect(s.service.authorization(meta.origin)).toBe(`Basic ${Buffer.from('user@example.com:TOP_SECRET').toString('base64')}`)
-    s.safe.isEncryptionAvailable.mockReturnValue(false)
-    expect(() => s.service.create({ label: 'No', origin: 'https://other.test', kind: 'jira-dc', token: 'never' })).toThrow('component_credential_unavailable')
-    expect(s.service.list()).toHaveLength(1)
-    expect(() => s.service.authorization(meta.origin)).toThrow('component_credential_unavailable')
-    s.service.delete(meta.ref)
-    expect(s.service.list()).toEqual([])
-    s.db.close()
-  })
-  it('maps Jira fields only and never returns server headers, body or account secrets', async () => {
-    let auth = ''
-    let url = ''
-    let requestBody = ''
-    const origin = await serve(async (request, response) => {
-      auth = request.headers.authorization ?? ''
-      url = request.url ?? ''
-      for await (const chunk of request) requestBody += chunk
-      response.setHeader('x-secret', 'SECRET_HEADER')
-      response.end(JSON.stringify({ total: 1, secret: 'ROOT_SECRET', issues: [{ key: 'DEMO-1', secret: 'ISSUE_SECRET', fields: { summary: 'Hello', status: { name: 'Open', secret: 'no' }, assignee: { displayName: 'User', emailAddress: 'PRIVATE_EMAIL', accountId: 'PRIVATE_ACCOUNT' }, description: 'PRIVATE_DESCRIPTION' } }] }))
-    })
-    const s = credentials()
-    const profile = s.service.create({ label: 'Local Jira', origin, kind: 'jira-dc', token: 'HOST_TOKEN' })
-    s.service.select(binding, profile.ref)
-    const http = new ComponentHttp({ fetch, origins: () => [origin], permits: () => true, credentials: s.service })
-    expect(s.service.selected({ ...binding, manifestHash: 'b'.repeat(64) })).toBeUndefined()
-    const result = await http.jira(binding, ComponentJiraInput.parse({ jql: 'project = DEMO', fields: ['summary', 'status', 'assignee'], maxResults: 1 }))
-    expect(auth).toBe('Bearer HOST_TOKEN')
-    expect(url).toBe('/rest/api/3/search')
-    expect(JSON.parse(requestBody)).toMatchObject({ maxResults: 1, startAt: 0 })
-    expect(result).toEqual({ issues: [{ key: 'DEMO-1', fields: { summary: 'Hello', status: { name: 'Open' }, assignee: { displayName: 'User' } } }], total: 1, startAt: 0, maxResults: 1 })
-    expect(JSON.stringify(result)).not.toMatch(/SECRET|PRIVATE|HOST_TOKEN/)
-    s.service.delete(profile.ref)
-    expect(s.service.selected(binding)).toBeUndefined()
-    await expect(http.jira(binding, ComponentJiraInput.parse({ jql: '', fields: ['key'] }))).rejects.toThrow('component_credential_unavailable')
-    s.db.close()
-  })
-  it('never sends Jira credentials across origins and masks server errors', async () => {
-    let leaked = false
-    const target = await serve((_request, response) => {
-      leaked = true
-      response.end('bad')
-    })
-    let redirect = true
-    const origin = await serve((_request, response) => {
-      if (redirect) response.writeHead(307, { location: target })
-      else response.writeHead(401)
-      response.end('PASSWORD_ACCOUNT_INTERNAL_PATH')
-    })
-    const s = credentials()
-    const profile = s.service.create({ label: 'Jira', origin, kind: 'jira-dc', token: 'SECRET' })
-    s.service.select(binding, profile.ref)
-    const http = new ComponentHttp({ fetch, origins: () => [origin, target], permits: () => true, credentials: s.service })
-    const input = ComponentJiraInput.parse({ jql: '', fields: ['key'] })
-    await expect(http.jira(binding, input)).rejects.toThrow('component_http_denied')
-    expect(leaked).toBe(false)
-    redirect = false
-    await expect(http.jira(binding, input)).rejects.toThrow(/^component_jira_unavailable$/)
-    s.db.close()
   })
 })

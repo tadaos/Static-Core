@@ -110,7 +110,7 @@ it('identifies a directly launched executable from its command, not the saved pr
 
 it('derives raw RPC identity from shell credentials; the card\'s connection serves the raw agent in both directions', async () => {
   const f = fixture()
-  const dispatcher = new Dispatcher(f.registry,f.requests,{},undefined,()=>[
+  const dispatcher = new Dispatcher(f.registry,f.requests,undefined,()=>[
     {nodeId:f.card.nodeId,title:'raw',type:'terminal',sessionId:f.shell.id},
     {nodeId:randomUUID(),title:'peer',type:'terminal',sessionId:f.origin.id}
   ])

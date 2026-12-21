@@ -33,7 +33,7 @@ it.each([['claude', true], ['codex', true], ['claude', false]] as const)('%s (do
   target.invocationState = 'running'; registry.invocationStarted(target.id)
   let clock = 100000, seq = 1, content: string | undefined, clears = false
   const writes: string[] = []
-  const dispatcher = new Dispatcher(registry, requests, {}, undefined, () => [{ nodeId, title: 'target', type: 'terminal', sessionId: shell.id }], {
+  const dispatcher = new Dispatcher(registry, requests, undefined, () => [{ nodeId, title: 'target', type: 'terminal', sessionId: shell.id }], {
     preset: () => ({ delivery: 'tui', detector: provider, hooks: false }), deliveryLaunchBaseline: () => ({ promptRevision: 1, promptSeq: 1 }),
     terminal: { now: () => clock, sleep: async ms => { clock += ms }, pasteTimeoutMs: 300,
       inspect: async () => {

@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { ComponentBinding, ComponentEvent, ComponentManifest, ComponentReaders } from '../../../packages/protocol/components'
-import { ComponentAgents } from './agents'
 import { ComponentReadApi } from './api'
 import { ComponentRouter } from './router'
 import { exposedReaders } from './exposed-view'
@@ -14,7 +13,6 @@ function setup(preview = new Set<string>()) {
   const terminal = (title = 't') => { const id = randomUUID(); layout.nodes.push({ id, type: 'terminal', data: { title } }); return id }
   const api = new ComponentReadApi({
     workspace: id => ({ id, name: 'Test', cwd: '.' }), decision: () => false, theme: () => ({}),
-    agents: new ComponentAgents({ registry: { list: () => [], agentForCard: () => undefined }, cards: () => [] }),
     readers: (_workspace, nodeId) => exposedReaders(layout, nodeId).length,
     preview: { is: binding => preview.has(binding.instance), permits: () => false, storage: () => undefined }
   })

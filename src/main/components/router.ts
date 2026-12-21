@@ -6,7 +6,7 @@ import { ComponentExposed } from './exposed'
 import { ComponentInbox } from './messages'
 
 // 'message' is only a subscription (the connection listens); it never has a snapshot to emit.
-type Topic = 'theme' | 'agents' | 'workspace' | 'settings' | 'usage' | 'readers' | 'actions' | 'git'
+type Topic = 'theme' | 'workspace' | 'settings' | 'usage' | 'readers' | 'actions' | 'git'
 type Subscription = Topic | 'message'
 type Connection = {
   binding: ComponentBinding
@@ -93,14 +93,11 @@ export class ComponentRouter {
     return this.connections.get(connection.binding.instance) === connection && connection.alive()
   }
   private capability(request: ComponentRequest): ComponentReadCapability | undefined {
-    if (request.method === 'agents.context') return 'context'
-    if (request.method.startsWith('agents.')) return 'agents'
     if (request.method.startsWith('git.')) return 'git'
     if (request.method.startsWith('storage.')) return 'storage'
     if (request.method.startsWith('usage.')) return 'usage'
     if (request.method.startsWith('dispatch.')) return 'dispatch'
     if (request.method.startsWith('notes.')) return 'notes'
-    if (request.method === 'on' && request.params.event === 'agents') return 'agents'
     if (request.method === 'on' && request.params.event === 'usage') return 'usage'
     if (request.method === 'on' && request.params.event === 'git') return 'git'
   }
@@ -148,8 +145,8 @@ export class ComponentRouter {
     }
     connection.seen.set(request.requestId, this.now() + 60000)
     const capability = this.capability(request)
-    const mutable = ['storage.set', 'storage.remove', 'http.request', 'jira.search', 'actions.propose'].includes(request.method)
-    const network = request.method === 'http.request' || request.method === 'jira.search'
+    const mutable = ['storage.set', 'storage.remove', 'http.request', 'actions.propose'].includes(request.method)
+    const network = request.method === 'http.request'
     const controller = new AbortController()
     connection.inflight.set(request.requestId, { controller, capability: network ? 'http:*' : capability })
     let invoked = false
@@ -297,7 +294,6 @@ export class ComponentRouter {
       this.cut(connection, key.capability)
       this.interest(connection)
     }
-    this.notify(key.workspaceId, 'agents')
     this.notify(key.workspaceId, 'workspace')
   }
   // §6.4 §12: a studio preview session's grant changed (memory only): the same cut and notifications, for that instance.
@@ -306,7 +302,6 @@ export class ComponentRouter {
     if (!connection) return
     this.cut(connection, capability)
     this.interest(connection)
-    this.notify(connection.binding.workspaceId, 'agents')
     this.notify(connection.binding.workspaceId, 'workspace')
   }
   // A capability no longer allowed ends this connection's calls of that class (http:<origin> → every http call).
@@ -318,7 +313,7 @@ export class ComponentRouter {
     }
   }
   private async emit(connection: Connection, topic: Topic) {
-    const capability = topic === 'agents' ? 'agents' : topic === 'usage' ? 'usage' : topic === 'git' ? 'git' : undefined
+    const capability = topic === 'usage' ? 'usage' : topic === 'git' ? 'git' : undefined
     // GT2: 'git' only to a card that still holds the watch interest, checked before and after the snapshot.
     const interested = () => topic !== 'git' || (!!connection.gitWanted && connection.kind === 'card' && connection.visible)
     try {

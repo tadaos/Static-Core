@@ -74,7 +74,7 @@ const parse = <T>(schema: { safeParse(value: unknown): { success: true, data: T 
 }
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT'
 
-// Every decision and credential profile of a component, all hashes and workspaces: a new package under an id (import,
+// Every decision and action grant of a component, all hashes and workspaces: a new package under an id (import,
 // create, duplicate, delete) must not inherit them, since swapping only the JS/HTML keeps the manifest's hash. Settings
 // and secrets stay: they are the user's values, not authorizations.
 // Both tables or neither (a savepoint, so it also nests in a caller's transaction).
@@ -85,7 +85,6 @@ export function forgetComponentGrants(db: DatabaseSync, componentId: string) {
     db.prepare('DELETE FROM component_action_grants WHERE component_id=?').run(componentId)
     db.prepare('DELETE FROM component_action_intents WHERE component_id=?').run(componentId)
     db.prepare('DELETE FROM component_decisions WHERE component_id=?').run(componentId)
-    db.prepare('DELETE FROM component_credential_profiles WHERE component_id=?').run(componentId)
     db.exec('RELEASE studio_forget')
   } catch (error) {
     db.exec('ROLLBACK TO studio_forget')
@@ -300,7 +299,7 @@ export class ComponentStudio {
 
   // Stage the whole package (files plus the component.json the main writes from the manifest), then, with the
   // component's reservations held (its live instances ended, none can start, so no grant can be made meanwhile): the
-  // id's decisions and credential profiles are forgotten first (atomic), and only then the old folder moves aside and
+  // id's decisions and action grants are forgotten first (atomic), and only then the old folder moves aside and
   // the staged one takes its place. The new files are never published while the old grants exist, whatever fails
   // after, a restart included: a failed reset changes nothing; a failed swap puts the old package back, without grants
   // (fail closed: the user authorizes again).

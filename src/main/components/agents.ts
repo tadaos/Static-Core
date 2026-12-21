@@ -2,6 +2,9 @@ import { ComponentAgent, ComponentAgentState } from '../../../packages/protocol/
 import type { ManagedSession, SessionRegistry } from '../session-registry'
 
 export type ComponentRegistry = Pick<SessionRegistry, 'list' | 'agentForCard'>
+// The agent running in a terminal card and whether it is idle or busy, for the dispatch targets (§6.4 §23). The
+// agents/context capabilities of the SDK (agents.list/status/context, the 'agents' event) were removed in 2026-12-21;
+// nothing here is reachable from a component's port but through agents.targets().
 export class ComponentAgents {
   private activity = new Map<string, { generation: number, providerId: string, turn: string | null, state: 'idle' | 'busy' }>()
   // Feed only after dispatcher accepted the authenticated root hook; never from the component port.
@@ -27,16 +30,7 @@ export class ComponentAgents {
   constructor(private deps: {
     registry: ComponentRegistry
     cards: (workspaceId: string) => { sessionId: string, name: string, preset?: string }[]
-    // A hook/dispatcher activity source, not delivery readiness (ready does not prove idle).
-    activity?: (agentId: string) => 'idle' | 'busy' | 'unknown'
   }) {}
-  list(workspaceId: string): ComponentAgent[] {
-    const cards = this.deps.cards(workspaceId)
-    return this.deps.registry.list(workspaceId)
-      .filter(card => card.workspaceId === workspaceId && !card.shellId)
-      .slice(0, 200)
-      .map(card => this.project(workspaceId, card, cards.find(node => node.sessionId === card.id)))
-  }
   status(workspaceId: string, id: string) {
     const card = this.deps.registry.list(workspaceId).find(value => value.id === id && value.workspaceId === workspaceId && !value.shellId)
     if (!card) throw new Error('component_not_found')
@@ -49,7 +43,7 @@ export class ComponentAgents {
     let state: 'idle' | 'busy' | 'unknown' | 'stopped' = card.active ? 'unknown' : 'stopped'
     if (agent) {
       const recorded = this.activity.get(agent.id)
-      state = recorded?.generation === agent.generation && recorded.providerId === agent.providerId && !agent.providerChanged ? recorded.state : this.deps.activity?.(agent.id) ?? 'unknown'
+      state = recorded?.generation === agent.generation && recorded.providerId === agent.providerId && !agent.providerChanged ? recorded.state : 'unknown'
     }
     const preset = agent?.rawPreset ?? (agent ? agent.provider : node?.preset ?? (card.provider === 'pwsh' ? 'shell' : card.provider))
     return ComponentAgent.parse({

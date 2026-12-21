@@ -31,7 +31,7 @@ export function agentTerminalCreator(store: Pick<Core['store'], 'workspace'>, cr
 // A Terminal main creates (A1c, §6.1 §8): the shell starts in the card's effective cwd, main saves the node (as
 // Reabrir does) and runs its startup with Enter. Used by terminal:create (the renderer's) and terminal.create (an agent's).
 export function terminalCreator(core: Core, launches: Launches, creating: Map<string, Set<string>>): CreateTerminal {
-  const { store, terminals, links } = core
+  const { store, terminals } = core
   const { launch, launchStartup } = launches
   return async (workspaceId, options, area, naming, next) => {
     const workspaceCwd = store.workspace(workspaceId).cwd, presets = loadPresets(app.getPath('userData')).presets
@@ -62,7 +62,6 @@ export function terminalCreator(core: Core, launches: Launches, creating: Map<st
       layout.edges.push(...edges)
       store.saveLayout(workspaceId, layout)
       if (next) store.announceCard({ workspaceId, added: { node, edges } })
-      links.componentCards(workspaceId)
     } catch (error) { pending.delete(nodeId); void terminals.stop(session.id).catch(() => {}); throw error }
     // The node is saved: the renderer must learn it, so a startup that throws is reported as not run.
     const startup: StartupResult = await launchStartup({ workspaceId, nodeId, sessionId: session.id, preset: options.preset }, options.startup)

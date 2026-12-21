@@ -35,16 +35,19 @@ export function exposedKeys(exposes: readonly ComponentExpose[], snapshot: Pick<
     }
   })
 }
-// Quem lê: the terminal cards linked to the component's node by an edge of the layout (the agents in them read it,
-// decision 5), with their current names.
-export function exposedReaders(layout: Pick<Layout, 'nodes' | 'edges'>, nodeId: string) {
+// The cards of the given types linked to a node by an edge of the layout, with their current names.
+function linkedCards(layout: Pick<Layout, 'nodes' | 'edges'>, nodeId: string, types: readonly string[]) {
   const linked = new Set(layout.edges.flatMap(edge => edge.source === nodeId ? [edge.target] : edge.target === nodeId ? [edge.source] : []))
-  return layout.nodes.filter(each => each.type === 'terminal' && linked.has(each.id)).map(each => ({ nodeId: each.id, title: typeof each.data.title === 'string' ? each.data.title : '' }))
+  return layout.nodes.filter(each => types.includes(each.type) && linked.has(each.id)).map(each => ({ nodeId: each.id, title: typeof each.data.title === 'string' ? each.data.title : '' }))
 }
+// Quem lê: the terminal and agent cards linked to the component's node (the agents in them read it, decision 5;
+// contrato 6.7 for the agent cards).
+export function exposedReaders(layout: Pick<Layout, 'nodes' | 'edges'>, nodeId: string) { return linkedCards(layout, nodeId, ['terminal', 'agent']) }
+const linkedTerminals = (layout: Pick<Layout, 'nodes' | 'edges'>, nodeId: string) => linkedCards(layout, nodeId, ['terminal'])
 // v2 V5 (§6.4 §23): the dispatch targets of a card instance: terminal cards linked to its node with a live agent
 // (status answers that card's agent or throws), each with an id opaque to the component (bound to the instance).
 export function dispatchTargets(layout: Pick<Layout, 'nodes' | 'edges'>, binding: Pick<ComponentBinding, 'instance' | 'nodeId'>, status: (sessionId: string) => { state: string, agent: { id: string } | null }) {
-  return exposedReaders(layout, binding.nodeId).flatMap(reader => {
+  return linkedTerminals(layout, binding.nodeId).flatMap(reader => {
     const sessionId = layout.nodes.find(node => node.id === reader.nodeId)?.data.sessionId
     if (typeof sessionId !== 'string') return []
     let current: ReturnType<typeof status>
@@ -59,7 +62,7 @@ export function dispatchTargets(layout: Pick<Layout, 'nodes' | 'edges'>, binding
 // the cwd each one's shell starts in: effective(data.cwd, workspace cwd) is presets.effectiveCwd (the card's main-owned
 // cwd when it is an existing absolute folder, else the workspace's). Never the shell's later `cd`.
 export function gitTerminals(layout: Pick<Layout, 'nodes' | 'edges'>, nodeId: string, workspaceCwd: string, effective: (cwd: unknown, workspaceCwd: string) => string) {
-  return exposedReaders(layout, nodeId).map(reader => {
+  return linkedTerminals(layout, nodeId).map(reader => {
     const node = layout.nodes.find(each => each.id === reader.nodeId)
     return { nodeId: reader.nodeId, label: (reader.title || 'Terminal').slice(0, 80), cwd: effective(node?.data.cwd, workspaceCwd) }
   })

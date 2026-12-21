@@ -16,7 +16,7 @@ export type ImportReview = {
 export const originNote = (origin: string) => `O pacote se declara cópia de ${origin}. Essa origem não é importada: só uma cópia feita pelo Editar do app pode trocar de lugar com o original nos cards.`
 const ICONS: Record<string, string> = { agents: 'Agentes', context: 'Contexto', git: 'Git', storage: 'Armazenamento', globe: 'Globo', jira: 'Jira', component: 'Componente' }
 const TYPES: Record<string, string> = { text: 'texto', number: 'número', boolean: 'sim/não', select: 'lista' }
-export const REPLACE_WARNING = 'Substitui o componente instalado; as permissões e credenciais dele serão esquecidas; configurações e chaves ficam.'
+export const REPLACE_WARNING = 'Substitui o componente instalado; as permissões dele serão esquecidas; configurações e chaves ficam.'
 
 export function byteSize(bytes: number) {
   return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / 1024 / 1024).toFixed(1)} MiB`
@@ -25,8 +25,6 @@ export function byteSize(bytes: number) {
 export function importReview(preview: StudioImportPreview): ImportReview {
   const { manifest } = preview, asks = manifest.requests
   const requests = [
-    ...(asks.agents ? ['Agentes: ver os terminais deste projeto'] : []),
-    ...(asks.context ? ['Contexto dos agentes'] : []),
     ...(asks.git ? ['Git: pasta do projeto e histórico'] : []),
     ...(asks.storage ? ['Armazenamento (até 1 MiB por projeto)'] : []),
     ...(asks.usage ? ['Uso das IAs: ver plano e uso das suas CLIs de IA'] : []),

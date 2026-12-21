@@ -5,7 +5,7 @@ import { PLAN_CHUNK, PLAN_CHUNK_DELAY_MS, planDelivery, tailBeforeCursor } from 
 describe('planDelivery', () => {
   it('writes the whole text once between the paste markers with bracketed paste on, never an Enter', () => {
     const text = 'Aqui é o Opus. Tarefa 3:\nliste os arquivos.'
-    expect(planDelivery({ text, bracketed: true, agentBinary: 'claude' })).toEqual({ writes: [{ data: '\x1b[200~' + text + '\x1b[201~', delayMs: 0 }] })
+    expect(planDelivery({ text, bracketed: true })).toEqual({ writes: [{ data: '\x1b[200~' + text + '\x1b[201~', delayMs: 0 }] })
   })
   it('writes 1 KB pieces 30 ms apart without it, split by code point', () => {
     const text = 'ação 🙂 '.repeat(400)

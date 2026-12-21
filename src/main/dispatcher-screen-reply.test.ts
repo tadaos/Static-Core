@@ -14,7 +14,7 @@ for (const preset of ['claude','codex'] as const) {
     let clock = 100000, content: string | undefined, entered = false, capture = false, human = 0
     let onInspect: (()=>void) | undefined
     const writes: string[] = []
-    const dispatcher = new Dispatcher(registry,requests,{},undefined,()=>[{nodeId,title:'Target',type:'terminal',sessionId:target.id}],{
+    const dispatcher = new Dispatcher(registry,requests,undefined,()=>[{nodeId,title:'Target',type:'terminal',sessionId:target.id}],{
       deliveryLaunchBaseline:()=>({promptRevision:1,promptSeq:1}),
       preset:()=>({delivery:'tui',detector:preset,hooks:false}),
       terminal:{now:()=>clock,sleep:async ms=>{clock+=ms},

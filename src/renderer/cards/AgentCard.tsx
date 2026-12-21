@@ -3,6 +3,7 @@ import type { NodeProps } from '@xyflow/react'
 import { CardTitle } from '../card-title'
 import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
 import type { MenuEntry } from '../menus/ContextMenu'
+import { reportAgent } from '../agent-count'
 import { engine } from '../engine/client'
 import { ADAPTERS, DELEGATION_LABELS, FAILURES, OPTIONS, USER, agentCost, agentData, agentPhase, commandMatches, conversation, delegations, statusView, toolView, type Adapter, type AgentPhase, type Delegation, type DelegationState, type Entry, type Origin } from '../engine/model'
 import type { AgentCommand, ApprovalDecision, Command, DeliveryMode, RequestRecord, UserAnswers } from '../engine/protocol'
@@ -110,6 +111,8 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
   // what its agent asks while it is not gives a system notification (engine/client).
   const card = useRef<HTMLElement>(null), onScreen = useOnScreen(card, useVisible(id))
   useEffect(() => { if (!name) return; engine.watch(name, onScreen); return () => engine.watch(name, false) }, [name, onScreen])
+  // The topbar's and the sidebar's count of agents: a configured agent card is one, next to the Terminals with an agent.
+  useEffect(() => { if (!name) return; reportAgent(context.workspace, id, true); return () => reportAgent(context.workspace, id, false) }, [context.workspace, id, name])
   // What the agent waits for is always brought into view: when it comes (wherever the person had scrolled to), and when
   // the card comes back on screen (a list that grew while its project was hidden could not follow its end).
   useEffect(() => {

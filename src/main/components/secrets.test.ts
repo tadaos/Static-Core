@@ -8,7 +8,6 @@ import { ComponentBinding, ComponentDecisionKey, ComponentHttpInput, ComponentMa
 import { ComponentSecrets, cancelOnSecretChange, componentSecretsHandlers } from './secrets'
 import { ComponentDecisions } from './decisions'
 import { ComponentHttp } from './http'
-import { ComponentAgents } from './agents'
 import { ComponentReadApi } from './api'
 import { componentSdk } from './protocol'
 import { asked } from '../wiring/component-grants'
@@ -247,7 +246,6 @@ describe('component secrets: bridge', () => {
     const api = new ComponentReadApi({
       workspace: id => ({ id, name: 'Test', cwd: '.' }),
       decision: key => s.decisions.permits(key),
-      agents: new ComponentAgents({ registry: { list: () => [] } as never, cards: () => [] }),
       theme: () => ({}),
       secrets: s.store
     })
@@ -327,7 +325,7 @@ describe('component secrets: T1 required and parts', () => {
     const s = setup(['https://api.test'], [trello(['https://api.test']) as never])
     const manifest = ComponentManifest.parse({ ...s.manifest, settings: [
       { key: 'board', label: 'Quadro', type: 'text', required: true }, { key: 'every', label: 'Intervalo', type: 'number', required: true, default: 60 }, { key: 'loose', label: 'Livre', type: 'text' }] })
-    const api = new ComponentReadApi({ workspace: id => ({ id, name: 'Test', cwd: '.' }), decision: () => false, agents: new ComponentAgents({ registry: { list: () => [] } as never, cards: () => [] }), theme: () => ({}), secrets: s.store })
+    const api = new ComponentReadApi({ workspace: id => ({ id, name: 'Test', cwd: '.' }), decision: () => false, theme: () => ({}), secrets: s.store })
     const call = (method: string) => api.invoke(s.binding, ComponentRequest.parse({ version: 1, kind: 'request', requestId: randomUUID(), method, params: {} }), undefined, manifest)
     expect(await call('secrets.status')).toEqual([{ key: 'trello', set: false, allowed: false, required: true }])
     expect(await call('settings.status')).toEqual([{ key: 'board', required: true, set: false }, { key: 'every', required: true, set: true }, { key: 'loose', required: false, set: false }])

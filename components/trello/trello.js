@@ -243,7 +243,7 @@ function restoreFocus(body, held) {
   found.focus({ preventScroll: true })
   if (held.start !== null) try { const end = found.value.length; found.setSelectionRange(Math.min(held.start, end), Math.min(held.end, end)) } catch { /* a type without a caret */ }
 }
-// Only what the bridge confirmed; the host gives the count of terminal cards linked to this card, never who.
+// Only what the bridge confirmed; the host gives the count of terminal and agent cards linked to this card, never who.
 function exposedText() {
   return S.board ? M.exposedFooter(A.exposedCount(), S.readers) : ''
 }
@@ -444,7 +444,7 @@ async function openTargets(card) {
   try { S.targets.list = await window.staticcore.agents.targets() } catch (error) {
     S.targets.problem = code(error) === 'component_permission_denied' ? 'Permita “Entregar a agentes” em Permissões.' : 'Não deu para listar os agentes (' + (code(error) || 'falhou') + ').'
   }
-  if (S.targets && S.targets.list && !S.targets.list.length) S.targets.problem = 'Nenhum agente ligado a este card. Ligue um terminal com agente ao card no canvas.'
+  if (S.targets && S.targets.list && !S.targets.list.length) S.targets.problem = 'Nenhum agente ligado a este card. Ligue um terminal com agente ou um card de agente a este card no canvas.'
   render()
 }
 async function handOff(card, target) {

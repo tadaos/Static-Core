@@ -15,7 +15,6 @@ import { ComponentPreviews, previewHandlers } from './preview'
 import { ComponentReservationGate, packageFiles } from './studio'
 import { ComponentRouter } from './router'
 import { ComponentReadApi } from './api'
-import { ComponentAgents } from './agents'
 import { ComponentDecisions } from './decisions'
 import { ComponentSecrets } from './secrets'
 import { ComponentStorage } from './storage'
@@ -79,7 +78,6 @@ async function setup(origin = 'https://api.test') {
   const api = new ComponentReadApi({
     workspace: id => ({ id, name: 'Test', cwd: '.', closed: closedWorkspaces.has(id) }),
     decision: key => decisions.permits(key),
-    agents: new ComponentAgents({ registry: { list: () => [] } as never, cards: () => [] }),
     theme: () => ({}),
     storage: new ComponentStorage(db), http, secrets, preview: scope
   })

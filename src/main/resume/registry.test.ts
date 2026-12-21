@@ -93,23 +93,3 @@ it.each(['connection', 'shell', 'shutdown'] as const)('does not invalidate conve
   expect(registry.associationForCard(shell.id)).toEqual(previous)
   service.close()
 })
-it('binds raw discovery to a running generation and its effective launch cwd', () => {
-  const registry = new SessionRegistry('pipe')
-  const shell = registry.create('workspace', 'pwsh')
-  const lifecycle = registry.startupLifecycle(() => {}, () => ({ promptRevision: 1, promptSeq: 1 }))
-  const reservation = lifecycle.reserve({ workspaceId: shell.workspaceId, nodeId: randomUUID(), sessionId: shell.id, preset: 'opencode' }, { generation: shell.generation, promptRevision: 1, humanInputRevision: 0, seq: 1 })
-  const agent = registry.get(reservation.binding.agentId)
-  registry.setExecutionCwd(agent.id, agent.generation, 'C:\\repo')
-  const scope = { ...reservation.binding, operationId: randomUUID(), provider: 'opencode', cwd: 'C:\\repo' }
-  const result = { kind: 'confirmed' as const, providerId: 'fixture-session', evidenceKey: 'validated-operation-evidence' }
-  expect(registry.confirmDiscovered(scope, result)).toBe(false)
-  lifecycle.submitted(reservation, { seq: 2 })
-  expect(registry.confirmDiscovered({ ...scope, generation: 2 }, result)).toBe(false)
-  expect(registry.confirmDiscovered({ ...scope, nodeId: randomUUID() }, result)).toBe(false)
-  expect(registry.confirmDiscovered({ ...scope, cwd: 'C:\\elsewhere' }, result)).toBe(false)
-  expect(registry.confirmDiscovered(scope, result)).toBe(true)
-  expect(registry.associationForCard(shell.id)).toEqual({ state: 'confirmed', agent: { provider: 'opencode', providerId: result.providerId, cwd: scope.cwd } })
-  registry.shellPrompt({ sessionId: shell.id, generation: shell.generation, seq: 3, promptRevision: 2 })
-  expect(registry.confirmDiscovered(scope, result)).toBe(false)
-  expect(registry.associationForCard(shell.id).state).toBe('confirmed')
-})

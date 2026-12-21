@@ -27,7 +27,7 @@ function setup(options: { launchError?: Error; startupError?: Error } = {}) {
   const window = { isDestroyed: () => false, webContents: { send(channel: string, change: unknown) { sent.push({ channel, change }) } }, once() {} }
   const noteCards = forwardNoteCards(store, window as never)
   const launched: unknown[][] = [], startups: unknown[][] = []
-  const core = { store, id: z.string().uuid(), registry: { list: () => [] }, terminals: { stop: async () => {} }, roleList: () => [], links: { componentCards() {} }, noteCards,
+  const core = { store, id: z.string().uuid(), registry: { list: () => [] }, terminals: { stop: async () => {} }, roleList: () => [], links: {}, noteCards,
     handle: (name: string, handler: (...args: any[]) => any) => handlers.set(name, handler) }
   const launches = { closing: new Set(), launching: new Map(),
     launchStartup: async (...args: unknown[]) => { startups.push(args); if (options.startupError) throw options.startupError; return { prefilled: true, submitted: true, seq: 1 } },
@@ -64,8 +64,8 @@ describe('stcore terminal create (plano-migracao T)', () => {
     expect(w.connected(w.caller.cardSession, result.sessionId)).toBe(true)
     expect(w.connected(result.sessionId, w.caller.cardSession)).toBe(true)
     expect(w.connected(w.thirdSession, result.sessionId)).toBe(false)
-    // canvas:card, with note:card as its alias, carries the node and its one edge.
-    expect(w.sent.map(s => s.channel)).toEqual(['canvas:card', 'note:card'])
+    // canvas:card carries the node and its one edge.
+    expect(w.sent.map(s => s.channel)).toEqual(['canvas:card'])
     expect(w.sent[0].change).toEqual({ workspaceId: w.workspace.id, added: { node, edges: w.layout().edges } })
   })
   it('an unknown preset, or a caller whose card is not on the canvas, is refused before any launch', async () => {

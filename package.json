@@ -60,6 +60,8 @@
     "npmRebuild": false,
     "files": [
       "out/**/*",
+      "!out/cli/**",
+      "!out/engine/**",
       "package.json"
     ],
     "asarUnpack": [

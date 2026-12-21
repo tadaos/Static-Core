@@ -8,7 +8,6 @@ import { promisify } from 'node:util'
 import { ComponentBinding, ComponentManifest } from '../../../packages/protocol/components'
 import { GitWatchHub, GIT_WATCH_REPOS, type GitWatchFactory } from './git-watch'
 import { ComponentGit, type Repo } from './git'
-import { ComponentAgents } from './agents'
 import { ComponentReadApi, type ComponentDecision, type ComponentGitTerminal } from './api'
 import { ComponentRouter } from './router'
 import { gitTerminals } from './exposed-view'
@@ -191,9 +190,8 @@ describe('git binding to a linked terminal (api and router)', () => {
     const target = ComponentBinding.parse({ workspaceId: randomUUID(), nodeId: randomUUID(), componentId: 'git', manifestHash: 'a'.repeat(64), instance: randomUUID(), generation: 1 })
     const manifest = ComponentManifest.parse({ schemaVersion: 1, id: 'git', name: 'Git', icon: 'git', defaultSize: { width: 300, height: 200 }, requests: { git: true } })
     const terminals: ComponentGitTerminal[] = [{ nodeId: 'n-side', label: 'Side', cwd: linked }, { nodeId: 'n-plain', label: 'Plain', cwd: plain }]
-    const agents = new ComponentAgents({ registry: { list: () => [], agentForCard: () => undefined }, activity: () => 'idle', cards: () => [] })
     const api = new ComponentReadApi({
-      workspace: id => ({ id, name: 'W', cwd: root }), agents, theme: () => ({}),
+      workspace: id => ({ id, name: 'W', cwd: root }), theme: () => ({}),
       decision: (value: ComponentDecision) => value.capability === 'git',
       gitTerminals: () => terminals
     })
@@ -333,8 +331,7 @@ describe('git watch budget, generations and event gating (review of GT2)', () =>
     let folder = a.root
     const target = ComponentBinding.parse({ workspaceId: randomUUID(), nodeId: randomUUID(), componentId: 'git', manifestHash: 'a'.repeat(64), instance: randomUUID(), generation: 1 })
     const manifest = ComponentManifest.parse({ schemaVersion: 1, id: 'git', name: 'Git', icon: 'git', defaultSize: { width: 300, height: 200 }, requests: { git: true } })
-    const agents = new ComponentAgents({ registry: { list: () => [], agentForCard: () => undefined }, activity: () => 'idle', cards: () => [] })
-    const api = new ComponentReadApi({ workspace: id => ({ id, name: 'W', cwd: folder }), agents, theme: () => ({}), decision: (value: ComponentDecision) => value.capability === 'git', gitTerminals: () => [] })
+    const api = new ComponentReadApi({ workspace: id => ({ id, name: 'W', cwd: folder }), theme: () => ({}), decision: (value: ComponentDecision) => value.capability === 'git', gitTerminals: () => [] })
     const router = new ComponentRouter(api)
     const messages: { result?: { ok: boolean, value?: unknown, code?: string }, event?: string, value?: unknown }[] = []
     router.attach(target, manifest, message => messages.push(message as typeof messages[number]), () => true)
@@ -370,8 +367,7 @@ describe('git watch budget, generations and event gating (review of GT2)', () =>
     const { root } = await fixture()
     const target = ComponentBinding.parse({ workspaceId: randomUUID(), nodeId: randomUUID(), componentId: 'git', manifestHash: 'a'.repeat(64), instance: randomUUID(), generation: 1 })
     const manifest = ComponentManifest.parse({ schemaVersion: 1, id: 'git', name: 'Git', icon: 'git', defaultSize: { width: 300, height: 200 }, requests: { git: true } })
-    const agents = new ComponentAgents({ registry: { list: () => [], agentForCard: () => undefined }, activity: () => 'idle', cards: () => [] })
-    const api = new ComponentReadApi({ workspace: id => ({ id, name: 'W', cwd: root }), agents, theme: () => ({}), decision: (value: ComponentDecision) => value.capability === 'git', gitTerminals: () => [] })
+    const api = new ComponentReadApi({ workspace: id => ({ id, name: 'W', cwd: root }), theme: () => ({}), decision: (value: ComponentDecision) => value.capability === 'git', gitTerminals: () => [] })
     const router = new ComponentRouter(api)
     const messages: { event?: string, value?: unknown, result?: unknown }[] = []
     router.attach(target, manifest, message => messages.push(message as typeof messages[number]), () => true)

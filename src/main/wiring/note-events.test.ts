@@ -16,7 +16,7 @@ it('5.62: a note main created or deleted reaches the renderer; a save sent befor
   const copy=<T>(value:T):T=>JSON.parse(JSON.stringify(value))
   try {
     const added=store.createNote(workspace.id,card,'texto')
-    expect(send).toHaveBeenLastCalledWith('note:card',{workspaceId:workspace.id,added})
+    expect(send).toHaveBeenLastCalledWith('canvas:card',{workspaceId:workspace.id,added})
     // A stale save (no note): the note and its edge stay.
     const kept=cards.reconcile(workspace.id,copy(base))
     expect(kept.nodes.map(n=>n.id)).toEqual([card,added.node.id])
@@ -26,7 +26,7 @@ it('5.62: a note main created or deleted reaches the renderer; a save sent befor
     expect(cards.reconcile(workspace.id,copy(base)).nodes).toHaveLength(1)
     store.saveLayout(workspace.id,kept)
     store.deleteNote(workspace.id,added.node.id)
-    expect(send).toHaveBeenLastCalledWith('note:card',{workspaceId:workspace.id,removed:added.node.id})
+    expect(send).toHaveBeenLastCalledWith('canvas:card',{workspaceId:workspace.id,removed:added.node.id})
     // A stale save still holding the deleted note drops it and its edges.
     const dropped=cards.reconcile(workspace.id,copy(kept))
     expect(dropped.nodes.map(n=>n.id)).toEqual([card])

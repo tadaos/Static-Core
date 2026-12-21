@@ -86,8 +86,8 @@ addEventListener('message', e => {
     const id = requestId();
     const timer = setTimeout(() => {
       pending.delete(id);
-      reject(Object.assign(new Error('component_timeout'), {mayHaveActed: ['storage.set','storage.remove','http.request','jira.search','actions.propose'].includes(method)}));
-    }, method === 'http.request' || method === 'jira.search' || method === 'actions.propose' ? 17000 : 11000);
+      reject(Object.assign(new Error('component_timeout'), {mayHaveActed: ['storage.set','storage.remove','http.request','actions.propose'].includes(method)}));
+    }, method === 'http.request' || method === 'actions.propose' ? 17000 : 11000);
     pending.set(id, { resolve, reject, timer });
     port.postMessage({version:1, kind:'request', requestId:id, method, params});
   });
@@ -192,7 +192,7 @@ addEventListener('message', e => {
     workspace: Object.freeze({info: () => call('workspace.info')}),
     // v2 V5: targets()/dispatch() are the dispatch grant (only the agents linked to this card; each send is approved in
     // the host's band and answers a receipt; delivered, never "accepted").
-    agents: Object.freeze({list: () => call('agents.list'), status: id => call('agents.status', {id}), context: id => call('agents.context', {id}),
+    agents: Object.freeze({
       targets: () => call('dispatch.targets'),
       dispatch: (target, text, requestId = (crypto.randomUUID ? crypto.randomUUID() : ([1e7]+-1e3+-4e3+-8e3+-1e11).replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)))) => call('dispatch.send', {requestId, target, text})}),
     // GT1 (§25): status() and diff({id, side} | {commit, id?}); ids come from status or a commit's file list.
@@ -204,7 +204,6 @@ addEventListener('message', e => {
       append: (target, text, requestId = (crypto.randomUUID ? crypto.randomUUID() : ([1e7]+-1e3+-4e3+-8e3+-1e11).replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)))) => call('notes.append', {requestId, target, text})}),
     storage: Object.freeze({get: key => call('storage.get', {key}), set: (key, value) => call('storage.set', {key, value}), remove: key => call('storage.remove', {key})}),
     http: Object.freeze({request: options => call('http.request', options)}),
-    jira: Object.freeze({search: options => call('jira.search', options)}),
     settings: Object.freeze({get: () => call('settings.get'), status: () => call('settings.status')}),
     theme: Object.freeze({get: () => call('theme.get')}),
     // v2 V1: {count} of terminal cards linked to this card (no grant; never who); on('readers') when it changes.
@@ -223,7 +222,7 @@ addEventListener('message', e => {
     // v1.3 'message': the host's envelope {id, from:{agentId, name, provider}, at, payload}; payload is untrusted data.
     // The host delivers only while this connection has at least one listener (on at the first, off after the last).
     on: (event, listener) => {
-      if (!['theme','agents','workspace','settings','usage','readers','actions','git','message'].includes(event) || typeof listener !== 'function') throw new Error('component_protocol_invalid');
+      if (!['theme','workspace','settings','usage','readers','actions','git','message'].includes(event) || typeof listener !== 'function') throw new Error('component_protocol_invalid');
       const set = listeners.get(event) || new Set();
       const first = set.size === 0;
       set.add(listener);

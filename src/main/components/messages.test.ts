@@ -6,7 +6,6 @@ import {
   COMPONENT_MESSAGE_RAW_BYTES, ComponentBinding, ComponentEvent, ComponentManifest, ComponentRequest
 } from '../../../packages/protocol/components'
 import { ComponentReadApi } from './api'
-import { ComponentAgents } from './agents'
 import { ComponentRouter } from './router'
 import { COMPONENT_MESSAGE_COUNTERS, messagePayload } from './messages'
 import { componentSdk } from './protocol'
@@ -19,8 +18,7 @@ const binding = (generation = 1) => ComponentBinding.parse({ workspaceId: random
 const agent = (n = 1) => ({ agentId: `00000000-0000-4000-8000-00000000000${n}`, name: `Agente ${n}`, provider: 'claude' })
 const text = (data: string) => ({ kind: 'text' as const, data })
 function setup() {
-  const agents = new ComponentAgents({ registry: { list: () => [], agentForCard: () => undefined }, activity: () => 'unknown', cards: () => [] })
-  const api = new ComponentReadApi({ workspace: id => ({ id, name: 'Workspace', cwd: '/w' }), decision: () => false, agents, theme: () => ({}) })
+  const api = new ComponentReadApi({ workspace: id => ({ id, name: 'Workspace', cwd: '/w' }), decision: () => false, theme: () => ({}) })
   let now = 1_000_000
   const router = new ComponentRouter(api, () => now)
   const posted = new Map<string, unknown[]>()
@@ -56,8 +54,7 @@ describe('manifest v1.3 messages', () => {
 
 describe('listening transitions reach the watched Agentes view (plan decision 7)', () => {
   it('on/off(message) alone, with no expose and no send, updates the open dialog; other topics and repeats do not', async () => {
-    const agents = new ComponentAgents({ registry: { list: () => [], agentForCard: () => undefined }, activity: () => 'unknown', cards: () => [] })
-    const api = new ComponentReadApi({ workspace: id => ({ id, name: 'Workspace', cwd: '/w' }), decision: () => false, agents, theme: () => ({}) })
+    const api = new ComponentReadApi({ workspace: id => ({ id, name: 'Workspace', cwd: '/w' }), decision: () => false, theme: () => ({}) })
     const changed = vi.fn()
     let now = 0
     const timers: (() => void)[] = []

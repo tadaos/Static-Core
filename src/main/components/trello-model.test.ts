@@ -109,7 +109,7 @@ describe('trello component', () => {
     expect(model.receiptText({ state: 'rejected', status: 404 })).toBe('erro 404 do Trello')
     // v2 V5: the hand-off text: short id, sanitized and cut title, how to read; never the description.
     const handoff = (M as unknown as { handoffText(card: unknown): string }).handoffText({ id: 'abcdef123456', name: 'Revisar‮ o\nplano ' + 'x'.repeat(100), desc: 'SEGREDO da descrição' })
-    expect(handoff).toMatch(/^Tarefa Trello 123456 Revisar o plano x+…: leia com stcore component read <card do Trello> --key task\.abcdef123456/)
+    expect(handoff).toMatch(/^Tarefa Trello 123456 Revisar o plano x+…: leia a chave task\.abcdef123456 do card do Trello \(ferramenta component_read, ou stcore component read <card do Trello> --key task\.abcdef123456/)
     expect(handoff).not.toMatch(/SEGREDO|‮|\n/)
     expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(1024)
     // Codex P2: no dispatch when the pin failed, the board changed, the task left or its detail is not exposed yet.
@@ -157,9 +157,9 @@ describe('trello component', () => {
     expect(model.matchText(card, `${'plano '.repeat(16)}ausente`)).toBe(false)
     expect(model.exposedFooter(null, 2)).toBe('')
     expect(model.exposedFooter({ listed: 0, detailed: 0 }, 2)).toBe('')
-    expect(model.exposedFooter({ listed: 12, detailed: 0 }, 2)).toBe('12 tarefas expostas a 2 terminais ligados')
-    expect(model.exposedFooter({ listed: 1, detailed: 1 }, 1)).toBe('1 tarefa exposta a 1 terminal ligado · 1 com detalhe')
-    expect(model.exposedFooter({ listed: 3, detailed: 0 }, 0)).toBe('3 tarefas expostas a 0 terminais ligados')
+    expect(model.exposedFooter({ listed: 12, detailed: 0 }, 2)).toBe('12 tarefas expostas a 2 cards ligados')
+    expect(model.exposedFooter({ listed: 1, detailed: 1 }, 1)).toBe('1 tarefa exposta a 1 card ligado · 1 com detalhe')
+    expect(model.exposedFooter({ listed: 3, detailed: 0 }, 0)).toBe('3 tarefas expostas a 0 cards ligados')
     expect(model.exposedFooter({ listed: 3, detailed: 0 }, null)).toBe('3 tarefas expostas')
   })
   it('classifies answers: truncated is never a board, auth stops, rate and 5xx back off', () => {

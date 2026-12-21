@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { Preset } from '../../packages/protocol'
-import { DEFAULT_PRESETS, INVALID_FILE, SECRET_WARNING, checkStartup, effectiveCwd, loadPresets, resolvePresets, resumeLine, secretWarning, splitCommand, startsPreset } from './presets'
+import { DEFAULT_PRESETS, INVALID_FILE, SECRET_WARNING, checkStartup, effectiveCwd, loadPresets, resolvePresets, resumeLine, secretWarning, splitCommand } from './presets'
 
 const ID = '0199a1b2-c3d4-4e5f-8a6b-7c8d9e0f1a2b', CWD = 'C:\\projetos\\app'
 const preset = (id: string) => DEFAULT_PRESETS.find(preset => preset.id === id)!
@@ -82,7 +82,6 @@ describe('resume appended to the startup (§6.1 §3)', () => {
   it('splits like PowerShell for simple commands, typographic quotes included', () => {
     expect(splitCommand("claude --append 'a b' “c d” ‘e’’f’")).toEqual({ tokens: [{ value: 'claude', end: 6 }, { value: '--append', end: 15 }, { value: 'a b', end: 21 }, { value: 'c d', end: 27 }, { value: 'e’f', end: 34 }], compound: false, unclosed: false })
     expect(splitCommand("claude 'a b").unclosed).toBe(true)
-    expect([startsPreset("claude 'a b", 'claude'), startsPreset("claude 'a b'", 'claude')]).toEqual([false, true])
     expect(splitCommand('claude "`n"').compound).toBe(true)
     expect(splitCommand("claude '$(x) `n'").compound).toBe(false)
   })

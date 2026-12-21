@@ -31,7 +31,7 @@ function fixture() {
   const layout = { nodes: [node, targetNode, otherNode], edges: [{ id: 'file-edge', source: targetNode.id, target: node.id }] }
   store.saveLayout(workspaceId, layout)
   requests.connections = edgeConnections(store, registry).connected
-  const dispatcher = new Dispatcher(registry, requests, {}, undefined, () => [
+  const dispatcher = new Dispatcher(registry, requests, undefined, () => [
     { nodeId: node.id, type: 'file', title: node.data.title },
     { nodeId: targetNode.id, type: 'terminal', title: targetNode.data.title, sessionId: target.id }
   ])

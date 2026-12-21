@@ -9,7 +9,7 @@ import { listPackages, loadInstalledPackage } from './packages'
 import { componentSdk } from './protocol'
 import type { ManagedSession } from '../session-registry'
 
-describe('component follow-up', () => {
+describe('agent activity for dispatch targets, factory package priority and the SDK bootstrap', () => {
   it('derives activity only from current authenticated root hooks, with turn/generation isolation', () => {
     const workspaceId = randomUUID()
     const shell: ManagedSession = { id: randomUUID(), generation: 1, workspaceId, token: '', provider: 'pwsh', providerId: null, active: true, paused: false, version: null }

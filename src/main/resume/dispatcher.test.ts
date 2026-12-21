@@ -17,7 +17,7 @@ it('exposes observational readiness through the existing dispatcher without deli
   agent.paused = true
   const nodeId = randomUUID()
   const binding = { workspaceId, nodeId, cardId: shell.id, agentId: agent.id, generation: agent.generation }
-  const dispatcher = new Dispatcher(registry, new Requests(db), {}, undefined, () => [{ nodeId, title: 'test', type: 'terminal', sessionId: shell.id }], {
+  const dispatcher = new Dispatcher(registry, new Requests(db), undefined, () => [{ nodeId, title: 'test', type: 'terminal', sessionId: shell.id }], {
     deliveryLaunchBaseline: () => ({ promptRevision: 1, promptSeq: 1 }),
     preset: () => ({ delivery: 'tui', detector: 'codex', hooks: true }),
     terminal: {

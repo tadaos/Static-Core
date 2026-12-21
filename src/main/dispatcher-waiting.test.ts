@@ -9,7 +9,7 @@ import type { DeliveryHost } from './delivery/host'
 it('exposes confirmed reply waiting hints through status and clears them on recovery or completion',async()=>{
   const db=new DatabaseSync(':memory:'),requests=new Requests(db),registry=new SessionRegistry('pipe')
   const workspaceId=randomUUID(),origin=registry.create(workspaceId,'claude'),target=registry.create(workspaceId,'codex'),nodeId=randomUUID()
-  const dispatcher=new Dispatcher(registry,requests,{},undefined,()=>[{nodeId,title:'Target',type:'terminal',sessionId:target.id}],{
+  const dispatcher=new Dispatcher(registry,requests,undefined,()=>[{nodeId,title:'Target',type:'terminal',sessionId:target.id}],{
     deliveryLaunchBaseline:()=>({promptRevision:1,promptSeq:1}),preset:()=>({delivery:'tui',detector:'codex',hooks:false}),
     terminal:{inspect:async()=>{throw new Error('unexpected inspection')},write:()=>{throw new Error('unexpected write')}}
   })

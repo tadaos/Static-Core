@@ -24,7 +24,8 @@ describe('import review', () => {
       requests: { agents: true, context: true, git: true, storage: true, http: ['https://a.example', 'https://b.example'] },
       secrets: [{ key: 'token', label: 'Token da API', origins: ['https://a.example'], inject: { header: 'Authorization', format: 'Bearer {value}' } }]
     }))
-    expect(review.requests).toEqual(['Agentes: ver os terminais deste projeto', 'Contexto dos agentes', 'Git: pasta do projeto e histórico', 'Armazenamento (até 1 MiB por projeto)', 'Rede: https://a.example', 'Rede: https://b.example'])
+    // agents and context were removed in 2026-12-21: accepted in a manifest, ignored, not listed.
+    expect(review.requests).toEqual(['Git: pasta do projeto e histórico', 'Armazenamento (até 1 MiB por projeto)', 'Rede: https://a.example', 'Rede: https://b.example'])
     expect(review.secrets).toEqual([{ label: 'Token da API', key: 'token', header: 'Authorization', format: 'Bearer {value}', origins: ['https://a.example'] }])
   })
   it('describes the settings by type with options and default', () => {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -7,7 +7,8 @@ import { Store } from './store'
 import { Requests } from './requests'
 import { SessionRegistry } from './session-registry'
 import { edgeConnections } from './connections'
-import { Dispatcher, type Deliver } from './dispatcher'
+import { Dispatcher } from './dispatcher'
+import { fakeTui } from './delivery/test-tui'
 import { holdLocator, HeldRequests } from './restart-hold'
 import type { AutoResumeProgress } from '../../packages/protocol'
 
@@ -18,19 +19,19 @@ const terminal = (id: string, sessionId: string) => ({ id, type: 'terminal', sch
 const closing: (() => unknown)[] = []
 afterEach(async () => { for (const close of closing.splice(0).reverse()) await close() })
 
-// One app run over a shared database: its own registry, requests, connections and dispatcher (legacy transport).
+// One app run over a shared database: its own registry, requests, connections and dispatcher (delivering to a fake TUI).
 function run(store: Store) {
   const registry = new SessionRegistry('pipe'), requests = new Requests(store.db)
   requests.connections = edgeConnections(store, registry).connected
   const names = () => store.workspace(workspace(store)).layout.nodes.filter(node => node.type === 'terminal').map(node => ({ nodeId: node.id, title: String(node.data.title), type: 'terminal' as const, sessionId: node.data.sessionId as string }))
-  const deliver = vi.fn<Deliver>(async input => { input.onAttempt(); return { state: 'attempted' } })
-  const dispatcher = new Dispatcher(registry, requests, { claude: deliver }, undefined, names)
+  const tui = fakeTui(registry)
+  const dispatcher = new Dispatcher(registry, requests, undefined, names, tui.tui)
   closing.push(() => dispatcher.close(), () => registry.close())
   // A card's shell, and an agent typed in it (started; proven only by its SessionStart hook).
   const shell = () => registry.create(workspace(store), 'pwsh')
   const agent = (shellId: string, started = true) => { const a = registry.reserveInvocation(shellId, 'claude', cwd); if (started) registry.invocationStarted(a.id); return a }
   const prove = (id: string, conversation: string) => dispatcher.hook(registry.get(id), { event: 'SessionStart', payload: { session_id: conversation } })
-  return { registry, requests, dispatcher, deliver, shell, agent, prove }
+  return { registry, requests, dispatcher, tui, shell, agent, prove }
 }
 const workspace = (store: Store) => store.list()[0].id
 function layout(store: Store, cards: Record<string, string>) {
@@ -129,8 +130,8 @@ describe('D47: queued requests survive a restart', () => {
     expect(adopted).toMatchObject({ target: a2.id, origin: sender.id, outcome: 'pending', delivery_phase: 'queued', reason: null, restart_hold: null })
     expect(JSON.parse(adopted.target_binding!)).toEqual({ workspaceId: workspace(f.store), nodeId: N, cardId: t2.id, agentId: a2.id, generation: a2.generation })
     await b.dispatcher.pump(a2.id)
-    expect(b.deliver).toHaveBeenCalledOnce()
-    expect(b.requests.get(f.queued.id)).toMatchObject({ delivery_state: 'injected_unconfirmed', outcome: 'pending' })
+    expect(b.tui.pastes()).toEqual(['revise o lote'])
+    expect(b.requests.get(f.queued.id)).toMatchObject({ delivery_phase: 'confirmed', outcome: 'pending' })
   })
   it('fails it when the resumed agent proves another conversation, the card has no agent, or the sender card was removed', () => {
     for (const scenario of ['other', 'no_agent', 'sender_removed'] as const) {

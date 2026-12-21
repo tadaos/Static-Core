@@ -44,10 +44,12 @@ describe('component isolation', () => {
   })
   it('validates strict manifests, origins, dependency and size', () => {
     expect(ComponentManifest.safeParse(manifest).success).toBe(true)
+    // The capabilities removed in 2026-12-21 are still accepted (and ignored), so an installed package keeps opening.
+    for (const requests of [{ agents: true }, { context: true }, { agents: true, context: true, storage: true }]) expect(ComponentManifest.safeParse({ ...manifest, requests }).success).toBe(true)
     for (const value of [
       { ...manifest, unknown: true },
       { ...manifest, id: '../demo' },
-      { ...manifest, requests: { context: true } },
+      { ...manifest, requests: { unknown: true } },
       { ...manifest, requests: { http: ['https://example.com/path'] } },
       { ...manifest, defaultSize: { width: 1, height: 200 } }
     ]) expect(ComponentManifest.safeParse(value).success).toBe(false)

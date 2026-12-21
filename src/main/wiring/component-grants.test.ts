@@ -7,9 +7,10 @@ const node = { workspaceId: binding.workspaceId, nodeId: binding.nodeId }
 
 describe('component grants (B2 part 2)', () => {
   it('lists only what the manifest asks for, each http origin on its own, with its saved decision', () => {
-    expect(asked(manifest)).toEqual(['agents', 'storage', 'http:https://a.example', 'http:http://127.0.0.1:8080'])
+    // agents (removed in 2026-12-21) is accepted in the manifest and never asked.
+    expect(asked(manifest)).toEqual(['storage', 'http:https://a.example', 'http:http://127.0.0.1:8080'])
     expect(grants(manifest, [{ capability: 'storage', allowed: true }, { capability: 'http:https://a.example', allowed: false }, { capability: 'git', allowed: true }])).toEqual([
-      { capability: 'agents', decision: 'undecided' }, { capability: 'storage', decision: 'allowed' },
+      { capability: 'storage', decision: 'allowed' },
       { capability: 'http:https://a.example', decision: 'denied' }, { capability: 'http:http://127.0.0.1:8080', decision: 'undecided' }
     ])
   })

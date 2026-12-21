@@ -10,7 +10,7 @@ function render() {
   $('count').textContent = String(cliques)
 }
 
-// Publica um valor para os agentes ligados ao card (stcore component read). Só quando ele muda, nunca em loop.
+// Publica um valor para os agentes ligados ao card (stcore component read, ou a ferramenta component_read num card de agente). Só quando ele muda, nunca em loop.
 const publicar = (key, value) => staticcore.expose(key, value).catch(error => console.warn('expose ' + key + ':', error.message))
 
 // Espera o SDK (ele só existe depois do handshake com o app).

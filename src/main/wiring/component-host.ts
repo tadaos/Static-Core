@@ -11,7 +11,6 @@ import { ComponentActions } from '../components/actions'
 import { dispatchTargets as dispatchTargetsOf, exposedReaders, gitTerminals, linkedNotes } from '../components/exposed-view'
 import { effectiveCwd } from '../presets'
 import { engineDispatchTargets } from '../engine-access'
-import { ComponentCredentials, componentCredentialHandlers } from '../components/credentials'
 import { ComponentDecisions } from '../components/decisions'
 import { ComponentHttp, type ComponentFetch } from '../components/http'
 import { ComponentRouter } from '../components/router'
@@ -23,7 +22,6 @@ import { USAGE_PROVIDERS } from '../usage/registry'
 import { runCli } from '../usage/run'
 import { UsageService } from '../usage/service'
 import { SharedUsage, sharedUsageDir } from '../usage/shared'
-import { watchAgents } from './component-events'
 import { asked, decisionKey, sameInstance } from './component-grants'
 import type { Core } from './core'
 
@@ -61,17 +59,15 @@ export function componentFetch(partition = 'stcore-components'): ComponentFetch 
 }
 export type ComponentHost = ReturnType<typeof createComponentHost>
 // The services behind a component's port (B2 part 2), on the store's database: the persisted decisions (each change cuts
-// the tuple's operations in flight), its storage, the credentials (safeStorage), http through the network above and
+// the tuple's operations in flight), its storage, its secrets (safeStorage), http through the network above and
 // the router that answers the port. The http origins and every decision are read from the live instance with its whole
-// identity (lookup: the bridge), never from what the iframe says. Credentials are managed only by the window's main
-// frame (core.handle).
+// identity (lookup: the bridge), never from what the iframe says.
 // preview (§6.4 §12): the studio preview's sessions. A preview binding is judged by its session (grants, storage), never
-// by the persisted decisions, credential selection or namespace; the card path is unchanged.
+// by the persisted decisions or namespace; the card path is unchanged.
 export type ComponentPreviewScope = NonNullable<ConstructorParameters<typeof ComponentReadApi>[0]['preview']>
 export function createComponentHost(core: Core, lookup: (instance: string) => ComponentInstance | undefined, theme: () => Record<string, string>, preview: ComponentPreviewScope) {
-  const { store, registry, handle } = core
+  const { store, registry } = core
   const decisions = new ComponentDecisions(store.db)
-  const credentials = new ComponentCredentials(store.db, safeStorage)
   const secrets = new ComponentSecrets(store.db, safeStorage)
   const live = (binding: ComponentBinding) => { const value = lookup(binding.instance); return value && sameInstance(value.binding, binding) ? value : undefined }
   const permits = (binding: ComponentBinding, capability: string) => preview.is(binding) ? preview.permits(binding, capability) : decisions.permits(decisionKey(binding, capability))
@@ -79,13 +75,12 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
     fetch: componentFetch(),
     origins: binding => live(binding)?.pkg.manifest.requests.http ?? [],
     permits,
-    // The preview has no credential profile: jira answers component_credential_unavailable there.
-    credentials: { selected: binding => preview.is(binding) ? undefined : credentials.selected(binding), authorization: (origin, ref) => credentials.authorization(origin, ref) },
     secrets: {
       declared: binding => live(binding)?.pkg.manifest.secrets ?? [],
       value: (binding, key) => secrets.value(binding.componentId, binding.workspaceId, key)
     }
   })
+  // The agent in a terminal card and its idle/busy state, only for the dispatch targets below (§6.4 §23).
   const agents = new ComponentAgents({
     registry,
     cards: workspaceId => store.workspace(workspaceId).layout.nodes.filter(node => node.type === 'terminal' && typeof node.data.sessionId === 'string')
@@ -138,7 +133,7 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
   const api = new ComponentReadApi({
     workspace: workspaceId => { const saved = store.workspace(workspaceId); return { id: saved.id, name: saved.name, cwd: saved.cwd, closed: saved.closed } },
     decision: key => decisions.permits(key),
-    agents, theme, http, settings, secrets, preview,
+    theme, http, settings, secrets, preview,
     storage,
     actions,
     dispatch: {
@@ -177,7 +172,7 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
   // W3 (decision 7): the factory preset, only called for a factory package of a live card (the wiring checks). Grants the
   // network, key, storage and open-link capabilities the manifest asks for, and registers the intent for every scoped
   // non destructive action for the component and the agents; what is ready is granted now, the rest when its scope is
-  // ready for the first time. Dispatch, notes, agents, context, git, usage and destructive actions stay out.
+  // ready for the first time. Dispatch, notes, git, usage and destructive actions stay out.
   const applyPreset = (binding: ComponentBinding, manifest: ComponentManifest): ComponentPresetResult => {
     const granted = asked(manifest).filter(capability => capability === 'storage' || /^(http|open|secret):/.test(capability))
     for (const capability of granted) decisions.decide(decisionKey(binding, capability), true)
@@ -204,19 +199,16 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
     }),
     // §6.4 §10: revoking secret:<key>, or changing/removing the key, ends the calls in flight carrying it.
     ...cancelOnSecretChange(decisions, secrets, http),
-    // An agent or a shell revoked (it ended, the shell may stay open) or a card's association changed (§6.4 §8).
-    watchAgents(registry, agents, workspaceId => router.notify(workspaceId, 'agents'))
+    // An agent or a shell revoked (it ended, the shell may stay open): its activity is forgotten.
+    registry.onRevoke(id => agents.forget(id))
   ]
-  for (const [name, handler] of Object.entries(componentCredentialHandlers(credentials))) handle(name, handler)
-  // An agent's activity (§6.4 §8) comes only from a hook the dispatcher accepted (never delivery readiness); a new
-  // conversation forgets it, and so does a revocation (watchAgents). The other sources are in components.ts
-  // (links.componentEvent, links.componentCards) and the pipe (the invocation lifecycle).
+  // An agent's activity (idle or busy, shown in a dispatch target) comes only from a hook the dispatcher accepted
+  // (never delivery readiness); a new conversation forgets it, and so does a revocation.
   core.links.componentHook = (session, event, payload) => {
     if (event === 'SessionStart') agents.forget(session.id)
-    else if (!agents.hook(session, event, payload)) return
-    router.notify(session.workspaceId, 'agents')
+    else agents.hook(session, event, payload)
   }
   const onExposedChanged = (listener: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) => { exposedListeners.add(listener); return () => { exposedListeners.delete(listener) } }
   const onListeningChanged = (listener: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) => { listeningListeners.add(listener); return () => { listeningListeners.delete(listener) } }
-  return { api, actions, applyPreset, bump, live, permits, dispatchTargets, noteTargets, decisions, credentials, settings, secrets, router, http, usage, usagePreferences, onExposedChanged, onListeningChanged, close() { for (const each of unsubscribe) each(); router.close(); fakeUsage?.close() } }
+  return { api, actions, applyPreset, bump, live, permits, dispatchTargets, noteTargets, decisions, settings, secrets, router, http, usage, usagePreferences, onExposedChanged, onListeningChanged, close() { for (const each of unsubscribe) each(); router.close(); fakeUsage?.close() } }
 }
