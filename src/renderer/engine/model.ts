@@ -1,5 +1,5 @@
 import type { Layout } from '../../../packages/protocol'
-import { invokedParent, parentOf, unframed } from '../../../packages/protocol/invoked'
+import { invokedParent, parentOf } from '../../../packages/protocol/invoked'
 import type { AgentCommand, AgentDefinition, AgentModel, AgentRecord, AgentStatus, Command, ConversationRecord, EngineEvent, ItemRecord, McpServer, MessageRecord, RequestRecord, Snapshot, TaskRecord, ToolDetail, TurnRecord } from './protocol'
 
 // The agent card's logic, apart from React and from the socket: the engine's state as the card keeps it (built from a
@@ -44,7 +44,7 @@ export function concerned(state: EngineState, event: EngineEvent): Set<string> |
   else return event.type === 'models' ? undefined : names
   // A set visits what is added to it on the way.
   for (const name of names) {
-    const parent = parentOf(state.agents.get(name))
+    const agent = state.agents.get(name), parent = parentOf(agent) ?? asideParent(agent)
     if (parent) names.add(parent)
     for (const task of state.tasks.values()) if (task.to === name && task.status === 'running') names.add(task.from)
   }
@@ -75,6 +75,32 @@ export function agentName(title: string, nodeId: string): string {
   return `${slug || 'agente'}-${nodeId.replace(/-/g, '').slice(0, 6)}`
 }
 
+// A side question (the /btw of Claude Code): a copy of the card's agent that answers beside it, one per card. It is an
+// agent of its own in the engine, known by its name as the invoked ones are (packages/protocol/invoked), but it is
+// neither a child nor invoked: only its card shows it. An engine child with such a name has a parent.
+export const asideParent = (agent: Pick<AgentRecord, 'name' | 'parent'> | undefined) => agent && !agent.parent ? /^(.+)--btw-\d+$/.exec(agent.name)?.[1] : undefined
+export const asideOf = (state: EngineState, name: string) => [...state.agents.values()].find(agent => !agent.removed && asideParent(agent) === name)
+// The copy only reads and answers. It gets none of the card's MCP servers (so no stcore credential), options or peers,
+// none of the engine's tools that reach someone, and what it asks of the person is refused (engine/client). On Claude its
+// built-in tools are a list of what it may use (`claude --tools`; the engine's own rules only take what to deny), and
+// the user's MCP servers stay out. Codex runs in its narrowest mode, the read-only sandbox, but the engine cannot leave
+// out the MCP servers of its config.toml, nor deny a server it was not given: the panel says so.
+const READ_TOOLS = 'Read,Glob,Grep,WebSearch'
+const NO_ENGINE_TOOLS = ['ask', 'send', 'delegate', 'request_secret', 'schedule_message'].map(tool => `mcp:relay:${tool}`)
+export function asideFork(state: EngineState, name: string): Extract<Command, { type: 'agent.fork' }> {
+  const record = state.agents.get(name), effort = record && effective(record).options?.effort
+  let n = 1
+  while (state.agents.has(`${name}--btw-${n}`)) n++
+  return { type: 'agent.fork', from: name, agent: {
+    name: `${name}--btw-${n}`, peers: [], mode: 'approval-required', mcpServers: {},
+    options: { ...(effort ? { effort } : {}), ...(record?.adapter === 'claude' ? { extraArgs: ['--tools', READ_TOOLS] } : {}) },
+    ...(record?.capabilities?.mcp?.userMcp ? { userMcp: false } : {}),
+    // What the agent does without of a server the copy does not get is left out: Codex refuses it.
+    tools: { deny: [...new Set([...(record?.tools?.deny ?? []).filter(entry => !/^mcp(:|__)/.test(entry) || /^mcp(:|__)relay(:|__)/.test(entry)), ...NO_ENGINE_TOOLS])] },
+    role: 'You answer a side question of the user about the conversation you were copied from, while the original agent goes on with its task. Only answer: you can read, but not change anything, run commands or contact other agents. Do not go on with the task.'
+  } }
+}
+
 // The engine agents the canvas asks for: one per agent card of an open project, working in the project's folder
 // or in the card's own (a worktree, contrato 6.8). An
 // agent may contact the agents of the cards its card is connected to (in either direction), and the user. canvas (the
@@ -97,13 +123,14 @@ export function desiredAgents(workspaces: { id?: string; cwd: string; closed?: b
 // The host's own MCP server main gives each card's agent (api.engineAccess): the card's way to the app's notes,
 // Portals, files, components and Terminal agents, limited by its edges as a Terminal's stcore CLI is. On Claude its
 // tools are pre-approved (the edge of the canvas is the whole permission; main checks it on every call). Codex has no
-// such option outside full access: each call asks, and "always in this session" holds until its process reopens.
+// such option outside full access: each call asks, and "always in this session" holds until its process reopens. The
+// children the agent creates with `delegate` get no server: with its credential they would act as the card.
 export const HOST_MCP = 'stcore'
 export function withAccess(desired: Desired[], servers: Record<string, McpServer>): Desired[] {
   return desired.map(agent => {
     const server = servers[agent.name]
     if (!server) return agent
-    return { ...agent, mcpServers: { [HOST_MCP]: server }, ...(agent.adapter === 'claude' ? { options: { ...agent.options, allowedTools: [`mcp__${HOST_MCP}`] } } : {}) }
+    return { ...agent, mcpServers: { [HOST_MCP]: server }, children: { mcpServers: false }, ...(agent.adapter === 'claude' ? { options: { ...agent.options, allowedTools: [`mcp__${HOST_MCP}`] } } : {}) }
   })
 }
 const same = (a: string[] | undefined, b: string[]) => !!a && a.length === b.length && [...a].sort().join('\n') === [...b].sort().join('\n')
@@ -111,35 +138,43 @@ const same = (a: string[] | undefined, b: string[]) => !!a && a.length === b.len
 const stable = (value: unknown): string | undefined => value === undefined ? undefined : JSON.stringify(value, (_key, inner: unknown) => inner && typeof inner === 'object' && !Array.isArray(inner) ? Object.fromEntries(Object.entries(inner).sort(([a], [b]) => a < b ? -1 : 1)) : inner)
 const equal = (a: unknown, b: unknown) => stable(a) === stable(b)
 const optionChanges = (want: Record<string, unknown> | undefined, has: Record<string, unknown> | undefined, keys: string[]) => Object.fromEntries(keys.flatMap(key => equal(want?.[key], has?.[key]) ? [] : [[key, want?.[key] ?? null]]))
-// Whether the card asks for a model, role or option its agent does not run with yet: the engine takes them only between
-// turns, and the turn under way goes on with the old ones.
+// The agent as it will be once its turn ends: what was asked in the middle of it waits in pendingUpdate (null: cleared).
+function effective(record: AgentRecord): AgentRecord {
+  return { ...record, ...Object.fromEntries(Object.entries(record.pendingUpdate ?? {}).map(([key, value]) => [key, value ?? undefined])) }
+}
+// Whether the card asks for a model, role or option its agent does not run with yet: the turn under way goes on with the
+// old ones, and the engine changes them as it ends.
 export const unapplied = (card: AgentData, record: AgentRecord | undefined) => !!record && !record.removed && record.adapter === card.adapter
   && (record.model !== card.model || record.role !== card.role || Object.keys(optionChanges(card.options, record.options, CHOSEN)).length > 0)
+// The same, of what it may do without asking.
+export const unappliedPermission = (card: AgentData, record: AgentRecord | undefined) => unapplied(card, record) && Object.keys(optionChanges(card.options, record?.options, CHOSEN.filter(key => key !== 'effort'))).length > 0
 // What to tell the engine so that its agents are the desired ones. The folder is not compared (the engine keeps the
 // path its own way, and a project's folder does not change under its cards). Another model, role, option or stcore
-// server of the same CLI is an update, which keeps the conversation; the engine refuses one in the middle of a turn,
-// so it waits: the agent's own event at the end of the turn starts the next round. The children an agent creates with
+// server of the same CLI is an update, which keeps the conversation; in the middle of a turn the engine keeps it for
+// the end (pendingUpdate, compared too). Another CLI is another agent: it waits for the agent to be free, whose event
+// starts the next round. The copy that answers a side question goes with its card. The children an agent creates with
 // `delegate` (records with `parent`) are the engine's own: never removed here (they go with their root), and kept
 // among their parent's peers, where the engine put them. The agents a card's agent invoked (agent_spawn) have no
 // `parent` there, so they are removed here with their card (main keeps them within its permissions).
 export function syncCommands(desired: Desired[], agents: Iterable<AgentRecord>): Command[] {
   const known = new Map([...agents].map(agent => [agent.name, agent]))
   const wanted = new Set(desired.map(agent => agent.name))
-  const commands: Command[] = [...known.values()].filter(agent => !agent.removed && !agent.parent && !wanted.has(invokedParent(agent) ?? agent.name)).map(agent => ({ type: 'agent.remove', name: agent.name }))
+  const commands: Command[] = [...known.values()].filter(agent => !agent.removed && !agent.parent && !wanted.has(invokedParent(agent) ?? asideParent(agent) ?? agent.name)).map(agent => ({ type: 'agent.remove', name: agent.name }))
   for (const { title: _title, canvas: _canvas, node: _node, ...agent } of desired) {
-    const existing = known.get(agent.name), live = existing && !existing.removed ? existing : undefined
+    const existing = known.get(agent.name), live = existing && !existing.removed ? effective(existing) : undefined
     if (live && live.adapter === agent.adapter) {
       const options = optionChanges(agent.options, live.options, MANAGED)
       // Only the host's server is compared: any other the engine has stays as it is.
       const server = agent.mcpServers?.[HOST_MCP], { [HOST_MCP]: had, ...others } = live.mcpServers ?? {}
       const servers = { ...others, ...(server ? { [HOST_MCP]: server } : {}) }
       const change = { ...(live.model === agent.model ? {} : { model: agent.model ?? null }), ...(live.role === agent.role ? {} : { role: agent.role ?? null }), ...(Object.keys(options).length ? { options } : {}),
-        ...(equal(server, had) ? {} : { mcpServers: Object.keys(servers).length ? servers : null }) }
-      if (Object.keys(change).length && !live.busy) commands.push({ type: 'agent.update', name: agent.name, ...change })
+        ...(equal(server, had) ? {} : { mcpServers: Object.keys(servers).length ? servers : null }), ...(equal(agent.children, live.children) ? {} : { children: agent.children ?? null }) }
+      if (Object.keys(change).length) commands.push({ type: 'agent.update', name: agent.name, ...change })
       const peers = [...agent.peers, ...(live.peers ?? []).filter(peer => known.get(peer)?.parent === agent.name && !agent.peers.includes(peer))]
       if (!same(live.peers, peers)) commands.push({ type: 'agent.setPeers', name: agent.name, peers })
       continue
     }
+    if (live?.busy) continue
     if (live) commands.push({ type: 'agent.remove', name: agent.name })
     commands.push({ type: 'agent.add', agent })
     // Another CLI cannot continue the conversation the engine kept under this name.
@@ -187,7 +222,8 @@ function currentView(state: EngineState, name: string) {
 // turns failed. The engine's own tools that carry a message to another agent show as that message, not as a tool call.
 // What still waits in its queue is not here (queue). What waits for the person comes last, whenever it was asked: it is
 // never cut by the limit nor buried under what came after.
-export type Origin = 'user' | 'agent' | 'engine' | 'schedule'
+// external: something the host passed on (another card), whose title is the message's own `origin`.
+export type Origin = 'user' | 'external' | 'agent' | 'engine' | 'schedule'
 export type Entry = { key: string; ts: number } & (
   | { kind: 'message'; messageId: number; from: string; origin: Origin; label?: string; text: string; status: MessageRecord['status']; steered?: boolean }
   | { kind: 'sent'; to: string; label: string; text: string; answer?: string; failed?: string; waiting: boolean; question: boolean }
@@ -195,22 +231,24 @@ export type Entry = { key: string; ts: number } & (
   | { kind: 'plan'; text: string }
   | { kind: 'reasoning'; text: string }
   | { kind: 'notice'; level: 'info' | 'warning' | 'error'; text: string }
-  | { kind: 'tool'; name: string; input: unknown; detail?: ToolDetail; running: boolean; result?: { isError: boolean; text: string } }
+  | { kind: 'tool'; call: string; name: string; input: unknown; detail?: ToolDetail; running: boolean; result?: { isError: boolean; text: string } }
   | { kind: 'tool-error'; text: string }
   | { kind: 'request'; request: RequestRecord; by?: string }
   | { kind: 'problem'; text: string; turn?: TurnRecord })
 const RANK: Record<Entry['kind'], number> = { message: 0, sent: 1, said: 1, plan: 1, reasoning: 1, notice: 1, tool: 1, 'tool-error': 1, request: 2, problem: 3 }
 const KINDS: Record<MessageRecord['kind'], string> = { ask: 'pergunta', send: 'aviso', task: 'tarefa', task_result: 'resultado de tarefa', scheduled: 'agendada', continuation: 'continuação de turno cortado' }
 export function messageOrigin(message: MessageRecord): Origin {
-  return message.from === USER ? 'user' : message.kind === 'scheduled' ? 'schedule' : message.kind === 'continuation' || message.auto ? 'engine' : 'agent'
+  return message.origin !== undefined ? 'external' : message.from === USER ? 'user' : message.kind === 'scheduled' ? 'schedule' : message.kind === 'continuation' || message.auto ? 'engine' : 'agent'
 }
-export const messageLabel = (message: MessageRecord) => message.auto === 'compact' ? 'compactação automática' : message.from === USER && (message.kind === 'ask' || message.kind === 'send') ? undefined : KINDS[message.kind]
-// The engine's tools whose call is shown as the message it sends (relay is the engine's own MCP server).
-const RELAY_SENDS = /^mcp__relay__(ask|send|delegate)$/
+export const messageLabel = (message: MessageRecord) => message.auto === 'compact' ? 'compactação automática' : message.from === USER && message.origin === undefined && (message.kind === 'ask' || message.kind === 'send') ? undefined : KINDS[message.kind]
+// Its text without the line main puts above what another card sends (engineFrame), which is for the agent.
+export const messageText = (message: MessageRecord) => message.origin === undefined ? message.text : message.text.replace(/^\[stcore kind=\w+\][^\n]*\n/, '')
+// The tools whose call is shown as the message it sends (relay is the engine's own MCP server).
+const RELAY_SENDS = /^mcp__(relay__(ask|send|delegate)|stcore__agent_(spawn|ask))$/
 export function conversation(state: EngineState, name: string, limit = 300): Entry[] {
   if (!name) return []
-  // The engine knows no sender but the user for what an invoked agent is asked: it is its parent that asks.
-  const view = currentView(state, name), asker = invokedParent(state.agents.get(name))
+  const view = currentView(state, name)
+  const told = (message: MessageRecord) => ({ kind: 'message' as const, messageId: message.id, from: message.origin ?? message.from, origin: messageOrigin(message), label: messageLabel(message), text: messageText(message) })
   const entries: (Entry & { id: number })[] = []
   for (const message of state.messages.values()) {
     if (message.to === name) {
@@ -219,7 +257,7 @@ export function conversation(state: EngineState, name: string, limit = 300): Ent
       if (message.status === 'rejected') { if (message.from === USER) entries.push({ ...base, kind: 'problem', text: `Mensagem recusada: ${message.reason ?? ''}` }) }
       else if (message.status === 'dropped') entries.push({ ...base, kind: 'problem', text: `Mensagem descartada (${message.reason ?? 'motor reiniciado'}): ${message.text}` })
       // One that went into a running turn shows where it went in (its item), not where it was sent.
-      else if (!message.steered && (message.status !== 'cancelled' || message.from === USER)) entries.push({ ...base, kind: 'message', messageId: message.id, ...(asker && message.from === USER ? { from: asker, origin: 'agent' as const } : { from: message.from, origin: messageOrigin(message) }), label: messageLabel(message), text: asker ? unframed(message.text) : message.text, status: message.status })
+      else if (!message.steered && (message.status !== 'cancelled' || message.from === USER)) entries.push({ ...base, ...told(message), status: message.status })
     } else if (message.from === name && message.ts >= view.since) {
       const base = { key: `m${message.id}`, id: message.id, ts: message.ts }
       // A question to the user shows as its request; a plain message to the user is what the agent said to them.
@@ -234,28 +272,7 @@ export function conversation(state: EngineState, name: string, limit = 300): Ent
       }
     }
   }
-  // A call's output goes with the call, by the CLI's id for it.
-  const calls = new Map<string, Extract<Entry, { kind: 'tool' }>>()
-  for (const item of state.items.values()) {
-    if (item.agent !== name || !view.inTurn(item.turn, item.ts)) continue
-    const event = item.event, base = { key: `i${item.id}`, id: item.id, ts: item.ts }
-    if (event.type === 'text') entries.push({ ...base, kind: 'said', text: event.text })
-    else if (event.type === 'reasoning') entries.push({ ...base, kind: 'reasoning', text: event.text })
-    else if (event.type === 'plan') entries.push({ ...base, kind: 'plan', text: event.text })
-    else if (event.type === 'notice') entries.push({ ...base, kind: 'notice', level: event.level, text: event.text })
-    else if (event.type === 'message') entries.push({ ...base, kind: 'message', messageId: event.messageId, from: USER, origin: 'user', text: event.text, status: 'started', steered: true })
-    else if (event.type === 'tool_use') {
-      if (RELAY_SENDS.test(event.name)) continue
-      // A list of steps is only a note of the agent's: it runs nothing, and Codex gives it no result.
-      const entry = { ...base, kind: 'tool' as const, name: event.name, input: event.input, running: event.detail?.kind !== 'todo' && state.turns.get(item.turn)?.status === 'running', ...(event.detail ? { detail: event.detail } : {}) }
-      calls.set(`${item.turn}:${event.id}`, entry)
-      entries.push(entry)
-    } else if (event.type === 'tool_result') {
-      const call = calls.get(`${item.turn}:${event.id}`)
-      if (call) { call.running = false; call.result = { isError: event.isError, text: event.text } }
-      else if (event.isError) entries.push({ ...base, kind: 'tool-error', text: event.text })
-    }
-  }
+  entries.push(...worked(state, name, view.inTurn))
   // What the agent's children ask comes up to it: nobody would see it elsewhere.
   const children = new Set(descendants(state, name))
   for (const request of state.requests.values()) {
@@ -266,14 +283,40 @@ export function conversation(state: EngineState, name: string, limit = 300): Ent
   const at = (entry: Entry) => entry.kind === 'request' && entry.request.status === 'pending' ? Number.MAX_VALUE : entry.ts
   return entries.sort((a, b) => at(a) - at(b) || RANK[a.kind] - RANK[b.kind] || a.id - b.id).slice(-limit).map(({ id: _id, ...entry }) => entry as Entry)
 }
+// What the agent said and did in its turns, or, with `parent`, what the subagent of its CLI that this call started did.
+function worked(state: EngineState, name: string, inTurn: (turn: number, ts: number) => boolean, parent?: string) {
+  const entries: (Entry & { id: number })[] = []
+  // A call's output goes with the call, by the CLI's id for it.
+  const calls = new Map<string, Extract<Entry, { kind: 'tool' }>>()
+  for (const item of state.items.values()) {
+    const event = item.event
+    if (item.agent !== name || ('parent' in event ? event.parent : undefined) !== parent || !inTurn(item.turn, item.ts)) continue
+    const base = { key: `i${item.id}`, id: item.id, ts: item.ts }
+    if (event.type === 'text') entries.push({ ...base, kind: 'said', text: event.text })
+    else if (event.type === 'reasoning') entries.push({ ...base, kind: 'reasoning', text: event.text })
+    else if (event.type === 'plan') entries.push({ ...base, kind: 'plan', text: event.text })
+    else if (event.type === 'notice') entries.push({ ...base, kind: 'notice', level: event.level, text: event.text })
+    else if (event.type === 'message') {
+      const message = state.messages.get(event.messageId)
+      entries.push({ ...base, kind: 'message', messageId: event.messageId, from: message?.origin ?? message?.from ?? USER, origin: message ? messageOrigin(message) : 'user', label: message && messageLabel(message), text: message ? messageText(message) : event.text, status: 'started', steered: true })
+    } else if (event.type === 'tool_use') {
+      if (RELAY_SENDS.test(event.name)) continue
+      // A list of steps is only a note of the agent's: it runs nothing, and Codex gives it no result.
+      const entry = { ...base, kind: 'tool' as const, call: event.id, name: event.name, input: event.input, running: event.detail?.kind !== 'todo' && state.turns.get(item.turn)?.status === 'running', ...(event.detail ? { detail: event.detail } : {}) }
+      calls.set(`${item.turn}:${event.id}`, entry)
+      entries.push(entry)
+    } else if (event.type === 'tool_result') {
+      const call = calls.get(`${item.turn}:${event.id}`)
+      if (call) { call.running = false; call.result = { isError: event.isError, text: event.text } }
+      else if (event.isError) entries.push({ ...base, kind: 'tool-error', text: event.text })
+    }
+  }
+  return entries
+}
+export const subagentConversation = (state: EngineState, name: string, call: string, limit = 60): Entry[] =>
+  worked(state, name, () => true, call).sort((a, b) => a.ts - b.ts || a.id - b.id).slice(-limit).map(({ id: _id, ...entry }) => entry as Entry)
 // What waits for the agent to be free, in the order it will be read.
 export const queue = (state: EngineState, name: string): MessageRecord[] => [...state.messages.values()].filter(message => message.to === name && message.status === 'queued').sort((a, b) => (a.order ?? a.id) - (b.order ?? b.id) || a.id - b.id)
-// Why a message cannot go into the turn under way (mode steer), where the engine would leave it at the end of the queue.
-export function steerBlock(state: EngineState, name: string, text: string): string | undefined {
-  if (/^\/\S/.test(text.trim())) return 'Um comando precisa de um turno próprio: ele só pode ir para a fila.'
-  if (pendingRequests(state).some(request => request.agent === name)) return 'O agente está parado no que pediu a você: responda antes, ou ponha a mensagem na fila.'
-  if ([...state.turns.values()].some(turn => turn.agent === name && turn.status === 'running' && turn.command)) return 'O agente está rodando um comando: a mensagem só pode ir para a fila.'
-}
 // The message a queued one goes ahead of (message.move) to change places with its neighbour; null is the end.
 export const moveBefore = (rows: { id: number }[], index: number, step: -1 | 1): number | null => rows[step === -1 ? index - 1 : index + 2]?.id ?? null
 export const FAILURES: Record<string, string> = { usage_limit: 'limite de uso', provider: 'erro do provedor', transport: 'processo do agente', permission: 'sem permissão', interrupted: 'interrompido', output: 'saída estruturada ausente ou inválida', unknown: 'erro' }
@@ -290,41 +333,33 @@ export function agentPhase(state: EngineState, name: string, connected: boolean)
 }
 
 // The work an agent (with its children) handed out, newest last, with the state of who carries it out: one row per task
-// of a peer, and one per child, with its last task. invoked: a child agent_spawn started. The engine knows its task as
-// the user's, so nothing wakes the parent when it ends, and interrupting the parent's turn does not stop it. narrowed:
-// main stopped it (held) because the card's permissions became narrower than what it ran with.
+// of a peer, and one per child, with its last task. narrowed: main stopped an invoked one (held) because the card's
+// permissions became narrower than what it ran with.
 export type DelegationState = 'queued' | 'working' | 'waiting' | 'completed' | 'failed' | 'interrupted' | 'cancelled'
-export type Delegation = { task: TaskRecord; agent: string; from: string; invoked?: true; narrowed?: true; state: DelegationState }
+export type Delegation = { task: TaskRecord; agent: string; from: string; narrowed?: true; state: DelegationState }
 export function delegations(state: EngineState, root: string): Delegation[] {
   const family = new Set([root, ...descendants(state, root)]), view = currentView(state, root)
   const pending = new Set([...state.requests.values()].filter(request => request.status === 'pending').map(request => request.agent))
-  const all = [...state.tasks.values()].flatMap(task => {
-    const by = task.from === USER ? invokedParent(state.agents.get(task.to)) : undefined, from = by ?? task.from
-    return family.has(from) && (task.status === 'running' || (from === root ? view.inTurn(task.turn, task.createdAt) : task.createdAt >= view.since)) ? [{ task: by ? { ...task, text: unframed(task.text) } : task, from, ...(by ? { invoked: true as const, ...(task.status === 'interrupted' && state.agents.get(task.to)?.held ? { narrowed: true as const } : {}) } : {}) }] : []
-  }).sort((a, b) => a.task.id - b.task.id)
-  const last = new Map(all.map(({ task }) => [task.to, task.id]))
-  return all.filter(({ task }) => task.status === 'running' || !family.has(task.to) || last.get(task.to) === task.id).map(({ task, ...row }) => ({
-    ...row, task, agent: task.to,
+  const all = [...state.tasks.values()].filter(task => family.has(task.from) && (task.status === 'running' || (task.from === root ? view.inTurn(task.turn, task.createdAt) : task.createdAt >= view.since))).sort((a, b) => a.id - b.id)
+  const last = new Map(all.map(task => [task.to, task.id]))
+  const stopped = (task: TaskRecord) => { const agent = state.agents.get(task.to); return task.status === 'interrupted' && !!agent?.held && !!invokedParent(agent) }
+  return all.filter(task => task.status === 'running' || !family.has(task.to) || last.get(task.to) === task.id).map(task => ({
+    task, agent: task.to, from: task.from, ...(stopped(task) ? { narrowed: true as const } : {}),
     state: task.status !== 'running' ? task.status : pending.has(task.to) ? 'waiting' : state.turns.get(state.messages.get(task.messageId)?.turn ?? -1)?.status === 'running' ? 'working' : 'queued'
   }))
 }
 export const DELEGATION_LABELS: Record<DelegationState, string> = { queued: 'na fila', working: 'trabalhando', waiting: 'aguardando você', completed: 'terminou', failed: 'falhou', interrupted: 'interrompida', cancelled: 'cancelada' }
 
-// The subagents the agent's own CLI runs now. The engine tells of each only what it was asked: neither its conversation
-// nor a way to stop it alone. One in the background may still have its call open (the engine relates them by nothing):
-// a call and a background task with the same description are one.
-export type NativeSubagent = { key: string; text: string; prompt?: string; since?: number }
+// The subagents the agent's own CLI runs now: the calls its turn waits for, and those in the background, whose list
+// says which call started each (call) and what it does (progress). stop: the id to stop it alone with
+// (background.stop), where the CLI can. Only what the engine tells: a CLI that reports none has none here.
+export type NativeSubagent = { key: string; call?: string; text: string; prompt?: string; since?: number; progress?: string; stop?: string }
 export function nativeSubagents(state: EngineState, name: string, entries: Entry[]): NativeSubagent[] {
-  const calls = entries.flatMap(entry => entry.kind === 'tool' && entry.running && entry.detail?.kind === 'subagent' ? [{ key: entry.key, text: entry.detail.description ?? entry.detail.prompt, prompt: entry.detail.prompt, since: entry.ts }] : [])
-  // The engine cuts a background description at 200 characters.
-  const open = calls.map(call => call.text.slice(0, 200))
-  const background = (state.agents.get(name)?.status?.background ?? []).filter(task => {
-    if (task.kind !== 'subagent') return false
-    const at = task.description ? open.indexOf(task.description) : -1
-    if (at >= 0) open.splice(at, 1)
-    return at < 0
-  })
-  return [...calls, ...background.map(task => ({ key: `b${task.id}`, text: task.description ?? 'Subagente em segundo plano' }))]
+  const agent = state.agents.get(name), background = (agent?.status?.background ?? []).filter(task => task.kind === 'subagent')
+  const calls = entries.flatMap(entry => entry.kind === 'tool' && entry.detail?.kind === 'subagent' ? [{ running: entry.running, row: { key: entry.call, call: entry.call, text: entry.detail.description ?? entry.detail.prompt, prompt: entry.detail.prompt, since: entry.ts } }] : [])
+  return [...calls.filter(({ running, row }) => running && !background.some(task => task.call === row.call)).map(({ row }) => row),
+    ...background.map(task => ({ key: task.call ?? task.id, call: task.call, text: task.description ?? 'Subagente em segundo plano', ...calls.find(({ row }) => row.call === task.call)?.row,
+      ...(task.progress ? { progress: task.progress } : {}), ...(agent?.capabilities?.backgroundStop ? { stop: task.id } : {}) }))]
 }
 
 // The card's state at a glance: what the agent does now and since when, or how its last turn ended. unknown: the
@@ -348,7 +383,7 @@ export function activity(state: EngineState, name: string, connected: boolean, e
     const call = running.at(-1), tool = call && toolView(call.name, call.input, call.detail, agent?.cwd)
     return { state: 'working', action: tool ? `${tool.doing} ${tool.text}` : entries.some(entry => entry.kind === 'sent' && entry.waiting && entry.question) ? 'Esperando outro agente' : 'Pensando', since: last?.startedAt, subagents }
   }
-  const own = tasks.filter(row => row.from === name && !row.invoked)
+  const own = tasks.filter(row => row.from === name)
   if (own.length) return { state: 'working', action: 'Esperando o que delegou', since: own[0].task.createdAt, subagents }
   return { state: !last ? 'ready' : last.status === 'completed' ? 'done' : last.status === 'interrupted' ? 'interrupted' : 'failed', subagents }
 }
@@ -391,9 +426,7 @@ export function toolView(name: string, input: unknown, detail?: ToolDetail, cwd?
     case 'web_search': return { verb: 'Buscou na web', doing: 'Buscando na web', text: detail.query }
     case 'todo': return { verb: 'Atualizou as tarefas', doing: 'Atualizando as tarefas', text: `${detail.steps.filter(step => step.status === 'completed').length}/${detail.steps.length}`, body: detail.steps.map(step => `${MARKS[step.status] ?? '·'} ${step.text}`).join('\n') }
     case 'subagent': return { verb: 'Chamou um subagente', doing: 'Esperando um subagente', text: detail.description ?? detail.prompt, body: detail.prompt }
-    case 'mcp': { const asked = (input ?? {}) as Record<string, unknown>
-      if (detail.server === HOST_MCP && detail.tool === 'agent_spawn' && typeof asked.task === 'string') return { verb: `Chamou um agente ${asked.provider}`, doing: `Esperando um agente ${asked.provider}`, text: asked.task, body: asked.task }
-      const server = detail.server === HOST_MCP ? 'staticCore' : detail.server === 'relay' ? 'motor' : detail.server; return { verb: `Usou ${server}`, doing: `Usando ${server}`, text: `${detail.tool} ${raw()}` } }
+    case 'mcp': { const server = detail.server === HOST_MCP ? 'staticCore' : detail.server === 'relay' ? 'motor' : detail.server; return { verb: `Usou ${server}`, doing: `Usando ${server}`, text: `${detail.tool} ${raw()}` } }
   }
   const [verb, doing, field] = NAMED[name] ?? [], target = field && (input as Record<string, unknown> | null)?.[field]
   if (verb && doing && typeof target === 'string') return { verb, doing, text: field === 'file_path' ? shortPath(target, cwd) : target }

@@ -1,5 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { randomBytes, randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Engine, startServer, type AgentAdapter, type SessionInput, type TurnResult } from 'staticrelay'
 import { Store } from './store'
 import { Requests } from './requests'
@@ -10,7 +13,7 @@ import { EngineAccess } from './engine-access'
 import { EngineClient, applyEngineEvent } from './engine-client'
 import { MAX_KEPT, MAX_RUNNING } from './engine-children'
 import { invokedSettings, type InvokedView } from '../../packages/protocol/invoked'
-import { conversation, delegations, desiredAgents, fromSnapshot, syncCommands } from '../renderer/engine/model'
+import { conversation, delegations, desiredAgents, fromSnapshot, syncCommands, withAccess } from '../renderer/engine/model'
 
 const cleanup: (() => unknown)[] = []
 afterEach(async () => { for (const each of cleanup.splice(0).reverse()) await each() })
@@ -30,14 +33,17 @@ async function setup() {
         runTurn: prompt => new Promise(resolve => {
           current = { agent: input.agent, prompt, end: resolve }
           turns.push(current)
-          if (!prompt.includes('espera')) resolve({ text: `feito: ${prompt.split('\n').at(-1)}`, sessionId: 's' } as TurnResult)
+          if (!prompt.split('\n').at(-1)!.includes('espera')) resolve({ text: `feito: ${prompt.split('\n').at(-1)}`, sessionId: 's' } as TurnResult)
         }),
         interrupt() { current?.end({ text: 'interrupted', isError: true, interrupted: true } as TurnResult) },
         close() { alive = false }
       } as ReturnType<AgentAdapter['open']>
     }
   })
-  const engine = new Engine({ approvals: true })
+  const workDir = mkdtempSync(join(tmpdir(), 'stcore-engine-'))
+  cleanup.push(() => rmSync(workDir, { recursive: true, force: true }))
+  const engine = new Engine({ approvals: true, workDir })
+  await engine.start()
   const server = await startServer(engine, { token: 'secret', adapters: { claude: () => adapter('claude'), codex: () => adapter('codex') } })
   const store = new Store(':memory:'), requests = new Requests(store.db), registry = new SessionRegistry('pipe')
   const W = store.create('w', process.cwd()).id, ANA = randomUUID(), BETO = randomUUID()
@@ -75,7 +81,7 @@ it('starts an agent of the other provider, returns its answer and keeps its conv
   expect((await t.settled(started.agent, 'completed')).result).toBe('feito: e isto?')
   // What the card shows: one row for it, and in its conversation its parent as who asks.
   const state = fromSnapshot(t.engine.snapshot())
-  expect(delegations(state, 'ana-1')).toMatchObject([{ agent: started.agent, from: 'ana-1', invoked: true, state: 'completed', task: { text: 'e isto?' } }])
+  expect(delegations(state, 'ana-1')).toMatchObject([{ agent: started.agent, from: 'ana-1', state: 'completed', task: { text: 'e isto?' } }])
   expect(delegations(state, 'beto-1')).toEqual([])
   expect(conversation(state, started.agent)[0]).toMatchObject({ kind: 'message', from: 'ana-1', origin: 'agent' })
   await t.sync(t.desired.slice(1))
@@ -187,13 +193,63 @@ it('keeps the limit of those kept for calls side by side and for one that comes 
   expect(await live()).not.toContain('ana-1--sub-4')
 })
 
-it('takes back what an invoked agent schedules, says who asks it, and keeps its last answer', async () => {
+// The engine's own MCP server, as the CLI of that session reaches it.
+const relay = async (input: SessionInput, method: string, params: object) => (await fetch(input.mcp!.url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).text()
+
+it('wakes the parent with the answer, says who asks, and leaves no schedules nor the last answer out', async () => {
   const t = await setup()
-  const { agent } = await t.rpc(t.ANA, 'agent.spawn', { provider: 'codex', task: 'oi' })
+  const { agent } = await t.rpc(t.ANA, 'agent.spawn', { provider: 'codex', task: '/compact' })
+  // It reads its parent as who asks, never the user, and the text runs as no command.
+  await vi.waitFor(() => expect(t.turns[0]).toMatchObject({ agent, prompt: '[relay from=ana-1 kind=task]\n/compact' }))
   await t.settled(agent, 'completed')
-  for (const name of [agent, 'beto-1']) await t.client.command({ type: 'schedule.add', agent: name, text: 'acorda', when: { type: 'once', at: new Date(Date.now() + 3_600_000).toISOString() } })
-  await vi.waitFor(() => expect([...t.client.mirror.schedules.values()].map(row => row.agent)).toEqual(['beto-1']))
-  expect(t.turns[0].prompt).toMatch(/\[stcore from="Revisora" kind=task\] [^\n]*not typed by the user[^\n]*\noi$/)
+  await vi.waitFor(() => expect(t.turns.find(turn => turn.agent === 'ana-1')?.prompt).toMatch(new RegExp(`^\\[relay from=${agent} kind=task_result\\][^]*feito: /compact`)))
+  await vi.waitFor(() => expect(t.turns.filter(turn => turn.agent === 'ana-1')).toHaveLength(1))
+  const child = t.opened.find(input => input.agent === agent)!, card = t.opened.find(input => input.agent === 'ana-1')!
+  expect(await relay(card, 'tools/list', {})).toContain('schedule_message')
+  const tools = await relay(child, 'tools/list', {})
+  expect(tools).toContain('delegate'); expect(tools).not.toContain('schedule')
   for (let id = 1000; id < 1300; id++) applyEngineEvent(t.client.mirror, { seq: t.client.mirror.seq + 1, ts: 0, type: 'task', record: { id, from: 'user', to: 'beto-1', messageId: id, text: 'x', status: 'completed', createdAt: 0, delivered: true } })
-  expect((await t.rpc(t.ANA, 'agent.status', { agent })).result).toBe('feito: oi')
+  expect((await t.rpc(t.ANA, 'agent.status', { agent })).result).toBe('feito: /compact')
+})
+
+it('stops with the turn of its parent that started it', async () => {
+  const t = await setup()
+  await t.client.command({ type: 'message.send', to: 'ana-1', text: 'espera' })
+  await vi.waitFor(() => expect(t.turns).toHaveLength(1))
+  const { agent } = await t.rpc(t.ANA, 'agent.spawn', { provider: 'codex', task: 'espera' })
+  await t.client.command({ type: 'turn.interrupt', agent: 'ana-1', tasks: true })
+  await t.settled(agent, 'cancelled')
+})
+
+it('gives the children the engine makes none of the servers of the card', async () => {
+  const t = await setup()
+  const server = { type: 'stdio' as const, command: 'node', args: [], env: { STCORE_TOKEN: 'segredo' } }
+  await t.sync(withAccess(t.desired, { 'ana-1': server, 'beto-1': server }))
+  expect(syncCommands(withAccess(t.desired, { 'ana-1': server, 'beto-1': server }), t.client.mirror.agents.values())).toEqual([])
+  await t.client.command({ type: 'message.send', to: 'ana-1', text: 'espera' })
+  await vi.waitFor(() => expect(t.turns).toHaveLength(1))
+  await relay(t.opened[0], 'tools/call', { name: 'delegate', arguments: { task: 'espera' } })
+  await vi.waitFor(() => expect(t.opened).toHaveLength(2))
+  expect(t.opened[0].mcpServers).toHaveProperty('stcore')
+  expect(t.opened[1].mcpServers?.stcore).toBeUndefined()
+  expect(JSON.stringify([...t.client.mirror.agents.values()].find(record => record.parent === 'ana-1'))).not.toContain('segredo')
+})
+
+it('holds a narrowing asked in the middle of the parent turn for its children at once, and a widening only when it has it', async () => {
+  const t = await setup()
+  await t.client.command({ type: 'agent.update', name: 'ana-1', options: { permissionMode: 'bypassPermissions' } })
+  await t.client.command({ type: 'message.send', to: 'ana-1', text: 'espera' })
+  const { agent } = await t.rpc(t.ANA, 'agent.spawn', { provider: 'codex', task: 'espera' })
+  await vi.waitFor(() => expect(t.turns).toHaveLength(2))
+  expect(t.client.mirror.agents.get(agent)?.mode).toBe('full-access')
+  await t.client.command({ type: 'agent.update', name: 'ana-1', options: { permissionMode: null } })
+  await t.settled(agent, 'interrupted')
+  await vi.waitFor(() => expect(t.client.mirror.agents.get(agent)?.mode).toBe('approval-required'))
+  // The parent's own turn still runs with what it began with.
+  expect(t.client.mirror.agents.get('ana-1')).toMatchObject({ busy: true, options: { permissionMode: 'bypassPermissions' } })
+  const next = await t.rpc(t.ANA, 'agent.spawn', { provider: 'claude', task: 'oi' })
+  expect(t.client.mirror.agents.get(next.agent)?.mode).toBe('approval-required')
+  const parent = { name: 'a', adapter: 'claude', busy: true, options: {} }
+  expect(invokedSettings({ ...parent, pendingUpdate: { options: { permissionMode: 'bypassPermissions' } } }, 'codex').mode).toBe('approval-required')
+  expect(invokedSettings({ ...parent, pendingUpdate: { options: { permissionMode: 'plan' } } }, 'codex').interaction).toBe('plan')
 })

@@ -46,15 +46,13 @@ const WAITING: Record<string, string> = {
   user_permission: 'the target waits for the user to approve something in its terminal; tell the user',
   user_choice: 'the target shows a menu or choice only the user answers; tell the user to answer it in that terminal'
 }
-// How long a call may wait. Codex gives an MCP tool 60 s by default, so its wait is shorter.
-const waitMs = (context: Context, seconds: number | undefined) => Math.min(seconds ?? (context.codex ? 50 : 600), context.codex ? 55 : 3600) * 1000
 // An ask's reply, waited for up to `seconds`. A request still open then stays open (never expired here): the target
-// keeps working and `status` waits again.
+// keeps working and `status` waits again. Codex gives an MCP tool 60 s by default, so its wait is shorter.
 // The wait counts from `started` (before the ask was sent, so the send's own time is inside the client's limit), no
 // status call outlives it, and it ends when the client goes (stdin closed): the request stays open in main either way.
 // A status call that fails keeps the request id in the error, so the agent asks again instead of resending.
 async function awaitReply(context: Context, requestId: string, seconds: number | undefined, first?: Row, started = context.now()): Promise<ToolResult> {
-  const wait = waitMs(context, seconds)
+  const wait = Math.min(seconds ?? (context.codex ? 50 : 600), context.codex ? 55 : 3600) * 1000
   const deadline = started + wait, told = new Set<string>()
   let row = first
   for (;;) {
@@ -79,27 +77,16 @@ async function awaitReply(context: Context, requestId: string, seconds: number |
   return text(`No reply yet after ${Math.round(wait / 1000)} s; request ${requestId} stays open and the target keeps working on it.${notes.length ? ` Note: ${notes.join('; ')}.` : ''} Do not resend: call status with request_id "${requestId}" to keep waiting, or check to see the target's screen.`)
 }
 
-// An invoked agent's answer, waited for the same way (contrato 6.7, Agentes invocados).
-async function awaitAgent(context: Context, method: string, params: unknown, seconds: number | undefined): Promise<ToolResult> {
-  const deadline = context.now() + waitMs(context, seconds)
-  let row: InvokedView
-  try { row = await context.call<InvokedView>(context.credentials, method, params) }
-  catch (error) {
-    if (error instanceof RpcTransportError && error.mayHaveBeenSent && method !== 'agent.status') throw new Error(`unconfirmed (${error.message}): the agent may be working on it; check agent_status before any retry`)
+// An agent put to work (contrato 6.7, Agentes invocados): its answer comes to the caller as a message of the engine.
+async function putToWork(context: Context, method: string, params: unknown): Promise<ToolResult> {
+  try {
+    const row = await context.call<InvokedView>(context.credentials, method, params)
+    return text(`Agent "${row.agent}" (${row.provider}) is working on it. Its answer comes to you by itself, in a message of kind task_result, when it ends: do not poll or wait for it. Go on with your other work, and end your turn when none is left.`)
+  } catch (error) {
+    if (error instanceof RpcTransportError && error.mayHaveBeenSent) throw new Error(`unconfirmed (${error.message}): the agent may be working on it; check agent_status before any retry`)
     throw error
   }
-  const { agent } = row
-  while ((row.state === 'running' || row.state === 'waiting') && context.now() < deadline && !context.closed) {
-    await context.sleep(Math.min(500, deadline - context.now()))
-    try { row = await context.call<InvokedView>(context.credentials, 'agent.status', { agent }) }
-    catch (error) { return failure(`Could not read agent "${agent}" (${error instanceof Error ? error.message : 'failed'}); it may still be working. Call agent_status with it.`) }
-  }
-  if (row.state === 'completed') return text(`Answer of agent "${agent}" (${row.provider}):\n\n${row.result ?? ''}`)
-  if (row.state === 'running' || row.state === 'waiting') return text(`Agent "${agent}" (${row.provider}) ${row.state === 'waiting' ? 'waits for the user to answer it in your card; tell the user' : 'is working'}. Nothing wakes you when it ends: call agent_status with agent "${agent}" for its answer before you end your turn.`)
-  return failure(`Agent "${agent}" ended without an answer: ${row.state}${row.result ? ` (${row.result})` : ''}`)
 }
-const agentWait = z.number().int().min(0).max(3600).optional().describe('How long to wait for the answer in this call (default 600, or 50 under Codex); 0 returns at once, to work side by side')
-
 // A Portal named by its card's title or node id, resolved to its current binding through list.
 async function portalArgs(context: Context, portal: string, command: string, flags: string[] = []) {
   const list = () => context.call<{ type?: string; title?: string; nodeId?: string; state?: string; binding?: { portalId: string; instance: string; generation: number } }[]>(context.credentials, 'list', {})
@@ -159,16 +146,16 @@ export const TOOLS: Tool[] = [
       while (lines.length && !lines.at(-1)) lines.pop()
       return text(`${screen.exited ? '(the terminal has exited)\n' : ''}${lines.join('\n')}`)
     } },
-  { name: 'agent_spawn', description: 'Start a new agent of either provider (Claude Code or Codex) for one job and wait for its answer; it works in your folder, with at most your permissions, and the user follows it on your card. Worth it for independent work or a second opinion from the other provider; not for what you can do yourself in a few steps, and never in place of a connected card or agent the user named (see list). It knows only what the task says. At most 4 work at a time.',
-    input: AgentSpawnInput.extend({ wait_seconds: agentWait }), run: ({ wait_seconds, ...args }, context) => awaitAgent(context, 'agent.spawn', args, wait_seconds) },
-  { name: 'agent_ask', description: 'Send another message to an agent you started with agent_spawn, once it has answered, and wait for the new answer. It keeps its conversation.',
-    input: AgentAskInput.extend({ wait_seconds: agentWait }), run: ({ wait_seconds, ...args }, context) => awaitAgent(context, 'agent.ask', args, wait_seconds) },
-  { name: 'agent_status', description: 'Wait for the answer of an agent you started with agent_spawn; without agent, list yours and their states.',
-    input: AgentStatusInput.extend({ wait_seconds: agentWait }),
-    async run({ wait_seconds, ...args }, context) {
-      if (args.agent) return awaitAgent(context, 'agent.status', args, wait_seconds)
-      const rows = await context.call<InvokedView[]>(context.credentials, 'agent.status', {})
-      return text(rows.map(row => `- ${row.agent} (${row.provider}${row.model ? `, ${row.model}` : ''}): ${row.state}; task: ${JSON.stringify(row.task)}`).join('\n') || 'You have started no agents.')
+  { name: 'agent_spawn', description: 'Start a new agent of either provider (Claude Code or Codex) for one job and go on at once: its answer comes back by itself, as a message of kind task_result. It works in your folder, with at most your permissions, and the user follows it on your card. Worth it for independent work or a second opinion from the other provider; not for what you can do yourself in a few steps, and never in place of a connected card or agent the user named (see list). It knows only what the task says. At most 4 work at a time.',
+    input: AgentSpawnInput, run: (args, context) => putToWork(context, 'agent.spawn', args) },
+  { name: 'agent_ask', description: 'Send another message to an agent you started with agent_spawn, once it has answered. It keeps its conversation, and the new answer comes back the same way.',
+    input: AgentAskInput, run: (args, context) => putToWork(context, 'agent.ask', args) },
+  { name: 'agent_status', description: 'Look at an agent you started with agent_spawn (its state, its task and its last answer), or list yours. Not needed to get an answer: that comes by itself.',
+    input: AgentStatusInput,
+    async run(args, context) {
+      const found = await context.call<InvokedView | InvokedView[]>(context.credentials, 'agent.status', args)
+      const rows = [found].flat().map(row => `- ${row.agent} (${row.provider}${row.model ? `, ${row.model}` : ''}): ${row.state === 'waiting' ? 'waits for the user to answer it in your card' : row.state}; task: ${JSON.stringify(row.task)}${row.result ? `\n\n${row.result}` : ''}`)
+      return text(rows.join('\n') || 'You have started no agents.')
     } },
   { name: 'agent_cancel', description: 'Stop what an agent you started with agent_spawn is doing. It stays available to agent_ask.',
     input: AgentCancelInput, async run(args, context) { const row = await context.call<InvokedView>(context.credentials, 'agent.cancel', args); return text(`Agent "${row.agent}": ${row.state === 'running' ? 'stopping' : row.state}`) } },

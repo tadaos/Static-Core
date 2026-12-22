@@ -6,6 +6,7 @@ import { unloadBlock, type CardWork } from '../unload'
 import { UnloadedCards } from '../unloaded-cards'
 import type { ComponentInstance } from '../components/bridge'
 import type { Dispatcher } from '../dispatcher'
+import { agentPids, type EngineLink } from '../engine-client'
 import type { Components } from './components'
 import type { Core } from './core'
 import type { FileWiring } from './files'
@@ -16,7 +17,7 @@ const pagePids = (guest: WebContents | undefined) => guest && !guest.isDestroyed
 
 // The Recursos panel: what each card's processes use (F2), read only when the panel asks, and whether a card can be
 // unloaded now (F1). The renderer unloads it by unmounting its page.
-export function wireResources(core: Core, { portals }: Edges, files: FileWiring, components: Components, dispatcher: Dispatcher) {
+export function wireResources(core: Core, { portals }: Edges, files: FileWiring, components: Components, dispatcher: Dispatcher, engine: EngineLink) {
   const { store, terminals, window, id, handle } = core
   const meter = new ResourceMeter()
   const portalGuest = (workspaceId: string, portalId: string) => { try { return portals.guest(portals.lifecycle.snapshot({ workspaceId, portalId }).binding) } catch { return undefined } }
@@ -29,7 +30,8 @@ export function wireResources(core: Core, { portals }: Edges, files: FileWiring,
       const pid = window.webContents.mainFrame.framesInSubtree.find(each => each.frameTreeNodeId === frame)?.osProcessId
       return { roots: [], pids: pid ? [pid] : [] }
     }
-    // An agent card: the engine runs every agent and does not say which process is whose.
+    // Not connected, the mirror's pids may be of processes that ended.
+    if (node.type === 'agent' && engine.connected && typeof node.data.engineAgent === 'string') return { roots: agentPids(engine.mirror, node.data.engineAgent), pids: [] }
     return { roots: [], pids: [] }
   }
   handle('resources:sample', async () => {

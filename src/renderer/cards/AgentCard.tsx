@@ -5,7 +5,7 @@ import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
 import type { MenuEntry } from '../menus/ContextMenu'
 import { reportAgent } from '../agent-count'
 import { engine } from '../engine/client'
-import { ADAPTERS, DELEGATION_LABELS, FAILURES, USER, activity, agentCost, agentData, agentPhase, approvalView, childLabel, commandMatches, conversation, delegations, duration, messageLabel, messageOrigin, moveBefore, nativeSubagents, queue, rows, statusView, steerBlock, unapplied, type ActivityState, type Adapter, type AgentData, type Delegation, type DelegationState, type Origin, type Row } from '../engine/model'
+import { ADAPTERS, DELEGATION_LABELS, FAILURES, USER, activity, agentCost, agentData, agentPhase, approvalView, asideOf, childLabel, commandMatches, conversation, delegations, duration, messageLabel, messageOrigin, messageText, moveBefore, nativeSubagents, queue, rows, statusView, subagentConversation, toolView, unapplied, unappliedPermission, type ActivityState, type Adapter, type AgentData, type Delegation, type DelegationState, type Entry, type NativeSubagent, type EngineState, type Origin, type Row } from '../engine/model'
 import type { AgentCommand, AgentModel, AgentStatus, ApprovalDecision, Command, DeliveryMode, MessageRecord, RequestRecord, UserAnswers } from '../engine/protocol'
 import { CardHeader, Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
 import { WorktreeBadge } from '../worktrees'
@@ -122,18 +122,44 @@ function Secret({ request, give, refuse }: { request: Extract<RequestRecord, { k
   </form>
 }
 // A message still in the agent's queue. The person's own are changed in place or taken out; any of them changes places.
-// editing: the text being changed, kept by the card, which gets it back if the message leaves the queue meanwhile.
+// editing: the text being changed, kept by the card; the queue waits at the message meanwhile (message.hold).
 function Queued({ message, who, up, down, editing, setEditing, save, cancel }: { message: MessageRecord; who: string; up?: () => void; down?: () => void; editing?: string; setEditing(text: string | null): void; save(): void; cancel(): void }) {
   const mine = message.from === USER
   if (editing !== undefined) return <li><form className="agent-edit" onSubmit={event => { event.preventDefault(); save() }}>
+    <small>Em edição: a fila espera por esta mensagem</small>
     <textarea aria-label="Mensagem na fila" rows={2} value={editing} autoFocus onChange={event => setEditing(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setEditing(null) } else if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); save() } }}/>
     <span className="agent-row-actions"><button type="submit">Salvar</button><button type="button" onClick={() => setEditing(null)}>Desfazer</button></span>
   </form></li>
-  return <li><span title={message.text}>{!mine && <small>{who} </small>}{oneLine(message.text)}</span>
+  return <li><span title={message.text}>{(!mine || message.origin !== undefined) && <small>{who} </small>}{oneLine(messageText(message))}</span>
     <span className="agent-row-actions">
       <button aria-label="Subir na fila" title="Subir" disabled={!up} onClick={up}>↑</button><button aria-label="Descer na fila" title="Descer" disabled={!down} onClick={down}>↓</button>
-      {mine && <><button onClick={() => setEditing(message.text)}>Editar</button><button onClick={cancel}>Remover</button></>}
+      {mine && <>{message.origin === undefined && <button onClick={() => setEditing(message.text)}>Editar</button>}<button onClick={cancel}>Remover</button></>}
     </span></li>
+}
+
+// The side question: a copy of the agent answers here, beside its conversation, while it goes on. The person asks more or
+// closes it, which takes the copy away.
+function Aside({ state, agent, draw, ask, close }: { state: EngineState; agent: string; draw(entry: Row, agent: string): React.ReactNode; ask(text: string): Promise<unknown>; close(): void }) {
+  const [draft, setDraft] = useState(''), [problem, setProblem] = useState('')
+  const entries = useMemo(() => conversation(state, agent), [state, agent]), now = activity(state, agent, true, entries), [tone, label] = STATES[now.state]
+  const list = useRef<HTMLDivElement>(null), waits = queue(state, agent).length
+  useEffect(() => { if (list.current) list.current.scrollTop = list.current.scrollHeight }, [entries.length])
+  const submit = () => {
+    const text = draft.trim()
+    if (!text) return
+    setDraft(''); setProblem('')
+    ask(text).catch(error => { setDraft(current => current.trim() ? `${text}\n${current}` : text); setProblem(`A pergunta não foi enviada: ${error instanceof Error ? error.message : String(error)}`) })
+  }
+  // What it asks is refused by the app itself (engine/client): never something to click here.
+  const asked = (request: RequestRecord) => `${request.kind === 'approval' ? request.tool : request.kind === 'secret' ? 'Segredo' : 'Pergunta'}: ${request.status === 'pending' ? 'recusando automaticamente…' : 'pedido recusado automaticamente'}`
+  return <section className="agent-aside nokey" aria-label="Pergunta à parte">
+    <header><b>Pergunta à parte</b><small><i className={`state-dot tone-${tone}`} aria-hidden/> {label}{waits > 0 && ` · ${waits} na fila`} · só lê, não entra na conversa</small><button title="Fecha e descarta esta conversa à parte" onClick={close}>Fechar</button></header>
+    {state.agents.get(agent)?.adapter === 'codex' && <p className="agent-aside-note">No Codex, a pergunta à parte ainda enxerga os servidores MCP configurados por você, e o que eles não pedem para aprovar roda.</p>}
+    <div className="agent-list nowheel" ref={list}>{rows(entries, state.agents.get(agent)?.cwd).map(entry => entry.kind === 'request' ? <p key={entry.key} className="agent-row settled">{asked(entry.request)}</p> : draw(entry, agent))}</div>
+    {problem && <p className="agent-failed" role="status">{problem}</p>}
+    <form onSubmit={event => { event.preventDefault(); submit() }}><textarea aria-label="Continuar a pergunta à parte" rows={1} placeholder="Continuar perguntando" value={draft} onChange={event => setDraft(event.target.value)}
+      onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit() } }}/><button type="submit" disabled={!draft.trim()}>Perguntar</button></form>
+  </section>
 }
 
 // An agent card: one agent of the engine (staticRelay), driven through its CLI's own protocol instead of a terminal.
@@ -184,10 +210,9 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
   const run = (command: Command) => attempt(engine.command(command))
   const busy = phase === 'working' || (phase === 'waiting' && !!record?.busy)
   // Now, while the agent works: into the turn under way where its CLI takes it (the agent's own record says, corrected
-  // by its session; the engine queues what does not fit); otherwise the turn is stopped and this message goes first.
+  // by its session; what does not fit waits at the front of the queue); otherwise the turn is stopped and this goes first.
   const nowMode: DeliveryMode = record?.capabilities?.steer ? 'steer' : 'interrupt'
-  const nowBlock = nowMode === 'steer' ? steerBlock(view.state, name, draft) : undefined
-  const nowTitle = nowBlock ?? (nowMode === 'steer' ? 'O agente lê a mensagem no meio do turno em curso e segue a partir dela (Ctrl+Enter)' : 'Interrompe o turno em curso e começa outro com esta mensagem (Ctrl+Enter)')
+  const nowTitle = nowMode === 'steer' ? 'O agente lê a mensagem no meio do turno em curso; se não puder (um comando, ou ele espera você), ela vai para a frente da fila (Ctrl+Enter)' : 'Interrompe o turno em curso e começa outro com esta mensagem (Ctrl+Enter)'
   // What the card says above the field about a message that did not go where the person sent it.
   const [notice, setNotice] = useState('')
   // A text the engine did not take is never lost: it goes back to the field, before what was typed since.
@@ -195,34 +220,53 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
   const send = (mode?: DeliveryMode) => {
     const text = draft.trim()
     if (!text || !name || phase === 'offline' || phase === 'starting') return
-    if (mode && nowBlock) return setNotice(nowBlock)
     setDraft(''); setNotice(''); following.current = true
     engine.command({ type: 'message.send', to: name, text, ...(mode ? { mode } : {}) }).then(
-      result => { if (mode === 'steer' && (result as { delivery?: string }).delivery === 'queued') setNotice('O turno em curso não aceitou a mensagem: ela foi para a fila.') },
+      result => { if (mode === 'steer' && (result as { delivery?: string }).delivery === 'queued') setNotice('A mensagem não entrou no turno em curso: ela foi para a frente da fila.') },
       error => giveBack(text, `A mensagem não foi enviada: ${error instanceof Error ? error.message : String(error)}`))
   }
-  // One message of the queue at a time is edited; if its turn comes first, the agent got the text it had.
+  // A side question, to a copy of the agent (Aside): the task goes on and its conversation does not hear of it.
+  const aside = asideOf(view.state, name)?.name
+  const asideBlock = !record?.sessionId ? 'O agente ainda não tem uma conversa sobre a qual perguntar' : draft.trim().startsWith('/') ? 'Uma pergunta à parte não roda comandos' : undefined
+  const askAside = () => {
+    const text = draft.trim()
+    setDraft(''); setNotice('')
+    engine.aside(name, text).catch(error => giveBack(text, `A pergunta à parte não foi enviada: ${error instanceof Error ? error.message : String(error)}`))
+  }
+  // One message of the queue at a time is edited, held there meanwhile. Any held one that is not being edited is let go
+  // (an edit that ended, one a reload of the window cut short), and so is this one when the card goes: a held message
+  // stops the whole queue.
   const [editing, setEditing] = useState<{ id: number; before: string; text: string } | null>(null)
-  const LEFT = 'A mensagem saiu da fila com o texto antigo antes de você salvar. A sua edição está no campo abaixo.'
+  const release = (messageId: number) => void engine.command({ type: 'message.release', messageId }).catch(error => console.warn('[engine] message.release', error))
+  const edit = (message: MessageRecord, text: string | null) => {
+    if (text !== null && editing?.id !== message.id) engine.command({ type: 'message.hold', messageId: message.id }).catch(error => console.warn('[engine] message.hold', error))
+    setEditing(text === null ? null : { id: message.id, before: editing?.id === message.id ? editing.before : message.text, text })
+  }
+  const forgotten = waitingLine.filter(message => message.held && message.id !== editing?.id).map(message => message.id).join()
+  useEffect(() => { if (forgotten && view.phase === 'ready') for (const id of forgotten.split(',')) release(Number(id)) }, [forgotten, view.phase])
+  const editingId = editing?.id
+  useEffect(() => { if (editingId !== undefined) return () => release(editingId) }, [editingId])
+  // It left the queue all the same: its turn came before the hold, or the engine stopped.
   const editGone = !!editing && !waitingLine.some(message => message.id === editing.id)
   useEffect(() => {
     if (!editing || !editGone) return
-    if (editing.text.trim() && editing.text !== editing.before) giveBack(editing.text, LEFT)
+    if (editing.text.trim() && editing.text !== editing.before) giveBack(editing.text, 'A mensagem já tinha saído da fila. A sua edição está no campo abaixo.')
     setEditing(null)
   }, [editGone])
   const saveEdit = () => {
     if (!editing) return
     const { id: messageId, before } = editing, text = editing.text.trim()
+    // The new text goes before the release, which the end of the edit sends.
+    if (text && text !== before) engine.command({ type: 'message.edit', messageId, text }).catch(error => giveBack(text, `A edição não foi salva: ${error instanceof Error ? error.message : String(error)}`))
     setEditing(null)
-    if (text && text !== before) engine.command({ type: 'message.edit', messageId, text }).catch(error => giveBack(text, /queued|settled/.test(String(error)) ? LEFT : `A edição não foi salva: ${error instanceof Error ? error.message : String(error)}`))
   }
   // Stopping the agent stops what it handed out too: its turn and the tasks it delegated (theirs in turn); with its own
-  // turn over, the tasks still running are cancelled one by one, as the agents it invoked always are.
+  // turn over, the tasks still running are cancelled one by one.
   const running = work.filter(row => row.task.status === 'running'), natives = nativeSubagents(view.state, name, entries), going = running.length + natives.length
   const stoppable = busy || running.some(row => row.from === name)
   const interrupt = () => {
     if (busy) run({ type: 'turn.interrupt', agent: name, tasks: true })
-    for (const row of running) if (row.from === name && (!busy || row.invoked)) run({ type: 'task.cancel', taskId: row.task.id })
+    else for (const row of running) if (row.from === name) run({ type: 'task.cancel', taskId: row.task.id })
   }
   const end = { label: 'Remover' as const, confirm: true, run: () => void context.remove(id) }
   const menu = useCardMenu({ id, title: String(data.title), end, onRename: () => setRenaming(true), onOptions: () => setSettings(true) })
@@ -232,7 +276,7 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
   ]
   const [tone, label] = STATES[now.state]
   const title = (agent: string) => childLabel(view.state, agent) ?? engine.title(agent)
-  const who = (from: string, origin: Origin = 'agent') => origin === 'user' || from === USER ? 'você' : origin === 'schedule' ? 'agendamento' : origin === 'engine' ? 'motor' : title(from)
+  const who = (from: string, origin: Origin = 'agent') => origin === 'user' || (origin === 'agent' && from === USER) ? 'você' : origin === 'schedule' ? 'agendamento' : origin === 'engine' ? 'motor' : origin === 'external' ? from : title(from)
   const row = (entry: Row, agent = name) => {
     switch (entry.kind) {
       case 'message': {
@@ -272,25 +316,38 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
     }
   }
   // The work handed out (subagents and tasks): open while some of it runs, until the person closes it.
-  const [workOpen, setWorkOpen] = useState<boolean | null>(null), [expanded, setExpanded] = useState<number | null>(null)
+  const [workOpen, setWorkOpen] = useState<boolean | null>(null), [expanded, setExpanded] = useState<number | string | null>(null)
   const open = workOpen ?? (going > 0 || work.some(row => row.narrowed))
   // A row of that work: who, what was asked, how it goes and what it does now, with its own stop. Expanded: the task, its
   // result, and the conversation of who carries it out (what it asks the person is already in this card's own list).
-  const delegation = ({ task, agent, from, state, narrowed }: Delegation) => {
-    const shown = expanded === task.id, going = task.status === 'running'
-    const doing = state === 'working' ? activity(view.state, agent, true, conversation(view.state, agent, 60)).action : narrowed ? 'Parado: a permissão deste card diminuiu enquanto ele trabalhava.' : task.result
-    return <li key={task.id} className={shown ? 'open' : undefined}>
-      <div className="agent-task-line"><button className="agent-task" aria-expanded={shown} onClick={() => setExpanded(shown ? null : task.id)}>
-        <i className={`state-dot tone-${TONES[state]}`} aria-hidden/><b>{title(agent)}</b><small>{DELEGATION_LABELS[state]} · {going ? <Elapsed since={task.createdAt}/> : duration((task.endedAt ?? task.createdAt) - task.createdAt)}{from !== name && ` · de ${title(from)}`}</small>
-        <span title={oneLine(task.text, 2000)}>{oneLine(task.text, 100)}</span></button>
-        {going && <button title="Para só este trabalho e o que ele delegou" onClick={() => run({ type: 'task.cancel', taskId: task.id })}>Parar</button>}</div>
+  const workRow = ({ id, tone, who, state, text, doing, stop, detail }: { id: number | string; tone: string; who: string; state: React.ReactNode; text: string; doing?: string; stop?: () => void; detail(): React.ReactNode }) => {
+    const shown = expanded === id
+    return <li key={id} className={shown ? 'open' : undefined}>
+      <div className="agent-task-line"><button className="agent-task" aria-expanded={shown} onClick={() => setExpanded(shown ? null : id)}>
+        <i className={`state-dot tone-${tone}`} aria-hidden/><b>{who}</b><small>{state}</small>
+        <span title={oneLine(text, 2000)}>{oneLine(text, 100)}</span></button>
+        {stop && <button title="Para só este trabalho e o que ele delegou" onClick={stop}>Parar</button>}</div>
       {!shown && doing && <p className="agent-task-now" title={oneLine(doing, 2000)}>{oneLine(doing)}</p>}
-      {shown && <div className="agent-task-detail">
-        <p><small>Tarefa</small>{task.text}</p>
-        {task.result && <p><small>{task.status === 'completed' ? 'Resultado' : 'Motivo'}</small>{task.result}</p>}
-        <div className="agent-list nowheel">{rows(conversation(view.state, agent, 60).filter(entry => entry.kind !== 'request'), view.state.agents.get(agent)?.cwd).map(entry => row(entry, agent))}</div>
-      </div>}
+      {shown && <div className="agent-task-detail">{detail()}</div>}
     </li>
+  }
+  const history = (entries: Entry[], agent: string) => <div className="agent-list nowheel">{rows(entries, view.state.agents.get(agent)?.cwd).map(entry => row(entry, agent))}</div>
+  const delegation = ({ task, agent, from, state, narrowed }: Delegation) => workRow({
+    id: task.id, tone: TONES[state], who: title(agent), text: task.text,
+    state: <>{DELEGATION_LABELS[state]} · {task.status === 'running' ? <Elapsed since={task.createdAt}/> : duration((task.endedAt ?? task.createdAt) - task.createdAt)}{from !== name && ` · de ${title(from)}`}</>,
+    doing: state === 'working' ? activity(view.state, agent, true, conversation(view.state, agent, 60)).action : narrowed ? 'Parado: a permissão deste card diminuiu enquanto ele trabalhava.' : task.result,
+    stop: task.status === 'running' ? () => run({ type: 'task.cancel', taskId: task.id }) : undefined,
+    detail: () => <><p><small>Tarefa</small>{task.text}</p>
+      {task.result && <p><small>{task.status === 'completed' ? 'Resultado' : 'Motivo'}</small>{task.result}</p>}
+      {history(conversation(view.state, agent, 60).filter(entry => entry.kind !== 'request'), agent)}</>
+  })
+  // A subagent of the agent's own CLI. What one in the background does after the turn that started it is only its progress.
+  const native = ({ key, call, text, prompt, since, progress, stop }: NativeSubagent) => {
+    const said = call ? subagentConversation(view.state, name, call) : [], last = said.findLast(entry => entry.kind === 'tool')
+    const tool = last?.kind === 'tool' ? toolView(last.name, last.input, last.detail, record?.cwd) : undefined
+    return workRow({ id: key, tone: 'progress', who: 'subagente do CLI', text, state: <>trabalhando{since !== undefined && <> · <Elapsed since={since}/></>}</>,
+      doing: progress ?? (tool && `${tool.doing} ${tool.text}`), stop: stop ? () => run({ type: 'background.stop', agent: name, id: stop }) : undefined,
+      detail: () => <><p><small>Tarefa</small>{prompt ?? text}</p>{said.length > 0 && history(said, name)}</> })
   }
   const setData = (patch: Record<string, unknown>) => context.setData?.(id, patch)
   const onKey = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -314,7 +371,7 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
     {view.phase === 'failed' && <p className="card-hint" role="status">{view.error}<button className="nodrag" onClick={() => engine.retry()}>Tentar de novo</button></p>}
     {!config && <p className="card-hint" role="status">Este card não tem um agente configurado. Remova-o e crie outro.</p>}
     {settings && config && <form className="agent-settings nodrag nokey" onSubmit={event => { event.preventDefault(); setSettings(false) }}>
-      <label>CLI<select value={config.adapter} disabled={busy} onChange={event => setData({ adapter: event.target.value })}>{ADAPTERS.map(adapter => <option key={adapter}>{adapter}</option>)}</select></label>
+      <label title={busy ? 'O CLI só pode ser trocado com o agente livre: espere o turno acabar ou interrompa' : undefined}>CLI{busy && ' (só com o agente livre)'}<select value={config.adapter} disabled={busy} onChange={event => setData({ adapter: event.target.value })}>{ADAPTERS.map(adapter => <option key={adapter}>{adapter}</option>)}</select></label>
       <label>Modelo (se não estiver na lista)<input key={config.model ?? ''} placeholder="padrão do CLI" defaultValue={config.model ?? ''} onBlur={event => setData({ model: event.target.value.trim() })}/></label>
       <label className="wide">Papel<textarea rows={2} placeholder="O que este agente faz (os agentes conectados também leem)" defaultValue={config.role ?? ''} onBlur={event => setData({ role: event.target.value.trim() })}/></label>
       <p>Nome no motor: <code>{name}</code>. Mudar o CLI começa uma conversa nova. O resto mantém a conversa e vale a partir do próximo turno.</p>
@@ -323,8 +380,7 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
     {ports}<div className="card-body nodrag">
       {work.length + natives.length > 0 && <section className="agent-work nowheel">
         <button className="agent-work-head" aria-expanded={open} onClick={() => setWorkOpen(!open)}>Subagentes e tarefas · {going ? `${going} em andamento` : `${work.length} ${work.length === 1 ? 'terminada' : 'terminadas'}`}</button>
-        {open && <ul>{work.map(delegation)}{natives.map(native => <li key={native.key}><div className="agent-task" title={oneLine(native.prompt ?? native.text, 2000)}>
-          <i className="state-dot tone-progress" aria-hidden/><b>subagente do CLI</b><small>trabalhando{native.since !== undefined && <> · <Elapsed since={native.since}/></>}</small><span>{oneLine(native.text, 100)}</span></div></li>)}</ul>}
+        {open && <ul>{work.map(delegation)}{natives.map(native)}</ul>}
       </section>}
       <div className="agent-list nowheel" ref={list} onScroll={event => { const element = event.currentTarget; following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 40 }}>
         {entries.length ? shown.map(entry => row(entry)) : <p className="agent-empty">Escreva abaixo para falar com este agente. Conecte este card a outros cards para que o agente fale com eles.</p>}
@@ -337,9 +393,10 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
       </div>
       {waitingLine.length > 0 && <section className="agent-queue nowheel nokey" aria-label="Fila"><small>Na fila · entra quando o turno acabar</small><ol>
         {waitingLine.map((message, index) => { const move = (step: -1 | 1) => () => run({ type: 'message.move', messageId: message.id, before: moveBefore(waitingLine, index, step) })
-          return <Queued key={message.id} message={message} who={[who(message.from, messageOrigin(message)), messageLabel(message)].filter(Boolean).join(' · ')} up={index > 0 ? move(-1) : undefined} down={index < waitingLine.length - 1 ? move(1) : undefined}
-            editing={editing?.id === message.id ? editing.text : undefined} setEditing={text => setEditing(text === null ? null : { id: message.id, before: editing?.id === message.id ? editing.before : message.text, text })} save={saveEdit} cancel={() => run({ type: 'message.cancel', messageId: message.id })}/> })}
+          return <Queued key={message.id} message={message} who={[who(message.origin ?? message.from, messageOrigin(message)), messageLabel(message)].filter(Boolean).join(' · ')} up={index > 0 ? move(-1) : undefined} down={index < waitingLine.length - 1 ? move(1) : undefined}
+            editing={editing?.id === message.id ? editing.text : undefined} setEditing={text => edit(message, text)} save={saveEdit} cancel={() => run({ type: 'message.cancel', messageId: message.id })}/> })}
       </ol></section>}
+      {aside && <Aside key={aside} state={view.state} agent={aside} draw={row} ask={text => engine.aside(name, text)} close={() => run({ type: 'agent.remove', name: aside })}/>}
       {record?.held && <p className="agent-unapplied" role="status">Fila pausada<button onClick={() => run({ type: 'agent.resume', name })}>Retomar</button></p>}
       {notice && <p className="agent-unapplied" role="status">{notice}<button onClick={() => setNotice('')}>Fechar</button></p>}
       <form className="agent-input nokey" onSubmit={event => { event.preventDefault(); send() }}>
@@ -354,15 +411,15 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
           aria-autocomplete="list" aria-expanded={!!matches?.length}/>
         <span className="agent-input-actions">
           {busy && draft.trim() && <button type="submit" title="Espera o turno atual acabar (Enter)">Enfileirar</button>}
-          {busy && draft.trim() && <button type="button" title={nowTitle} disabled={!!nowBlock} onClick={() => send(nowMode)}>Enviar agora</button>}
+          {busy && draft.trim() && <button type="button" title={nowTitle} onClick={() => send(nowMode)}>Enviar agora</button>}
+          {draft.trim() && <button type="button" disabled={!!asideBlock} title={asideBlock ?? 'Pergunta a uma cópia do agente, num painel à parte: a tarefa segue e a conversa não muda'} onClick={askAside}>Perguntar à parte</button>}
           {!busy && <button type="submit" disabled={!draft.trim() || (phase !== 'idle' && phase !== 'waiting')}>Enviar</button>}
           {stoppable && <button type="button" onClick={interrupt}>Interromper</button>}
         </span>
       </form>
       {config && <Controls config={config} models={view.state.models.get(config.adapter) ?? []} status={record?.status} set={setData}/>}
-      {config && unapplied(config, record) && (view.refused.has(name) || record?.busy) && <p className="agent-unapplied" role="status">
-        {view.refused.has(name) ? `O motor recusou a mudança: ${view.refused.get(name)}` : <>A mudança ainda não vale: o turno em curso segue com a configuração anterior{waitingLine.length > 0 && ', e as mensagens da fila também'}.
-          <button title="Interrompe o turno em curso e aplica a mudança; a fila segue depois" onClick={() => attempt(engine.applyNow(name))}>Interromper e aplicar</button></>}</p>}
+      {config && record && !record.removed && record.adapter !== config.adapter && busy && <p className="agent-unapplied" role="status">O CLI não pode ser trocado no meio de um turno: {config.adapter} entra quando o agente ficar livre.</p>}
+      {config && unapplied(config, record) && (view.refused.has(name) || record?.busy) && <p className="agent-unapplied" role="status">{view.refused.has(name) ? `O motor recusou a mudança: ${view.refused.get(name)}` : unappliedPermission(config, record) ? 'A mudança aplica no fim deste turno. Até lá, a permissão antiga segue valendo para este agente; os agentes que ele invocou já obedecem à nova.' : 'A mudança aplica no fim deste turno.'}</p>}
       <Shield active={active}/></div>
     {(status.context || status.limits.length > 0 || status.cost) && <footer className="card-foot agent-status nodrag">
       {status.context && <span className={`agent-context${full ? ' high' : ''}`} title="Quanto da janela do modelo a conversa ocupa">Contexto {status.context.percent !== undefined && <i className="agent-bar" aria-hidden><b style={{ width: `${status.context.percent}%` }}/></i>}{status.context.text}{full && ' · perto do limite'}</span>}

@@ -52,7 +52,7 @@ export function addNotice(notices: Notice[], notice: Notice): Notice[] {
 const short = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 200)
 // The hand-off a Trello card sends to an agent card (components/trello/model.js handoffText, framed by main's
 // engineFrame) is the message that started the turn: the only recorded link between a work and its Trello card.
-const HANDOFF = /^\[stcore from=.* kind=component\].*\nTarefa Trello \S+ (.+): leia a chave task\./
+const HANDOFF = /^\[stcore (?:from=.* )?kind=component\].*\nTarefa Trello \S+ (.+): leia a chave task\./
 function trelloCard(state: EngineState, turn: number): string | undefined {
   return HANDOFF.exec(state.messages.get(state.turns.get(turn)?.messageId ?? -1)?.text ?? '')?.[1]
 }

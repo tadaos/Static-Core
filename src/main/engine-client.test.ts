@@ -8,7 +8,7 @@ import { edgeConnections } from './connections'
 import { sessionServices } from './session-services'
 import { Dispatcher, type WorkspaceName } from './dispatcher'
 import { EngineAccess } from './engine-access'
-import { EngineClient, applyEngineEvent, emptyMirror, engineSummary, type EngineSocket } from './engine-client'
+import { EngineClient, applyEngineEvent, agentPids, emptyMirror, engineOrigin, engineSummary, type EngineSocket } from './engine-client'
 import { commandOutput, runCommand } from '../cli/commands'
 import type { RpcCall } from '../hooks/dispatch'
 import type { FileAskAgentInput } from '../../packages/protocol/file'
@@ -151,7 +151,8 @@ it('ask starts the engine, hands a task and returns its result through the CLI',
   expect(commandOutput('ask', row)).toBe('resposta completa\nem duas linhas\n')
   const start = t.engine.commands[0] as Extract<Command, { type: 'task.start' }>
   expect(start).toMatchObject({ type: 'task.start', to: 'agente-1' })
-  expect(start.text).toMatch(/^\[stcore from="Codex" kind=ask\] [^\n]*your final message of this turn goes back to it as the answer[^\n]*\nqual o estado\?$/)
+  expect(start.origin).toBe('Codex')
+  expect(start.text).toMatch(/^\[stcore kind=ask\] [^\n]*your final message of this turn goes back to it as the answer[^\n]*\nqual o estado\?$/)
 })
 
 it('ask fails with the engine reason; cancel stops the task; a replay never starts it twice', async () => {
@@ -181,7 +182,8 @@ it('send hands a message in auto mode and says whether it started or was queued'
   expect(sent).toMatchObject({ outcome: 'replied', reason: 'engine_started', delivery_state: 'submitted' })
   expect(sent.note).toMatch(/^delivered/)
   expect(t.engine.commands[0]).toMatchObject({ type: 'message.send', to: 'agente-1', mode: 'auto' })
-  expect((t.engine.commands[0] as { text: string }).text).toMatch(/^\[stcore from="Codex" kind=send\] [^\n]*send tool of your stcore server to "Codex"\.\naviso$/)
+  expect(t.engine.commands[0]).toMatchObject({ origin: 'Codex' })
+  expect((t.engine.commands[0] as { text: string }).text).toMatch(/^\[stcore kind=send\] [^\n]*send tool of your stcore server to "Codex"\.\naviso$/)
   t.engine.agents.get('agente-1')!.busy = true
   const queued = await runCommand(['send', 'Agente', 'outro'], credentials, t.call, { readStdin: async () => '', sleep: async () => {} }) as { reason: string; note: string }
   expect(queued.reason).toBe('engine_queued')
@@ -308,8 +310,8 @@ it('a component dispatch and a File card request reach a linked agent card throu
   const dispatched = t.dispatcher.componentDispatch(t.W, COMP, t.agentSession.id, 'mover o cartão', randomUUID())
   await vi.waitFor(() => expect(t.dispatcher.componentDispatchState(dispatched)).toBe('delivered'))
   const message = t.engine.commands[0] as Extract<Command, { type: 'message.send' }>
-  expect(message).toMatchObject({ type: 'message.send', to: 'agente-1', mode: 'auto' })
-  expect(message.text).toMatch(/^\[stcore from="Quadro" kind=component\] [^\n]*component_read[^\n]*\nmover o cartão$/)
+  expect(message).toMatchObject({ type: 'message.send', to: 'agente-1', mode: 'auto', origin: 'Quadro' })
+  expect(message.text).toMatch(/^\[stcore kind=component\] [^\n]*component_read[^\n]*\nmover o cartão$/)
   // The engine lacks the agent of a linked card: not sent, nothing handed over.
   const ghost = t.registry.engineSession(t.W, t.GHOST)!
   const missing = t.dispatcher.componentDispatch(t.W, COMP, ghost.id, 'oi', randomUUID())
@@ -323,7 +325,8 @@ it('a component dispatch and a File card request reach a linked agent card throu
   await vi.waitFor(() => expect(t.requests.get(requestId)).toMatchObject({ delivery_phase: 'confirmed', turn: 'engine-task:1' }))
   expect(JSON.parse(t.requests.get(requestId).target_binding!)).toMatchObject({ workspaceId: t.W, nodeId: t.AGENT, agentId: t.agentSession.id })
   const start = t.engine.commands.at(-1) as Extract<Command, { type: 'task.start' }>
-  expect(start.text).toMatch(/^\[stcore from="Relatório" kind=file\] [^\n]*file_comment_add[^\n]*\ncorpo do pedido$/)
+  expect(start.origin).toBe('Relatório')
+  expect(start.text).toMatch(/^\[stcore kind=file\] The user made this request [^\n]*file_comment_add[^\n]*\ncorpo do pedido$/)
   t.engine.finish(1, 'completed', 'li e anotei')
   await vi.waitFor(() => expect(t.requests.get(requestId)).toMatchObject({ outcome: 'replied', result: 'li e anotei' }))
 })
@@ -339,4 +342,12 @@ it('the mirror skips events already seen and summarizes an agent waiting for the
   expect(engineSummary(m, 'a', 'A')).toEqual(expect.arrayContaining(['Agent card "A" (engine agent, codex): waiting', 'Waiting for the user: approval of Bash; the user answers it in the card.']))
   applyEngineEvent(m, { seq: 4, ts: 0, type: 'request', record: { id: 5, ts: 0, agent: 'filho', turn: 1, status: 'resolved', kind: 'approval', tool: 'Bash', input: {} } })
   expect(engineSummary(m, 'a', 'A')[0]).toBe('Agent card "A" (engine agent, codex): working')
+})
+
+it('names an origin the engine takes, whatever the title has, and counts the process of the side question', () => {
+  expect(engineOrigin('A\u0085B\u009f\u0000\u007f\nC')).toBe('A B C')
+  expect(engineOrigin('\u0085')).toBe('staticCore')
+  const m = emptyMirror()
+  for (const [name, pid, parent] of [['ana', 1], ['ana--sub-1', 2], ['ana--btw-1', 3], ['kid', 4, 'ana'], ['beto', 5], ['beto--btw-1', 6]] as [string, number, string?][]) m.agents.set(name, { name, adapter: 'claude', busy: false, pid, ...(parent ? { parent } : {}) })
+  expect(agentPids(m, 'ana')).toEqual([1, 2, 3, 4])
 })

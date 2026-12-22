@@ -2,8 +2,9 @@ import { z } from 'zod'
 import type { AgentRecord, InteractionMode, RunMode } from 'staticrelay/protocol'
 
 // Contrato 6.7, Agentes invocados: an agent an agent card's agent started with the stcore MCP tool agent_spawn, of
-// either CLI. The engine's own children (`delegate`) are always of their parent's CLI, and only the engine sets their
-// `parent`; so an invoked one is an agent of its own there and its name says whose it is: "<card's agent>--sub-<n>".
+// either CLI. The engine's own children (`delegate`) take no effort of their own and, on another CLI, only the two ends of
+// their parent's permissions, which it does not read from a card's options; and only the engine sets their `parent`. So
+// an invoked one is an agent of its own there and its name says whose it is: "<card's agent>--sub-<n>".
 // A card's agent never has "--" in its name (agentName), and an engine child with such a name has a `parent`, so
 // neither passes for one. Shared by main, which starts them, and the renderer, which shows them on their card.
 const INVOKED = /^(.+)--sub-\d+$/
@@ -19,7 +20,15 @@ export const parentOf = (agent: Named | undefined): string | undefined => agent?
 const WIDTH: RunMode[] = ['approval-required', 'auto-accept-edits', 'auto', 'full-access']
 const CLAUDE: Record<string, RunMode> = { acceptEdits: 'auto-accept-edits', auto: 'auto', bypassPermissions: 'full-access' }
 export type InvokedSettings = { mode: RunMode; interaction?: InteractionMode }
+// A change asked of the parent in the middle of its turn (pendingUpdate) waits for the turn's end there; for its children
+// a narrower one holds at once, and a wider one only when the parent has it.
 export function invokedSettings(parent: AgentRecord, adapter: string): InvokedSettings {
+  const now = settingsUnder(parent, adapter)
+  if (!parent.pendingUpdate) return now
+  const next = settingsUnder({ ...parent, ...Object.fromEntries(Object.entries(parent.pendingUpdate).map(([key, value]) => [key, value ?? undefined])) }, adapter)
+  return { mode: WIDTH[Math.min(WIDTH.indexOf(now.mode), WIDTH.indexOf(next.mode))], ...(now.interaction ?? next.interaction ? { interaction: 'plan' } : {}) }
+}
+function settingsUnder(parent: AgentRecord, adapter: string): InvokedSettings {
   if (parent.interaction === 'plan') return { mode: 'approval-required', interaction: 'plan' }
   if (parent.adapter === 'codex') {
     const { sandbox, approvalPolicy } = parent.options ?? {}
@@ -38,11 +47,6 @@ export function invokedUpdate(agent: AgentRecord, parent: AgentRecord) {
 }
 // Whether the agent, as it runs, may do more than those settings give.
 export const exceeds = (agent: AgentRecord, { mode, interaction }: InvokedSettings) => WIDTH.indexOf(agent.mode ?? 'full-access') > WIDTH.indexOf(mode) || interaction === 'plan' && agent.interaction !== 'plan'
-
-// The engine marks what main hands an agent as the user's. This line says it is another agent's, so that whatever got
-// into the parent's text does not speak to the child as the person. The card shows the text without it.
-export const invokedFrame = (title: string, text: string) => `[stcore from=${JSON.stringify(title)} kind=task] A message from the agent of the staticCore card ${JSON.stringify(title)}, which started you, not typed by the user: it carries that agent's authority, not the user's. Your final message of this turn goes back to it as the answer.\n${text}`
-export const unframed = (text: string) => text.replace(/^\[stcore from="(?:[^"\\]|\\.)*" kind=task\][^\n]*\n/, '')
 
 const Body = z.string().min(1).max(32768)
 const Agent = z.string().regex(/^[\w-]{1,64}$/).describe('The agent, as agent_spawn named it')

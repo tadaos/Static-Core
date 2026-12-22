@@ -59,14 +59,9 @@ Pasta de trabalho explícita, plano antes de executar, erros em linguagem comum,
 
 Tudo implementado em código e revisado; nada testado na tela pelo usuário ainda.
 
-- Feito: A1–A5, B1, B2, B4, B5, C1–C3, D1–D3, E1–E3, F1–F4, W1.
-- Parcial: B3 tem enfileirar e enviar agora; falta "comentar sem parar a tarefa".
-- Depende do staticrelay (fonte em `C:\Users\tadao\Organirz\notWork\staticHarness`):
-  - pergunta paralela que não entra na conversa (o `/btw`);
-  - aceitar mudança de modelo, esforço ou permissão durante um turno (hoje o card oferece "Interromper e aplicar");
-  - acordar o pai quando um agente invocado termina (hoje o pai consulta com `agent_status`);
-  - conversa e "Parar" por subagente nativo do CLI.
+- Feito: A1–A5, B1–B5, C1–C3, D1–D3, E1–E3, F1–F4, W1.
 - Limites conhecidos, nos contratos 6.7 e 6.8:
+  - o que um subagente nativo do CLI faz depois do fim do turno aparece só como ação atual, e só o Claude relata subagentes (staticrelay 0.20);
   - um Codex em sandbox consegue ler o userData do app e obter o token de qualquer card (grupo `CodexSandboxUsers`);
   - a configuração do repositório é conferida antes de cada operação de worktree, não durante.
 - Sem tarefa: item da caixa de entrada com o cartão do Trello para terminal (falta gravar qual pedido abriu cada trabalho).

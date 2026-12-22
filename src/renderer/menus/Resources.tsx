@@ -52,8 +52,8 @@ export function Resources({ onClose, onShow }: { onClose(): void; onShow(workspa
             <td>{loaded.length > 0 && <button type="button" title="Portais, componentes e arquivos deste workspace; voltam ao reaparecer na tela. O que foi digitado numa página e não salvo se perde" onClick={() => void unload(workspace.id, loaded, 'return')}>Descarregar workspace</button>}</td></tr>
           {workspace.cards.map(card => <tr key={card.id}>
             <td><button type="button" className="resources-card" title="Ir para o card" onClick={() => onShow(workspace.id, card.id)}>{card.title}</button> <small>{TYPES[card.type] ?? card.type}{card.shared && ' · processo compartilhado'}</small></td>
-            <td title={card.pids.join(', ')}>{off.has(card.id) || !card.pids.length ? '—' : card.pids.length > 1 ? `${card.pids[0]} +${card.pids.length - 1}` : card.pids[0]}</td>
-            <Usage usage={off.has(card.id) ? null : card.usage}/>
+            {card.type === 'agent' && !card.pids.length ? <td colSpan={3} title="Sem sessão aberta: nenhum processo rodando">ocioso</td> : <><td title={card.pids.join(', ')}>{off.has(card.id) || !card.pids.length ? '—' : card.pids.length > 1 ? `${card.pids[0]} +${card.pids.length - 1}` : card.pids[0]}</td>
+            <Usage usage={off.has(card.id) ? null : card.usage}/></>}
             <td>{canUnload(card.type) && (off.has(card.id)
               ? <button type="button" onClick={() => unloaded.load(card.id)}>Recarregar</button>
               : <button type="button" onClick={() => void unload(workspace.id, [card], 'click')}>Descarregar</button>)}</td>

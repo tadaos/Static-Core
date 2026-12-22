@@ -80,18 +80,15 @@ it('turns app refusals into tool errors with the same message, and screenshots i
   await c.close()
 })
 
-it('starts an agent and waits for its answer, saying how to follow one that still works', async () => {
-  let polls = 0
+it('puts an agent to work at once, saying that its answer comes by itself', async () => {
   const row = { agent: 'ana-1--sub-1', provider: 'codex', state: 'running', task: 'revise' }
-  const c = client((method, params) => method === 'agent.status' && !params.agent ? [row] : method === 'agent.status' && ++polls > 2 ? { ...row, state: 'completed', result: 'tudo certo' } : row)
+  const c = client((method, params) => method !== 'agent.status' ? row : params.agent ? { ...row, state: 'completed', result: 'tudo certo' } : [row])
   await c.ready
-  expect(await c.tool('agent_spawn', { provider: 'codex', task: 'revise' })).toEqual({ content: [{ type: 'text', text: 'Answer of agent "ana-1--sub-1" (codex):\n\ntudo certo' }] })
-  expect(c.calls[0]).toEqual(['agent.spawn', { provider: 'codex', task: 'revise' }])
-  // At once: nothing is polled, and the text says the answer must be fetched.
-  const before = c.calls.length
-  expect((await c.tool('agent_ask', { agent: 'ana-1--sub-1', text: 'mais', wait_seconds: 0 })).content[0].text).toContain('call agent_status with agent "ana-1--sub-1"')
-  expect(c.calls.length).toBe(before + 1)
+  expect((await c.tool('agent_spawn', { provider: 'codex', task: 'revise' })).content[0].text).toMatch(/^Agent "ana-1--sub-1" \(codex\) is working on it\. Its answer comes to you by itself/)
+  expect((await c.tool('agent_ask', { agent: 'ana-1--sub-1', text: 'mais' })).content[0].text).toContain('do not poll')
+  expect(c.calls).toEqual([['agent.spawn', { provider: 'codex', task: 'revise' }], ['agent.ask', { agent: 'ana-1--sub-1', text: 'mais' }]])
   expect((await c.tool('agent_status', {})).content[0].text).toBe('- ana-1--sub-1 (codex): running; task: "revise"')
+  expect((await c.tool('agent_status', { agent: 'ana-1--sub-1' })).content[0].text).toBe('- ana-1--sub-1 (codex): completed; task: "revise"\n\ntudo certo')
   expect((await c.tool('agent_spawn', { provider: 'outro', task: 'x' })).isError).toBe(true)
   await c.close()
 })

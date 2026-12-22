@@ -24,7 +24,7 @@ import { performance } from 'node:perf_hooks'
 import { RAW_INPUT_MAX, decodeRawKeys } from './raw-keys'
 import { ENGINE_METHODS } from './engine-access'
 import { EngineChildren } from './engine-children'
-import { EngineRefusal, agentState, engineFrame, engineSummary, type EngineLink } from './engine-client'
+import { EngineRefusal, agentState, engineFrame, engineOrigin, engineSummary, type EngineLink } from './engine-client'
 import type { TaskRecord } from 'staticrelay/protocol'
 export type TuiDelivery = {
   terminal: HostDependencies
@@ -661,24 +661,25 @@ export class Dispatcher {
     const askBack = reverse && this.requests.get(reverse.id).reason === 'ask_back' && this.requests.get(reverse.id).outcome === 'replied' ? reverse.id : undefined
     if (row.delivery_state !== 'queued' || row.outcome !== 'pending' || this.engineStarting.has(row.id)) return this.engineRow(row)
     const id = row.id
-    await this.engineHandOver(id, card.name, ask, engineFrame(ask ? 'ask' : 'send', this.cardName(session, session.id), p.body))
+    const from = this.cardName(session, session.id)
+    await this.engineHandOver(id, card.name, ask, engineFrame(ask ? 'ask' : 'send', from, p.body), engineOrigin(from))
     this.requests.linkActivity?.(session.id, target.id)
     return { ...this.engineRow(this.requests.get(id)), ...(askBack ? { askBack } : {}) }
   }
   // The engine part of a request row already queued for an agent card: an ask becomes a task (watched until it ends),
   // a send a message.send. Throws what the sender reads; the row says the same.
-  private async engineHandOver(id: string, name: string, ask: boolean, text: string) {
+  private async engineHandOver(id: string, name: string, ask: boolean, text: string, origin: string) {
     const engine = this.engine!
     this.engineStarting.add(id)
     try {
       if (ask) {
-        const { taskId } = await engine.command({ type: 'task.start', to: name, text }) as { taskId: number }
+        const { taskId } = await engine.command({ type: 'task.start', to: name, text, origin }) as { taskId: number }
         // Cancelled while it was being started: the task goes too.
         // A failed task.cancel then leaves the task running: said in main.log and in the request's reason.
         if (this.requests.engineStarted(id, `engine-task:${taskId}`).outcome === 'cancelled') void engine.command({ type: 'task.cancel', taskId }).catch(error => this.engineCancelFailed(id, taskId, error))
         else engine.watchTask(taskId, task => this.engineSettled(id, task))
       } else {
-        const { delivery } = await engine.command({ type: 'message.send', to: name, text, mode: 'auto' }) as { delivery: 'started' | 'queued' | 'steered' }
+        const { delivery } = await engine.command({ type: 'message.send', to: name, text, mode: 'auto', origin }) as { delivery: 'started' | 'queued' | 'steered' }
         this.requests.engineDelivered(id, delivery)
       }
     } catch (error) {
@@ -711,7 +712,7 @@ export class Dispatcher {
       if (!up) { this.requests.failDelivery(row.id, 'engine_unavailable'); return }
       const agent = engine!.mirror.agents.get(card!.name!)
       if (!agent || agent.removed) { this.requests.failDelivery(row.id, 'engine_agent_missing'); return }
-      await this.engineHandOver(row.id, card!.name!, origin === 'file', engineFrame(origin === 'file' ? 'ask' : 'send', from, row.body, origin))
+      await this.engineHandOver(row.id, card!.name!, origin === 'file', engineFrame(origin === 'file' ? 'ask' : 'send', from, row.body, origin), engineOrigin(from))
       this.requests.linkActivity?.(row.origin, target.id)
     })().catch(error => console.warn('[engine] request from a card', row.id, error instanceof Error ? error.message : error))
   }

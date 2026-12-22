@@ -92,6 +92,7 @@ export function wireEngine(core: Core, dispatcher: Dispatcher, push: Push) {
   })
   core.handle('engine:access', (input: unknown) => access.grant(input))
   return {
+    client,
     // Its stdin closed, the engine closes its agents and its state by itself; the tree is ended if it does not.
     close() {
       client.close()

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Layout } from '../../../packages/protocol'
-import { agentCost, agentData, agentName, activity, agentPhase, applyEvent, approvalView, cardAgent, childLabel, commandMatches, concerned, conversation, delegations, descendants, desiredAgents, duration, emptyState, fromSnapshot, moveBefore, nativeSubagents, pendingRequests, queue, requestSummary, rows, statusView, steerBlock, syncCommands, toolView, unapplied, withAccess } from './model'
-import type { AgentRecord, Command, EngineEvent, ItemRecord, Snapshot } from './protocol'
+import { agentCost, agentData, agentName, activity, agentPhase, applyEvent, approvalView, asideFork, asideOf, cardAgent, childLabel, commandMatches, concerned, conversation, delegations, descendants, desiredAgents, duration, emptyState, fromSnapshot, moveBefore, nativeSubagents, pendingRequests, queue, requestSummary, rows, statusView, subagentConversation, syncCommands, toolView, unapplied, unappliedPermission, withAccess } from './model'
+import type { AgentRecord, Command, EngineEvent, ItemRecord, Snapshot, ToolDetail } from './protocol'
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const node = (n: number, type: string, data: Record<string, unknown> = {}) => ({ id: uuid(n), type, schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title: `Card ${n}`, ...data } })
@@ -59,7 +59,7 @@ describe('the agents the canvas asks for', () => {
     const inStep = desired.map(agent => record(agent.name, { adapter: agent.adapter, role: agent.role, peers: agent.peers }))
     expect(syncCommands(desired, inStep)).toEqual([])
   })
-  it('updates model, role and options of the same CLI, keeping the conversation; not in the middle of a turn', () => {
+  it('updates model, role and options of the same CLI, keeping the conversation, also in the middle of a turn', () => {
     const want = (data: Record<string, unknown>) => desiredAgents([{ cwd: 'p', layout: { nodes: [card(1, 'ana', data)], edges: [] } }])
     expect(syncCommands(want({ model: 'haiku', role: 'revisa', effort: 'high' }), [record('ana', { model: 'sonnet', sessionId: 's' })])).toEqual([
       { type: 'agent.update', name: 'ana', model: 'haiku', role: 'revisa', options: { effort: 'high' } }
@@ -68,13 +68,19 @@ describe('the agents the canvas asks for', () => {
     const engine = record('ana', { options: { effort: 'high', permissionMode: 'plan', isolated: true } })
     expect(syncCommands(want({ effort: 'high', permissionMode: 'plan' }), [engine])).toEqual([])
     expect(syncCommands(want({ effort: 'low' }), [engine])).toEqual([{ type: 'agent.update', name: 'ana', options: { effort: 'low', permissionMode: null } }])
-    // The engine refuses an update during a turn: nothing is sent until the agent is free (its event starts the next round).
-    expect(syncCommands(want({ effort: 'low' }), [{ ...engine, busy: true, peers: [] }])).toEqual([{ type: 'agent.setPeers', name: 'ana', peers: ['user'] }])
+    // In the middle of a turn the engine keeps it for the end: sent once, and again only for another choice.
+    const update = { type: 'agent.update', name: 'ana', options: { effort: 'low', permissionMode: null } }
+    expect(syncCommands(want({ effort: 'low' }), [{ ...engine, busy: true }])).toEqual([update])
+    const deferred = { ...engine, busy: true, model: 'old', pendingUpdate: { model: null, options: { effort: 'low', isolated: true } } }
+    expect(syncCommands(want({ effort: 'low' }), [deferred])).toEqual([])
+    expect(syncCommands(want({ model: 'old', effort: 'low' }), [deferred])).toEqual([{ type: 'agent.update', name: 'ana', model: 'old' }])
   })
   it('starts a new conversation when the card changes to another CLI, also over a removed record', () => {
     const [ana] = desiredAgents([{ cwd: 'p', layout: { nodes: [card(1, 'ana', { adapter: 'codex' })], edges: [] } }])
     expect(syncCommands([ana], [record('ana', { sessionId: 's-1' })]).map(command => command.type)).toEqual(['agent.remove', 'agent.add', 'session.reset'])
     expect(syncCommands([ana], [record('ana', { sessionId: 's-1', removed: true })]).map(command => command.type)).toEqual(['agent.add', 'session.reset'])
+    // Not under a turn: it would be lost.
+    expect(syncCommands([ana], [record('ana', { sessionId: 's-1', busy: true })])).toEqual([])
     expect(syncCommands([ana], [record('ana', { removed: true })]).map(command => command.type)).toEqual(['agent.add'])
   })
 })
@@ -216,26 +222,43 @@ describe('children an agent created with delegate', () => {
 
 describe('agents a card\'s agent invoked', () => {
   const sub = record('ana--sub-1', { adapter: 'codex', model: 'gpt', busy: true, mode: 'approval-required' })
-  const task = (id: number, status: 'running' | 'completed') => ({ id, from: 'user', to: 'ana--sub-1', messageId: id, text: `t${id}`, status, createdAt: id, delivered: false })
+  const task = (id: number, status: 'running' | 'completed') => ({ id, from: 'ana', to: 'ana--sub-1', messageId: id, text: `t${id}`, status, createdAt: id, delivered: false })
   it('shows them, what they ask and their last task on that card only', () => {
     const state = stateOf({ agents: [record('ana'), record('beto'), sub], tasks: [task(1, 'completed'), task(2, 'running')],
       turns: [{ id: 1, agent: 'ana', messageId: 90, status: 'completed', startedAt: 0, endedAt: 1 }], requests: [{ id: 9, ts: 9, agent: 'ana--sub-1', turn: 5, status: 'pending', kind: 'approval', tool: 'shell', input: {} }] })
     expect(cardAgent(state, 'ana--sub-1', new Set(['ana', 'beto']))).toBe('ana')
     expect([agentPhase(state, 'ana', true), agentPhase(state, 'beto', true)]).toEqual(['waiting', 'idle'])
     expect(conversation(state, 'ana').filter(entry => entry.kind === 'request')).toMatchObject([{ by: 'ana--sub-1' }])
-    expect(delegations(state, 'ana').map(row => [row.task.id, row.invoked, row.state])).toEqual([[2, true, 'waiting']])
+    expect(delegations(state, 'ana').map(row => [row.task.id, row.state])).toEqual([[2, 'waiting']])
     expect(delegations(state, 'beto')).toEqual([])
     expect(childLabel(state, 'ana--sub-1')).toBe('codex gpt · sub-1')
     expect(childLabel(state, 'ana')).toBeUndefined()
-    // Its end wakes nobody: the parent's turn being over, the card says so, and that one still works.
+    // Its end wakes the parent, whose turn is over: it goes on.
     state.requests.clear()
-    expect(activity(state, 'ana', true, conversation(state, 'ana'))).toEqual({ state: 'done', subagents: 1 })
+    expect(activity(state, 'ana', true, conversation(state, 'ana'))).toEqual({ state: 'working', action: 'Esperando o que delegou', since: 2, subagents: 1 })
   })
-  it('counts a subagent of the CLI once, though its call and its background task are both open', () => {
-    const call = (id: number, description: string) => ({ id, ts: id, agent: 'ana', turn: 1, event: { type: 'tool_use' as const, id: `c${id}`, name: 'Agent', input: {}, detail: { kind: 'subagent' as const, prompt: 'p', description } } })
-    const state = stateOf({ agents: [record('ana', { busy: true, status: { background: [{ id: 'x', kind: 'subagent', description: 'Lê os testes' }, { id: 'y', kind: 'subagent', description: 'Outro' }, { id: 'z', kind: 'command' }] } })],
-      turns: [{ id: 1, agent: 'ana', messageId: 1, status: 'running', startedAt: 0 }], items: [call(1, 'Lê os testes'), call(2, 'Só na chamada')] })
-    expect(nativeSubagents(state, 'ana', conversation(state, 'ana')).map(row => row.text)).toEqual(['Lê os testes', 'Só na chamada', 'Outro'])
+  it('shows each subagent of the CLI once, with what it does and says apart from the agent', () => {
+    const use = (id: number, call: string, detail: ToolDetail, parent?: string, turn = 1) => ({ id, ts: id, agent: 'ana', turn, event: { type: 'tool_use' as const, id: call, name: 'X', input: {}, detail, ...(parent ? { parent } : {}) } })
+    const sub = (description: string) => ({ kind: 'subagent' as const, prompt: `faça: ${description}`, description })
+    const said = (id: number, text: string, parent?: string) => ({ id, ts: id, agent: 'ana', turn: 1, event: { type: 'text' as const, text, ...(parent ? { parent } : {}) } })
+    const state = stateOf({ agents: [record('ana', { busy: true, capabilities: { backgroundStop: true }, status: { background: [{ id: 'x', kind: 'subagent', description: 'Igual', call: 'c1', progress: 'Lendo os testes' }, { id: 'z', kind: 'command' }] } })],
+      turns: [{ id: 1, agent: 'ana', messageId: 1, status: 'running', startedAt: 0 }],
+      items: [use(1, 'c1', sub('Igual')), use(2, 'c2', sub('Igual')), use(3, 'c3', { kind: 'command', command: 'npm test' }, 'c2'), said(4, 'achei', 'c2'), said(5, 'meu texto')] })
+    const entries = conversation(state, 'ana')
+    expect(entries.map(entry => entry.kind === 'said' ? entry.text : entry.kind)).toEqual(['tool', 'tool', 'meu texto'])
+    // The one its turn waits for cannot be stopped alone; the one in the background can.
+    expect(nativeSubagents(state, 'ana', entries)).toEqual([
+      { key: 'c2', call: 'c2', text: 'Igual', prompt: 'faça: Igual', since: 2 },
+      { key: 'c1', call: 'c1', text: 'Igual', prompt: 'faça: Igual', since: 1, progress: 'Lendo os testes', stop: 'x' }])
+    expect(subagentConversation(state, 'ana', 'c2').map(entry => entry.kind)).toEqual(['tool', 'said'])
+    expect(activity(state, 'ana', true, entries).subagents).toBe(2)
+  })
+  it('names the card a message came from, not the person, and keeps the line for the agent out of sight', () => {
+    const message = (id: number, more: object = {}) => ({ id, ts: id, from: 'user', to: 'ana', kind: 'send' as const, text: '[stcore kind=send] Nobody waits.\noi', status: 'started' as const, origin: 'Terminal 1', turn: 1, ...more })
+    const state = stateOf({ agents: [record('ana', { busy: true })], turns: [{ id: 1, agent: 'ana', messageId: 1, status: 'running', startedAt: 0 }], messages: [message(1), message(2, { steered: true }), message(3, { origin: undefined, text: '[stcore kind=x] meu\ntexto' })],
+      items: [{ id: 1, ts: 2, agent: 'ana', turn: 1, event: { type: 'message', messageId: 2, text: 'x' } }] })
+    const external = { from: 'Terminal 1', origin: 'external', label: 'aviso', text: 'oi' }
+    expect(conversation(state, 'ana')).toMatchObject([external, { ...external, steered: true }, { from: 'user', origin: 'user', text: '[stcore kind=x] meu\ntexto' }])
   })
 })
 
@@ -245,28 +268,29 @@ describe('the stcore server of each card\'s agent', () => {
   const desired = withAccess(desiredAgents([{ id: 'w', cwd: 'p', layout }]), { ana: server, beto: server })
   it('adds an agent with it, pre-approved on Claude only', () => {
     const [ana, beto] = syncCommands(desired, []) as Extract<Command, { type: 'agent.add' }>[]
-    expect(ana.agent).toMatchObject({ mcpServers: { stcore: server }, options: { allowedTools: ['mcp__stcore'] } })
+    expect(ana.agent).toMatchObject({ mcpServers: { stcore: server }, children: { mcpServers: false }, options: { allowedTools: ['mcp__stcore'] } })
     expect(beto.agent).toMatchObject({ mcpServers: { stcore: server }, options: { effort: 'high' } })
     expect(beto.agent.options).not.toHaveProperty('allowedTools')
     // No server for an agent main gave none.
     expect(withAccess(desired, {})).toEqual(desired)
     expect(withAccess(desiredAgents([{ cwd: 'p', layout }]), {})[0]).not.toHaveProperty('mcpServers')
   })
-  it('updates it when it differs, keeping the engine\'s other servers, and only with the agent free', () => {
+  it('updates it when it differs, keeping the engine\'s other servers, in the middle of a turn too', () => {
     const other = { type: 'http' as const, url: 'http://x' }
     // Same definition in another key order: in step.
     const same = { env: { STCORE_PIPE: 'p', STCORE_TOKEN: 't1' }, args: ['mcp.cjs'], command: 'node', type: 'stdio' as const }
-    const live = [record('ana', { mcpServers: { stcore: same, other }, options: { allowedTools: ['mcp__stcore'] } }), record('beto', { adapter: 'codex', mcpServers: { stcore: server }, options: { effort: 'high' } })]
+    const children = { mcpServers: false }
+    const live = [record('ana', { children, mcpServers: { stcore: same, other }, options: { allowedTools: ['mcp__stcore'] } }), record('beto', { adapter: 'codex', children, mcpServers: { stcore: server }, options: { effort: 'high' } })]
     expect(syncCommands(desired, live)).toEqual([])
     const moved = withAccess(desiredAgents([{ id: 'w', cwd: 'p', layout }]), { ana: { ...server, env: { STCORE_TOKEN: 't2', STCORE_PIPE: 'p' } } })
     expect(syncCommands(moved, live)).toEqual([
       { type: 'agent.update', name: 'ana', mcpServers: { other, stcore: { ...server, env: { STCORE_TOKEN: 't2', STCORE_PIPE: 'p' } } } },
       // beto lost his: the engine forgets it (and it had no other).
-      { type: 'agent.update', name: 'beto', mcpServers: null }
+      { type: 'agent.update', name: 'beto', mcpServers: null, children: null }
     ])
     // A card without access any more: the server and its pre-approval go.
-    expect(syncCommands(desiredAgents([{ id: 'w', cwd: 'p', layout }]).slice(0, 1), [live[0]])).toEqual([{ type: 'agent.update', name: 'ana', options: { allowedTools: null }, mcpServers: { other } }])
-    expect(syncCommands(moved.slice(0, 1), [{ ...live[0], busy: true }])).toEqual([])
+    expect(syncCommands(desiredAgents([{ id: 'w', cwd: 'p', layout }]).slice(0, 1), [live[0]])).toEqual([{ type: 'agent.update', name: 'ana', options: { allowedTools: null }, mcpServers: { other }, children: null }])
+    expect(syncCommands(moved.slice(0, 1), [{ ...live[0], busy: true }])).toHaveLength(1)
   })
 })
 
@@ -359,6 +383,8 @@ describe('the card at a glance', () => {
     expect(unapplied(want, record('ana', { busy: true, options: { allowedTools: ['mcp__stcore'] } }))).toBe(true)
     expect(unapplied(want, record('ana', { options: { permissionMode: 'bypassPermissions', allowedTools: ['mcp__stcore'] } }))).toBe(false)
     expect(unapplied(want, undefined)).toBe(false)
+    expect(unappliedPermission(want, record('ana', { busy: true }))).toBe(true)
+    expect(unappliedPermission(agentData({ engineAgent: 'ana', effort: 'high', model: 'x' })!, record('ana', { busy: true }))).toBe(false)
   })
   it('shows the real command or change of an approval', () => {
     expect(approvalView('Bash', { command: 'rm -rf x', description: 'Limpa', dangerouslyDisableSandbox: true })).toEqual({ note: 'Limpa', body: 'rm -rf x', rest: '{"dangerouslyDisableSandbox":true}' })
@@ -375,12 +401,27 @@ describe('the card at a glance', () => {
     const state = stateOf({ agents: busy, turns: [turn(1)], items: [1, 2, 3, 4].map(id => item(id, { type: 'text', text: `t${id}` })), requests: [{ id: 1, ts: 5, agent: 'ana', turn: 1, status: 'pending', kind: 'approval', tool: 'Bash', input: {} }] })
     expect(conversation(state, 'ana', 2).map(entry => entry.kind)).toEqual(['said', 'request'])
   })
-  it('says why a message cannot go into the turn', () => {
-    const base = { agents: busy, turns: [turn(1)] }
-    expect(steerBlock(stateOf(base), 'ana', 'oi')).toBeUndefined()
-    expect(steerBlock(stateOf(base), 'ana', '/compact')).toMatch('comando')
-    expect(steerBlock(stateOf({ ...base, turns: [turn(1, { command: true })] }), 'ana', 'oi')).toMatch('comando')
-    expect(steerBlock(stateOf({ ...base, requests: [{ id: 1, ts: 5, agent: 'ana', turn: 1, status: 'pending', kind: 'question', questions: [] }] }), 'ana', 'oi')).toMatch('responda')
+  it('asks a side question to a copy that only reads, which is its card\'s alone', () => {
+    const server = { type: 'stdio' as const, command: 'node', env: { STCORE_TOKEN: 'segredo' } }
+    const ana = record('ana', { busy: true, sessionId: 's', capabilities: { mcp: { userMcp: true } }, mcpServers: { stcore: server }, tools: { deny: ['WebFetch', 'mcp:stcore:agent_ask'] }, options: { effort: 'high', permissionMode: 'bypassPermissions', allowedTools: ['mcp__stcore'] } })
+    const { agent, from } = asideFork(stateOf({ agents: [ana, record('ana--btw-1', { removed: true })] }), 'ana')
+    expect(from).toBe('ana')
+    expect(agent).toMatchObject({ name: 'ana--btw-2', peers: [], mode: 'approval-required', mcpServers: {}, userMcp: false, options: { effort: 'high', extraArgs: ['--tools', 'Read,Glob,Grep,WebSearch'] } })
+    const codex = asideFork(stateOf({ agents: [record('beto', { adapter: 'codex', options: { sandbox: 'danger-full-access' } })] }), 'beto').agent
+    expect(codex).toMatchObject({ mode: 'approval-required', options: {} })
+    expect(codex.tools?.deny?.every(entry => entry.startsWith('mcp:relay:'))).toBe(true)
+    expect(agent.tools?.deny).toEqual(expect.arrayContaining(['WebFetch', 'mcp:relay:delegate']))
+    expect(JSON.stringify(agent)).not.toMatch(/segredo|stcore|bypass/)
+    const copy = record('ana--btw-2', { busy: true, peers: [] }), asked = { id: 1, ts: 5, agent: copy.name, turn: 9, status: 'pending' as const, kind: 'question' as const, questions: [] }
+    const state = stateOf({ agents: [record('ana'), copy], requests: [asked] })
+    expect(asideOf(state, 'ana')?.name).toBe('ana--btw-2')
+    // Not a child: neither counted nor asking on the card, nor in the inbox.
+    expect([descendants(state, 'ana'), agentPhase(state, 'ana', true), cardAgent(state, copy.name, new Set(['ana'])), conversation(state, 'ana')]).toEqual([[], 'idle', undefined, []])
+    expect([...concerned(state, { seq: 2, ts: 1, type: 'request', record: asked })!]).toEqual(['ana--btw-2', 'ana'])
+    // It stays with its card, and goes with it.
+    const cards = desiredAgents([{ cwd: 'p', layout: { nodes: [card(1, 'ana')], edges: [] } }])
+    expect(syncCommands(cards, state.agents.values())).toEqual([])
+    expect(syncCommands([], state.agents.values()).map(command => command.type === 'agent.remove' && command.name)).toEqual(['ana', 'ana--btw-2'])
   })
   it('knows whose cards an event changes', () => {
     const state = stateOf({ agents: [record('ana'), record('kid', { parent: 'ana' }), record('beto'), record('caio')], messages: [{ id: 5, ts: 1, from: 'caio', to: 'beto', kind: 'ask', text: '?', status: 'started', turn: 2 }],

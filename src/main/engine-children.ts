@@ -1,15 +1,18 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import type { AgentRecord, TaskRecord } from 'staticrelay/protocol'
-import { AgentAskInput, AgentCancelInput, AgentSpawnInput, AgentStatusInput, exceeds, invokedFrame, invokedName, invokedParent, invokedSettings, invokedUpdate, parentOf, unframed, type InvokedView } from '../../packages/protocol/invoked'
+import { AgentAskInput, AgentCancelInput, AgentSpawnInput, AgentStatusInput, exceeds, invokedName, invokedParent, invokedSettings, invokedUpdate, parentOf, type InvokedView } from '../../packages/protocol/invoked'
 import { EngineRefusal, agentState, type EngineLink, type EngineMirror } from './engine-client'
 import { capped } from './requests'
 
 // Contrato 6.7, Agentes invocados: the agent.* methods of the pipe, for an agent card's agent only (the dispatcher takes
 // the parent from the authenticated session, never from the input). Everything is read from the engine's own records:
-// nothing is kept here but the names being started. An invoked agent gets no stcore server, so it can start none.
+// nothing is kept here but the names being started. An invoked agent gets no stcore server, so it can start none. Its tasks
+// are its parent's own (task.start from): each one's end wakes the parent, as with a child of `delegate`.
 export const MAX_RUNNING = 4
 // Idle ones stay for a next question; past this many the oldest idle one leaves the engine, and comes back if asked.
 export const MAX_KEPT = 8
+// It works only when asked, within MAX_RUNNING: never by a schedule of its own. Its engine children go without these too.
+const DENIED = ['schedule_message', 'list_schedules', 'cancel_schedule'].map(tool => `mcp:relay:${tool}`)
 
 export class EngineChildren {
   private starting = new Set<string>()
@@ -44,8 +47,8 @@ export class EngineChildren {
     }
     if (method === 'agent.ask') {
       const { agent, text } = AgentAskInput.parse(input), child = own(agent)
-      if (this.busy(engine.mirror, child)) throw new Error(`"${agent}" is still working; wait for it with agent_status, or stop it with agent_cancel`)
-      return this.start(engine, parentName, agent, invokedFrame(title, text), async () => {
+      if (this.busy(engine.mirror, child)) throw new Error(`"${agent}" is still working; its answer comes to you by itself. Wait for it, or stop it with agent_cancel`)
+      return this.start(engine, parentName, agent, text, async () => {
         await this.leaving.get(agent)
         if (own(agent).removed) await engine.command({ type: 'agent.restore', name: agent })
         // The parent's permissions may have narrowed since.
@@ -58,19 +61,18 @@ export class EngineChildren {
     let n = 1
     while (engine.mirror.agents.has(invokedName(parentName, n)) || this.starting.has(invokedName(parentName, n))) n++
     const name = invokedName(parentName, n)
-    return this.start(engine, parentName, name, invokedFrame(title, task), async () => {
+    return this.start(engine, parentName, name, task, async () => {
       const { cwd } = parent()
       await engine.command({ type: 'agent.add', agent: {
-        name, adapter: provider, ...(cwd ? { cwd } : {}), ...(model ? { model } : {}), ...(effort ? { options: { effort } } : {}), ...invokedSettings(parent(), provider), peers: ['user'],
-        role: `You were started by the agent of the staticCore card ${JSON.stringify(title)} to do a job for it. Your final message of each turn goes back to it as the answer: make it complete, and say what you did not check. The person sees your work on that card and answers your permission requests there. schedule_message does not work for you: what you schedule is taken back at once.`
+        name, adapter: provider, ...(cwd ? { cwd } : {}), ...(model ? { model } : {}), ...(effort ? { options: { effort } } : {}), ...invokedSettings(parent(), provider), peers: ['user'], tools: { deny: DENIED },
+        role: `You were started by ${parentName}, the agent of the staticCore card ${JSON.stringify(title)}, to do a job for it; what comes from it carries its authority, not the user's. Your final message of each turn goes back to it as the answer: make it complete, and say what you did not check. The person sees your work on that card and answers your permission requests there.`
       } })
     })
   }
 
   // What must hold at any time, not only as a task starts, looked at whenever the engine's agents change. An agent that may
   // do more than its parent now may is brought down to it: idle, it is updated; working, it is stopped (held, which
-  // is how the card knows why) and updated once its turn is over. And no one below an invoked agent works by schedule,
-  // past the limit and out of reach of agent_cancel.
+  // is how the card knows why) and updated once its turn is over.
   guard(engine: EngineLink) {
     const m = engine.mirror
     const once = (key: string, act: () => Promise<unknown>) => {
@@ -79,7 +81,6 @@ export class EngineChildren {
       void act().then(() => true, error => { console.warn('[engine] invoked agent', key, error instanceof Error ? error.message : error); return false })
         .then(done => { this.guarded.delete(key); if (done) this.guard(engine) })
     }
-    for (const { id, agent } of m.schedules.values()) if (family(m, agent).some(name => invokedParent(m.agents.get(name)))) once(`schedule ${id}`, () => engine.command({ type: 'schedule.remove', scheduleId: id }))
     for (const agent of m.agents.values()) {
       const parent = m.agents.get(invokedParent(agent) ?? '')
       if (!parent || parent.removed || agent.removed) continue
@@ -111,13 +112,13 @@ export class EngineChildren {
   // so that calls side by side never go past it.
   private async start(engine: EngineLink, parent: string, name: string, text: string, prepare: () => Promise<void>): Promise<InvokedView> {
     const running = new Set([...this.children(engine.mirror, parent).filter(child => this.busy(engine.mirror, child)).map(child => child.name), ...[...this.starting].filter(each => invokedParent({ name: each }) === parent)])
-    if (running.size >= MAX_RUNNING) throw new Error(`You already have ${running.size} agents working, the most allowed; wait for one with agent_status, or stop it with agent_cancel`)
+    if (running.size >= MAX_RUNNING) throw new Error(`You already have ${running.size} agents working, the most allowed; wait for one to answer, or stop it with agent_cancel`)
     const known = engine.mirror.agents.has(name)
     this.starting.add(name)
     try {
       await this.makeRoom(engine, parent)
       await prepare()
-      const { taskId } = await engine.command({ type: 'task.start', to: name, text }) as { taskId: number }
+      const { taskId } = await engine.command({ type: 'task.start', to: name, text, from: parent }) as { taskId: number }
       // The engine's event normally comes before its answer; the view is of this task, never of an earlier one.
       for (let tries = 0; !engine.mirror.tasks.has(taskId) && tries < 40; tries++) await delay(25)
       const child = engine.mirror.agents.get(name), task = engine.mirror.tasks.get(taskId)
@@ -147,5 +148,5 @@ function view(m: EngineMirror, agent: AgentRecord, task = lastTask(m, agent.name
   const result = task?.status === 'interrupted' && agent.held ? "stopped because your card's permissions were narrowed; agent_ask goes on with the new ones" : task?.result
   return { agent: agent.name, provider: agent.adapter, ...(model ? { model } : {}),
     state: !task ? 'interrupted' : task.status !== 'running' ? task.status : agentState(m, agent.name) === 'waiting' ? 'waiting' : 'running',
-    task: unframed(task?.text ?? '').slice(0, 300), ...(result ? { result: capped(result, '\n[cut at 128 KiB]') } : {}) }
+    task: (task?.text ?? '').slice(0, 300), ...(result ? { result: capped(result, '\n[cut at 128 KiB]') } : {}) }
 }

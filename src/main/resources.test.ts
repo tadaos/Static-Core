@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { ResourceMeter, parseProcesses, processTree, processUsage, summarize, type ProcessRow, type ProcessTable } from './resources'
+import { agentPids, emptyMirror } from './engine-client'
 
 const row = (pid: number, parent: number, cpu = 0, bytes = 10, created = pid): ProcessRow => ({ pid, parent, created, cpu, bytes })
 const table = (at: number, ...rows: ProcessRow[]): ProcessTable => ({ at, rows: new Map(rows.map(each => [each.pid, each])) })
@@ -41,4 +42,10 @@ it('shares one reading between callers and drops a previous sample that is too o
   expect(first.before).toBeNull()
   expect((await meter.sample()).before?.at).toBe(0)
   expect((await meter.sample()).before).toBeNull()
+})
+it("an agent card's processes are its agent's and those of the agents below it, with an open session", () => {
+  const mirror = emptyMirror(), add = (name: string, more: object) => mirror.agents.set(name, { name, adapter: 'claude', busy: false, ...more })
+  add('a', { pid: 1 }); add('a--sub-1', { pid: 2 }); add('kid', { parent: 'a--sub-1', pid: 3 }); add('closed', { parent: 'a' }); add('gone', { parent: 'a', pid: 4, removed: true }); add('b', { pid: 5 })
+  expect(agentPids(mirror, 'a')).toEqual([1, 2, 3])
+  expect(agentPids(mirror, 'closed')).toEqual([])
 })

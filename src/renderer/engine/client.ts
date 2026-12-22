@@ -1,7 +1,7 @@
 import { api } from '../api'
 import { ipcMessage } from '../card-title'
 import { reportRequests } from '../agent-count'
-import { applyEvent, cardAgent, childLabel, concerned, emptyState, fromSnapshot, pendingRequests, requestSummary, syncCommands, withAccess, type Desired, type EngineState } from './model'
+import { applyEvent, asideFork, asideOf, asideParent, cardAgent, childLabel, concerned, emptyState, fromSnapshot, pendingRequests, requestSummary, syncCommands, withAccess, type Desired, type EngineState } from './model'
 import { PROTOCOL, type Command, type McpServer, type RequestRecord, type ServerFrame } from './protocol'
 
 // The renderer's one connection to the agent engine (staticRelay): main starts the engine and hands its port and
@@ -36,9 +36,20 @@ let titles = new Map<string, string>()
 // project, off the canvas's view, the window hidden or without focus) gives a system notification, once. A request of
 // an agent without a card (a child an agent created with `delegate`) belongs to the card of its nearest ancestor.
 const watched = new Set<string>(), notified = new Set<number>(), marked = new Map<string, string>()
+// The copy that answers a side question only reads and answers: whatever it asks of the person is refused at once.
+const refusing = new Set<number>()
+function refuseAsides(pending: RequestRecord[]) {
+  for (const request of pending) {
+    if (refusing.has(request.id) || view.phase !== 'ready' || !asideParent(view.state.agents.get(request.agent))) continue
+    refusing.add(request.id)
+    void command(request.kind !== 'approval' ? { type: 'request.answer', requestId: request.id, answers: null } : { type: 'request.resolve', requestId: request.id, decision: { type: 'decline', message: 'This is a side question: only read and answer.' } })
+      .catch(error => { refusing.delete(request.id); console.warn('[engine] aside', error) })
+  }
+}
 let asking: { agent: string; workspace?: string; node: string }[] = []
 function attend() {
   const pending = view.phase === 'off' ? [] : pendingRequests(view.state)
+  refuseAsides(pending)
   const cards = new Map(desired.map(agent => [agent.name, agent])), names = new Set(cards.keys())
   const owner = (request: RequestRecord) => { const name = cardAgent(view.state, request.agent, names); return name ? cards.get(name) : undefined }
   const owned = pending.flatMap(request => { const card = owner(request); return card ? [{ request, card }] : [] })
@@ -93,11 +104,7 @@ function askAccess() {
 // The engine's agents follow the agent cards: after every change of either side, one round at a time. A round that
 // changes something is followed by the engine's own events, which start the next one; in step, there is nothing to send.
 // A round waits for the stcore servers asked for the current cards, so an agent is added with its server.
-// The engine refuses an update in the middle of a turn, which is no failure: the event of the turn's end starts a round.
-// With messages in the queue the next turn starts first, though, and the update would wait for the queue to empty:
-// applyNow stops the turn holding the queue, and the round that updates the agent (applying) lets it go on.
 let syncing = false, again = false
-const applying = new Set<string>()
 // What each refusal was about: another choice on the card (or none) makes it old.
 const refusedFor = new Map<string, string>()
 const choice = (name: string) => { const agent = desired.find(agent => agent.name === name); return agent && JSON.stringify([agent.adapter, agent.model, agent.role, agent.options]) }
@@ -114,17 +121,13 @@ async function sync() {
   try {
     await accessing
     for (const [name, about] of refusedFor) if (choice(name) !== about) { refusedFor.delete(name); refusal(name) }
-    const free = [...applying].filter(name => !view.state.agents.get(name)?.busy)
     for (const each of syncCommands(withAccess(desired, access), view.state.agents.values())) {
       const name = each.type === 'agent.update' ? each.name : undefined, about = name && choice(name)
       await command(each).then(() => { if (name) refusal(name) }, error => {
         console.warn('[engine]', each.type, error)
-        if (name && about && !/middle of a turn/.test(String(error))) { refusedFor.set(name, about); refusal(name, error instanceof Error ? error.message : String(error)) }
+        // Unknown there for a moment (the engine just started): the next round adds it.
+        if (name && about && !/is unknown or/.test(String(error))) { refusedFor.set(name, about); refusal(name, error instanceof Error ? error.message : String(error)) }
       })
-    }
-    for (const name of free) {
-      applying.delete(name)
-      if (view.state.agents.get(name)?.held) await command({ type: 'agent.resume', name }).catch(error => console.warn('[engine] agent.resume', error))
     }
   } finally {
     syncing = false
@@ -188,6 +191,13 @@ async function connect() {
   }
 }
 
+const opening = new Map<string, Promise<string>>()
+function openAside(name: string): Promise<string> {
+  const fork = asideFork(view.state, name)
+  const made = command(fork).then(() => fork.agent.name).finally(() => opening.delete(name))
+  opening.set(name, made)
+  return made
+}
 const listed = new Set<string>()
 export const engine = {
   subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
@@ -203,11 +213,12 @@ export const engine = {
   },
   retry() { if (view.phase === 'failed') void connect() },
   command,
-  // The card's changes now instead of at the end of the turn: the turn is interrupted, and the queue goes on after them.
-  async applyNow(name: string) {
-    await command({ type: 'turn.interrupt', agent: name, hold: true })
-    applying.add(name)
-    void sync()
+  // A side question to the agent's copy, made with the first one. The copy stays for the next ones until it is closed.
+  async aside(name: string, text: string) {
+    // As a command it would act instead of answering.
+    if (/^\/\S/.test(text)) throw new Error('uma pergunta à parte não roda comandos.')
+    const open = asideOf(view.state, name)?.name ?? await (opening.get(name) ?? openAside(name))
+    await command({ type: 'message.send', to: open, text })
   },
   // The models of a CLI, asked once when the engine has no list yet (it starts the CLI, without a turn or tokens).
   wantModels(adapter: string) {
