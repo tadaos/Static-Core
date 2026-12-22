@@ -5,14 +5,17 @@ import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
 import type { MenuEntry } from '../menus/ContextMenu'
 import { reportAgent } from '../agent-count'
 import { engine } from '../engine/client'
-import { ADAPTERS, DELEGATION_LABELS, FAILURES, USER, activity, agentCost, agentData, agentPhase, approvalView, asideOf, childLabel, commandMatches, conversation, delegations, duration, messageLabel, messageOrigin, messageText, moveBefore, nativeSubagents, queue, rows, statusView, subagentConversation, toolView, unapplied, unappliedPermission, type ActivityState, type Adapter, type AgentData, type Delegation, type DelegationState, type Entry, type NativeSubagent, type EngineState, type Origin, type Row } from '../engine/model'
+import { ADAPTERS, DELEGATION_LABELS, FAILURES, LINEAGE_KINDS, LINEAGE_LABELS, USER, activity, agentCost, agentData, agentPhase, approvalView, asideOf, childLabel, commandMatches, conversation, delegations, duration, lineage, lineageCount, lineageSpent, messageLabel, messageOrigin, messageText, moveBefore, nativeSubagents, queue, rows, statusView, subagentConversation, toolView, unapplied, unappliedPermission, type ActivityState, type Adapter, type AgentData, type Delegation, type DelegationState, type Entry, type NativeSubagent, type EngineState, type Lineage, type LineageState, type Origin, type Row } from '../engine/model'
 import type { AgentCommand, AgentModel, AgentStatus, ApprovalDecision, Command, DeliveryMode, MessageRecord, RequestRecord, UserAnswers } from '../engine/protocol'
 import { CardHeader, Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
 import { WorktreeBadge } from '../worktrees'
 import { useOnScreen } from './on-screen'
+import { renderNoteMarkdown } from './note-markdown'
+import { api } from '../api'
 
 const STATES: Record<ActivityState, [tone: string, label: string]> = { unknown: ['muted', 'Desconhecido'], starting: ['progress', 'Preparando'], ready: ['ok', 'Pronto'], working: ['progress', 'Trabalhando'], waiting: ['warn', 'Esperando você'], done: ['ok', 'Terminou'], failed: ['error', 'Falhou'], interrupted: ['error', 'Interrompido'] }
 const TONES: Record<DelegationState, string> = { queued: 'progress', working: 'progress', waiting: 'warn', completed: 'ok', failed: 'error', interrupted: 'error', cancelled: 'error' }
+const LINEAGE_TONES: Record<LineageState, string> = { ...TONES, removed: 'muted' }
 const DECISIONS: Record<ApprovalDecision['type'], string> = { accept: 'permitido', acceptForSession: 'permitido nesta sessão', decline: 'negado', cancel: 'negado, turno cancelado' }
 const oneLine = (value: unknown, max = 160) => { const text = (typeof value === 'string' ? value : JSON.stringify(value) ?? '').replace(/\s+/g, ' ').trim(); return text.length > max ? `${text.slice(0, max)}…` : text }
 const cut = (text: string, max: number) => text.length > max ? `${text.slice(0, max)}\n… (${text.length - max} caracteres a mais)` : text
@@ -20,6 +23,18 @@ const cut = (text: string, max: number) => text.length > max ? `${text.slice(0, 
 const Code = memo(function Code({ text, diff, max = 6000 }: { text: string; diff?: boolean; max?: number }) {
   const shown = cut(text, max)
   return <pre className="agent-code nowheel">{diff && shown.length < 60000 ? shown.split('\n').map((line, index) => <span key={index} className={line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : undefined}>{line}{'\n'}</span>) : shown}</pre>
+})
+
+// What an agent wrote, as Markdown: the notes' own renderer (no HTML, no image loaded, a link opens by Ctrl+click through
+// the main process). Only a text that changed is read again: the rows are made anew at every change of the agent.
+const Markdown = memo(function Markdown({ text }: { text: string }) {
+  const { error } = useContext(Context), report = useRef(error)
+  report.current = error
+  const drawn = useMemo(() => renderNoteMarkdown(text, undefined, url => {
+    const fail = (why: string) => report.current(`Link não aberto: ${why}`)
+    api.openNoteLink(url).then(result => { if (!result.ok) fail(result.reason) }, problem => fail(String(problem)))
+  }), [text])
+  return <div className="note-md agent-md">{drawn}</div>
 })
 
 // Tool calls in one line, what they gave only on a closer look (drawn only then); a call that failed is always open.
@@ -173,6 +188,7 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
   const view = useSyncExternalStore(engine.subscribe, () => engine.viewOf(name))
   const entries = useMemo(() => conversation(view.state, name), [view.state, name])
   const work = useMemo(() => delegations(view.state, name), [view.state, name])
+  const lines = useMemo(() => lineage(view.state, name), [view.state, name]), lineCount = lineageCount(lines), [linesOpen, setLinesOpen] = useState(false)
   const phase = agentPhase(view.state, name, view.phase === 'ready')
   const now = activity(view.state, name, view.phase === 'ready', entries), waitingLine = queue(view.state, name)
   const [draft, setDraft] = useState(''), [renaming, setRenaming] = useState(false), [settings, setSettings] = useState(false)
@@ -282,17 +298,17 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
       case 'message': {
         return <div key={entry.key} className={`agent-row from${entry.origin === 'user' ? ' mine' : ''}${entry.status === 'cancelled' ? ' cancelled' : ''}`}>
           <small>{who(entry.from, entry.origin)}{entry.label && ` · ${entry.label}`}{entry.steered && ' · no meio do turno'}{entry.status === 'cancelled' && ' · cancelada'}</small>
-          <p>{entry.text}</p>
+          {entry.origin === 'user' ? <p>{entry.text}</p> : <Markdown text={entry.text}/>}
         </div>
       }
       case 'sent': return <div key={entry.key} className="agent-row sent">
-        <small>→ {title(entry.to)} · {entry.label}{entry.waiting && ' · esperando'}</small><p>{entry.text}</p>
-        {entry.answer !== undefined && <p className="agent-answer"><small>Resposta</small>{entry.answer}</p>}
+        <small>→ {title(entry.to)} · {entry.label}{entry.waiting && ' · esperando'}</small><Markdown text={entry.text}/>
+        {entry.answer !== undefined && <div className="agent-answer"><small>Resposta</small><Markdown text={entry.answer}/></div>}
         {entry.failed !== undefined && <small className="agent-failed">Sem resposta: {oneLine(entry.failed, 200)}</small>}
       </div>
-      case 'said': return <div key={entry.key} className="agent-row said">{entry.toUser && <small>para você</small>}<p>{entry.text}</p></div>
-      case 'plan': return <div key={entry.key} className="agent-row said plan"><small>Plano</small><p>{entry.text}</p></div>
-      case 'reasoning': return <div key={entry.key} className="agent-row reasoning"><small>Raciocínio</small><p>{entry.text}</p></div>
+      case 'said': return <div key={entry.key} className="agent-row said">{entry.toUser && <small>para você</small>}<Markdown text={entry.text}/></div>
+      case 'plan': return <div key={entry.key} className="agent-row said plan"><small>Plano</small><Markdown text={entry.text}/></div>
+      case 'reasoning': return <div key={entry.key} className="agent-row reasoning"><small>Raciocínio</small><Markdown text={entry.text}/></div>
       case 'notice': return <p key={entry.key} className={`agent-row notice ${entry.level}`}>{entry.text}</p>
       case 'tools': return <Tools key={entry.key} row={entry} waiting={phase === 'waiting'}/>
       case 'tool-error': return <div key={entry.key} className="agent-row tool error"><p>Uma ferramenta falhou</p><Code text={entry.text}/></div>
@@ -320,15 +336,17 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
   const open = workOpen ?? (going > 0 || work.some(row => row.narrowed))
   // A row of that work: who, what was asked, how it goes and what it does now, with its own stop. Expanded: the task, its
   // result, and the conversation of who carries it out (what it asks the person is already in this card's own list).
-  const workRow = ({ id, tone, who, state, text, doing, stop, detail }: { id: number | string; tone: string; who: string; state: React.ReactNode; text: string; doing?: string; stop?: () => void; detail(): React.ReactNode }) => {
+  const workRow = ({ id, tone, who, state, text, note, doing, stop, detail, below }: { id: number | string; tone: string; who: string; state: React.ReactNode; text: string; note?: string; doing?: string; stop?: () => void; detail(): React.ReactNode; below?: React.ReactNode }) => {
     const shown = expanded === id
     return <li key={id} className={shown ? 'open' : undefined}>
       <div className="agent-task-line"><button className="agent-task" aria-expanded={shown} onClick={() => setExpanded(shown ? null : id)}>
         <i className={`state-dot tone-${tone}`} aria-hidden/><b>{who}</b><small>{state}</small>
         <span title={oneLine(text, 2000)}>{oneLine(text, 100)}</span></button>
         {stop && <button title="Para só este trabalho e o que ele delegou" onClick={stop}>Parar</button>}</div>
+      {note && <p className="agent-task-now">{note}</p>}
       {!shown && doing && <p className="agent-task-now" title={oneLine(doing, 2000)}>{oneLine(doing)}</p>}
       {shown && <div className="agent-task-detail">{detail()}</div>}
+      {below}
     </li>
   }
   const history = (entries: Entry[], agent: string) => <div className="agent-list nowheel">{rows(entries, view.state.agents.get(agent)?.cwd).map(entry => row(entry, agent))}</div>
@@ -338,16 +356,37 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
     doing: state === 'working' ? activity(view.state, agent, true, conversation(view.state, agent, 60)).action : narrowed ? 'Parado: a permissão deste card diminuiu enquanto ele trabalhava.' : task.result,
     stop: task.status === 'running' ? () => run({ type: 'task.cancel', taskId: task.id }) : undefined,
     detail: () => <><p><small>Tarefa</small>{task.text}</p>
-      {task.result && <p><small>{task.status === 'completed' ? 'Resultado' : 'Motivo'}</small>{task.result}</p>}
+      {task.result && <div><small>{task.status === 'completed' ? 'Resultado' : 'Motivo'}</small><Markdown text={task.result}/></div>}
       {history(conversation(view.state, agent, 60).filter(entry => entry.kind !== 'request'), agent)}</>
   })
   // A subagent of the agent's own CLI. What one in the background does after the turn that started it is only its progress.
+  const lastTool = (said: Entry[], cwd?: string) => {
+    const last = said.findLast(entry => entry.kind === 'tool'), tool = last?.kind === 'tool' ? toolView(last.name, last.input, last.detail, cwd) : undefined
+    return tool && `${tool.doing} ${tool.text}`
+  }
   const native = ({ key, call, text, prompt, since, progress, stop }: NativeSubagent) => {
-    const said = call ? subagentConversation(view.state, name, call) : [], last = said.findLast(entry => entry.kind === 'tool')
-    const tool = last?.kind === 'tool' ? toolView(last.name, last.input, last.detail, record?.cwd) : undefined
+    const said = call ? subagentConversation(view.state, name, call) : []
     return workRow({ id: key, tone: 'progress', who: 'subagente do CLI', text, state: <>trabalhando{since !== undefined && <> · <Elapsed since={since}/></>}</>,
-      doing: progress ?? (tool && `${tool.doing} ${tool.text}`), stop: stop ? () => run({ type: 'background.stop', agent: name, id: stop }) : undefined,
+      doing: progress ?? lastTool(said, record?.cwd), stop: stop ? () => run({ type: 'background.stop', agent: name, id: stop }) : undefined,
       detail: () => <><p><small>Tarefa</small>{prompt ?? text}</p>{said.length > 0 && history(said, name)}</> })
+  }
+  // One entry of the lineage and what it started. Its conversation is only to read, also of an agent that is gone: what it
+  // asked of the person is left out, and what still waits is answered in this card's own list.
+  const line = (entry: Lineage): React.ReactNode => {
+    const { key, kind, agent, call, provider, model, text, result, asked, state, removed, since, endedAt, progress, stop, below } = entry
+    const live = state === 'queued' || state === 'working' || state === 'waiting'
+    const talk = (limit?: number) => call ? subagentConversation(view.state, agent, call, limit) : conversation(view.state, agent, limit).filter(each => each.kind !== 'request')
+    return workRow({
+      id: `lineage:${key}`, tone: LINEAGE_TONES[state], who: `${LINEAGE_KINDS[kind]} · ${provider}${model ? ` ${model}` : ''}`, text: text.trim().split('\n', 1)[0] || 'Sem pedido registrado',
+      state: <>{LINEAGE_LABELS[state]}{removed && state !== 'removed' && ' · removido'}{since !== undefined && (live ? <> · <Elapsed since={since}/></> : endedAt !== undefined && ` · ${duration(endedAt - since)}`)}</>,
+      note: [since !== undefined && `Início ${new Date(since).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}`, asked > 1 && `${asked} pedidos, este é o último`, lineageSpent(entry)].filter(Boolean).join(' · '),
+      doing: state !== 'working' ? undefined : call ? progress ?? lastTool(talk(), view.state.agents.get(agent)?.cwd) : activity(view.state, agent, true, conversation(view.state, agent, 60)).action,
+      stop: stop && (() => run(stop)),
+      detail: () => { const said = talk(300); return <><p><small>Pedido</small>{text}</p>
+        {result && <div><small>{state === 'completed' ? 'Resultado' : 'Motivo'}</small><Markdown text={result}/></div>}
+        {said.length ? history(said, agent) : <p><small>Sem conversa registrada</small></p>}</> },
+      below: below.length > 0 && <ul>{below.map(line)}</ul>
+    })
   }
   const setData = (patch: Record<string, unknown>) => context.setData?.(id, patch)
   const onKey = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -362,12 +401,15 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
     // Enter queues while the agent works; Ctrl+Enter does not wait for the turn.
     if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(busy && (event.ctrlKey || event.metaKey) ? nowMode : undefined) }
   }
+  // What still runs is shown with the current conversation, whichever started it.
+  const current = lines.filter(entry => entry.running || !entry.earlier), earlier = lines.filter(entry => !entry.running && entry.earlier)
   return <article ref={card} className={`card agent${dropTarget ? ' drop-target' : ''}${phase === 'waiting' ? ' needs-you' : ''}`} onContextMenu={event => menu.show(event, entriesMenu)}>
     {menu.element}
     <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)} onOptions={() => setSettings(value => !value)}
       actions={stoppable ? [{ label: 'Interromper', title: 'Interrompe o turno do agente e o que ele delegou', run: interrupt }] : []}/>
     <CardHeader id={id} title={String(data.title)}><span className="card-icon" aria-hidden>✦</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
-      <WorktreeBadge workspace={context.workspace} cwd={data.cwd}/><small className="card-state"><i className={`state-dot tone-${tone}`} aria-hidden/>{label}{config && ` · ${config.adapter}${config.model ? ` ${config.model}` : ''}`}</small></CardHeader>
+      <WorktreeBadge workspace={context.workspace} cwd={data.cwd}/><small className="card-state"><i className={`state-dot tone-${tone}`} aria-hidden/>{label}{config && ` · ${config.adapter}${config.model ? ` ${config.model}` : ''}`}</small>
+      {lineCount > 0 && <button className="nodrag" aria-expanded={linesOpen} title="Tudo o que o agente deste card já invocou" onClick={() => setLinesOpen(!linesOpen)}>Linhagem · {lineCount}</button>}</CardHeader>
     {view.phase === 'failed' && <p className="card-hint" role="status">{view.error}<button className="nodrag" onClick={() => engine.retry()}>Tentar de novo</button></p>}
     {!config && <p className="card-hint" role="status">Este card não tem um agente configurado. Remova-o e crie outro.</p>}
     {settings && config && <form className="agent-settings nodrag nokey" onSubmit={event => { event.preventDefault(); setSettings(false) }}>
@@ -378,6 +420,13 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
       <button type="submit">Fechar</button>
     </form>}
     {ports}<div className="card-body nodrag">
+      {linesOpen && lineCount > 0 && <section className="agent-lineage nokey" aria-label="Linhagem" onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setLinesOpen(false) } }}>
+        <header><b>Linhagem</b><small>Tudo o que este agente já invocou</small><button autoFocus onClick={() => setLinesOpen(false)}>Fechar</button></header>
+        <div className="agent-work nowheel">
+          <ul>{current.map(line)}</ul>
+          {!current.length && <p className="agent-task-now">Nada nesta conversa.</p>}
+          {earlier.length > 0 && <details><summary>Conversas anteriores · {lineageCount(earlier)}</summary><ul>{earlier.map(line)}</ul></details>}
+        </div></section>}
       {work.length + natives.length > 0 && <section className="agent-work nowheel">
         <button className="agent-work-head" aria-expanded={open} onClick={() => setWorkOpen(!open)}>Subagentes e tarefas · {going ? `${going} em andamento` : `${work.length} ${work.length === 1 ? 'terminada' : 'terminadas'}`}</button>
         {open && <ul>{work.map(delegation)}{natives.map(native)}</ul>}

@@ -60,6 +60,7 @@ Pasta de trabalho explícita, plano antes de executar, erros em linguagem comum,
 Tudo implementado em código e revisado; nada testado na tela pelo usuário ainda.
 
 - Feito: A1–A5, B1–B5, C1–C3, D1–D3, E1–E3, F1–F4, W1.
+- Linhagem: botão no cabeçalho do card de agente com o histórico permanente do que ele invocou, em árvore, derivado do estado do motor (contrato 6.7). Em código, com testes da derivação; falta revisar e ver na tela.
 - Limites conhecidos, nos contratos 6.7 e 6.8:
   - o que um subagente nativo do CLI faz depois do fim do turno aparece só como ação atual, e só o Claude relata subagentes (staticrelay 0.20);
   - um Codex em sandbox consegue ler o userData do app e obter o token de qualquer card (grupo `CodexSandboxUsers`);

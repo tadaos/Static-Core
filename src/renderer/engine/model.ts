@@ -362,6 +362,90 @@ export function nativeSubagents(state: EngineState, name: string, entries: Entry
       ...(task.progress ? { progress: task.progress } : {}), ...(agent?.capabilities?.backgroundStop ? { stop: task.id } : {}) }))]
 }
 
+// Lineage: everything an agent started, for good, read from the engine's own records. The engine keeps an agent taken out
+// (removed), its tasks, turns and items, so the ones evicted, closed or of an earlier run of the app are here too. A
+// tree: the agents invoked with agent_spawn, the children of `delegate`, the copies that answered a side question and the
+// subagents of the CLI, each with what it started in turn. An agent is one entry, about the last thing asked of it (asked:
+// how many there were). earlier: that was in another conversation of the agent whose lineage this is.
+export type LineageState = DelegationState | 'removed'
+export type Lineage = {
+  key: string; kind: 'invoked' | 'child' | 'aside' | 'native'; agent: string; call?: string
+  provider: string; model?: string; text: string; result?: string; asked: number
+  state: LineageState; removed: boolean; running: boolean; earlier: boolean; since?: number; endedAt?: number
+  tokens?: number; costUsd?: number; progress?: string; stop?: Command; below: Lineage[]
+}
+export const LINEAGE_LABELS: Record<LineageState, string> = { queued: 'na fila', working: 'trabalhando', waiting: 'esperando você', completed: 'terminou', failed: 'falhou', interrupted: 'interrompido', cancelled: 'cancelado', removed: 'removido' }
+export const LINEAGE_KINDS: Record<Lineage['kind'], string> = { invoked: 'Invocado', child: 'Delegado', aside: 'Pergunta à parte', native: 'Subagente do CLI' }
+export function lineage(state: EngineState, root: string): Lineage[] {
+  const group = <T>(rows: Iterable<T>, by: (row: T) => string | undefined) => {
+    const groups = new Map<string, T[]>()
+    for (const row of rows) { const key = by(row); if (key === undefined) continue; const list = groups.get(key); if (list) list.push(row); else groups.set(key, [row]) }
+    return groups
+  }
+  const children = group(state.agents.values(), agent => parentOf(agent) ?? asideParent(agent))
+  const tasks = group(state.tasks.values(), task => task.to), turns = group(state.turns.values(), turn => turn.agent)
+  const asked = group(state.messages.values(), message => message.from === USER && message.status !== 'rejected' && asideParent(state.agents.get(message.to)) ? message.to : undefined)
+  const pending = new Set([...state.requests.values()].filter(request => request.status === 'pending').map(request => request.agent))
+  // The subagents of each CLI, how each call ended and when each was last heard of.
+  type Call = { id: string; agent: string; turn: number; ts: number; parent?: string; text: string; model?: string }
+  const calls = new Map<string, Call[]>(), ends = new Map<string, { ts: number; text: string; isError: boolean }>(), heard = new Map<string, number>()
+  for (const { agent, turn, ts, event } of state.items.values()) {
+    const parent = 'parent' in event ? event.parent : undefined
+    if (parent) heard.set(`${agent}:${parent}`, Math.max(ts, heard.get(`${agent}:${parent}`) ?? 0))
+    if (event.type === 'tool_result') ends.set(`${agent}:${turn}:${event.id}`, { ts, text: event.text, isError: event.isError })
+    else if (event.type === 'tool_use' && event.detail?.kind === 'subagent') {
+      const model = (event.input as Record<string, unknown> | null)?.model, call = { id: event.id, agent, turn, ts, parent, text: event.detail.prompt, ...(typeof model === 'string' ? { model } : {}) }
+      const list = calls.get(agent)
+      if (list) list.push(call); else calls.set(agent, [call])
+    }
+  }
+  const view = currentView(state, root)
+  const sorted = (rows: Lineage[]) => rows.sort((a, b) => Number(b.running) - Number(a.running) || (b.since ?? 0) - (a.since ?? 0))
+  // running: it, or something it started, still runs.
+  const entry = (row: Omit<Lineage, 'running'>): Lineage => ({ ...row, running: row.state === 'queued' || row.state === 'working' || row.state === 'waiting' || row.below.some(each => each.running) })
+  const native = (call: Call, own: AgentRecord): Lineage => {
+    const background = own.removed ? undefined : own.status?.background?.find(task => task.call === call.id), end = ends.get(`${call.agent}:${call.turn}:${call.id}`)
+    const working = !!background || !end && !own.removed && state.turns.get(call.turn)?.status === 'running'
+    const endedAt = working ? undefined : end ? Math.max(end.ts, heard.get(`${call.agent}:${call.id}`) ?? 0) : state.turns.get(call.turn)?.endedAt
+    return entry({ key: `${call.agent}:${call.turn}:${call.id}`, kind: 'native', agent: call.agent, call: call.id, provider: own.adapter, ...(call.model ? { model: call.model } : {}), text: call.text, asked: 1,
+      state: working ? 'working' : !end ? 'interrupted' : end.isError ? 'failed' : 'completed', removed: false, earlier: call.agent === root && !view.inTurn(call.turn, call.ts), since: call.ts, ...(endedAt !== undefined ? { endedAt } : {}),
+      ...(!working && end?.text.trim() ? { result: end.text } : {}), ...(background?.progress ? { progress: background.progress } : {}),
+      ...(background && own.capabilities?.backgroundStop ? { stop: { type: 'background.stop' as const, agent: call.agent, id: background.id } } : {}),
+      below: sorted((calls.get(call.agent) ?? []).filter(each => each.parent === call.id && each.id !== call.id).map(each => native(each, own))) })
+  }
+  const agentEntry = (agent: AgentRecord, above: string[]): Lineage => {
+    const { name } = agent, aside = !!asideParent(agent), jobs = tasks.get(name) ?? [], questions = asked.get(name) ?? [], removed = !!agent.removed
+    const task = jobs.at(-1), question = aside ? questions.at(-1) : undefined, turn = state.turns.get((aside ? question : task && state.messages.get(task.messageId))?.turn ?? -1)
+    // A removed agent runs nothing, whatever a record cut short still says. A copy may be at a question before the last.
+    const live = (): LineageState => removed ? 'interrupted' : pending.has(name) ? 'waiting' : turn?.status === 'running' || aside && agent.busy ? 'working' : 'queued'
+    const now: LineageState = task && !aside ? task.status === 'running' ? live() : task.status
+      : question ? question.status === 'cancelled' || question.status === 'dropped' ? 'cancelled' : turn && turn.status !== 'running' ? turn.status : live()
+      : removed ? 'removed' : 'interrupted'
+    const spent = turns.get(name) ?? [], usage = spent.flatMap(each => each.usage ?? []), costs = spent.flatMap(each => each.costUsd ?? []), model = agent.model ?? agent.status?.model
+    // A copy says the conversation it was made from; one that has not (its first turn did not get that far), when it was asked.
+    const from = aside ? agent.forkFrom?.sessionId ?? state.conversations.get(agent.contextFrom?.conversation ?? -1)?.sessionId ?? [...state.conversations.values()].find(row => row.agent === name && row.forkedFrom)?.forkedFrom?.sessionId : undefined
+    const since = task && !aside ? task.createdAt : question?.ts, endedAt = task && !aside ? task.endedAt : turn?.endedAt
+    const direct = (aside ? asideParent(agent) : parentOf(agent)) === root
+    const running = now === 'queued' || now === 'working' || now === 'waiting'
+    return entry({ key: name, kind: aside ? 'aside' : agent.parent ? 'child' : 'invoked', agent: name, provider: agent.adapter, ...(model ? { model } : {}),
+      text: task && !aside ? task.text : question ? messageText(question) : '', asked: aside ? questions.length : jobs.length, ...(task?.result ? { result: task.result } : {}),
+      state: now, removed, earlier: direct && (from !== undefined ? from !== state.agents.get(root)?.sessionId : since !== undefined && !view.inTurn(task?.turn, since)),
+      ...(since !== undefined ? { since } : {}), ...(endedAt !== undefined && !running ? { endedAt } : {}),
+      ...(usage.length ? { tokens: usage.reduce((sum, each) => sum + each.inputTokens + each.outputTokens, 0) } : {}), ...(costs.length ? { costUsd: costs.reduce((sum, each) => sum + each, 0) } : {}),
+      ...(!running ? {} : task && !aside ? { stop: { type: 'task.cancel' as const, taskId: task.id } } : now !== 'queued' ? { stop: { type: 'turn.interrupt' as const, agent: name, tasks: true } } : {}),
+      below: started(name, [...above, name]) })
+  }
+  const started = (name: string, above: string[]): Lineage[] => {
+    const own = state.agents.get(name), direct = calls.get(name) ?? [], ids = new Set(direct.map(call => call.id))
+    return sorted([...(children.get(name) ?? []).filter(agent => !above.includes(agent.name)).map(agent => agentEntry(agent, above)),
+      ...(own ? direct.filter(call => !call.parent || !ids.has(call.parent)).map(call => native(call, own)) : [])])
+  }
+  return started(root, [root])
+}
+export const lineageCount = (rows: Lineage[]): number => rows.reduce((sum, row) => sum + 1 + lineageCount(row.below), 0)
+// What an entry spent, as far as the engine was told.
+export const lineageSpent = ({ tokens: used, costUsd }: Lineage) => [...(used ? [`${tokens(used)} tokens`] : []), ...(costUsd ? [money(costUsd)] : [])].join(' · ')
+
 // The card's state at a glance: what the agent does now and since when, or how its last turn ended. unknown: the
 // engine is not reached, so whatever is on screen may be old. An agent whose turn is over but whose tasks still run goes
 // on by itself when they end: it is working. subagents: its running children in the engine and its CLI's own.
@@ -510,6 +594,7 @@ export function commandMatches(commands: AgentCommand[] | undefined, draft: stri
 // What the card's footer says of an agent: what its CLI's status line would, and what its conversation cost (only
 // Claude tells). A field the agent did not tell is absent.
 const tokens = (count: number) => count >= 1e6 ? `${(count / 1e6).toFixed(1).replace('.0', '').replace('.', ',')}M` : count >= 1000 ? `${Math.round(count / 1000)}k` : String(count)
+const money = (usd: number) => `US$ ${usd.toFixed(usd < 1 ? 3 : 2).replace('.', ',')}`
 const percent = (value: number) => `${Math.round(value)}%`
 export type StatusView = { model?: string; effort?: string; permissionMode?: string; context?: { text: string; percent?: number }; limits: { text: string; title: string }[]; cost?: string }
 export function statusView(status: AgentStatus | undefined, costUsd: number | undefined): StatusView {
@@ -519,7 +604,7 @@ export function statusView(status: AgentStatus | undefined, costUsd: number | un
     model: status?.model, effort: status?.effort, permissionMode: status?.permissionMode,
     ...(context ? { context: { text: max ? `${percent(used!)} · ${tokens(context.usedTokens)} de ${tokens(max)}` : `${tokens(context.usedTokens)} tokens`, percent: used } } : {}),
     limits: (status?.limits ?? []).map(limit => ({ text: `${limit.name} ${percent(limit.usedPercent)}`, title: limit.resetsAt ? `Franquia de ${limit.name}: renova em ${new Date(limit.resetsAt).toLocaleString('pt-BR')}` : `Franquia de ${limit.name}` })),
-    ...(costUsd ? { cost: `US$ ${costUsd.toFixed(costUsd < 1 ? 3 : 2).replace('.', ',')}` } : {})
+    ...(costUsd ? { cost: money(costUsd) } : {})
   }
 }
 // The cost of the agent's current conversation: its turns that ran in it (by TurnRecord.conversation; an older

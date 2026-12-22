@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Layout } from '../../../packages/protocol'
-import { agentCost, agentData, agentName, activity, agentPhase, applyEvent, approvalView, asideFork, asideOf, cardAgent, childLabel, commandMatches, concerned, conversation, delegations, descendants, desiredAgents, duration, emptyState, fromSnapshot, moveBefore, nativeSubagents, pendingRequests, queue, requestSummary, rows, statusView, subagentConversation, syncCommands, toolView, unapplied, unappliedPermission, withAccess } from './model'
+import { agentCost, agentData, agentName, activity, agentPhase, applyEvent, approvalView, asideFork, asideOf, cardAgent, childLabel, commandMatches, concerned, conversation, delegations, descendants, desiredAgents, duration, emptyState, fromSnapshot, lineage, lineageCount, lineageSpent, moveBefore, nativeSubagents, pendingRequests, queue, requestSummary, rows, statusView, subagentConversation, syncCommands, toolView, unapplied, unappliedPermission, withAccess } from './model'
 import type { AgentRecord, Command, EngineEvent, ItemRecord, Snapshot, ToolDetail } from './protocol'
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -259,6 +259,74 @@ describe('agents a card\'s agent invoked', () => {
       items: [{ id: 1, ts: 2, agent: 'ana', turn: 1, event: { type: 'message', messageId: 2, text: 'x' } }] })
     const external = { from: 'Terminal 1', origin: 'external', label: 'aviso', text: 'oi' }
     expect(conversation(state, 'ana')).toMatchObject([external, { ...external, steered: true }, { from: 'user', origin: 'user', text: '[stcore kind=x] meu\ntexto' }])
+  })
+})
+
+describe('the lineage of a card\'s agent', () => {
+  const task = (id: number, to: string, more: object = {}) => ({ id, from: 'ana', to, messageId: id, text: `pedido ${id}`, status: 'completed' as const, createdAt: id * 10, endedAt: id * 10 + 5, delivered: true, turn: 2, ...more })
+  const turn = (id: number, agent: string, more: object = {}) => ({ id, agent, messageId: id, status: 'completed' as const, startedAt: id * 10, endedAt: id * 10 + 5, ...more })
+  const talk = (id: number, agent: string, sessionId: string, more: object = {}) => ({ id, agent, adapter: 'claude', sessionId, createdAt: 0, lastUsedAt: 0, used: 1, ...more })
+  const use = (id: number, call: string, more: object = {}, turn = 2) => ({ id, ts: id, agent: 'ana', turn, event: { type: 'tool_use' as const, id: call, name: 'Agent', input: { model: 'haiku' }, detail: { kind: 'subagent' as const, prompt: `faça ${call}` }, ...more } })
+  const result = (id: number, call: string, isError = false, more: object = {}) => ({ id, ts: id, agent: 'ana', turn: 2, event: { type: 'tool_result' as const, id: call, text: 'fim', isError, ...more } })
+  // The conversation 1 of ana ended with her turn 1; the current one is 2.
+  const base = { conversations: [talk(1, 'ana', 's1'), talk(2, 'ana', 's2')], turns: [turn(1, 'ana', { conversation: 1, sessionId: 's1' }), turn(2, 'ana', { conversation: 2, sessionId: 's2' })] }
+  const ana = record('ana', { sessionId: 's2' })
+
+  it('keeps the agents taken out, with what they spent and their conversation, and offers nothing to stop', () => {
+    const gone = record('ana--sub-1', { adapter: 'codex', model: 'gpt', removed: true })
+    const state = stateOf({ ...base, agents: [ana, record('beto'), gone], tasks: [task(3, 'ana--sub-1'), task(4, 'ana--sub-1', { result: 'ok' }), task(5, 'beto')],
+      turns: [...base.turns, turn(3, 'ana--sub-1', { costUsd: .5, usage: { inputTokens: 1000, outputTokens: 500 } }), turn(4, 'ana--sub-1', { costUsd: .25, usage: { inputTokens: 400, outputTokens: 100 } })],
+      items: [{ id: 1, ts: 45, agent: 'ana--sub-1', turn: 4, event: { type: 'text', text: 'achei' } }] })
+    const rows = lineage(state, 'ana')
+    // beto has a card of his own: a peer, not something ana invoked.
+    expect(rows).toEqual([{ key: 'ana--sub-1', kind: 'invoked', agent: 'ana--sub-1', provider: 'codex', model: 'gpt', text: 'pedido 4', result: 'ok', asked: 2, state: 'completed', removed: true, running: false, earlier: false, since: 40, endedAt: 45, tokens: 2000, costUsd: .75, below: [] }])
+    expect(lineageSpent(rows[0])).toBe('2k tokens · US$ 0,750')
+    expect(conversation(state, 'ana--sub-1')).toMatchObject([{ kind: 'said', text: 'achei' }])
+    expect(lineage(state, 'beto')).toEqual([])
+  })
+  it('does not take a removed agent for a running one, and tells one that never got a task', () => {
+    const state = stateOf({ ...base, agents: [ana, record('ana--sub-1', { removed: true }), record('ana--sub-2', { removed: true })], tasks: [task(3, 'ana--sub-1', { status: 'running', endedAt: undefined })] })
+    expect(lineage(state, 'ana').map(row => [row.key, row.state, row.running, row.stop])).toEqual([['ana--sub-1', 'interrupted', false, undefined], ['ana--sub-2', 'removed', false, undefined]])
+  })
+  it('is a tree, running first and then the most recent, a parent of something that runs counted as running', () => {
+    const state = stateOf({ ...base, agents: [ana, record('ana--sub-1'), record('ana-1', { parent: 'ana' }), record('ana--sub-2'), record('kid', { parent: 'ana--sub-1', busy: true })],
+      tasks: [task(3, 'ana--sub-1'), task(4, 'ana-1'), task(5, 'ana--sub-2'), task(6, 'kid', { from: 'ana--sub-1', status: 'running', endedAt: undefined })],
+      messages: [{ id: 6, ts: 60, from: 'ana--sub-1', to: 'kid', kind: 'task', text: 'x', status: 'started', turn: 6 }], turns: [...base.turns, turn(6, 'kid', { status: 'running', endedAt: undefined })] })
+    const rows = lineage(state, 'ana')
+    expect(rows.map(row => [row.key, row.kind, row.running])).toEqual([['ana--sub-1', 'invoked', true], ['ana--sub-2', 'invoked', false], ['ana-1', 'child', false]])
+    expect(rows[0].below).toMatchObject([{ key: 'kid', kind: 'child', state: 'working', stop: { type: 'task.cancel', taskId: 6 } }])
+    expect(lineageCount(rows)).toBe(4)
+  })
+  it('tells the subagents of the CLI from its items, after they ended too', () => {
+    const state = stateOf({ ...base, agents: [{ ...ana, capabilities: { backgroundStop: true }, status: { background: [{ id: 'x', kind: 'subagent', call: 'bg', progress: 'Lendo' }] } }],
+      items: [use(1, 'a'), use(2, 'b', { parent: 'a' }), result(3, 'b', true, { parent: 'a' }), result(4, 'a'), use(5, 'cut'), use(6, 'bg'), result(7, 'bg')] })
+    const rows = lineage(state, 'ana')
+    expect(rows.map(row => [row.call, row.state, row.endedAt])).toEqual([['bg', 'working', undefined], ['cut', 'interrupted', 25], ['a', 'completed', 4]])
+    expect(rows[0]).toMatchObject({ kind: 'native', model: 'haiku', text: 'faça bg', progress: 'Lendo', stop: { type: 'background.stop', agent: 'ana', id: 'x' } })
+    expect(rows[2].below).toMatchObject([{ call: 'b', state: 'failed', below: [] }])
+  })
+  it('keeps the copies of closed side questions, each in the conversation it was made from', () => {
+    const question = (id: number, to: string, turn: number) => ({ id, ts: id * 10, from: 'user', to, kind: 'send' as const, text: `dúvida ${id}`, status: 'delivered' as const, turn })
+    // Both were asked after the last turn of the conversation they are of.
+    const state = stateOf({ ...base, agents: [ana, record('ana--btw-1', { removed: true, sessionId: 'c1' }), record('ana--btw-2', { sessionId: 'c2', busy: true })],
+      conversations: [...base.conversations, talk(3, 'ana--btw-1', 'c1', { forkedFrom: { agent: 'ana', sessionId: 's1' } }), talk(4, 'ana--btw-2', 'c2', { forkedFrom: { agent: 'ana', sessionId: 's2' } })],
+      messages: [question(3, 'ana--btw-1', 3), question(4, 'ana--btw-2', 4)], turns: [...base.turns, turn(3, 'ana--btw-1'), turn(4, 'ana--btw-2', { status: 'running', endedAt: undefined })] })
+    expect(lineage(state, 'ana')).toMatchObject([
+      { key: 'ana--btw-2', kind: 'aside', text: 'dúvida 4', state: 'working', earlier: false, stop: { type: 'turn.interrupt', agent: 'ana--btw-2', tasks: true } },
+      { key: 'ana--btw-1', kind: 'aside', text: 'dúvida 3', state: 'completed', removed: true, earlier: true, endedAt: 35 }])
+  })
+  it('can stop a copy that still answers while another question waits, and places one made in the middle of a turn', () => {
+    const question = (id: number, more: object) => ({ id, ts: id * 10, from: 'user', to: 'ana--btw-1', kind: 'send' as const, text: 'q', status: 'started' as const, ...more })
+    const state = stateOf({ ...base, agents: [ana, record('ana--btw-1', { busy: true, contextFrom: { agent: 'ana', conversation: 1, createdAt: 30, upTo: 1 } })],
+      messages: [question(3, { turn: 3 }), question(4, { status: 'queued' })], turns: [...base.turns, turn(3, 'ana--btw-1', { status: 'running', endedAt: undefined })] })
+    expect(lineage(state, 'ana')).toMatchObject([{ state: 'working', asked: 2, earlier: true, running: true, stop: { type: 'turn.interrupt', agent: 'ana--btw-1' } }])
+  })
+  it('tells what belongs to an earlier conversation by the turn that started it', () => {
+    const state = stateOf({ ...base, agents: [ana, record('ana--sub-1'), record('ana--sub-2')], tasks: [task(3, 'ana--sub-1', { turn: 1 }), task(4, 'ana--sub-2')], items: [use(1, 'old', {}, 1)] })
+    expect(lineage(state, 'ana').map(row => [row.key, row.earlier])).toEqual([['ana--sub-2', false], ['ana--sub-1', true], ['ana:1:old', true]])
+    // A new conversation without a turn yet: all of it is of an earlier one.
+    state.agents.set('ana', { ...ana, sessionId: undefined })
+    expect(lineage(state, 'ana').every(row => row.earlier)).toBe(true)
   })
 })
 
