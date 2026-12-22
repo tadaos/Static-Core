@@ -61,6 +61,7 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
       const left = running().length
       if (left) throw new Error(`${left === 1 ? '1 terminal não encerrou' : `${left} terminais não encerraram`}: o projeto continua aberto; tente Fechar de novo`)
       store.setClosed(workspaceId, true)
+      links.pruneAccess()
       files?.deactivate(workspaceId)
       links.componentEvent(workspaceId)
     } finally { closing.delete(workspaceId); publishLive() }
@@ -79,6 +80,7 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
     interruptPortals(workspaceId)
     if (files) await files.removeWorkspace(workspaceId)
     else store.remove(workspaceId)
+    links.pruneAccess()
     links.componentEvent(workspaceId)
   })
   // Live terminals by workspace (the sidebar's indicator), sent when a terminal starts or ends.

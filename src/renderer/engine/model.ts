@@ -1,9 +1,11 @@
 import type { Layout } from '../../../packages/protocol'
+import { ADAPTERS, OPTIONS, agentData, agentName, type Adapter, type AgentData, type Conversation } from '../../../packages/protocol/conversations'
 import { invokedParent, parentOf } from '../../../packages/protocol/invoked'
 import type { AgentCommand, AgentDefinition, AgentModel, AgentRecord, AgentStatus, Command, ConversationRecord, EngineEvent, ItemRecord, McpServer, MessageRecord, RequestRecord, Snapshot, TaskRecord, ToolDetail, TurnRecord } from './protocol'
 
 // The agent card's logic, apart from React and from the socket: the engine's state as the card keeps it (built from a
 // snapshot and the events after it), which engine agents the canvas asks for, and one agent's conversation.
+export { ADAPTERS, agentData, agentName, type Adapter, type AgentData }
 export const USER = 'user'
 export type EngineState = { seq: number; agents: Map<string, AgentRecord>; messages: Map<number, MessageRecord>; turns: Map<number, TurnRecord>; requests: Map<number, RequestRecord>; items: Map<number, ItemRecord>; commands: Map<string, AgentCommand[]>; conversations: Map<number, ConversationRecord>; tasks: Map<number, TaskRecord>; models: Map<string, AgentModel[]> }
 export const emptyState = (): EngineState => ({ seq: 0, agents: new Map(), messages: new Map(), turns: new Map(), requests: new Map(), items: new Map(), commands: new Map(), conversations: new Map(), tasks: new Map(), models: new Map() })
@@ -51,29 +53,8 @@ export function concerned(state: EngineState, event: EngineEvent): Set<string> |
   return names
 }
 
-// What an agent card keeps in its node's data (the renderer's own, saved with the layout). engineAgent is the agent's
-// name in the engine, fixed when the card is created: renaming the card keeps its conversation.
-export const ADAPTERS = ['claude', 'codex'] as const
-export type Adapter = (typeof ADAPTERS)[number]
-// The options of an agent's CLI that the card sets (the others, if the engine has any, are left as they are). Each is
-// absent unless the person chose it: the CLI's own default then holds, and none of the defaults stops asking.
-export const OPTIONS: Record<Adapter, readonly string[]> = { claude: ['effort', 'permissionMode'], codex: ['effort', 'sandbox', 'approvalPolicy'] }
 // allowedTools is set by the card too, never by the person: the tools of the host's own MCP server (withAccess).
 const CHOSEN = [...new Set(Object.values(OPTIONS).flat())], MANAGED = [...CHOSEN, 'allowedTools']
-export type AgentData = { engineAgent: string; adapter: Adapter; model?: string; role?: string; cwd?: string; options?: Record<string, string> }
-export function agentData(data: Record<string, unknown>): AgentData | undefined {
-  const { engineAgent, adapter, model, role, cwd } = data
-  if (typeof engineAgent !== 'string' || !/^[\w-]+$/.test(engineAgent)) return undefined
-  const cli: Adapter = adapter === 'codex' ? 'codex' : 'claude'
-  const options = Object.fromEntries(OPTIONS[cli].flatMap(key => { const value = data[key]; return typeof value === 'string' && value.trim() ? [[key, value.trim()]] : [] }))
-  return { engineAgent, adapter: cli, ...(typeof model === 'string' && model.trim() ? { model: model.trim() } : {}), ...(typeof role === 'string' && role.trim() ? { role: role.trim() } : {}), ...(typeof cwd === 'string' && cwd ? { cwd } : {}), ...(Object.keys(options).length ? { options } : {}) }
-}
-// A name the engine accepts ([\w-]+) and the other agents can read: the card's title without accents or spaces, and a
-// piece of the node's id, which makes it unique across projects.
-export function agentName(title: string, nodeId: string): string {
-  const slug = title.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24).replace(/-+$/, '')
-  return `${slug || 'agente'}-${nodeId.replace(/-/g, '').slice(0, 6)}`
-}
 
 // A side question (the /btw of Claude Code): a copy of the card's agent that answers beside it, one per card. It is an
 // agent of its own in the engine, known by its name as the invoked ones are (packages/protocol/invoked), but it is
@@ -101,22 +82,20 @@ export function asideFork(state: EngineState, name: string): Extract<Command, { 
   } }
 }
 
-// The engine agents the canvas asks for: one per agent card of an open project, working in the project's folder
-// or in the card's own (a worktree, contrato 6.8). An
-// agent may contact the agents of the cards its card is connected to (in either direction), and the user. canvas (the
-// canvas project's id, not the engine's AgentDefinition.workspace, which is a project registered in the engine) and
-// node say where its card is (for what the card asks of the person to be shown from anywhere); neither goes to the engine.
-export type Desired = Omit<AgentDefinition, 'workspace'> & { title: string; peers: string[]; canvas?: string; node: string }
-export function desiredAgents(workspaces: { id?: string; cwd: string; closed?: boolean; layout: Layout }[]): Desired[] {
-  const seen = new Set<string>()
+// The engine agents the canvas asks for: one per conversation of an open project (contrato 6.10), on a card or not (one
+// without a card goes on with its work), working in the project's folder or in its own (a worktree, contrato 6.8). An
+// agent may contact the user and, for each card its card is connected to (in either direction), the conversation that
+// card shows. canvas (the canvas project's id, not the engine's AgentDefinition.workspace, which is a project registered
+// in the engine), conversation, node (its card, null on none) and current (its card shows it) say where it is, for what
+// it asks of the person to be shown from anywhere; none goes to the engine.
+export type Desired = Omit<AgentDefinition, 'workspace'> & { title: string; peers: string[]; canvas: string; conversation: string; node: string | null; current: boolean }
+export function desiredAgents(workspaces: { id: string; cwd: string; closed?: boolean; layout: Layout }[], conversations: Conversation[]): Desired[] {
   return workspaces.filter(workspace => !workspace.closed).flatMap(({ id: canvas, cwd, layout }) => {
-    const cards = new Map(layout.nodes.flatMap(node => { const data = node.type === 'agent' ? agentData(node.data) : undefined; return data ? [[node.id, { ...data, title: String(node.data.title) }] as const] : [] }))
-    return [...cards].flatMap(([id, card]) => {
-      // Two cards with one name (a layout copied by hand): the first one is the agent.
-      if (seen.has(card.engineAgent)) return []
-      seen.add(card.engineAgent)
-      const peers = layout.edges.flatMap(edge => edge.source === id ? [edge.target] : edge.target === id ? [edge.source] : []).flatMap(other => cards.get(other)?.engineAgent ?? []).filter(name => name !== card.engineAgent)
-      return [{ name: card.engineAgent, title: card.title, canvas, node: id, adapter: card.adapter, model: card.model, role: card.role, options: card.options, cwd: card.cwd ?? cwd, peers: [...new Set(peers)].sort().concat(USER) }]
+    const own = conversations.filter(each => each.workspaceId === canvas), titles = new Map(layout.nodes.map(node => [node.id, String(node.data.title)]))
+    const shown = new Map(own.flatMap(each => each.nodeId && each.current ? [[each.nodeId, each.engineAgent] as const] : []))
+    return own.map(({ id: conversation, nodeId: node, current, title, engineAgent: name, adapter, model, role, options, cwd: folder }) => {
+      const peers = layout.edges.flatMap(edge => !node ? [] : edge.source === node ? [edge.target] : edge.target === node ? [edge.source] : []).flatMap(other => other === node ? [] : shown.get(other) ?? [])
+      return { name, title: (node && titles.get(node)) ?? title ?? 'Conversa sem card', canvas, conversation, node, current, adapter, model, role, options, cwd: folder ?? cwd, peers: [...new Set(peers)].sort().concat(USER) }
     })
   })
 }
@@ -160,7 +139,7 @@ export function syncCommands(desired: Desired[], agents: Iterable<AgentRecord>):
   const known = new Map([...agents].map(agent => [agent.name, agent]))
   const wanted = new Set(desired.map(agent => agent.name))
   const commands: Command[] = [...known.values()].filter(agent => !agent.removed && !agent.parent && !wanted.has(invokedParent(agent) ?? asideParent(agent) ?? agent.name)).map(agent => ({ type: 'agent.remove', name: agent.name }))
-  for (const { title: _title, canvas: _canvas, node: _node, ...agent } of desired) {
+  for (const { title: _title, canvas: _canvas, conversation: _conversation, node: _node, current: _current, ...agent } of desired) {
     const existing = known.get(agent.name), live = existing && !existing.removed ? effective(existing) : undefined
     if (live && live.adapter === agent.adapter) {
       const options = optionChanges(agent.options, live.options, MANAGED)
@@ -479,6 +458,51 @@ export function duration(ms: number): string {
 
 // What the agents wait for the person to answer (approvals, questions, secrets), oldest first: whoever started the
 // turn, the user or another agent.
+// What each of these conversations' agents is doing, with what it delegated: waiting (for the person), working or idle;
+// starting while the engine does not have it. In one pass: there may be many.
+export type ConversationState = 'offline' | 'starting' | 'idle' | 'working' | 'waiting'
+export function conversationStates(state: EngineState, names: ReadonlySet<string>, connected: boolean): Map<string, ConversationState> {
+  const working = new Set<string>(), waiting = new Set<string>()
+  const mark = (set: Set<string>, agent: string) => { const name = cardAgent(state, agent, names); if (name) set.add(name) }
+  for (const task of state.tasks.values()) if (task.status === 'running') mark(working, task.from)
+  for (const request of state.requests.values()) if (request.status === 'pending') mark(waiting, request.agent)
+  return new Map([...names].map(name => {
+    const agent = state.agents.get(name)
+    return [name, !connected ? 'offline' : !agent || agent.removed ? 'starting' : waiting.has(name) ? 'waiting' : agent.busy || working.has(name) || agent.status?.background?.some(task => task.kind === 'subagent') ? 'working' : 'idle']
+  }))
+}
+// A conversation as a line of its card's list: what it is doing or how it last ended, and how full its context is.
+export type ConversationRow = { id: string; agent: string; adapter: Adapter; title: string; named: string | null; current: boolean; state: ConversationState; tone: 'progress' | 'warn' | 'ok' | 'error' | 'muted'; label: string; context?: string; at: number }
+// Those that wait for the person first, then those at work, then by last use. In one pass over the records, as above.
+export function conversationRows(state: EngineState, list: (Conversation & { state: ConversationState })[]): ConversationRow[] {
+  const names = new Set(list.map(row => row.engineAgent)), asked = new Map<string, RequestRecord['kind']>(), shown = new Map<string, number>(), last = new Map<string, TurnRecord>()
+  for (const request of state.requests.values()) if (request.status === 'pending') { const name = cardAgent(state, request.agent, names); if (name && !asked.has(name)) asked.set(name, request.kind) }
+  for (const row of state.conversations.values()) { const agent = names.has(row.agent) ? state.agents.get(row.agent) : undefined; if (agent?.sessionId === row.sessionId && agent.adapter === row.adapter) shown.set(row.agent, row.id) }
+  // As currentView: a turn from before a /clear says nothing of the conversation on screen.
+  const known = (turn: TurnRecord) => turn.conversation !== undefined ? turn.conversation === shown.get(turn.agent) : turn.sessionId !== undefined ? turn.sessionId === state.agents.get(turn.agent)?.sessionId : undefined
+  for (const turn of state.turns.values()) {
+    if (!names.has(turn.agent)) continue
+    const before = last.get(turn.agent)
+    if (known(turn) !== false) last.set(turn.agent, turn)
+    else if (before && known(before) !== true) last.delete(turn.agent)
+  }
+  const of = (row: Conversation & { state: ConversationState }): Pick<ConversationRow, 'tone' | 'label'> => {
+    if (row.state === 'offline') return { tone: 'muted', label: 'Sem conexão' }
+    if (row.state === 'starting') return { tone: 'progress', label: 'Preparando' }
+    if (row.state === 'waiting') return { tone: 'warn', label: asked.get(row.engineAgent) === 'approval' ? 'Pede aprovação' : 'Pede resposta' }
+    if (row.state === 'working') return { tone: 'progress', label: 'Trabalhando' }
+    const status = last.get(row.engineAgent)?.status
+    if (status === 'failed') return { tone: 'error', label: 'Erro' }
+    if (status === 'interrupted' || state.agents.get(row.engineAgent)?.held) return { tone: 'muted', label: 'Parada' }
+    return status === 'completed' ? { tone: 'ok', label: 'Terminou' } : { tone: 'muted', label: row.usedAt === null ? 'Nova' : 'Parada' }
+  }
+  const rank = (row: ConversationRow) => row.state === 'waiting' ? 0 : row.state === 'working' ? 1 : 2
+  return list.map((row): ConversationRow => {
+    const { usedTokens, maxTokens } = state.agents.get(row.engineAgent)?.status?.context ?? {}
+    return { id: row.id, agent: row.engineAgent, adapter: row.adapter, title: row.title ?? 'Nova conversa', named: row.title, current: row.current, state: row.state, ...of(row), at: row.usedAt ?? row.createdAt,
+      ...(usedTokens === undefined ? {} : { context: maxTokens ? percent(Math.min(100, usedTokens / maxTokens * 100)) : `${tokens(usedTokens)} tokens` }) }
+  }).sort((a, b) => rank(a) - rank(b) || b.at - a.at)
+}
 export const pendingRequests = (state: EngineState): RequestRecord[] => [...state.requests.values()].filter(request => request.status === 'pending').sort((a, b) => a.id - b.id)
 export const requestSummary = (request: RequestRecord) => (request.kind === 'approval' ? `Pede permissão para usar ${request.tool}.` : request.kind === 'secret' ? `Pede um segredo: ${request.label}.` : `Pergunta: ${request.questions[0]?.question ?? ''}`).slice(0, 300)
 

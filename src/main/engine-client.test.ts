@@ -7,6 +7,7 @@ import { SessionRegistry } from './session-registry'
 import { edgeConnections } from './connections'
 import { sessionServices } from './session-services'
 import { Dispatcher, type WorkspaceName } from './dispatcher'
+import { Conversations } from './conversations'
 import { EngineAccess } from './engine-access'
 import { EngineClient, applyEngineEvent, agentPids, emptyMirror, engineOrigin, engineSummary, type EngineSocket } from './engine-client'
 import { commandOutput, runCommand } from '../cli/commands'
@@ -105,10 +106,11 @@ function setup(names = ['agente-1', 'solta-1']) {
   })
   requests.connections = edgeConnections(store, registry).connected
   const workspaceNames = (workspaceId: string): WorkspaceName[] => store.workspace(workspaceId).layout.nodes.flatMap(each =>
-    each.type === 'terminal' || each.type === 'agent' || each.type === 'file' ? [{ nodeId: each.id, title: each.data.title, type: each.type, ...(each.data.sessionId ? { sessionId: each.data.sessionId } : {}), ...(typeof each.data.engineAgent === 'string' ? { engineAgent: each.data.engineAgent } : {}) }] : [])
+    each.type === 'terminal' || each.type === 'agent' || each.type === 'file' ? [{ nodeId: each.id, title: each.data.title, type: each.type, ...(each.data.sessionId ? { sessionId: each.data.sessionId } : {}), ...(each.type === 'agent' ? { engineAgent: conversations.current(workspaceId, each.id)?.engineAgent } : {}) }] : [])
   const dispatcher = new Dispatcher(registry, requests, sessionServices(store, requests, () => []), workspaceNames)
-  const access = new EngineAccess({ registry, secret: randomBytes(32), workspaceOpen: () => true, server: () => ({ command: 'node', args: ['cli.cjs', 'mcp'] }) })
-  access.grant({ agents: [{ name: 'agente-1', workspace: W, node: AGENT }, { name: 'solta-1', workspace: W, node: LOOSE }, { name: 'fantasma-1', workspace: W, node: GHOST }] })
+  const conversations = registry.conversations = new Conversations(store)
+  const access = new EngineAccess({ registry, secret: randomBytes(32), conversations: () => conversations.live(), server: () => ({ command: 'node', args: ['cli.cjs', 'mcp'] }) })
+  access.grant()
   const engine = new FakeEngine(names)
   let up = false
   const target = { port: 1, token: 'secret' }
@@ -116,7 +118,7 @@ function setup(names = ['agente-1', 'solta-1']) {
   dispatcher.useEngine(client, (workspaceId, nodeId) => store.workspace(workspaceId).layout.nodes.find(each => each.id === nodeId)?.data.title)
   const call: RpcCall = <T>(_credentials: unknown, method: string, params: unknown) => dispatcher.rpc(codex, method, params) as Promise<T>
   cleanup.push(() => { client.close(); void dispatcher.close(); registry.close(); store.close() })
-  return { store, requests, registry, dispatcher, engine, client, call, codex, W, AGENT, LOOSE, GHOST, TERM, agentSession: registry.engineSession(W, AGENT)! }
+  return { store, conversations, access, requests, registry, dispatcher, engine, client, call, codex, W, AGENT, LOOSE, GHOST, TERM, agentSession: registry.engineSession(W, AGENT)! }
 }
 const credentials = { pipe: 'pipe', sessionId: randomUUID(), generation: 1, token: 'x'.repeat(64) }
 
@@ -350,4 +352,57 @@ it('names an origin the engine takes, whatever the title has, and counts the pro
   const m = emptyMirror()
   for (const [name, pid, parent] of [['ana', 1], ['ana--sub-1', 2], ['ana--btw-1', 3], ['kid', 4, 'ana'], ['beto', 5], ['beto--btw-1', 6]] as [string, number, string?][]) m.agents.set(name, { name, adapter: 'claude', busy: false, pid, ...(parent ? { parent } : {}) })
   expect(agentPids(m, 'ana')).toEqual([1, 2, 3, 4])
+})
+
+it('hands what is sent to a card to the conversation it shows then, and keeps an ask with the one that took it', async () => {
+  const t = setup(), ask = (requestId: string, body = requestId) => t.dispatcher.rpc(t.codex, 'send', { target: 'Agente', body, requestId, askBack: true })
+  await ask('ask-first-1')
+  const first = t.conversations.current(t.W, t.AGENT)!, second = t.conversations.create(t.W, t.AGENT)
+  t.access.grant()
+  t.engine.agents.set(second.engineAgent, { name: second.engineAgent, adapter: 'claude', busy: false })
+  t.engine.emit({ type: 'agent', record: t.engine.agents.get(second.engineAgent)! })
+  await vi.waitFor(() => expect(t.client.mirror.agents.has(second.engineAgent)).toBe(true))
+  await ask('ask-second-1')
+  expect(t.engine.commands.map(command => command.type === 'task.start' && command.to)).toEqual(['agente-1', second.engineAgent])
+  // A component's and a File card's go there too; check and list tell of it.
+  const COMP = randomUUID(), layout = t.store.workspace(t.W).layout
+  t.store.saveLayout(t.W, { nodes: [...layout.nodes, node(COMP, 'component', 'Quadro')], edges: [...layout.edges, { id: 'c', source: COMP, target: t.AGENT }] })
+  const sent = t.dispatcher.componentDispatch(t.W, COMP, t.registry.engineSession(t.W, t.AGENT)!.id, 'oi', randomUUID())
+  await vi.waitFor(() => expect(t.dispatcher.componentDispatchState(sent)).toBe('delivered'))
+  expect(t.engine.commands.at(-1)).toMatchObject({ type: 'message.send', to: second.engineAgent })
+  expect((await t.dispatcher.rpc(t.codex, 'list', {}) as { title: string; engine?: object }[]).find(row => row.title === 'Agente')?.engine).toEqual({ adapter: 'claude' })
+  // The answer of the first is still the first's, and read while its card is connected.
+  t.engine.finish(1, 'completed', 'do primeiro')
+  await vi.waitFor(async () => expect(await t.dispatcher.rpc(t.codex, 'status', { requestId: 'ask-first-1' })).toMatchObject({ outcome: 'replied', result: 'do primeiro' }))
+  t.conversations.move(first.id, null)
+  await expect(t.dispatcher.rpc(t.codex, 'status', { requestId: 'ask-first-1' })).rejects.toThrow('não está conectado')
+  // Sent to the card and moved before the engine took it: it goes with the conversation it was sent to.
+  t.conversations.move(first.id, t.AGENT)
+  const target = t.registry.engineSession(t.W, t.AGENT)!
+  expect(target.engineAgent).toBe('agente-1')
+  t.dispatcher.componentDispatch(t.W, COMP, target.id, 'logo antes', randomUUID())
+  t.conversations.setCurrent(second.id)
+  await vi.waitFor(() => expect(t.engine.commands.at(-1)).toMatchObject({ type: 'message.send', to: 'agente-1' }))
+})
+
+it('tells of the conversations the engine recorded, all of them after a snapshot', async () => {
+  const t = setup(), heard: string[] = []
+  t.client.onConversations = records => heard.push(records.map(record => `${record.agent}:${record.title}`).join())
+  await t.client.connect(true)
+  t.engine.emit({ type: 'conversation', record: { id: 1, agent: 'agente-1', adapter: 'claude', sessionId: 's', title: 'oi', createdAt: 1, lastUsedAt: 2, used: 1 } } as never)
+  t.engine.emit({ type: 'conversation', record: { id: 2, agent: 'agente-1' } } as never)
+  await vi.waitFor(() => expect(heard).toEqual(['', 'agente-1:oi']))
+})
+
+it('a request that waited for the engine to start does not reach a conversation deleted or taken off its card meanwhile', async () => {
+  for (const [leave, reason] of [['remove', 'engine_agent_missing'], ['detach', 'edge_revoked']] as const) {
+    const t = setup(), COMP = randomUUID(), layout = t.store.workspace(t.W).layout, mine = t.conversations.current(t.W, t.AGENT)!
+    t.store.saveLayout(t.W, { nodes: [...layout.nodes, node(COMP, 'component', 'Quadro')], edges: [...layout.edges, { id: 'c', source: COMP, target: t.AGENT }] })
+    const sent = t.dispatcher.componentDispatch(t.W, COMP, t.agentSession.id, 'oi', randomUUID())
+    // The engine is still starting, and will have the agent.
+    if (leave === 'remove') { t.conversations.remove(mine.id); t.access.forget(mine.id) } else t.conversations.move(mine.id, null)
+    await vi.waitFor(() => expect(t.requests.get(sent)).toMatchObject({ outcome: 'failed', reason }))
+    expect(t.client.mirror.agents.has('agente-1')).toBe(true)
+    expect(t.engine.commands).toEqual([])
+  }
 })

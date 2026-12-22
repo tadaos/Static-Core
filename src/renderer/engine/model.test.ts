@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Layout } from '../../../packages/protocol'
-import { agentCost, agentData, agentName, activity, agentPhase, applyEvent, approvalView, asideFork, asideOf, cardAgent, childLabel, commandMatches, concerned, conversation, delegations, descendants, desiredAgents, duration, emptyState, fromSnapshot, lineage, lineageCount, lineageSpent, moveBefore, nativeSubagents, pendingRequests, queue, requestSummary, rows, statusView, subagentConversation, syncCommands, toolView, unapplied, unappliedPermission, withAccess } from './model'
+import type { Conversation } from '../../../packages/protocol/conversations'
+import { agentCost, agentData, agentName, activity, agentPhase, applyEvent, approvalView, asideFork, asideOf, cardAgent, childLabel, commandMatches, concerned, conversation, conversationRows, conversationStates, delegations, descendants, desiredAgents, duration, emptyState, fromSnapshot, lineage, lineageCount, lineageSpent, moveBefore, nativeSubagents, pendingRequests, queue, requestSummary, rows, statusView, subagentConversation, syncCommands, toolView, unapplied, unappliedPermission, withAccess } from './model'
 import type { AgentRecord, Command, EngineEvent, ItemRecord, Snapshot, ToolDetail } from './protocol'
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -8,6 +9,9 @@ const node = (n: number, type: string, data: Record<string, unknown> = {}) => ({
 const card = (n: number, name: string, data: Record<string, unknown> = {}) => node(n, 'agent', { engineAgent: name, adapter: 'claude', ...data })
 const edge = (a: number, b: number) => ({ id: `${a}-${b}`, source: uuid(a), target: uuid(b) })
 const record = (name: string, more: Partial<AgentRecord> = {}): AgentRecord => ({ name, adapter: 'claude', busy: false, peers: ['user'], ...more })
+// The conversations main makes of these layouts (contrato 6.10): one per card, with the card's own data.
+const seeds = (workspaces: { id?: string; layout: Layout }[]): Conversation[] => workspaces.flatMap(({ id = 'w', layout }) => layout.nodes.flatMap(node => { const data = node.type === 'agent' ? agentData(node.data) : undefined; return data ? [{ ...data, id: `c-${data.engineAgent}`, workspaceId: id, nodeId: node.id, current: true, title: null, createdAt: 1, usedAt: null }] : [] }))
+const wanted = (workspaces: { id?: string; cwd: string; closed?: boolean; layout: Layout }[]) => desiredAgents(workspaces.map(each => ({ id: 'w', ...each })), seeds(workspaces))
 // The records of a snapshot an engine from 0.7 on always sends, empty.
 const NEW = { conversations: [], tasks: [], schedules: [], models: [] }
 const stateOf = (more: Partial<Snapshot>) => fromSnapshot({ seq: 1, agents: [], messages: [], turns: [], requests: [], items: [], commands: [], ...NEW, ...more })
@@ -35,19 +39,25 @@ describe('agent names and data', () => {
 describe('the agents the canvas asks for', () => {
   const layout: Layout = { nodes: [card(1, 'ana', { role: 'coordena' }), card(2, 'beto', { adapter: 'codex' }), card(3, 'caio'), node(4, 'note')], edges: [edge(2, 1), edge(1, 4), edge(3, 4)] }
   it('takes peers from the connections between agent cards, in either direction', () => {
-    expect(desiredAgents([{ id: 'w', cwd: 'C:\\p', layout }])).toEqual([
-      { name: 'ana', title: 'Card 1', canvas: 'w', node: uuid(1), adapter: 'claude', role: 'coordena', cwd: 'C:\\p', peers: ['beto', 'user'] },
-      { name: 'beto', title: 'Card 2', canvas: 'w', node: uuid(2), adapter: 'codex', cwd: 'C:\\p', peers: ['ana', 'user'] },
-      { name: 'caio', title: 'Card 3', canvas: 'w', node: uuid(3), adapter: 'claude', cwd: 'C:\\p', peers: ['user'] }
+    expect(wanted([{ id: 'w', cwd: 'C:\\p', layout }])).toEqual([
+      { name: 'ana', title: 'Card 1', canvas: 'w', conversation: `c-${['ana', 'beto', 'caio'][1 - 1]}`, node: uuid(1), current: true, adapter: 'claude', role: 'coordena', cwd: 'C:\\p', peers: ['beto', 'user'] },
+      { name: 'beto', title: 'Card 2', canvas: 'w', conversation: `c-${['ana', 'beto', 'caio'][2 - 1]}`, node: uuid(2), current: true, adapter: 'codex', cwd: 'C:\\p', peers: ['ana', 'user'] },
+      { name: 'caio', title: 'Card 3', canvas: 'w', conversation: `c-${['ana', 'beto', 'caio'][3 - 1]}`, node: uuid(3), current: true, adapter: 'claude', cwd: 'C:\\p', peers: ['user'] }
     ])
   })
-  it('leaves out closed projects and a second card with the same engine name', () => {
-    const other: Layout = { nodes: [card(5, 'ana'), card(6, 'dora')], edges: [edge(5, 6)] }
-    expect(desiredAgents([{ cwd: 'a', layout }, { cwd: 'b', layout: other }, { cwd: 'c', closed: true, layout: { nodes: [card(7, 'eva')], edges: [] } }]).map(agent => agent.name)).toEqual(['ana', 'beto', 'caio', 'dora'])
+  it('keeps every conversation of a project, and lets a card\'s reach the one each connected card shows', () => {
+    const [ana, beto, caio] = seeds([{ layout }]), more = (id: string, nodeId: string | null) => ({ ...beto, id, engineAgent: id, nodeId, current: false, cwd: 'D:\\c' })
+    const found = desiredAgents([{ id: 'w', cwd: 'p', layout }], [ana, { ...beto, current: false }, more('bia', uuid(2)), { ...more('bel', uuid(2)), current: true }, more('solta', null), caio])
+    expect(found.map(({ name, node, title, cwd, peers }) => [name, node, title, cwd, peers.join()])).toEqual([['ana', uuid(1), 'Card 1', 'p', 'bel,user'], ['beto', uuid(2), 'Card 2', 'p', 'ana,user'], ['bia', uuid(2), 'Card 2', 'D:\\c', 'ana,user'], ['bel', uuid(2), 'Card 2', 'D:\\c', 'ana,user'],
+      ['solta', null, 'Conversa sem card', 'D:\\c', 'user'], ['caio', uuid(3), 'Card 3', 'p', 'user']])
+  })
+  it('leaves out closed projects', () => {
+    const other: Layout = { nodes: [card(6, 'dora')], edges: [] }
+    expect(wanted([{ id: 'a', cwd: 'a', layout }, { id: 'b', cwd: 'b', layout: other }, { id: 'c', cwd: 'c', closed: true, layout: { nodes: [card(7, 'eva')], edges: [] } }]).map(agent => agent.name)).toEqual(['ana', 'beto', 'caio', 'dora'])
   })
   it('tells the engine only what differs', () => {
-    const desired = desiredAgents([{ cwd: 'C:\\p', layout }])
-    expect(syncCommands(desired, [])).toEqual(desired.map(({ title: _title, canvas: _canvas, node: _node, ...agent }) => ({ type: 'agent.add', agent })))
+    const desired = wanted([{ cwd: 'C:\\p', layout }])
+    expect(syncCommands(desired, [])).toEqual(desired.map(({ title: _title, canvas: _canvas, conversation: _conversation, node: _node, current: _current, ...agent }) => ({ type: 'agent.add', agent })))
     expect(JSON.stringify(syncCommands(desired, []))).not.toMatch(/title|workspace|canvas|node/)
     const engine = [record('ana', { role: 'coordena', peers: ['user', 'beto'], cwd: 'c:/other/form' }), record('beto', { adapter: 'codex', peers: ['user'] }), record('caio', { model: 'old', sessionId: 's' }), record('zed'), record('gone', { removed: true })]
     expect(syncCommands(desired, engine)).toEqual([
@@ -60,7 +70,7 @@ describe('the agents the canvas asks for', () => {
     expect(syncCommands(desired, inStep)).toEqual([])
   })
   it('updates model, role and options of the same CLI, keeping the conversation, also in the middle of a turn', () => {
-    const want = (data: Record<string, unknown>) => desiredAgents([{ cwd: 'p', layout: { nodes: [card(1, 'ana', data)], edges: [] } }])
+    const want = (data: Record<string, unknown>) => wanted([{ cwd: 'p', layout: { nodes: [card(1, 'ana', data)], edges: [] } }])
     expect(syncCommands(want({ model: 'haiku', role: 'revisa', effort: 'high' }), [record('ana', { model: 'sonnet', sessionId: 's' })])).toEqual([
       { type: 'agent.update', name: 'ana', model: 'haiku', role: 'revisa', options: { effort: 'high' } }
     ])
@@ -76,7 +86,7 @@ describe('the agents the canvas asks for', () => {
     expect(syncCommands(want({ model: 'old', effort: 'low' }), [deferred])).toEqual([{ type: 'agent.update', name: 'ana', model: 'old' }])
   })
   it('starts a new conversation when the card changes to another CLI, also over a removed record', () => {
-    const [ana] = desiredAgents([{ cwd: 'p', layout: { nodes: [card(1, 'ana', { adapter: 'codex' })], edges: [] } }])
+    const [ana] = wanted([{ cwd: 'p', layout: { nodes: [card(1, 'ana', { adapter: 'codex' })], edges: [] } }])
     expect(syncCommands([ana], [record('ana', { sessionId: 's-1' })]).map(command => command.type)).toEqual(['agent.remove', 'agent.add', 'session.reset'])
     expect(syncCommands([ana], [record('ana', { sessionId: 's-1', removed: true })]).map(command => command.type)).toEqual(['agent.add', 'session.reset'])
     // Not under a turn: it would be lost.
@@ -187,12 +197,12 @@ describe('the command menu and the status footer', () => {
 
 describe('children an agent created with delegate', () => {
   const layout: Layout = { nodes: [card(1, 'ana'), card(2, 'beto')], edges: [edge(1, 2)] }
-  const desired = desiredAgents([{ id: 'w', cwd: 'p', layout }])
+  const desired = wanted([{ id: 'w', cwd: 'p', layout }])
   const engine = [record('ana', { peers: ['beto', 'user', 'kid'] }), record('beto', { peers: ['ana', 'user'] }), record('kid', { parent: 'ana', peers: ['ana', 'grandkid'] }), record('grandkid', { parent: 'kid', peers: ['kid'] }), record('zed')]
   it('never removes them nor takes them out of their parent\'s peers', () => {
     expect(syncCommands(desired, engine)).toEqual([{ type: 'agent.remove', name: 'zed' }])
     // ana's edge to beto goes: the child stays among her peers.
-    const alone = desiredAgents([{ cwd: 'p', layout: { ...layout, edges: [] } }])
+    const alone = wanted([{ cwd: 'p', layout: { ...layout, edges: [] } }])
     expect(syncCommands(alone, engine)).toEqual([{ type: 'agent.remove', name: 'zed' }, { type: 'agent.setPeers', name: 'ana', peers: ['user', 'kid'] }, { type: 'agent.setPeers', name: 'beto', peers: ['user'] }])
   })
   it('brings what a child asks up to the card of its nearest ancestor, which then waits for the person', () => {
@@ -333,7 +343,7 @@ describe('the lineage of a card\'s agent', () => {
 describe('the stcore server of each card\'s agent', () => {
   const layout: Layout = { nodes: [card(1, 'ana'), card(2, 'beto', { adapter: 'codex', effort: 'high' })], edges: [] }
   const server = { type: 'stdio' as const, command: 'node', args: ['mcp.cjs'], env: { STCORE_TOKEN: 't1', STCORE_PIPE: 'p' } }
-  const desired = withAccess(desiredAgents([{ id: 'w', cwd: 'p', layout }]), { ana: server, beto: server })
+  const desired = withAccess(wanted([{ id: 'w', cwd: 'p', layout }]), { ana: server, beto: server })
   it('adds an agent with it, pre-approved on Claude only', () => {
     const [ana, beto] = syncCommands(desired, []) as Extract<Command, { type: 'agent.add' }>[]
     expect(ana.agent).toMatchObject({ mcpServers: { stcore: server }, children: { mcpServers: false }, options: { allowedTools: ['mcp__stcore'] } })
@@ -341,7 +351,7 @@ describe('the stcore server of each card\'s agent', () => {
     expect(beto.agent.options).not.toHaveProperty('allowedTools')
     // No server for an agent main gave none.
     expect(withAccess(desired, {})).toEqual(desired)
-    expect(withAccess(desiredAgents([{ cwd: 'p', layout }]), {})[0]).not.toHaveProperty('mcpServers')
+    expect(withAccess(wanted([{ cwd: 'p', layout }]), {})[0]).not.toHaveProperty('mcpServers')
   })
   it('updates it when it differs, keeping the engine\'s other servers, in the middle of a turn too', () => {
     const other = { type: 'http' as const, url: 'http://x' }
@@ -350,14 +360,14 @@ describe('the stcore server of each card\'s agent', () => {
     const children = { mcpServers: false }
     const live = [record('ana', { children, mcpServers: { stcore: same, other }, options: { allowedTools: ['mcp__stcore'] } }), record('beto', { adapter: 'codex', children, mcpServers: { stcore: server }, options: { effort: 'high' } })]
     expect(syncCommands(desired, live)).toEqual([])
-    const moved = withAccess(desiredAgents([{ id: 'w', cwd: 'p', layout }]), { ana: { ...server, env: { STCORE_TOKEN: 't2', STCORE_PIPE: 'p' } } })
+    const moved = withAccess(wanted([{ id: 'w', cwd: 'p', layout }]), { ana: { ...server, env: { STCORE_TOKEN: 't2', STCORE_PIPE: 'p' } } })
     expect(syncCommands(moved, live)).toEqual([
       { type: 'agent.update', name: 'ana', mcpServers: { other, stcore: { ...server, env: { STCORE_TOKEN: 't2', STCORE_PIPE: 'p' } } } },
       // beto lost his: the engine forgets it (and it had no other).
       { type: 'agent.update', name: 'beto', mcpServers: null, children: null }
     ])
     // A card without access any more: the server and its pre-approval go.
-    expect(syncCommands(desiredAgents([{ id: 'w', cwd: 'p', layout }]).slice(0, 1), [live[0]])).toEqual([{ type: 'agent.update', name: 'ana', options: { allowedTools: null }, mcpServers: { other }, children: null }])
+    expect(syncCommands(wanted([{ id: 'w', cwd: 'p', layout }]).slice(0, 1), [live[0]])).toEqual([{ type: 'agent.update', name: 'ana', options: { allowedTools: null }, mcpServers: { other }, children: null }])
     expect(syncCommands(moved.slice(0, 1), [{ ...live[0], busy: true }])).toHaveLength(1)
   })
 })
@@ -487,7 +497,7 @@ describe('the card at a glance', () => {
     expect([descendants(state, 'ana'), agentPhase(state, 'ana', true), cardAgent(state, copy.name, new Set(['ana'])), conversation(state, 'ana')]).toEqual([[], 'idle', undefined, []])
     expect([...concerned(state, { seq: 2, ts: 1, type: 'request', record: asked })!]).toEqual(['ana--btw-2', 'ana'])
     // It stays with its card, and goes with it.
-    const cards = desiredAgents([{ cwd: 'p', layout: { nodes: [card(1, 'ana')], edges: [] } }])
+    const cards = wanted([{ cwd: 'p', layout: { nodes: [card(1, 'ana')], edges: [] } }])
     expect(syncCommands(cards, state.agents.values())).toEqual([])
     expect(syncCommands([], state.agents.values()).map(command => command.type === 'agent.remove' && command.name)).toEqual(['ana', 'ana--btw-2'])
   })
@@ -501,4 +511,33 @@ describe('the card at a glance', () => {
     expect(of({ type: 'models', record: { adapter: 'claude', models: [], updatedAt: 1 } })).toBeUndefined()
   })
   it('writes durations', () => expect([4_000, 185_000, 3_720_000].map(duration)).toEqual(['4s', '3min 05s', '1h 02min']))
+})
+
+describe('the list of a card\'s conversations', () => {
+  const row = (engineAgent: string, more: Partial<Conversation> = {}): Conversation => ({ id: `c-${engineAgent}`, workspaceId: 'w', nodeId: uuid(1), current: false, engineAgent, adapter: 'claude', title: null, createdAt: 1, usedAt: null, ...more })
+  const list = (state: ReturnType<typeof stateOf>, all: Conversation[], connected = true) => { const states = conversationStates(state, new Set(all.map(each => each.engineAgent)), connected); return conversationRows(state, all.map(each => ({ ...each, state: states.get(each.engineAgent)! }))) }
+  const turn = (id: number, agent: string, status: 'completed' | 'failed' | 'interrupted', more: object = {}) => ({ id, agent, messageId: id, status, startedAt: id, endedAt: id + 1, ...more })
+  it('puts first what waits for the person, then what works, then the last used', () => {
+    const state = stateOf({ agents: [record('old'), record('new'), record('work', { busy: true }), record('ask', { busy: true })], requests: [{ id: 1, ts: 5, agent: 'ask', turn: 1, status: 'pending', kind: 'approval', tool: 'Bash', input: {} }] })
+    const rows = list(state, [row('old', { usedAt: 10 }), row('new', { usedAt: 90 }), row('work', { usedAt: 5 }), row('ask')])
+    expect(rows.map(each => [each.agent, each.label])).toEqual([['ask', 'Pede aprovação'], ['work', 'Trabalhando'], ['new', 'Parada'], ['old', 'Parada']])
+  })
+  it('says how the last turn ended, and when there was none', () => {
+    const state = stateOf({ agents: ['a', 'b', 'c', 'd'].map(name => record(name)), turns: [turn(1, 'a', 'failed'), turn(2, 'a', 'completed'), turn(3, 'b', 'failed'), turn(4, 'c', 'interrupted')] })
+    expect(Object.fromEntries(list(state, ['a', 'b', 'c', 'd'].map(name => row(name))).map(each => [each.agent, [each.tone, each.label]]))).toEqual({ a: ['ok', 'Terminou'], b: ['error', 'Erro'], c: ['muted', 'Parada'], d: ['muted', 'Nova'] })
+    expect(list(state, [row('a')], false)[0].label).toBe('Sem conexão')
+    expect(list(state, [row('gone')])[0].label).toBe('Preparando')
+  })
+  it('leaves out a turn from before a /clear', () => {
+    const state = stateOf({ agents: [record('a', { sessionId: 's2' })], turns: [turn(1, 'a', 'failed', { sessionId: 's1' })] })
+    expect(list(state, [row('a', { usedAt: 3 })])[0].label).toBe('Parada')
+  })
+  it('counts a request of what the conversation started as its own, and tells a question from an approval', () => {
+    const state = stateOf({ agents: [record('a'), record('kid', { parent: 'a', busy: true })], requests: [{ id: 1, ts: 5, agent: 'kid', turn: 1, status: 'pending', kind: 'question', questions: [] }] })
+    expect(list(state, [row('a')])[0]).toMatchObject({ tone: 'warn', label: 'Pede resposta' })
+  })
+  it('names one without a title and gives its context use', () => {
+    const state = stateOf({ agents: [record('a', { status: { context: { usedTokens: 50_000, maxTokens: 200_000 } } }), record('b', { status: { context: { usedTokens: 12_000 } } })] })
+    expect(list(state, [row('a', { title: 'Meu plano', usedAt: 9 }), row('b')]).map(each => [each.title, each.named, each.context])).toEqual([['Meu plano', 'Meu plano', '25%'], ['Nova conversa', null, '12k tokens']])
+  })
 })

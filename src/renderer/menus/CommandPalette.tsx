@@ -15,7 +15,7 @@ export type CanvasCommands = { cards(): { id: string; title: string }[]; focus(n
   tidyCommands(): { id: string; label: string; run(): void }[] }
 export const canvasCommands: { current: CanvasCommands | null } = { current: null }
 
-export function CommandPalette({ workspaces, onSelect, onCreate, onThemeEditor, onSettings }: { workspaces: { id: string; name: string }[]; onSelect(id: string): void; onCreate(): void; onThemeEditor(): void; onSettings(): void }) {
+export function CommandPalette({ workspaces, onSelect, onCreate, onThemeEditor, onSettings, onConversations }: { workspaces: { id: string; name: string }[]; onSelect(id: string): void; onCreate(): void; onThemeEditor(): void; onSettings(): void; onConversations?(): void }) {
   const [open, setOpen] = useState(false)
   const [commands, setCommands] = useState<Command[]>([])
   const [query, setQuery] = useState(''), [index, setIndex] = useState(0)
@@ -32,6 +32,7 @@ export function CommandPalette({ workspaces, onSelect, onCreate, onThemeEditor, 
       if (!canvas.grid) for (const card of canvas.cards()) list.push({ id: `focus:${card.id}`, group: 'No canvas', label: `Ir para card: ${card.title}`, run: () => canvas.focus(card.id) })
     }
     for (const workspace of workspaces) list.push({ id: `ws:${workspace.id}`, group: 'Workspaces', label: `Ir para ${workspace.name}`, run: () => onSelect(workspace.id) })
+    if (onConversations) list.push({ id: 'conversations', group: 'Ações', label: 'Histórico de conversas…', run: onConversations })
     list.push({ id: 'ws:new', group: 'Ações', label: 'Novo workspace', run: onCreate })
     if (canvas) {
       // Maximizar (plano-maximizar-card): the active card, or the maximized one, toggles.

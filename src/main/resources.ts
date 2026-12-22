@@ -8,7 +8,7 @@ import type { ResourceSample, ResourceUsage } from '../../packages/protocol/reso
 export type ProcessRow = { pid: number; parent: number; created: number; cpu: number; bytes: number }
 export type ProcessTable = { at: number; rows: Map<number, ProcessRow> }
 // roots: a terminal's shell (its whole tree counts); pids: the renderer processes of a page.
-export type CardProcesses = { id: string; title: string; type: string; roots: number[]; pids: number[] }
+export type CardProcesses = { id: string; title: string; type: string; conversations?: { id: string; pids: number[] }[]; roots: number[]; pids: number[] }
 export type WorkspaceProcesses = { id: string; name: string; cards: CardProcesses[] }
 
 export function parseProcesses(text: string): Map<number, ProcessRow> {
@@ -63,7 +63,7 @@ export function summarize(input: { now: ProcessTable; before: ProcessTable | nul
     other: usage([...app].filter(pid => pid !== main && pid !== renderer && !cards.has(pid))),
     workspaces: workspaces.map(({ id, name, cards }) => ({
       id, name, usage: usage(new Set(cards.flatMap(card => [...card.own]))),
-      cards: cards.map(({ own, ...card }) => ({ ...card, pids: [...own], usage: own.size ? usage(own) : null, shared: [...own].some(pid => owners.get(pid)! > 1) }))
+      cards: cards.map(({ own, conversations, ...card }) => ({ ...card, ...(conversations ? { conversations: conversations.map(each => ({ ...each, usage: usage(processTree(now.rows, each.pids)) })) } : {}), pids: [...own], usage: own.size ? usage(own) : null, shared: [...own].some(pid => owners.get(pid)! > 1) }))
     }))
   }
 }

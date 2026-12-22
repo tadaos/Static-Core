@@ -39,7 +39,7 @@ it('sends a change made in the middle of a turn once, shows a refusal until the 
   })
   const { engine } = await import('./client')
   const types = () => sent.map(command => command.type).filter(type => type !== 'agent.add')
-  const card = { name: 'ana', title: 'Ana', adapter: 'claude', cwd: 'p', node: 'n', peers: ['user'], options: { permissionMode: 'bypassPermissions' } }
+  const card = { name: 'ana', title: 'Ana', adapter: 'claude', cwd: 'p', node: 'n', canvas: 'w', conversation: 'c', current: true, peers: ['user'], options: { permissionMode: 'bypassPermissions' } }
   engine.want([card])
   await vi.waitFor(() => expect(engine.view().state.agents.get('ana')?.busy).toBe(true))
   await vi.waitFor(() => expect(types()).toEqual(['agent.update']))

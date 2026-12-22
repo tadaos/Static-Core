@@ -6,11 +6,13 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { PassThrough } from 'node:stream'
 import { createInterface } from 'node:readline'
 import { Store } from './store'
+import type { InboxNotice } from '../../packages/protocol'
 import { Requests } from './requests'
 import { SessionRegistry } from './session-registry'
 import { edgeConnections } from './connections'
 import { sessionServices } from './session-services'
 import { Dispatcher, type WorkspaceName } from './dispatcher'
+import { Conversations } from './conversations'
 import { EngineAccess, engineCredential, installationSecret } from './engine-access'
 import { instancePipe, startPipe } from './pipe'
 import { rpcCall } from '../cli/client'
@@ -29,58 +31,91 @@ function setup(pipe = instancePipe('engine-test')) {
   const AGENT = randomUUID(), OTHER = randomUUID(), TERM = randomUUID(), LINKED = randomUUID(), LOOSE = randomUUID(), FOREIGN = randomUUID()
   const codex = registry.create(W, 'codex')
   const layout = {
-    nodes: [node(AGENT, 'agent', 'Agente'), node(OTHER, 'agent', 'Outro'), node(TERM, 'terminal', 'Codex', { sessionId: codex.id }), node(LINKED, 'note', 'Ligada'), node(LOOSE, 'note', 'Solta')],
+    nodes: [node(AGENT, 'agent', 'Agente', { engineAgent: 'agente-1' }), node(OTHER, 'agent', 'Outro', { engineAgent: 'outro' }), node(TERM, 'terminal', 'Codex', { sessionId: codex.id }), node(LINKED, 'note', 'Ligada'), node(LOOSE, 'note', 'Solta')],
     edges: [{ id: 'n', source: LINKED, target: AGENT }, { id: 't', source: AGENT, target: TERM }, { id: 'o', source: OTHER, target: AGENT }]
   }
   store.saveLayout(W, layout)
   store.saveLayout(X, { nodes: [node(FOREIGN, 'note', 'Alheia')], edges: [] })
   store.saveNote(W, LINKED, 'linha um\nlinha dois', 0)
+  const conversations = registry.conversations = new Conversations(store)
   requests.connections = edgeConnections(store, registry).connected
   const names = (workspaceId: string): WorkspaceName[] => store.workspace(workspaceId).layout.nodes.flatMap(each =>
     each.type === 'terminal' || each.type === 'note' || each.type === 'agent' ? [{ nodeId: each.id, title: each.data.title, type: each.type, ...(each.data.sessionId ? { sessionId: each.data.sessionId } : {}) }] : [])
-  const dispatcher = new Dispatcher(registry, requests, sessionServices(store, requests, () => []), names)
+  const notices: InboxNotice[] = []
+  const dispatcher = new Dispatcher(registry, requests, sessionServices(store, requests, () => [], undefined, notice => { notices.push(notice); return false }), names)
   const secret = randomBytes(32)
   const access = (reg = registry, server: () => { command: string; args: string[] } | undefined = () => ({ command: 'node', args: ['cli.cjs', 'mcp'] })) =>
-    new EngineAccess({ registry: reg, secret, workspaceOpen: id => !store.workspace(id).closed, server })
+    new EngineAccess({ registry: reg, secret, conversations: () => conversations.live(), server })
   cleanup.push(() => { void dispatcher.close(); registry.close(); store.close() })
-  return { store, requests, registry, dispatcher, access, layout, secret, W, X, AGENT, OTHER, TERM, LINKED, LOOSE, codex }
+  return { store, conversations, notices, requests, registry, dispatcher, access, layout, secret, W, X, AGENT, OTHER, TERM, LINKED, LOOSE, codex }
 }
-const card = (t: ReturnType<typeof setup>) => ({ name: 'agente-1', workspace: t.W, node: t.AGENT })
 const credentialsOf = (env: Record<string, string> | undefined) => hookCredentials(env as NodeJS.ProcessEnv)!
 
-it('issues one stable credential per card, the same after a restart, and revokes a card left out', () => {
+it('issues one stable credential per conversation, the same after a restart, and revokes what may not act', () => {
   const t = setup()
-  const access = t.access()
-  const first = access.grant({ agents: [card(t), { name: 'outro', workspace: t.W, node: t.OTHER }] })
+  const access = t.access(), mine = t.conversations.current(t.W, t.AGENT)!, other = t.conversations.current(t.W, t.OTHER)!
+  const first = access.grant()
+  expect(Object.keys(first)).toEqual(['agente-1', 'outro'])
   expect(first['agente-1']).toMatchObject({ type: 'stdio', command: 'node', args: ['cli.cjs', 'mcp'], env: { STCORE_PIPE: instancePipe('engine-test'), STCORE_GENERATION: '1' } })
   const a = credentialsOf((first['agente-1'] as { env?: Record<string, string> }).env), b = credentialsOf((first.outro as { env?: Record<string, string> }).env)
-  expect(a.sessionId).toBe(engineCredential(t.secret, t.W, t.AGENT).id)
+  expect(a.sessionId).toBe(engineCredential(t.secret, t.W, mine.id).id)
   expect(a.sessionId).not.toBe(b.sessionId); expect(a.token).not.toBe(b.token)
-  expect(access.grant({ agents: [card(t), { name: 'outro', workspace: t.W, node: t.OTHER }] })).toEqual(first)
+  expect(access.grant()).toEqual(first)
   // Main restarted: a new registry, the same secret, the same definition.
   const restarted = new SessionRegistry(instancePipe('engine-test'))
-  expect(t.access(restarted).grant({ agents: [card(t)] })['agente-1']).toEqual(first['agente-1'])
+  expect(t.access(restarted).grant()).toEqual(first)
   restarted.close()
-  // A card's token never serves another card.
+  // One's token never serves another.
   expect(() => t.registry.authenticate({ ...b, token: a.token })).toThrow('Unauthorized')
+  expect(() => t.registry.authenticate({ ...a, token: b.token })).toThrow('Unauthorized')
   expect(t.registry.authenticate(a).engineNode).toBe(t.AGENT)
-  // Left out: revoked at once. Named again: the same credential works again.
-  access.grant({ agents: [{ name: 'outro', workspace: t.W, node: t.OTHER }] })
+  // Its project closed: revoked. Open again: the same credential works again.
+  t.store.setClosed(t.W, true)
+  access.prune()
+  expect(() => t.registry.authenticate(a)).toThrow('Unauthorized')
+  t.store.setClosed(t.W, false)
+  expect(access.grant()).toEqual(first)
+  expect(t.registry.authenticate(a).id).toBe(a.sessionId)
+  // Deleted: ended at once, and no later grant brings it back; the other one stays.
+  t.conversations.remove(mine.id); access.forget(mine.id)
+  expect(() => t.registry.authenticate(a)).toThrow('Unauthorized')
+  expect(access.grant()).not.toHaveProperty('agente-1')
   expect(() => t.registry.authenticate(a)).toThrow('Unauthorized')
   expect(t.registry.authenticate(b).engineNode).toBe(t.OTHER)
-  expect(access.grant({ agents: [card(t)] })['agente-1']).toEqual(first['agente-1'])
-  expect(t.registry.authenticate(a).id).toBe(a.sessionId)
-  expect(() => t.registry.authenticate(b)).toThrow('Unauthorized')
   // Never listed with the Terminals (live count, delivery pump, component agents).
   expect(t.registry.list(t.W).map(session => session.id)).toEqual([t.codex.id])
-  // A closed or unknown workspace, a repeated name, a malformed entry.
-  t.store.setClosed(t.X, true)
-  expect(Object.keys(access.grant({ agents: [card(t), { name: 'agente-1', workspace: t.W, node: t.OTHER }, { name: 'x', workspace: t.X, node: randomUUID() }, { name: 'y', workspace: randomUUID(), node: randomUUID() }] }))).toEqual(['agente-1'])
-  expect(() => access.grant({ agents: [{ name: 'bad name', workspace: t.W, node: t.AGENT }] })).toThrow()
   // Without the external Node or the CLI: no server, and nothing stays valid.
-  expect(t.access(t.registry, () => undefined).grant({ agents: [card(t)] })).toEqual({})
+  expect(t.access(t.registry, () => undefined).grant()).toEqual({})
   access.close()
-  expect(() => t.registry.authenticate(a)).toThrow('Unauthorized')
+  expect(() => t.registry.authenticate(b)).toThrow('Unauthorized')
+  expect(other.engineAgent).toBe('outro')
+})
+
+it('acts as the card the conversation is on at each call, and as none while it is on none', async () => {
+  const t = setup()
+  t.store.saveLayout(t.W, { ...t.layout, edges: [{ id: 'n', source: t.LINKED, target: t.AGENT }, { id: 'l', source: t.LOOSE, target: t.OTHER }] })
+  const access = t.access(), mine = t.conversations.current(t.W, t.AGENT)!
+  const before = access.grant(), session = t.registry.authenticate(credentialsOf((before['agente-1'] as { env?: Record<string, string> }).env))
+  const read = (noteId: string) => t.dispatcher.rpc(session, 'note.read', { noteId })
+  await expect(read('Ligada')).resolves.toBeTruthy()
+  await expect(read('Solta')).rejects.toThrow('No connection')
+  // Moved: the other card's edges, with no new grant, and the same definition.
+  t.conversations.move(mine.id, t.OTHER)
+  await expect(read('Solta')).resolves.toBeTruthy()
+  await expect(read('Ligada')).rejects.toThrow('No connection')
+  expect(access.grant()['agente-1']).toEqual(before['agente-1'])
+  // Not the one the card shows: still on the card.
+  t.conversations.setCurrent(t.conversations.list(t.W).find(each => each.engineAgent === 'outro')!.id)
+  await expect(read('Solta')).resolves.toBeTruthy()
+  // On none: whatever needs edges says so; also what it had asked before cannot be read.
+  t.conversations.move(mine.id, null)
+  for (const [method, input] of [['list', {}], ['note.read', { noteId: 'Solta' }], ['note.create', {}], ['send', { target: 'Codex', body: 'x', requestId: 'cardless-1' }], ['check', { target: 'Codex' }], ['status', { requestId: 'x' }], ['component.list', {}], ['file.list', {}], ['portal.list', {}]] as const)
+    await expect(t.dispatcher.rpc(session, method, input)).rejects.toThrow('in no card')
+  await expect(t.dispatcher.rpc(session, 'raw', {})).rejects.toThrow('Unknown RPC method')
+  expect(t.requests.connected(session.id, t.LOOSE)).toBe(false)
+  expect(t.requests.connected(t.codex.id, session.id)).toBe(false)
+  await expect(t.dispatcher.rpc(session, 'notify', { message: 'terminei' })).resolves.toMatchObject({ ok: true })
+  expect(t.notices).toEqual([expect.objectContaining({ workspace: t.W, node: null, conversation: mine.id, text: 'terminei' })])
 })
 
 it('keeps the installation secret in userData', () => {
@@ -94,7 +129,7 @@ it('keeps the installation secret in userData', () => {
 
 it('lets an agent card reach only what its edges reach, through the dispatcher', async () => {
   const t = setup()
-  const env = (t.access().grant({ agents: [card(t)] })['agente-1'] as { env?: Record<string, string> }).env
+  const env = (t.access().grant()['agente-1'] as { env?: Record<string, string> }).env
   const session = t.registry.authenticate(credentialsOf(env))
   // The linked note yes; the loose one no; another workspace's note is not even found.
   await expect(t.dispatcher.rpc(session, 'note.read', { noteId: 'Ligada' })).resolves.toMatchObject({ content: 'linha um\nlinha dois' })
@@ -129,7 +164,7 @@ it('serves the stcore MCP tools end to end over the pipe, refusing what the card
   const server = await startPipe({ pipe, registry: t.registry, invocations, applyAcl: async () => {}, handler: (session, method, params) => t.dispatcher.rpc(session, method, params) })
   cleanup.push(() => server.close())
   const access = t.access()
-  const env = (access.grant({ agents: [card(t)] })['agente-1'] as { env?: Record<string, string> }).env
+  const env = (access.grant()['agente-1'] as { env?: Record<string, string> }).env
   const credentials = credentialsOf(env)
   await expect(rpcCall(credentials, 'invocation.reserve', {})).rejects.toThrow('Unknown RPC method')
   const input = new PassThrough(), output = new PassThrough()
@@ -154,7 +189,7 @@ it('serves the stcore MCP tools end to end over the pipe, refusing what the card
   expect(listed.result.content[0].text).not.toContain('Solta')
   expect((await request('ping')).result).toEqual({})
   // Revoked: the same server's calls fail from then on.
-  access.grant({ agents: [] })
+  t.store.setClosed(t.W, true); access.grant()
   const revoked = await request('tools/call', { name: 'list', arguments: {} })
   expect(revoked.result).toMatchObject({ isError: true, content: [{ text: 'stcore list: Unauthorized' }] })
   input.end()

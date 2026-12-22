@@ -528,7 +528,8 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
     if (!shownWorkspace) return
     canvasCommands.current = {
       cards: () => layout.nodes.map(node => ({ id: node.id, title: String(node.data.title ?? node.type) })), grid,
-      focus: nodeId => restoreThen(() => { const node = flow.getNode(nodeId); if (!node) return; setActive(nodeId); void flow.fitView({ nodes: [{ id: nodeId }], maxZoom: 1, duration: 200 }) }),
+      // In the grid the viewport stays put: a card off it comes into a cell.
+      focus: nodeId => restoreThen(() => { const node = flow.getNode(nodeId); if (!node) return; if (grid) { if (cells[nodeId]) setActive(nodeId); else bring(nodeId); return } setActive(nodeId); void flow.fitView({ nodes: [{ id: nodeId }], maxZoom: 1, duration: 200 }) }),
       fit: () => restoreThen(() => void flow.fitView()), toggleView: () => view({ mode: grid ? 'canvas' : 'grid' }), add: choose,
       // The maximized card, else the active one when it can rise (in the grid, only in a cell).
       maximizable: () => {

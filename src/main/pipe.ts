@@ -54,8 +54,8 @@ export async function startPipe(options: { pipe: string; registry: SessionRegist
             if (frame.method === 'hook.event') options.registry.hookAuthFailed(frame.auth)
             throw error
           }
-          // An agent card's credential (engine-access.ts) only reaches its allowlist: never the invocation lifecycle below.
-          if (session.engineNode && !ENGINE_METHODS.has(frame.method)) throw new Error('Unknown RPC method')
+          // A conversation's credential (engine-access.ts) only reaches its allowlist: never the invocation lifecycle below.
+          if (session.engineConversation && !ENGINE_METHODS.has(frame.method)) throw new Error('Unknown RPC method')
           options.registry.pipeConnected(session.id)
           if (frame.method === 'portal.command' || frame.method === 'component.act') socket.setTimeout(20000, () => socket.destroy())
           let lifecycle = lifecycles.get(socket)

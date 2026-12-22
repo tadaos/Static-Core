@@ -9,6 +9,8 @@
 .resources-sum th{font-weight:600}
 .modal .resources button{font-size:11px;padding:2px 8px}
 .modal .resources .resources-card{border:0;padding:0;font-size:12px;text-align:left}
+.resources .resources-conversation td:first-child{padding-left:24px}
+.resources-conversation .state-dot{display:inline-block}
 .card.unloaded{display:flex;flex-direction:column;min-width:220px;height:100%}
 .card.unloaded .card-body{flex:1;min-height:100px;display:flex}
 .card.unloaded .card-body button{flex:1;border:0;border-radius:0;background:var(--sc-sunken);color:var(--sc-muted)}

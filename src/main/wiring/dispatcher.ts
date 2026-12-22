@@ -25,11 +25,11 @@ function commandAdapter(preset: 'opencode'|'antigravity'): DeliveryAdapter {
 
 // The pipe's dispatcher (stcore list/send/ask/…) and its TUI delivery host (§6.2).
 export function createDispatcher(core: Core, launches: Launches, push: Push) {
-  const { store, requests, registry, terminals, roleList } = core
+  const { store, conversations, requests, registry, terminals, roleList } = core
   // Card names for `stcore` targets, read from the saved layout of the caller's workspace only (Plano §16, L1.2).
   const workspaceNames = (workspaceId: string): WorkspaceName[] => store.workspace(workspaceId).layout.nodes.flatMap(node =>
     node.type === 'terminal' || node.type === 'note' || node.type === 'portal' || node.type === 'file' || node.type === 'agent' ? [{ nodeId: node.id, title: node.data.title, type: node.type, ...(node.type === 'terminal' && node.data.sessionId ? { sessionId: node.data.sessionId } : {}),
-      ...(node.type === 'agent' && typeof node.data.engineAgent === 'string' && /^[\w-]{1,64}$/.test(node.data.engineAgent) ? { engineAgent: node.data.engineAgent } : {}) }] : [])
+      ...(node.type === 'agent' ? { engineAgent: conversations.current(workspaceId, node.id)?.engineAgent } : {}) }] : [])
   // Adapters and `stcore check` address the agent (invocation id); its screen is its shell's PTY (agentTerminal).
   const agentScreens = agentTerminal(registry, terminals)
   // `stcore notify` (5.62), only when the user asked to be told (the skill says so): always to the inbox, and a system

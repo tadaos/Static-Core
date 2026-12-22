@@ -6,7 +6,7 @@ import './inbox.css'
 const REASONS: Record<Reason, { label: string; tone: string }> = { waiting: { label: 'Espera você', tone: 'warn' }, failed: { label: 'Falhou', tone: 'error' }, notice: { label: 'Aviso', tone: 'neutral' }, done: { label: 'Terminou', tone: 'ok' } }
 
 // The topbar's inbox: its count, and the list over the canvas, open until the person closes it.
-export function Inbox({ onReveal }: { onReveal(workspace: string, node: string | null): void }) {
+export function Inbox({ onReveal }: { onReveal(workspace: string, node: string | null, conversation?: string): void }) {
   const items = useInbox(), [open, setOpen] = useState(false), [now, setNow] = useState(Date.now)
   useEffect(() => {
     if (!open) return
@@ -19,9 +19,9 @@ export function Inbox({ onReveal }: { onReveal(workspace: string, node: string |
     {open && <aside className="inbox" aria-label="Caixa de entrada" onKeyDown={event => { if (event.key === 'Escape') setOpen(false) }}>
       <header><b>Caixa de entrada</b><button aria-label="Fechar caixa de entrada" onClick={() => setOpen(false)}>×</button></header>
       {!items.length ? <p className="inbox-empty">Nada precisa de você agora.</p> : <ul>{items.map(item => <li key={item.id}>
-        <button className="inbox-item" title="Ir para o card" onClick={() => { if (item.reason === 'done') clearItem(item); onReveal(item.workspace, item.node) }}>
+        <button className="inbox-item" title={item.node ? 'Ir para o card' : item.conversation ? 'Abrir a conversa em um card novo' : 'Ir para o projeto'} onClick={() => { if (item.reason === 'done') clearItem(item); onReveal(item.workspace, item.node, item.conversation?.id) }}>
           <span className="inbox-head"><i className={`state-dot tone-${REASONS[item.reason].tone}`} aria-hidden/><b>{item.title}</b><small>{ago(now - item.at)}</small></span>
-          <small>{item.workspaceName} · {REASONS[item.reason].label}</small>
+          <small>{item.workspaceName} · {REASONS[item.reason].label}{item.conversation?.title && item.conversation.title !== item.title && ` · ${item.conversation.title}`}</small>
           {item.text && <span className="inbox-text">{item.text}</span>}
           {item.trello && <small>Trello: {item.trello}</small>}
         </button>

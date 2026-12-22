@@ -61,10 +61,12 @@ Tudo implementado em código e revisado; nada testado na tela pelo usuário aind
 
 - Feito: A1–A5, B1–B5, C1–C3, D1–D3, E1–E3, F1–F4, W1.
 - Linhagem: botão no cabeçalho do card de agente com o histórico permanente do que ele invocou, em árvore, derivado do estado do motor (contrato 6.7). Em código, com testes da derivação; falta revisar e ver na tela.
-- Limites conhecidos, nos contratos 6.7 e 6.8:
+- Conversas por card (contrato 6.10): a conversa é do projeto e sobrevive ao card; um card tem várias, mostra uma, e várias trabalham ao mesmo tempo; mover, abrir num card, excluir. Base em código com testes (modelo, operações, credencial por conversa, roteamento); falta a interface (lista no card, histórico do projeto, diálogo ao fechar), a revisão e ver na tela.
+- Limites conhecidos, nos contratos 6.7, 6.8 e 6.10:
   - o que um subagente nativo do CLI faz depois do fim do turno aparece só como ação atual, e só o Claude relata subagentes (staticrelay 0.20);
   - um Codex em sandbox consegue ler o userData do app e obter o token de qualquer card (grupo `CodexSandboxUsers`);
   - a configuração do repositório é conferida antes de cada operação de worktree, não durante.
+- Backlog: Revisão visual: janelas e painéis abertos dentro de um card se confundem com o próprio card (pedido do usuário em 2026-12-22).
 - Sem tarefa: item da caixa de entrada com o cartão do Trello para terminal (falta gravar qual pedido abriu cada trabalho).
 
 ## Decisões já tomadas

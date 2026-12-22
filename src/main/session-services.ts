@@ -8,8 +8,8 @@ import type { InboxNotice } from '../../packages/protocol'
 const NOTICES_PER_MINUTE = 5
 // notify: a notice of the caller's card to the user; whether a system notification was given (else the inbox only).
 export function sessionServices(store: Store, requests: Requests, roleList: (workspace:string)=>Role[], inspect?: (id:string)=>Promise<{lines:string[];cols:number;rows:number;exited:boolean}>, notify?: (notice:InboxNotice, title:string)=>boolean) {
-  // The caller's card: an invocation typed in a Terminal is that Terminal; an agent card of the engine is its node.
-  const callerCard = (session: ManagedSession) => store.workspace(session.workspaceId).layout.nodes.find(n=>session.engineNode ? n.type==='agent' && n.id===session.engineNode : n.type==='terminal' && n.data.sessionId===(session.shellId??session.id))
+  // The caller's card: an invocation typed in a Terminal is that Terminal; a conversation of the engine is the agent card it is on (none: undefined).
+  const callerCard = (session: ManagedSession) => store.workspace(session.workspaceId).layout.nodes.find(n=>session.engineConversation ? n.type==='agent' && n.id===session.engineNode : n.type==='terminal' && n.data.sessionId===(session.shellId??session.id))
   // 5.62 (the Maestri's answers): an unknown note is 404, a note not linked to the caller's card 403.
   const connectedNote = (session: ManagedSession, noteId: string) => {
     const node=store.workspace(session.workspaceId).layout.nodes.find(n=>n.id===noteId && n.type==='note')
@@ -67,7 +67,7 @@ export function sessionServices(store: Store, requests: Requests, roleList: (wor
       const recent=(noticed.get(key) ?? []).filter(at=>at>now-60_000)
       if(recent.length>=NOTICES_PER_MINUTE) throw new Error(`Notification limit reached (${NOTICES_PER_MINUTE} per minute per card): this one was not delivered. Do not retry in a loop.`)
       noticed.set(key,[...recent,now])
-      return {ok:true,pushed:notify({workspace:session.workspaceId,node:card?.id ?? null,text:message,at:now},card?.data.title ?? 'staticCore')}
+      return {ok:true,pushed:notify({workspace:session.workspaceId,node:card?.id ?? null,...(session.engineConversation ? {conversation:session.engineConversation} : {}),text:message,at:now},card?.data.title ?? 'staticCore')}
     }
     throw new Error('Unknown session service')
   }

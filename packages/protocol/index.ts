@@ -9,6 +9,7 @@ import type { FileDropInput, FileOpenInput, FileProposal, FileProposalInput, Fil
 import type { FileAgentRequestEntry, FileAgentRequestPreview, FileAgentRequestPreviewInput, FileAgentRequestRef, FileAgentRequestState, FileAgentTarget, FileAskAgentInput, FileComment,
   FileCommentCreateInput, FileCommentDeleteInput, FileCommentsSnapshot, FileProcessing } from './file'
 import { FileNodeData } from './file'
+import type { Conversation, ConversationPatch, ConversationsChanged } from './conversations'
 export * from './invocations'
 export * from './delivery'
 export * from './auto-resume'
@@ -138,8 +139,9 @@ export const CardAreaSchema = z.object({ x: z.number().finite(), y: z.number().f
 export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number } | { sessionId: string; reported: ProgramStatus | null }
 export * from './note-link'
 export * from './note-image'
-// A notice an agent sent the user (`stcore notify`), for the inbox; node: the agent's card, null when it has none.
-export type InboxNotice = { workspace: string; node: string | null; text: string; at: number }
+// A notice an agent sent the user (`stcore notify`), for the inbox; node: the agent's card, null when it has none;
+// conversation: the one that sent it, from an agent of the engine (contrato 6.10).
+export type InboxNotice = { workspace: string; node: string | null; conversation?: string; text: string; at: number }
 export type LinkActivity = { workspace: string; from: string; to: string }
 
 // An MCP server as the agent engine takes one for an agent (staticrelay's McpServer, in the shapes main gives).
@@ -224,12 +226,24 @@ export interface DesktopApi {
   // system has none); onEngineReveal: the person clicked one, with the agent's name in the engine.
   engineNotify(input: { agent: string; title: string; body: string }): Promise<boolean>
   onEngineReveal(callback: (agent: string) => void): () => void
-  // engineAccess: the renderer tells main every agent card of the open projects (the agent's name in the engine and
-  // where its card is) and gets, per agent name, the MCP server named `stcore` to give that agent in the engine
-  // (mcpServers.stcore): the card's own way to this app's notes, Portals, files, components and other agents, limited
-  // by the card's edges as a Terminal's stcore CLI is. The same card gets the same definition on every call; a card
-  // left out of a call loses its access; an agent absent from the answer gets no server.
-  engineAccess(input: { agents: { name: string; workspace: string; node: string }[] }): Promise<Record<string, EngineMcpServer>>
+  // engineAccess: per agent name in the engine, for every conversation of the open projects, the MCP server named
+  // `stcore` to give that agent (mcpServers.stcore): its way to this app's notes, Portals, files, components and other
+  // agents, limited by the edges of the card the conversation is on at each call, as a Terminal's stcore CLI is. The same
+  // conversation gets the same definition on every call; an agent absent from the answer gets no server.
+  engineAccess(): Promise<Record<string, EngineMcpServer>>
+  // Conversations (contrato 6.10). conversations: of every project, closed ones too. Every other call answers with the
+  // conversation as it is now (delete: as it was) and rejects with the reason; onConversations gives the whole list of a
+  // project whenever one of its conversations changes, whoever changed it.
+  conversations(): Promise<Conversation[]>
+  onConversations(callback: (change: ConversationsChanged) => void): () => void
+  conversationCreate(workspace: string, node: string, patch?: ConversationPatch): Promise<Conversation>
+  conversationCurrent(id: string): Promise<Conversation>
+  conversationRename(id: string, title: string): Promise<Conversation>
+  conversationConfigure(id: string, patch: ConversationPatch): Promise<Conversation>
+  // node null: off its card, to the project's history.
+  conversationMove(id: string, node: string | null): Promise<Conversation>
+  conversationOpen(id: string, area: CardArea): Promise<Conversation>
+  conversationDelete(id: string): Promise<Conversation>
   portalCreate(workspace: string, node: string): Promise<z.infer<typeof PortalAttachResult>>
   portalBounds(input: PortalBounds): Promise<boolean>
   portalNavigate(input: z.infer<typeof PortalNavigateInput>): Promise<void>

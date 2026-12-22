@@ -7,6 +7,7 @@ import { agentEnvironment } from '../terminals'
 import type { Core } from './core'
 import { EngineAccess, installationSecret } from '../engine-access'
 import { EngineClient } from '../engine-client'
+import { CardAreaSchema } from '../../../packages/protocol'
 import type { Dispatcher } from '../dispatcher'
 import type { Push } from './notifications'
 
@@ -65,6 +66,19 @@ export function wireEngine(core: Core, dispatcher: Dispatcher, push: Push) {
   // those requests start it from here (list and check never do).
   const client = new EngineClient({ running: () => running?.target, start: target })
   dispatcher.useEngine(client, (workspaceId, nodeId) => core.store.workspace(workspaceId).layout.nodes.find(node => node.id === nodeId)?.data.title)
+  // Contrato 6.10: the conversations of the agents. What the engine does of them (adding, updating and removing agents) is
+  // the renderer's sync, from this list.
+  const { conversations, id } = core
+  client.onConversations = records => conversations.observe(records)
+  conversations.onChange(workspaceId => { if (!core.window.isDestroyed()) core.window.webContents.send('conversation:changed', { workspaceId, conversations: conversations.list(workspaceId) }) })
+  core.handle('conversation:list', () => conversations.list())
+  core.handle('conversation:create', (workspace, node, patch) => conversations.create(id.parse(workspace), id.parse(node), patch ?? {}))
+  core.handle('conversation:current', conversation => conversations.setCurrent(id.parse(conversation)))
+  core.handle('conversation:rename', (conversation, title) => conversations.rename(id.parse(conversation), title))
+  core.handle('conversation:configure', (conversation, patch) => conversations.configure(id.parse(conversation), patch))
+  core.handle('conversation:move', (conversation, node) => conversations.move(id.parse(conversation), id.nullable().parse(node)))
+  core.handle('conversation:open', (conversation, area) => conversations.openInNewCard(id.parse(conversation), CardAreaSchema.parse(area)))
+  core.handle('conversation:delete', conversation => { const removed = conversations.remove(id.parse(conversation)); access.forget(removed.id); return removed })
   core.handle('engine:connect', () => { const started = target(); void started.then(() => client.wake(), () => {}); return started })
   // An agent stopped to ask the person something and its card is not in front of them: a system notification, if
   // they are on. Clicking it brings the window forward and tells the renderer which agent to show.
@@ -78,25 +92,27 @@ export function wireEngine(core: Core, dispatcher: Dispatcher, push: Push) {
       core.window.webContents.send('engine:reveal', agent)
     })
   })
-  // Contrato 6.7, Servidor MCP stcore: per agent card, the `stcore` server the renderer gives its agent (engine-access.ts
+  // Contrato 6.7, Servidor MCP stcore: per conversation, the `stcore` server the renderer gives its agent (engine-access.ts
   // says what the credential is worth). The server is this app's own CLI (`stcore mcp`), out/cli in dev and
   // resources/cli in the package, run by the external Node as the hooks are.
   const access = new EngineAccess({
     registry: core.registry,
     secret: installationSecret(join(app.getPath('userData'), 'engine-access.key')),
-    workspaceOpen: workspaceId => !core.store.workspace(workspaceId).closed,
+    conversations: () => conversations.live(),
     server: () => {
       const node = core.env.externalNode()
       return node && existsSync(core.env.cliScript) ? { command: node, args: [core.env.cliScript, 'mcp'] } : undefined
     }
   })
-  core.handle('engine:access', (input: unknown) => access.grant(input))
+  core.links.pruneAccess = () => access.prune()
+  core.handle('engine:access', () => access.grant())
   return {
     client,
     // Its stdin closed, the engine closes its agents and its state by itself; the tree is ended if it does not.
     close() {
       client.close()
       access.close()
+      conversations.close()
       const child = running?.child
       running = undefined
       if (!child || child.exitCode !== null) return

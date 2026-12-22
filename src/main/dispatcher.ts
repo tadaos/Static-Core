@@ -53,7 +53,7 @@ export type ShellDelivery = {
 }
 // What a shell may run as one command line: one line, no control characters, at most 512 characters (prefill's rule).
 export const shellCommandOk = (text: string) => /^[^\p{Cc}\p{Cf}]{1,512}$/u.test(text)
-// engineAgent: an agent card's name in the engine (its node's data, set by the renderer).
+// engineAgent: the name in the engine of the agent of the conversation an agent card shows (contrato 6.10).
 export type WorkspaceName = { nodeId: string; title: string; type: 'terminal'|'note'|'portal'|'file'|'agent'; sessionId?: string; engineAgent?: string }
 // Why an active agent that is not eligible gets nothing: its typed invocation has not started, or it left its shell.
 const notRunning = (agent: ManagedSession) => agent.shellId && agent.invocationState !== 'running' ? 'awaiting_invocation_start' : 'target_exited'
@@ -127,7 +127,7 @@ export class Dispatcher {
       this.host?.forget(id)
       // An ask to an agent card is an engine task: the task settles it (engineSettled), not the card's credential.
       let engineCard = false
-      try { engineCard = !!this.registry.get(id).engineNode } catch { /* Unknown session: nothing of the engine. */ }
+      try { engineCard = !!this.registry.get(id).engineConversation } catch { /* Unknown session: nothing of the engine. */ }
       if (engineCard) return
       for (const row of this.requests.pendingTarget(id)) this.requests.stopScreenReply(row.id, 'target_exited')
     })
@@ -202,7 +202,7 @@ export class Dispatcher {
       // Between agent cards the engine's own relay is the way (contrato 6.7, Servidor MCP stcore). A Terminal reaches
       // one through the card's session (engine-access.ts), which exists while the renderer runs the card's agent.
       if (node.type === 'agent' && type !== 'note') {
-        if (session.engineNode) throw new Error(`"${node.title}" is an agent card: reach it with the ask, send or delegate tool of your relay server${node.engineAgent ? `, agent "${node.engineAgent}"` : ''}, not stcore`)
+        if (session.engineConversation) throw new Error(`"${node.title}" is an agent card: reach it with the ask, send or delegate tool of your relay server${node.engineAgent ? `, agent "${node.engineAgent}"` : ''}, not stcore`)
         const card = this.registry.engineSession(session.workspaceId, node.nodeId)
         if (!card) throw new Error(`"${node.title}" is an agent card that is not running now; ask the user to check it in staticCore`)
         return card.id
@@ -228,7 +228,7 @@ export class Dispatcher {
   private cardName(session: ManagedSession, target: string) {
     // An agent card's session is named by its node (it is never in registry.list).
     let agentNode: string | undefined
-    try { agentNode = this.registry.get(target).engineNode } catch { /* A node id, or a session of an earlier run. */ }
+    try { const engine = this.registry.get(target); if (engine.engineConversation) agentNode = engine.engineNode ?? 'sem card' } catch { /* A node id, or a session of an earlier run. */ }
     target = agentNode ?? this.registry.list(session.workspaceId).find(s=>s.id===target)?.shellId ?? target
     return this.names?.(session.workspaceId).find(n=>n.nodeId===target || n.sessionId===target)?.title ?? target
   }
@@ -353,7 +353,7 @@ export class Dispatcher {
     return cards.map(n => {
       const record = running && n.engineAgent ? engine!.mirror.agents.get(n.engineAgent) : undefined, model = record?.model ?? record?.status?.model
       return { id: n.nodeId, nodeId: n.nodeId, title: n.title, type: 'agent', state: running ? agentState(engine!.mirror, n.engineAgent) : 'stopped',
-        ...(record && !record.removed ? { engine: { adapter: record.adapter, ...(model ? { model } : {}) } } : {}), ...(session.engineNode && n.engineAgent ? { relay: n.engineAgent } : {}) }
+        ...(record && !record.removed ? { engine: { adapter: record.adapter, ...(model ? { model } : {}) } } : {}), ...(session.engineConversation && n.engineAgent ? { relay: n.engineAgent } : {}) }
     })
   }
   private async listing(session: ManagedSession) {
@@ -363,7 +363,7 @@ export class Dispatcher {
     // Only the cards connected to the caller's (5.34), plus itself: a connection is the whole permission. An agent card
     // of the engine sees itself, and the other agent cards with the name its relay server reaches them by.
     return [
-      ...(session.engineNode ? [{ id: session.id, self: true, title: this.cardName(session, session.id), type: 'agent', state: 'ready' }] : []),
+      ...(session.engineConversation ? [{ id: session.id, self: true, title: this.cardName(session, session.id), type: 'agent', state: 'ready' }] : []),
       ...sessions.filter(s=>!s.shellId).flatMap(s => {
         const invocation = this.registry.activeInvocation(s.id), effective = invocation ?? s
         const self = effective.id===session.id || s.id===session.id
@@ -402,7 +402,7 @@ export class Dispatcher {
     this.requests.expireScreenReplies()
     const s = this.registry.get(id)
     // An agent card of the engine has no screen to deliver to (contrato 6.7): it is only an origin here.
-    if (s.engineNode) return
+    if (s.engineConversation) return
     for (const row of this.requests.pendingTarget(id)) {
       if (row.delivery_phase !== 'confirmed' || row.outcome !== 'pending') continue
       if (!s.active || s.providerChanged || !this.registry.invocationEligible(id)) this.requests.stopScreenReply(row.id, 'target_exited')
@@ -597,7 +597,7 @@ export class Dispatcher {
     if (!raw) throw new Error('Raw keys unavailable')
     const target = this.resolve(session, p.target, 'terminal'), peer = this.registry.get(target)
     if (peer.workspaceId !== session.workspaceId) throw new Error('Target unavailable')
-    if (peer.engineNode) throw new Error('An agent card has no terminal to type keys into; use stcore send or ask')
+    if (peer.engineConversation) throw new Error('An agent card has no terminal to type keys into; use stcore send or ask')
     if (peer.id !== session.id && !this.requests.connected(session.id, target)) throw this.missingAsk(session, target)
     if (!peer.active) throw new Error('Target unavailable')
     // R.4: no await from the resolution above to the write below; the binding (target = the card's current
@@ -628,14 +628,16 @@ export class Dispatcher {
   // session as target, the edge checked on the way in), handed to the engine instead of typed: an ask is an engine
   // task (task.start) whose result is the reply, a send a message.send with mode auto. The engine is started for it
   // when it does not run, but its agent comes only from the renderer: not in the engine is an error for the sender.
+  // A session is one conversation (contrato 6.10): its agent never changes, the card it is on may.
   private engineCard(target: ManagedSession) {
+    if (!target.engineAgent) return undefined
     const node = this.names?.(target.workspaceId).find(n => n.type === 'agent' && n.nodeId === target.engineNode)
-    return node && { title: node.title, name: node.engineAgent }
+    return { title: node?.title ?? 'sem card', name: target.engineAgent }
   }
   // What a component reads as the sender's provider: a Terminal's preset, and for an agent card its adapter in the
   // engine (claude, codex) while the engine's mirror has it, else 'engine'.
   private senderProvider(session: ManagedSession): string {
-    if (!session.engineNode) return session.rawPreset ?? session.provider
+    if (!session.engineConversation) return session.rawPreset ?? session.provider
     const name = this.engineCard(session)?.name
     const record = name && this.engine?.connected ? this.engine.mirror.agents.get(name) : undefined
     return record && !record.removed ? record.adapter : session.provider
@@ -691,12 +693,12 @@ export class Dispatcher {
   }
   // An agent card as the target of a card that is not a session (a component's approved dispatch, a person's request
   // in a File card): the row is already there with the edge checked, and the engine part runs after it. What happens
-  // is only in the row (failed: engine_unavailable or engine_agent_missing or engine_refused; unknown:
+  // is only in the row (failed: engine_unavailable, engine_agent_missing, edge_revoked or engine_refused; unknown:
   // engine_unconfirmed), which the component's dispatch and the File card read.
   private engineSession(workspaceId: string, id: string) {
     let session: ManagedSession
     try { session = this.registry.get(id) } catch { return undefined }
-    return session.engineNode && session.active && session.workspaceId === workspaceId ? session : undefined
+    return session.engineConversation && session.active && session.workspaceId === workspaceId ? session : undefined
   }
   private engineFromCard(row: Request, target: ManagedSession, origin: 'file' | 'component') {
     if (row.delivery_state !== 'queued' || row.outcome !== 'pending' || this.engineStarting.has(row.id)) return
@@ -710,6 +712,9 @@ export class Dispatcher {
       try { up = !!engine && !!card?.name && await engine.connect(true) } catch { /* Not started: said below. */ }
       this.engineStarting.delete(row.id)
       if (!up) { this.requests.failDelivery(row.id, 'engine_unavailable'); return }
+      // Starting the engine takes a while: the conversation may have been deleted or taken off the card since.
+      if (!this.engineSession(target.workspaceId, target.id)) { this.requests.failDelivery(row.id, 'engine_agent_missing'); return }
+      if (!this.requests.connected(row.origin, target.id)) { this.requests.failDelivery(row.id, 'edge_revoked'); return }
       const agent = engine!.mirror.agents.get(card!.name!)
       if (!agent || agent.removed) { this.requests.failDelivery(row.id, 'engine_agent_missing'); return }
       await this.engineHandOver(row.id, card!.name!, origin === 'file', engineFrame(origin === 'file' ? 'ask' : 'send', from, row.body, origin), engineOrigin(from))
@@ -729,7 +734,7 @@ export class Dispatcher {
     if (row.outcome !== 'pending' || !this.engine?.connected) return view
     let target: ManagedSession
     try { target = this.registry.get(row.target) } catch { return view }
-    const name = target.engineNode ? this.engineCard(target)?.name : undefined
+    const name = target.engineAgent
     return name && agentState(this.engine.mirror, name) === 'waiting' ? { ...view, waiting: 'user_permission' as const } : view
   }
   // check of an agent card: its state and the text of its current or last turn, as lines (a Terminal's is its screen).
@@ -798,7 +803,11 @@ export class Dispatcher {
   }
   async rpc(session: ManagedSession, method: string, input: unknown): Promise<unknown> {
     // The pipe already refuses these; checked again for any other caller.
-    if (session.engineNode && !ENGINE_METHODS.has(method)) throw new Error('Unknown RPC method')
+    if (session.engineConversation && !ENGINE_METHODS.has(method)) throw new Error('Unknown RPC method')
+    // Contrato 6.10: which card a conversation is on is looked up at each call. On none it has no edges, so nothing to
+    // reach; the person still hears of it (notify), and the agents it started are its own.
+    if (session.engineConversation && !session.engineNode && method !== 'notify' && !method.startsWith('agent.'))
+      throw new Error('This conversation is in no card of the staticCore canvas now, so it is connected to nothing: only notify and the agent_* tools work. Ask the user to open it in a card')
     // Raw children inherit shell credentials. Only the server derives their effective identity; lifecycle RPCs
     // still use the original shell in the pipe service. Another process in that same shell is indistinguishable.
     if (session.provider === 'pwsh' && !session.shellId && method !== 'hook.event') {
@@ -807,7 +816,7 @@ export class Dispatcher {
     }
     if (method === 'hook.event') return this.hook(session, input)
     if (method === 'list') return this.listing(session)
-    if (session.engineNode && method.startsWith('agent.')) {
+    if (session.engineConversation && method.startsWith('agent.')) {
       const card = this.engineCard(session)
       if (!this.engine || !card?.name) throw new Error('Your card has no agent in the agent engine')
       return this.engineChildren.run(this.engine, card.name, card.title, method, input)
@@ -885,7 +894,7 @@ export class Dispatcher {
       if (Buffer.byteLength(p.body) > 32768) throw new Error('Request body exceeds 32 KB; shorten it or split it into separate requests. Use stdin (-) for long text within this limit')
       if (!p.body || /[\x00-\x09\x0b-\x1f\x7f]/.test(p.body)) throw new Error('Text must be non-empty plain text up to 32 KB: no control characters other than line breaks (\\n)')
       if (!this.requests.connected(session.id, p.target)) throw this.missingAsk(session, p.target)
-      if (target.engineNode) return this.engineSend(session, target, p)
+      if (target.engineConversation) return this.engineSend(session, target, p)
       const binding=this.binding(p.target)
       const reverse = p.askBack ? this.requests.pendingTarget(session.id).find(row => row.origin === p.target && row.outcome === 'pending' && row.delivery_phase === 'confirmed') : undefined
       let row
@@ -900,7 +909,7 @@ export class Dispatcher {
       // Contrato 6.7: reading what an agent card answered needs the edge now, not only when it was asked (removing
       // the edge cuts the answer too). cancel stays open without it: it only stops what the origin itself started.
       let card = false
-      try { card = !!this.registry.get(row.target).engineNode } catch { /* A session of an earlier run: not a card's. */ }
+      try { card = !!this.registry.get(row.target).engineConversation } catch { /* A session of an earlier run: not a card's. */ }
       if (card && row.origin === session.id && !this.requests.connected(session.id, row.target)) throw this.missingAsk(session, row.target)
       return this.engineRow(row)
     }
@@ -908,7 +917,7 @@ export class Dispatcher {
       const p=z.object({target:z.string().min(1).max(200)}).parse(input),target=this.resolve(session,p.target,'terminal'),peer=this.registry.get(target)
       if(peer.workspaceId!==session.workspaceId)throw new Error('Target unavailable')
       if(peer.id!==session.id && !this.requests.connected(session.id,target))throw this.missingAsk(session,target)
-      if (peer.engineNode) { const result = await this.engineCheck(session, peer); this.requests.linkActivity?.(session.id, target); return result }
+      if (peer.engineConversation) { const result = await this.engineCheck(session, peer); this.requests.linkActivity?.(session.id, target); return result }
       if(!this.services) throw new Error('Terminal diagnostics unavailable')
       const result = await this.services(session,method,{target})
       if (peer.id !== session.id) this.requests.linkActivity?.(session.id, target)
@@ -933,7 +942,7 @@ export class Dispatcher {
     if (method === 'cancel') {
       const p=z.object({requestId:z.string(),expectedAgentId:z.string().optional()}).parse(input)
       const row=this.requests.authorize(session.id,p.requestId), target=this.registry.get(row.target)
-      if (target.engineNode) return this.engineCancel(session, row)
+      if (target.engineConversation) return this.engineCancel(session, row)
       if(p.expectedAgentId!==undefined) {
         if(p.expectedAgentId!==row.target)throw new Error('agent_changed')
         this.registry.requireAgent(target.shellId??target.id,p.expectedAgentId)

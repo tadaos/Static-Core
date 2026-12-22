@@ -9,6 +9,7 @@ import { Requests } from './requests'
 import { SessionRegistry } from './session-registry'
 import { edgeConnections } from './connections'
 import { Dispatcher, type WorkspaceName } from './dispatcher'
+import { Conversations } from './conversations'
 import { EngineAccess } from './engine-access'
 import { EngineClient, applyEngineEvent } from './engine-client'
 import { MAX_KEPT, MAX_RUNNING } from './engine-children'
@@ -51,19 +52,21 @@ async function setup() {
   store.saveLayout(W, { nodes: [node(ANA, 'Revisora', 'ana-1', 'claude'), node(BETO, 'Beto', 'beto-1', 'codex')], edges: [{ id: 'e', source: ANA, target: BETO }] })
   requests.connections = edgeConnections(store, registry).connected
   const dispatcher = new Dispatcher(registry, requests, undefined, workspaceId => store.workspace(workspaceId).layout.nodes.map(each => ({ nodeId: each.id, title: each.data.title, type: 'agent', engineAgent: each.data.engineAgent }) as WorkspaceName))
-  new EngineAccess({ registry, secret: randomBytes(32), workspaceOpen: () => true, server: () => ({ command: 'node', args: [] }) }).grant({ agents: [{ name: 'ana-1', workspace: W, node: ANA }, { name: 'beto-1', workspace: W, node: BETO }] })
+  const conversations = registry.conversations = new Conversations(store)
+  const access = new EngineAccess({ registry, secret: randomBytes(32), conversations: () => conversations.live(), server: () => ({ command: 'node', args: [] }) })
+  access.grant()
   const target = Promise.resolve({ port: server.port, token: 'secret' })
   const client = new EngineClient({ running: () => target, start: () => target })
   dispatcher.useEngine(client)
   await client.connect(true)
   // As the renderer's sync does.
-  const desired = desiredAgents([{ id: W, cwd: process.cwd(), layout: store.workspace(W).layout }])
+  const desired = desiredAgents([{ id: W, cwd: process.cwd(), layout: store.workspace(W).layout }], conversations.list())
   const sync = async (want = desired) => { for (const command of syncCommands(want, client.mirror.agents.values())) await client.command(command) }
   await sync()
   const rpc = (card: string, method: string, params: unknown = {}) => dispatcher.rpc(registry.engineSession(W, card)!, method, params) as Promise<InvokedView>
   const settled = (agent: string, state: string, card = ANA) => vi.waitFor(async () => { const row = await rpc(card, 'agent.status', { agent }); expect(row.state).toBe(state); return row })
   cleanup.push(async () => { client.close(); await dispatcher.close(); registry.close(); store.close(); await server.close(); await engine.stop() })
-  return { engine, client, turns, opened, rpc, settled, sync, desired, ANA, BETO, dispatcher, registry, W }
+  return { engine, client, turns, opened, rpc, settled, sync, desired, ANA, BETO, dispatcher, registry, W, store, conversations, access }
 }
 
 it('starts an agent of the other provider, returns its answer and keeps its conversation', async () => {
@@ -252,4 +255,38 @@ it('holds a narrowing asked in the middle of the parent turn for its children at
   const parent = { name: 'a', adapter: 'claude', busy: true, options: {} }
   expect(invokedSettings({ ...parent, pendingUpdate: { options: { permissionMode: 'bypassPermissions' } } }, 'codex').mode).toBe('approval-required')
   expect(invokedSettings({ ...parent, pendingUpdate: { options: { permissionMode: 'plan' } } }, 'codex').interaction).toBe('plan')
+})
+
+it('a conversation goes on when it leaves its card or changes it, with the agents it started; deleted, it goes with them', async () => {
+  const t = await setup()
+  const wanted = () => desiredAgents([{ id: t.W, cwd: process.cwd(), layout: t.store.workspace(t.W).layout }], t.conversations.list())
+  const ana = t.conversations.current(t.W, t.ANA)!, session = t.registry.engineSession(t.W, t.ANA)!, record = (name: string) => t.client.mirror.agents.get(name)!
+  await t.client.command({ type: 'message.send', to: 'ana-1', text: 'espera' })
+  const { agent } = await t.rpc(t.ANA, 'agent.spawn', { provider: 'codex', task: 'espera' })
+  // The card is closed in the middle of the turn: nothing is taken out, and what it started is still its own.
+  const { layout } = t.store.workspace(t.W)
+  t.store.saveLayout(t.W, { nodes: layout.nodes.filter(node => node.id !== t.ANA), edges: [] })
+  await t.sync(wanted())
+  expect([record('ana-1').busy, record('ana-1').peers, record(agent).busy]).toEqual([true, ['user'], true])
+  expect(await t.dispatcher.rpc(session, 'agent.status', {})).toMatchObject([{ agent, state: 'running' }])
+  await expect(t.rpc(t.BETO, 'agent.status', { agent })).rejects.toThrow('not an agent you started')
+  await expect(t.dispatcher.rpc(session, 'list', {})).rejects.toThrow('in no card')
+  // Onto the other card, still in the middle of it: the card's own conversation neither sees nor stops what it started.
+  t.conversations.move(ana.id, t.BETO)
+  await t.sync(wanted())
+  expect(record('ana-1').busy).toBe(true)
+  expect(t.registry.engineSession(t.W, t.BETO)).toBe(session)
+  expect(await t.rpc(t.BETO, 'agent.status')).toMatchObject([{ agent }])
+  t.conversations.setCurrent(t.conversations.list().find(each => each.engineAgent === 'beto-1')!.id)
+  expect(await t.rpc(t.BETO, 'agent.status')).toEqual([])
+  // Its turn over, it is out of the engine while its project is closed and comes back where it was.
+  t.turns[0].end({ text: 'pronto', sessionId: 'sessao-ana' } as TurnResult)
+  await vi.waitFor(() => expect(record('ana-1').sessionId).toBe('sessao-ana'))
+  await t.sync([])
+  expect(record('ana-1').removed).toBe(true)
+  await t.sync(wanted())
+  expect([record('ana-1').removed, record('ana-1').sessionId]).toEqual([undefined, 'sessao-ana'])
+  t.conversations.remove(ana.id); t.access.forget(ana.id)
+  await t.sync(wanted())
+  expect([record('ana-1').removed, session.active]).toEqual([true, false])
 })

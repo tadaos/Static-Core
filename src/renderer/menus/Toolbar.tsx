@@ -5,7 +5,7 @@ import { Inbox } from '../inbox/Inbox'
 // Fechar), the active agents, the visible canvas's mode switch (portaled into the slot by its Flow; the component
 // dock floats over the canvas), and the search that opens the command palette.
 export const TOPBAR_SLOT = 'topbar-slot'
-export function Toolbar({ collapsed, onSidebar, workspace, name, cwd, onOptions, onReveal, onResources }: { collapsed: boolean; onSidebar(): void; workspace?: string; name?: string; cwd?: string; onOptions?(): void; onReveal(workspace: string, node: string | null): void; onResources(): void }) {
+export function Toolbar({ collapsed, onSidebar, workspace, name, cwd, onOptions, onReveal, onResources, onConversations }: { collapsed: boolean; onSidebar(): void; workspace?: string; name?: string; cwd?: string; onOptions?(): void; onReveal(workspace: string, node: string | null, conversation?: string): void; onResources(): void; onConversations?(): void }) {
   const agents = useAgentCount(workspace)
   return <div className="toolbar topbar">
     <button className="topbar-sidebar" aria-label={collapsed ? 'Mostrar workspaces' : 'Recolher workspaces'} title={collapsed ? 'Mostrar workspaces' : 'Recolher workspaces'} aria-pressed={!collapsed} onClick={onSidebar}>☰</button>
@@ -15,6 +15,7 @@ export function Toolbar({ collapsed, onSidebar, workspace, name, cwd, onOptions,
     <Inbox onReveal={onReveal}/>
     <div id={TOPBAR_SLOT} className="topbar-slot"/>
     <button className="topbar-search" title="Paleta de comandos (Ctrl/Cmd+K fora do terminal, Ctrl/Cmd+Shift+P em qualquer lugar)" onClick={() => window.dispatchEvent(new Event('stcore:palette'))}>Buscar <kbd>Ctrl K</kbd></button>
+    {onConversations && <button title="Conversas dos agentes deste workspace, também as que ficaram sem card" aria-haspopup="dialog" onClick={onConversations}>Histórico</button>}
     <button title="CPU e memória por card, e descarregar cards" aria-haspopup="dialog" onClick={onResources}>Recursos</button>
     {onOptions && <button onClick={onOptions}>Projeto…</button>}
   </div>

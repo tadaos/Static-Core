@@ -1,13 +1,16 @@
-import { memo, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { NodeProps } from '@xyflow/react'
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { useStoreApi, type NodeProps } from '@xyflow/react'
 import { CardTitle } from '../card-title'
 import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
-import type { MenuEntry } from '../menus/ContextMenu'
+import { useContextMenu, type MenuEntry } from '../menus/ContextMenu'
+import { ago } from '../inbox/model'
 import { reportAgent } from '../agent-count'
 import { engine } from '../engine/client'
-import { ADAPTERS, DELEGATION_LABELS, FAILURES, LINEAGE_KINDS, LINEAGE_LABELS, USER, activity, agentCost, agentData, agentPhase, approvalView, asideOf, childLabel, commandMatches, conversation, delegations, duration, lineage, lineageCount, lineageSpent, messageLabel, messageOrigin, messageText, moveBefore, nativeSubagents, queue, rows, statusView, subagentConversation, toolView, unapplied, unappliedPermission, type ActivityState, type Adapter, type AgentData, type Delegation, type DelegationState, type Entry, type NativeSubagent, type EngineState, type Lineage, type LineageState, type Origin, type Row } from '../engine/model'
+import { conversations, useCurrentConversation } from '../engine/conversations'
+import { ADAPTERS, DELEGATION_LABELS, FAILURES, LINEAGE_KINDS, LINEAGE_LABELS, USER, activity, agentCost, agentPhase, approvalView, asideOf, childLabel, commandMatches, conversation, conversationRows, delegations, duration, lineage, lineageCount, lineageSpent, messageLabel, messageOrigin, messageText, moveBefore, nativeSubagents, queue, rows, statusView, subagentConversation, toolView, unapplied, unappliedPermission, type ActivityState, type Adapter, type AgentData, type ConversationRow, type Delegation, type DelegationState, type Entry, type NativeSubagent, type EngineState, type Lineage, type LineageState, type Origin, type Row } from '../engine/model'
 import type { AgentCommand, AgentModel, AgentStatus, ApprovalDecision, Command, DeliveryMode, MessageRecord, RequestRecord, UserAnswers } from '../engine/protocol'
 import { CardHeader, Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
+import type { Conversation, ConversationPatch } from '../../../packages/protocol/conversations'
 import { WorktreeBadge } from '../worktrees'
 import { useOnScreen } from './on-screen'
 import { renderNoteMarkdown } from './note-markdown'
@@ -180,21 +183,148 @@ function Aside({ state, agent, draw, ask, close }: { state: EngineState; agent: 
 // An agent card: one agent of the engine (staticRelay), driven through its CLI's own protocol instead of a terminal.
 // The card shows the conversation and takes the person's messages, their answers to what the agent (or a child it
 // created) asks and the interruption of its turn. The agents of the cards connected to this one are the ones its
-// agent may contact. Which agent, of which CLI, with which model and role is the card's data (data.engineAgent is its
-// name in the engine).
+// agent may contact. Which agent, of which CLI, with which model and role is the conversation's the card shows (contrato
+// 6.10): another one is another view, drawn anew.
 export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBodyProps) {
+  const config = useCurrentConversation(id), card = useRef<HTMLElement>(null)
+  // The list is a column beside the conversation; on a narrow card, or put away, a selector above it.
+  const [narrow, setNarrow] = useState(true), [hidden, setHidden] = useState(() => putAway().includes(id))
+  useLayoutEffect(() => {
+    const element = card.current
+    if (!element) return
+    // A card of a project not on screen has no width: it stays as it was.
+    const measure = () => { if (element.clientWidth) setNarrow(element.clientWidth < LIST_FITS) }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+  const hide = (value: boolean) => { setHidden(value); putAway(id, value) }
+  // Whichever conversation asks, shown or not.
+  const asking = useSyncExternalStore(conversations.subscribe, () => conversations.counts(id).waiting > 0)
+  // The conversation whose lineage is open: the list's menu opens it too.
+  const [lineageOf, setLineageOf] = useState<string | null>(null)
+  const column = !narrow && !hidden
+  return <article ref={card} className={`card agent agent-grid${column ? ' with-list' : ''}${dropTarget ? ' drop-target' : ''}${asking ? ' needs-you' : ''}`}>
+    <Conversations id={id} title={String(data.title)} card={card} column={column} narrow={narrow} active={active} hide={hide} showLineage={setLineageOf}/>
+    <AgentConversation key={config?.id ?? ''} id={id} data={data} active={active} config={config} card={card} linesOpen={!!config && lineageOf === config.id} setLinesOpen={open => setLineageOf(open && config ? config.id : null)}/>
+    {ports}
+  </article>
+}
+// The width that leaves the conversation the size of a new card beside the list.
+const LIST_FITS = 620
+// The cards whose list the person put away, remembered in this renderer like the minimap.
+const LISTS = 'stcore.agent-lists'
+function putAway(id?: string, value?: boolean): string[] {
+  let saved: string[] = []
+  try { const read: unknown = JSON.parse(localStorage.getItem(LISTS) ?? '[]'); if (Array.isArray(read)) saved = read } catch { /* none */ }
+  if (id === undefined) return saved
+  const next = [...saved.filter(each => each !== id), ...(value ? [id] : [])].slice(-200)
+  try { localStorage.setItem(LISTS, JSON.stringify(next)) } catch { /* kept for this run */ }
+  return next
+}
+
+// The card's conversations: a column, or a selector that opens the same list over the conversation. It outlives the
+// change of the one shown, so the focus and the scroll stay.
+function Conversations({ id, title, card, column, narrow, active, hide, showLineage }: { id: string; title: string; card: RefObject<HTMLElement | null>; column: boolean; narrow: boolean; active: boolean; hide(value: boolean): void; showLineage(conversation: string): void }) {
+  const context = useContext(Context), store = useStoreApi(), menu = useContextMenu()
+  // As text, which only changes when a line does: the engine speaks at every token of every agent.
+  const text = useSyncExternalStore(conversations.subscribe, () => JSON.stringify(conversationRows(engine.view().state, conversations.ofCard(id))))
+  const list = useMemo(() => JSON.parse(text) as ConversationRow[], [text]), current = list.find(row => row.current)
+  const [now, setNow] = useState(Date.now), [open, setOpen] = useState(false), [renaming, setRenaming] = useState<string | null>(null), [removing, setRemoving] = useState<string | null>(null)
+  useEffect(() => { setNow(Date.now()); const timer = setInterval(() => setNow(Date.now()), 60_000); return () => clearInterval(timer) }, [text])
+  const box = useRef<HTMLElement>(null), selector = useRef<HTMLButtonElement>(null)
+  const close = () => { setOpen(false); setRenaming(null); setRemoving(null); selector.current?.focus() }
+  useEffect(() => {
+    if (!open || column) return setOpen(false)
+    // A click elsewhere closes it; one on a row's own menu, drawn outside the card, does not.
+    const outside = (event: Event) => { if (event.target instanceof Element && !box.current?.contains(event.target) && !event.target.closest('.context-menu')) setOpen(false) }
+    window.addEventListener('pointerdown', outside, true)
+    return () => window.removeEventListener('pointerdown', outside, true)
+  }, [open, column])
+  const attempt = (work: Promise<unknown>) => work.then(() => true, error => { context.error(`${title}: ${error instanceof Error ? error.message : String(error)}`); return false })
+  const show = (row: ConversationRow) => { if (!row.current) void attempt(conversations.show(row.id)); if (!column) close() }
+  const actions = (row: ConversationRow): MenuEntry[] => {
+    const { nodeLookup } = store.getState(), own = nodeLookup.get(id)
+    const others = [...nodeLookup.values()].filter(node => node.type === 'agent' && node.id !== id)
+    const width = own?.measured.width ?? card.current?.offsetWidth ?? 440, height = own?.measured.height ?? card.current?.offsetHeight ?? 480
+    const at = own?.internals.positionAbsolute ?? { x: 0, y: 0 }, lines = lineageCount(lineage(engine.view().state, row.agent))
+    return [
+      { label: 'Renomear', onSelect: () => { setRemoving(null); setRenaming(row.id) } },
+      { label: `Ver linhagem${lines ? ` · ${lines}` : ''}`, hint: lines ? 'Tudo o que esta conversa já invocou' : 'Esta conversa ainda não invocou nenhum agente', disabled: !lines,
+        onSelect: () => void attempt(row.current ? Promise.resolve() : conversations.show(row.id)).then(done => { if (done) { showLineage(row.id); setOpen(false) } }) },
+      { label: 'Interromper', hint: 'Para o turno e o que ele delegou, e segura a fila', disabled: row.state !== 'working' && row.state !== 'waiting', onSelect: () => void attempt(conversations.interrupt(row.id)) },
+      'separator',
+      { label: 'Mover para um card novo', onSelect: () => void attempt(conversations.openInNewCard(row.id, { x: at.x + width + 24, y: at.y, width, height })) },
+      { label: 'Mover para outro card…', hint: others.length ? undefined : 'Nenhum outro card de agente neste projeto', disabled: !others.length, children: others.map(node => ({ label: String(node.data.title), onSelect: () => void attempt(conversations.move(row.id, node.id)) })) },
+      { label: 'Tirar do card', hint: 'Vai para o histórico do projeto; se estiver trabalhando, continua', onSelect: () => void attempt(conversations.detach(row.id)) },
+      'separator',
+      { label: 'Apagar conversa…', danger: true, onSelect: () => { setRenaming(null); setRemoving(row.id) } }
+    ]
+  }
+  // Below the button, also when the keyboard pressed it (no pointer position then).
+  const under = (event: React.MouseEvent<HTMLElement>, row: ConversationRow) => {
+    const { left, bottom } = event.currentTarget.getBoundingClientRect()
+    menu.open({ clientX: left, clientY: bottom + 2, preventDefault: () => event.preventDefault(), stopPropagation: () => event.stopPropagation() }, `Ações de ${row.title}`, actions(row))
+  }
+  const line = (row: ConversationRow) => <li key={row.id} className={row.current ? 'current' : undefined} onContextMenu={event => { if (renaming !== row.id) menu.open(event, `Ações de ${row.title}`, actions(row)) }}>
+    <i className={`state-dot tone-${row.tone}${row.state === 'working' ? ' pulse' : ''}`} aria-hidden/>
+    {renaming === row.id
+      ? <ConversationName row={row} close={name => { setRenaming(null); if (name !== null && name.trim() !== (row.named ?? '')) void attempt(conversations.rename(row.id, name)) }}/>
+      : <><button className="agent-conversation" aria-current={row.current || undefined} title={`${row.title}\n${row.label}${row.context ? ` · contexto ${row.context}` : ''}`} onClick={() => show(row)}><b>{row.title}</b>
+          <small className={row.state === 'waiting' ? 'asks' : undefined}>{[row.label, row.context, row.state !== 'working' && row.state !== 'waiting' && ago(now - row.at)].filter(Boolean).join(' · ')}</small></button>
+        <button className="agent-conversation-more" aria-label={`Ações de ${row.title}`} title="Ações" aria-haspopup="menu" onClick={event => under(event, row)}>⋯</button></>}
+    {removing === row.id && <div className="agent-conversation-remove" role="alertdialog" aria-label={`Apagar ${row.title}`}>
+      <p>Apagar esta conversa? Ela sai do staticCore e não volta. O CLI ({row.adapter}) mantém o registro dele.{(row.state === 'working' || row.state === 'waiting') && ' O trabalho em curso é abandonado.'}</p>
+      <button className="danger" onClick={() => { setRemoving(null); void attempt(conversations.remove(row.id)) }}>Apagar</button><button autoFocus onClick={() => setRemoving(null)}>Manter</button></div>}
+  </li>
+  const content = <>
+    <div className="agent-conversations-head"><button title="Começa outra conversa neste card, com a mesma configuração; a atual continua na lista" onClick={() => { void attempt(conversations.create(context.workspace, id)); if (!column) close() }}>+ Nova conversa</button>
+      {column ? <button aria-label="Recolher a lista de conversas" title="Recolher a lista" onClick={() => hide(true)}>«</button>
+        : !narrow && <button aria-label="Mostrar a lista ao lado da conversa" title="Mostrar a lista ao lado" onClick={() => { setOpen(false); hide(false) }}>»</button>}</div>
+    <ul className="nowheel">{list.map(line)}</ul></>
+  // Escape undoes what is open in the list before it closes the list.
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    if (event.key !== 'Escape' || (!removing && !open)) return
+    event.preventDefault(); event.stopPropagation()
+    if (removing) setRemoving(null); else close()
+  }
+  if (column) return <section ref={box} className="agent-conversations nodrag nokey" aria-label="Conversas deste card" onKeyDown={onKeyDown}>{content}{menu.element}<Shield active={active}/></section>
+  const asks = list.filter(row => !row.current && row.state === 'waiting').length
+  return <section ref={box} className="agent-selector nodrag nokey" aria-label="Conversas deste card" onKeyDown={onKeyDown}>
+    <button ref={selector} aria-expanded={open} title={current?.title} onClick={() => open ? close() : setOpen(true)}>
+      {current && <i className={`state-dot tone-${current.tone}${current.state === 'working' ? ' pulse' : ''}`} aria-hidden/>}<b>{current?.title ?? 'Conversas'}</b>
+      {asks > 0 && <span className="asks"><i className="state-dot tone-warn" aria-hidden/>{asks === 1 ? 'outra espera você' : `outras ${asks} esperam você`}</span>}
+      <small>{list.length} {list.length === 1 ? 'conversa' : 'conversas'} ▾</small></button>
+    {/* No taller than what the card shows below the selector: the card cuts what leaves it. */}
+    {open && <div className="agent-conversations-menu" style={{ maxHeight: Math.max(120, (card.current?.clientHeight ?? 400) - 90) }}>{content}</div>}
+    {menu.element}
+  </section>
+}
+// Enter or leaving the field saves, Escape does not; an empty name goes back to the automatic one.
+function ConversationName({ row, close }: { row: ConversationRow; close(name: string | null): void }) {
+  const [name, setName] = useState(row.named ?? ''), closed = useRef(false)
+  // The field may still blur while it goes away: only the first end counts.
+  const end = (value: string | null) => { if (closed.current) return; closed.current = true; close(value) }
+  return <input className="agent-conversation-name" aria-label="Nome da conversa" placeholder="Nome automático" maxLength={200} autoFocus value={name} onChange={event => setName(event.target.value)} onBlur={() => end(name)}
+    onKeyDown={event => { if (event.nativeEvent.isComposing) return; if (event.key === 'Enter') { event.preventDefault(); end(name) } else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); end(null) } }}/>
+}
+// What was typed and not sent in each conversation, for when the card shows it again.
+const drafts = new Map<string, string>()
+function AgentConversation({ id, data, active, config, card, linesOpen, setLinesOpen }: Pick<CardBodyProps, 'id' | 'data'> & { active: boolean; config?: Conversation; card: RefObject<HTMLElement | null>; linesOpen: boolean; setLinesOpen(open: boolean): void }) {
   const context = useContext(Context)
-  const config = agentData(data), name = config?.engineAgent ?? ''
+  const name = config?.engineAgent ?? ''
   const view = useSyncExternalStore(engine.subscribe, () => engine.viewOf(name))
   const entries = useMemo(() => conversation(view.state, name), [view.state, name])
   const work = useMemo(() => delegations(view.state, name), [view.state, name])
-  const lines = useMemo(() => lineage(view.state, name), [view.state, name]), lineCount = lineageCount(lines), [linesOpen, setLinesOpen] = useState(false)
+  const lines = useMemo(() => lineage(view.state, name), [view.state, name]), lineCount = lineageCount(lines)
   const phase = agentPhase(view.state, name, view.phase === 'ready')
   const now = activity(view.state, name, view.phase === 'ready', entries), waitingLine = queue(view.state, name)
-  const [draft, setDraft] = useState(''), [renaming, setRenaming] = useState(false), [settings, setSettings] = useState(false)
+  const [draft, setDraft] = useState(() => drafts.get(name) ?? ''), [renaming, setRenaming] = useState(false), [settings, setSettings] = useState(false)
+  useEffect(() => { if (draft) drafts.set(name, draft); else drafts.delete(name) }, [name, draft])
   // Whether the card is in front of the person (its project shown, inside the canvas's view, the window not hidden):
   // what its agent asks while it is not gives a system notification (engine/client).
-  const card = useRef<HTMLElement>(null), onScreen = useOnScreen(card, useVisible(id))
+  const onScreen = useOnScreen(card, useVisible(id))
   useEffect(() => { if (!name) return; engine.watch(name, onScreen); return () => engine.watch(name, false) }, [name, onScreen])
   // The topbar's and the sidebar's count of agents: a configured agent card is one, next to the Terminals with an agent.
   useEffect(() => { if (!name) return; reportAgent(context.workspace, id, true); return () => reportAgent(context.workspace, id, false) }, [context.workspace, id, name])
@@ -218,12 +348,14 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
   const adapter = record && config?.adapter
   useEffect(() => { if (adapter) engine.wantModels(adapter) }, [adapter, view.phase])
   const status = statusView(record?.status, useMemo(() => agentCost(view.state, name), [view.state, name]))
-  const full = (status.context?.percent ?? 0) >= 80, [resetting, setResetting] = useState(false)
+  const full = (status.context?.percent ?? 0) >= 80
   // The list follows its end unless the person scrolled up to read.
   const list = useRef<HTMLDivElement>(null), following = useRef(true)
   useEffect(() => { const element = list.current; if (element && following.current) element.scrollTop = element.scrollHeight }, [entries])
   const attempt = (work: Promise<unknown>) => void work.catch(error => context.error(`${String(data.title)}: ${error instanceof Error ? error.message : String(error)}`))
   const run = (command: Command) => attempt(engine.command(command))
+  // The one shown stays in the project's conversations, and goes on if it is at work.
+  const newConversation = () => attempt(conversations.create(context.workspace, id))
   const busy = phase === 'working' || (phase === 'waiting' && !!record?.busy)
   // Now, while the agent works: into the turn under way where its CLI takes it (the agent's own record says, corrected
   // by its session; what does not fit waits at the front of the queue); otherwise the turn is stopped and this goes first.
@@ -284,11 +416,12 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
     if (busy) run({ type: 'turn.interrupt', agent: name, tasks: true })
     else for (const row of running) if (row.from === name) run({ type: 'task.cancel', taskId: row.task.id })
   }
-  const end = { label: 'Remover' as const, confirm: true, run: () => void context.remove(id) }
+  // No confirmation here: closing deletes nothing, and context.remove asks by itself when a conversation is working or waiting.
+  const end = { label: 'Remover' as const, run: () => void context.remove(id) }
   const menu = useCardMenu({ id, title: String(data.title), end, onRename: () => setRenaming(true), onOptions: () => setSettings(true) })
   const entriesMenu: MenuEntry[] = [
     { label: 'Interromper turno', hint: 'Também para os subagentes e tarefas que ele delegou', disabled: !stoppable, onSelect: interrupt },
-    { label: 'Nova conversa', hint: 'O agente esquece a conversa atual', disabled: busy || phase !== 'idle', onSelect: () => run({ type: 'session.reset', agent: name }) }
+    { label: 'Nova conversa', hint: 'Com o mesmo CLI, modelo e permissões; a atual continua na lista', disabled: !config, onSelect: newConversation }
   ]
   const [tone, label] = STATES[now.state]
   const title = (agent: string) => childLabel(view.state, agent) ?? engine.title(agent)
@@ -314,7 +447,7 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
       case 'tool-error': return <div key={entry.key} className="agent-row tool error"><p>Uma ferramenta falhou</p><Code text={entry.text}/></div>
       case 'problem': return <p key={entry.key} className="agent-row problem" role="status">{entry.turn?.failure ? entry.turn.failure.kind === 'interrupted' ? 'Turno interrompido.' : `${FAILURES[entry.turn.failure.kind] ?? 'erro'}: ${entry.text}` : entry.text}
         {entry.turn?.failure?.retryAt && ` Volta em ${new Date(entry.turn.failure.retryAt).toLocaleString('pt-BR')}.`}
-        {entry.turn?.failure?.sessionReusable === false && agent === name && <button className="nodrag" disabled={busy} onClick={() => run({ type: 'session.reset', agent: name })}>Começar nova conversa</button>}</p>
+        {entry.turn?.failure?.sessionReusable === false && agent === name && <button className="nodrag" title="Esta conversa não pode continuar; ela fica na lista, para ler" onClick={newConversation}>Nova conversa</button>}</p>
       case 'request': {
         const request = entry.request, by = entry.by && <small className="agent-by">Subagente {title(entry.by)}</small>
         if (request.status === 'pending') return <div key={entry.key} className="agent-row asked"><small>{request.kind === 'approval' ? 'Precisa da sua permissão' : 'Precisa da sua resposta'}</small>{by}{request.kind === 'approval'
@@ -388,7 +521,7 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
       below: below.length > 0 && <ul>{below.map(line)}</ul>
     })
   }
-  const setData = (patch: Record<string, unknown>) => context.setData?.(id, patch)
+  const setData = (patch: ConversationPatch) => context.configureAgent?.(id, patch)
   const onKey = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return
     if (matches?.length) {
@@ -403,25 +536,26 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
   }
   // What still runs is shown with the current conversation, whichever started it.
   const current = lines.filter(entry => entry.running || !entry.earlier), earlier = lines.filter(entry => !entry.running && entry.earlier)
-  return <article ref={card} className={`card agent${dropTarget ? ' drop-target' : ''}${phase === 'waiting' ? ' needs-you' : ''}`} onContextMenu={event => menu.show(event, entriesMenu)}>
+  return <div className="agent-shown" onContextMenu={event => menu.show(event, entriesMenu)}>
     {menu.element}
     <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)} onOptions={() => setSettings(value => !value)}
       actions={stoppable ? [{ label: 'Interromper', title: 'Interrompe o turno do agente e o que ele delegou', run: interrupt }] : []}/>
     <CardHeader id={id} title={String(data.title)}><span className="card-icon" aria-hidden>✦</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
-      <WorktreeBadge workspace={context.workspace} cwd={data.cwd}/><small className="card-state"><i className={`state-dot tone-${tone}`} aria-hidden/>{label}{config && ` · ${config.adapter}${config.model ? ` ${config.model}` : ''}`}</small>
-      {lineCount > 0 && <button className="nodrag" aria-expanded={linesOpen} title="Tudo o que o agente deste card já invocou" onClick={() => setLinesOpen(!linesOpen)}>Linhagem · {lineCount}</button>}</CardHeader>
+      <WorktreeBadge workspace={context.workspace} cwd={config?.cwd}/><small className="card-state"><i className={`state-dot tone-${tone}`} aria-hidden/>{label}{config && ` · ${config.adapter}${config.model ? ` ${config.model}` : ''}`}</small>
+      {lineCount > 0 && <button className="nodrag" aria-expanded={linesOpen} title="Tudo o que esta conversa já invocou" onClick={() => setLinesOpen(!linesOpen)}>Linhagem · {lineCount}</button>}</CardHeader>
+    <div className="agent-main">
     {view.phase === 'failed' && <p className="card-hint" role="status">{view.error}<button className="nodrag" onClick={() => engine.retry()}>Tentar de novo</button></p>}
-    {!config && <p className="card-hint" role="status">Este card não tem um agente configurado. Remova-o e crie outro.</p>}
+    {!config && <p className="card-hint" role="status">Preparando a conversa deste card…</p>}
     {settings && config && <form className="agent-settings nodrag nokey" onSubmit={event => { event.preventDefault(); setSettings(false) }}>
-      <label title={busy ? 'O CLI só pode ser trocado com o agente livre: espere o turno acabar ou interrompa' : undefined}>CLI{busy && ' (só com o agente livre)'}<select value={config.adapter} disabled={busy} onChange={event => setData({ adapter: event.target.value })}>{ADAPTERS.map(adapter => <option key={adapter}>{adapter}</option>)}</select></label>
+      <label title={busy ? 'O CLI só pode ser trocado com o agente livre: espere o turno acabar ou interrompa' : undefined}>CLI{busy && ' (só com o agente livre)'}<select value={config.adapter} disabled={busy} onChange={event => setData({ adapter: event.target.value as Adapter })}>{ADAPTERS.map(adapter => <option key={adapter}>{adapter}</option>)}</select></label>
       <label>Modelo (se não estiver na lista)<input key={config.model ?? ''} placeholder="padrão do CLI" defaultValue={config.model ?? ''} onBlur={event => setData({ model: event.target.value.trim() })}/></label>
       <label className="wide">Papel<textarea rows={2} placeholder="O que este agente faz (os agentes conectados também leem)" defaultValue={config.role ?? ''} onBlur={event => setData({ role: event.target.value.trim() })}/></label>
-      <p>Nome no motor: <code>{name}</code>. Mudar o CLI começa uma conversa nova. O resto mantém a conversa e vale a partir do próximo turno.</p>
+      <p>Nome no motor: <code>{name}</code>. Mudar o CLI começa uma conversa nova neste card; esta continua na lista. O resto mantém a conversa e vale a partir do próximo turno.</p>
       <button type="submit">Fechar</button>
     </form>}
-    {ports}<div className="card-body nodrag">
+    <div className="card-body nodrag">
       {linesOpen && lineCount > 0 && <section className="agent-lineage nokey" aria-label="Linhagem" onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setLinesOpen(false) } }}>
-        <header><b>Linhagem</b><small>Tudo o que este agente já invocou</small><button autoFocus onClick={() => setLinesOpen(false)}>Fechar</button></header>
+        <header><b>Linhagem</b><small>Tudo o que esta conversa já invocou</small><button autoFocus onClick={() => setLinesOpen(false)}>Fechar</button></header>
         <div className="agent-work nowheel">
           <ul>{current.map(line)}</ul>
           {!current.length && <p className="agent-task-now">Nada nesta conversa.</p>}
@@ -472,11 +606,12 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
       <Shield active={active}/></div>
     {(status.context || status.limits.length > 0 || status.cost) && <footer className="card-foot agent-status nodrag">
       {status.context && <span className={`agent-context${full ? ' high' : ''}`} title="Quanto da janela do modelo a conversa ocupa">Contexto {status.context.percent !== undefined && <i className="agent-bar" aria-hidden><b style={{ width: `${status.context.percent}%` }}/></i>}{status.context.text}{full && ' · perto do limite'}</span>}
-      {status.context && <button disabled={busy || phase !== 'idle'} title="Começa uma conversa nova neste card; o agente esquece a atual" onBlur={() => setResetting(false)} onClick={() => { if (resetting) run({ type: 'session.reset', agent: name }); setResetting(!resetting) }}>{resetting ? 'Esquecer a conversa?' : 'Zerar'}</button>}
+      {status.context && <button title="Começa uma conversa nova neste card; a atual continua na lista" onClick={newConversation}>Nova conversa</button>}
       {status.limits.length > 0 && <span>{status.limits.map((limit, index) => <span key={limit.text} title={limit.title}>{index > 0 && ' · '}{limit.text}</span>)}</span>}
       {status.cost && <span title="Custo da conversa atual">{status.cost}</span>}
     </footer>}
-  </article>
+    </div>
+  </div>
 }
 export function AgentNode({ id, data, selected }: NodeProps) {
   return <AgentBody id={id} data={data} dropTarget={useDropTarget(id)} ports={<Ports/>} active={selected}/>

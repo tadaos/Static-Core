@@ -10,7 +10,7 @@ const fileCommentsSchema = `CREATE TABLE IF NOT EXISTS file_comments (
 CREATE INDEX IF NOT EXISTS file_comments_card_order ON file_comments(workspace_id,node_id,created_at,id);`
 export function migrate(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as {user_version:number}).user_version
-  if(version>19) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
+  if(version>20) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
   db.exec('PRAGMA foreign_keys=ON')
   if(version<5) migrateV5(db)
   // v6 (A4): a closed workspace keeps its data, off the sidebar and the boot.
@@ -155,6 +155,15 @@ export function migrate(db: DatabaseSync) {
       INSERT INTO file_comments SELECT * FROM temp.file_comments_v19;
       DROP TABLE temp.file_comments_v19;
       PRAGMA user_version=19; COMMIT;`)
+    } catch (error) { db.exec('ROLLBACK'); throw error }
+  }
+  // v20 (contrato 6.10): the conversations of the agent cards (main/conversations.ts fills it from the saved layouts).
+  if (version < 20) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS agent_conversations(id TEXT PRIMARY KEY,workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,node_id TEXT,current INTEGER NOT NULL DEFAULT 0,engine_agent TEXT NOT NULL UNIQUE,settings TEXT NOT NULL,title TEXT,renamed INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,used_at INTEGER,deleted_at INTEGER);
+        CREATE INDEX IF NOT EXISTS agent_conversations_card ON agent_conversations(workspace_id,node_id);
+        PRAGMA user_version=20; COMMIT;`)
     } catch (error) { db.exec('ROLLBACK'); throw error }
   }
 }

@@ -172,7 +172,8 @@ it('a request to an agent card names its MCP tools, is bound to its node and its
     const agentNode = { id: randomUUID(), type: 'agent', schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title: 'Card agente', engineAgent: 'card-1' } }
     const layout = f.store.workspace(f.ref.workspaceId).layout
     f.store.saveLayout(f.ref.workspaceId, { nodes: [...layout.nodes, agentNode], edges: [...layout.edges, { id: 'agent-edge', source: f.node.id, target: agentNode.id }] })
-    const card = f.registry.engineCard(f.ref.workspaceId, agentNode.id, randomUUID(), 'c'.repeat(64))
+    f.registry.conversations = { nodeOf: () => agentNode.id, current: () => ({ id: 'conversa' }) }
+    const card = f.registry.engineCard(f.ref.workspaceId, { id: 'conversa', engineAgent: 'card-1' }, randomUUID(), 'c'.repeat(64))
     const target = { nodeId: agentNode.id, agentId: card.id, generation: card.generation }
     const requests = new FileAgentRequests({
       requests: f.requests, anchors: f.anchors, comments: f.comments, state: ref => f.records.get(ref) ? { ...ref, name: 'x.txt', seq: 1, revision: { hash: f.hash, bytes: 24, verified: true }, format: 'txt', status: 'ready' } : null,

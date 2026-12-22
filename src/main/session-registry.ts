@@ -8,9 +8,10 @@ import type { ShellPrompt, PrefillTicket } from './terminals'
 import { associate, validCwd, type Association } from './resume/identity'
 import { discoverSessionFile } from './resume/session-files'
 import { HookDiagnostics, type HookRejection } from '../../packages/protocol/hook-diagnostics'
-// provider 'engine' with engineNode: an agent card of the engine (contrato 6.7, Servidor MCP stcore), no PTY; its card
-// is the layout node engineNode, and it is never in list() (no live count, no delivery pump, no component agent).
-export type ManagedSession = { id: string; generation: number; token: string; workspaceId: string; provider: 'claude'|'codex'|'pwsh'|'engine'; engineNode?: string; providerId: string|null; providerConfirmed?: boolean; version: string|null; active: boolean; paused: boolean; role?: {name:string;hash:string;source:string;path:string}; deliveryReason?: string|null; providerChanged?:boolean; shellId?:string; invocationState?:'reserved'|'running'|'ended'; cwd?:string; workRoot?:string; rawPreset?: 'claude'|'codex'|'opencode'|'antigravity'; launchBaseline?: {promptRevision:number;promptSeq:number} }
+// provider 'engine': a conversation of the engine's (contrato 6.10), no PTY, never in list() (no live count, no delivery
+// pump, no component agent). engineConversation, always set, is what says a session is one; engineAgent is its agent's
+// name in the engine; engineNode is the agent card it is on NOW, read at each use, undefined while it is on none.
+export type ManagedSession = { id: string; generation: number; token: string; workspaceId: string; provider: 'claude'|'codex'|'pwsh'|'engine'; engineConversation?: string; engineAgent?: string; readonly engineNode?: string; providerId: string|null; providerConfirmed?: boolean; version: string|null; active: boolean; paused: boolean; role?: {name:string;hash:string;source:string;path:string}; deliveryReason?: string|null; providerChanged?:boolean; shellId?:string; invocationState?:'reserved'|'running'|'ended'; cwd?:string; workRoot?:string; rawPreset?: 'claude'|'codex'|'opencode'|'antigravity'; launchBaseline?: {promptRevision:number;promptSeq:number} }
 export class SessionRegistry {
   private discovered = new Set<string>()
   private launchedAt = new Map<string, number>()
@@ -250,23 +251,27 @@ export class SessionRegistry {
     this.sessions.set(id, session); this.launchedAt.set(id, Date.now()); return session
   }
   get(id: string) { const session = this.sessions.get(id); if (!session) throw new Error('Unknown session'); return session }
-  list(workspaceId?: string) { return [...this.sessions.values()].filter(s => !s.engineNode && (!workspaceId || s.workspaceId === workspaceId)).map(({ token: _, ...s }) => ({ ...s })) }
-  // An agent card's session (engine-access.ts): its id and token come from main's derivation, so the same card keeps
-  // the same credential. A card that comes back after a revoke is the same card again: active, its token, generation 1.
-  engineCard(workspaceId: string, nodeId: string, id: string, token: string) {
+  list(workspaceId?: string) { return [...this.sessions.values()].filter(s => !s.engineConversation && (!workspaceId || s.workspaceId === workspaceId)).map(({ token: _, ...s }) => ({ ...s })) }
+  // Where a conversation is and which one a card shows (main/conversations.ts).
+  conversations?: { nodeOf(conversationId: string): string | undefined; current(workspaceId: string, nodeId: string): { id: string } | undefined }
+  // A conversation's session (engine-access.ts): its id and token come from main's derivation, so the same one keeps the
+  // same credential. One that comes back after a revoke is the same again: active, its token, generation 1.
+  engineCard(workspaceId: string, conversation: { id: string; engineAgent: string }, id: string, token: string) {
     if (!/^[0-9a-f]{64}$/.test(token)) throw new Error('Invalid token')
     const existing = this.sessions.get(id)
-    if (existing && (existing.engineNode !== nodeId || existing.workspaceId !== workspaceId)) throw new Error('Session id already used')
+    if (existing && (existing.engineConversation !== conversation.id || existing.workspaceId !== workspaceId)) throw new Error('Session id already used')
     if (existing) {
       if (!existing.active) Object.assign(existing, { active: true, token, generation: 1, paused: false })
       return existing
     }
-    const session: ManagedSession = { id, generation: 1, token, workspaceId, provider: 'engine', engineNode: nodeId, providerId: null, version: null, active: true, paused: false }
+    const node = () => this.conversations?.nodeOf(conversation.id)
+    const session: ManagedSession = { id, generation: 1, token, workspaceId, provider: 'engine', engineConversation: conversation.id, engineAgent: conversation.engineAgent, get engineNode() { return node() }, providerId: null, version: null, active: true, paused: false }
     this.sessions.set(id, session); return session
   }
-  // The active session of an agent card, by its node: a Terminal's request to that card is addressed to it.
+  // The active session of the conversation an agent card shows: what is sent to that card is addressed to it.
   engineSession(workspaceId: string, nodeId: string) {
-    for (const session of this.sessions.values()) if (session.engineNode === nodeId && session.workspaceId === workspaceId && session.active) return session
+    const current = this.conversations?.current(workspaceId, nodeId)?.id
+    if (current) for (const session of this.sessions.values()) if (session.engineConversation === current && session.workspaceId === workspaceId && session.active) return session
   }
   credentials(id: string): Credentials { const s = this.get(id); return { pipe: this.pipe, sessionId: s.id, generation: s.generation, token: s.token } }
   environment(id: string) { return transportEnvironment({ pipe: this.pipe, cliDirectory: '' }, this.credentials(id)) }

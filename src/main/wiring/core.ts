@@ -12,6 +12,7 @@ import { instancePipe } from '../pipe'
 import { releaseClaudeLaunch } from '../claude-launch'
 import { migrateLayout, migrateTitles } from '../card-data'
 import { edgeConnections } from '../connections'
+import { Conversations } from '../conversations'
 import { coalesceLinkActivity, type ReportLinkActivity } from '../link-activity'
 import type { LinkActivity } from '../../../packages/protocol'
 import type { AgentCommand } from '../agent-invocation'
@@ -23,6 +24,8 @@ import { forwardNoteCards, forwardNoteChanges } from './note-events'
 // main, a change custom components subscribe to), called only at run time, once every module is wired.
 export type Links = {
   publishLive(): void; persistCardData(workspaceId: string): void
+  // A project was closed or removed: its conversations' credentials end (engine-access.ts).
+  pruneAccess(): void
   // The project changed for its components (name, folder, closed or removed).
   componentEvent(workspaceId: string): void
   // An agent's activity (idle or busy, for a component's dispatch targets): a hook the dispatcher accepted.
@@ -52,11 +55,13 @@ export function createCore(env: Environment) {
   forwardNoteChanges(store, window)
   const noteCards = forwardNoteCards(store, window)
   const state = { shuttingDown: false, closed: false }
-  const links: Links = { publishLive() {}, persistCardData() {}, componentEvent() {}, componentHook() {} }
+  const links: Links = { publishLive() {}, persistCardData() {}, pruneAccess() {}, componentEvent() {}, componentHook() {} }
   const id = z.string().uuid()
   const transport = { pipe: instancePipe(env.instance), cliDirectory: env.cliDirectory }
   const pipeName = transport.pipe
   const registry = new SessionRegistry(pipeName)
+  // Contrato 6.10: filled from the saved layouts, once for one from before it, and kept in step with them.
+  const conversations = registry.conversations = new Conversations(store)
   // A connection between two cards is the whole permission (5.34): every request check reads the saved layout.
   const connections = edgeConnections(store, registry)
   requests.connections = connections.connected
@@ -103,6 +108,6 @@ export function createCore(env: Environment) {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Origem IPC recusada')
     return handler(...args)
   })
-  return { env, runtimeDir, store, requests, bootCards, window, noteCards, state, links, linkActivity, noteAppendActivity, id, pipeName, transport, registry, terminals, shellPrompts, roleList, agentCommands, shellCwds, launchedProviders, handle }
+  return { env, runtimeDir, store, conversations, requests, bootCards, window, noteCards, state, links, linkActivity, noteAppendActivity, id, pipeName, transport, registry, terminals, shellPrompts, roleList, agentCommands, shellCwds, launchedProviders, handle }
 }
 export type Core = ReturnType<typeof createCore>

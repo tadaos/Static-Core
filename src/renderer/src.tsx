@@ -10,7 +10,7 @@ import { cardsUsing } from './menus/component-switch'
 import { Context, type CardContext } from './cards/context'
 import { markFreshComponent } from './cards/component-fresh'
 import { Canvas } from './canvas/Canvas'
-import type { Area } from './canvas/DrawLayer'
+import { DEFAULT_SIZE, type Area } from './canvas/DrawLayer'
 import { CardOptions, type OptionsTarget } from './menus/CardOptions'
 import { Toolbar } from './menus/Toolbar'
 import { WorkspaceNav } from './workspaces/WorkspaceNav'
@@ -19,13 +19,16 @@ import { CommandPalette, canvasCommands } from './menus/CommandPalette'
 import { ThemeEditor } from './menus/ThemeEditor'
 import { Settings } from './menus/Settings'
 import { Resources } from './menus/Resources'
+import { CloseAgentCard, Conversations } from './menus/Conversations'
 import { unloaded } from './unload'
 import { WorktreesPanel } from './worktrees'
 import { StudioHost } from './studio/StudioHost'
 import { setVisibleWorkspace } from './agent-count'
+import { destination } from './inbox/model'
 import { setInboxCards } from './inbox/store'
 import { engine } from './engine/client'
-import { agentData, agentName, desiredAgents } from './engine/model'
+import { conversations, useConversationRecords } from './engine/conversations'
+import { agentName, desiredAgents } from './engine/model'
 import { acceptSummary, nodeSummary } from './menus/component-exposed'
 import type { ComponentActionsView, ComponentCardSummary } from '../../packages/protocol/components'
 import { applyTheme, loadTheme } from './theme'
@@ -44,6 +47,8 @@ function lastWorkspace(rows: Workspace[]) {
 }
 // An agent card's automatic name is its CLI's (a new one starts on Claude).
 const CLI_NAMES: Record<string, string> = { claude: 'Claude', codex: 'Codex' }, AUTOMATIC_NAME = /^(Claude|Codex|Agente)( #\d+)?$/
+// To the right of every card, for one nobody drew.
+const besideCards = ({ nodes }: Layout, size: { width: number; height: number }): Area => ({ x: Math.max(0, ...nodes.map(node => node.position.x + (node.width ?? 420) + 24)), y: nodes.length ? Math.min(...nodes.map(node => node.position.y)) : 0, ...size })
 function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
   const [active, setActive] = useState('')
@@ -96,17 +101,30 @@ function App() {
     if (active) void api.componentActionsList(active).then(next => { if (alive && next.workspaceId === activeRef.current) setActionsView(next) }, () => {})
     return () => { alive = false }
   }, [active])
-  // The agent engine's agents follow the agent cards of the open projects and their connections (engine/client). Not
-  // before the projects are loaded: an empty list would take every agent out of the engine.
-  const loaded = useRef(false)
-  useEffect(() => { if (loaded.current) { engine.want(desiredAgents(workspaces)); setInboxCards(workspaces) } }, [workspaces])
+  // The agent engine's agents follow the conversations of the open projects and the connections of their cards
+  // (engine/client). Not before both are loaded: an empty list would take every agent out of the engine.
+  const loaded = useRef(false), records = useConversationRecords()
+  useEffect(() => { if (loaded.current) { engine.want(desiredAgents(workspaces, records)); setInboxCards(workspaces, records) } }, [workspaces, records])
   // Going to a card that needs the person: from the inbox or a system notification (main). Its project is shown first;
-  // the canvas's own focus (the palette's "go to card") then brings the card in view.
-  const reveal = (workspace: string, node: string | null) => {
+  // the canvas's own focus (the palette's "go to card") then brings the card in view, on that conversation. One on no
+  // card gets a new one (contrato 6.10); a second click meanwhile must not make another.
+  const opening = useRef(new Set<string>())
+  const reveal = (workspace: string, node: string | null, conversation?: string) => {
     setActive(workspace)
-    if (node) setTimeout(() => canvasCommands.current?.focus(node), 80)
+    const to = destination(node, conversation, conversations.all()), focus = (id: string) => setTimeout(() => canvasCommands.current?.focus(id), 80)
+    if (!to) return
+    if ('node' in to) {
+      if (to.show) void conversations.show(to.show).catch(error => setError(ipcMessage(error)))
+      focus(to.node)
+      return
+    }
+    if (opening.current.has(to.open)) return
+    opening.current.add(to.open)
+    engine.wake()
+    void saveQueue.current.then(() => conversations.openInNewCard(to.open, besideCards(workspacesRef.current.find(w => w.id === workspace)?.layout ?? { nodes: [], edges: [] }, DEFAULT_SIZE.agent)))
+      .then(({ nodeId }) => { if (nodeId) focus(nodeId) }, error => setError(ipcMessage(error))).finally(() => opening.current.delete(to.open))
   }
-  useEffect(() => api.onEngineReveal(agent => { const card = engine.card(agent); if (card?.workspace) reveal(card.workspace, card.node) }), [])
+  useEffect(() => api.onEngineReveal(agent => { const card = engine.card(agent); if (card) reveal(card.workspace, card.node, card.conversation) }), [])
   useEffect(() => api.onCardLoad(nodeIds => { for (const id of nodeIds) unloaded.load(id) }), [])
   const [live, setLive] = useState<Record<string, number>>({})
   useEffect(() => { const unsubscribe = api.onLiveTerminals(setLive); void api.liveTerminals().then(setLive, () => {}); return unsubscribe }, [])
@@ -128,7 +146,7 @@ function App() {
   const follow = (progress: AutoResumeProgress) => { merge(progress); void adopt(progress).catch(() => {}) }
   useEffect(() => {
     const unsubscribe = api.onAutoResume(follow)
-    void api.workspaces().then(async rows => {
+    void conversations.load().then(() => api.workspaces()).then(async rows => {
       loaded.current = true; workspacesRef.current = rows; setWorkspaces(rows); setActive(lastWorkspace(rows))
       for (const workspace of rows) if (!workspace.closed) for (const progress of (await api.autoResumeState(workspace.id)).items) follow(progress)
     }).catch(error => setError(String(error)))
@@ -191,6 +209,7 @@ function App() {
   const layouts: Layouts = { get: workspaceId => workspacesRef.current.find(w => w.id === workspaceId)?.layout, set: updateIn, settled: () => saveQueue.current }
   // Shown only over its own workspace: switching while a card is created leaves its modal there.
   const [options, setOptions] = useState<OptionsTarget | null>(null)
+  const [closing, setClosing] = useState<{ node: string; title: string; close(interrupt: boolean): Promise<void> } | null>(null)
   // Every canvas stays mounted while its workspace is open (A4): switching shows another one, its terminals and their
   // screens untouched. Each one's actions are bound to its own workspace.
   const scoped = (workspaceId: string) => {
@@ -306,7 +325,7 @@ function App() {
       }
       // An agent card's copy is another agent, with the same CLI, model, role and options and a conversation of its own.
       if (node.type === 'agent') {
-        const id = crypto.randomUUID(), from = agentData(node.data)
+        const id = crypto.randomUUID(), from = conversations.current(nodeId)
         updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, { id, type: 'agent', schemaVersion: 1, position: { x: area.x, y: area.y }, width, height, data: { title, engineAgent: agentName(title, id), adapter: from?.adapter ?? 'claude', ...(from?.model ? { model: from.model } : {}), ...(from?.role ? { role: from.role } : {}), ...(from?.cwd ? { cwd: from.cwd } : {}), ...from?.options } } as CanvasNode] })
         return
       }
@@ -327,16 +346,28 @@ function App() {
         await saveQueue.current
       },
       // The person removed it here: a write without it is a removal now, even of a card main added (F4).
-      async remove(nodeId) { forgetCard(pending.current.get(workspaceId), nodeId); await removeCard(layouts, workspaceId, nodeId); await saveQueue.current },
+      // An agent card's conversations stay in the project (contrato 6.10); interrupt stops those at work first, and a stop
+      // that fails leaves the card. Without options, a card with one at work asks the person first (CloseAgentCard).
+      async remove(nodeId, options) {
+        if (!options) {
+          const { working, waiting } = conversations.counts(nodeId)
+          if (working + waiting) return setClosing({ node: nodeId, title: String(layouts.get(workspaceId)?.nodes.find(node => node.id === nodeId)?.data.title ?? 'Agente'), close: interrupt => context.remove(nodeId, { interrupt }) })
+        }
+        if (options?.interrupt) await conversations.interruptCard(nodeId); forgetCard(pending.current.get(workspaceId), nodeId); await removeCard(layouts, workspaceId, nodeId); await saveQueue.current
+      },
       // C1: the card to its factory original or a copy of it (main checks the relation); the error is the caller's.
       switchComponent: (nodeId, componentId) => switchCard(api, layouts, workspaceId, nodeId, componentId),
       noteSaved: (id, content, revision) => replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, content, revision } } : n) } } : w)),
       // K1: a note's Ler/Editar mode is the renderer's own data (like its color), saved with the layout.
       setNoteMode: (nodeId, mode) => { const layout = layouts.get(workspaceId); if (layout) layouts.set(workspaceId, { ...layout, nodes: layout.nodes.map(n => n.id === nodeId ? { ...n, data: { ...n.data, mode } } : n) }) },
-      // An agent card still with its automatic name follows its CLI (Claude #2 → Codex).
-      setData: (nodeId, patch) => { const layout = layouts.get(workspaceId); if (layout) layouts.set(workspaceId, { ...layout, nodes: layout.nodes.map(n => n.id === nodeId ? { ...n, data: { ...n.data, ...patch } } : n) })
-        const name = CLI_NAMES[String(patch.adapter)], node = layout?.nodes.find(n => n.id === nodeId)
-        if (layout && name && node?.type === 'agent' && AUTOMATIC_NAME.test(String(node.data.title))) rename(nodeId, freeName({ nodes: layout.nodes.filter(n => n !== node) }, name)) },
+      // How the conversation the card shows runs. An agent card still with its automatic name follows its CLI (Claude #2 →
+      // Codex).
+      configureAgent: (nodeId, patch) => {
+        const conversation = conversations.current(nodeId), layout = layouts.get(workspaceId), name = patch.adapter && CLI_NAMES[patch.adapter], node = layout?.nodes.find(n => n.id === nodeId)
+        if (conversation) void conversations.configure(conversation.id, patch).then(() => {
+          if (layout && name && node && AUTOMATIC_NAME.test(String(node.data.title))) rename(nodeId, freeName({ nodes: layout.nodes.filter(n => n !== node) }, name))
+        }, error => setError(error.message))
+      },
       options: nodeId => setOptions({ workspaceId, nodeId }),
       autoResume: nodeId => resumes[`${workspaceId}/${nodeId}`],
       cancelAutoResume: nodeId => api.cancelAutoResume(workspaceId, nodeId).then(() => {}, error => setError(String(error)))
@@ -373,13 +404,13 @@ function App() {
   const reopenWorkspace = (workspaceId: string) => void api.reopenWorkspace(workspaceId).then(show, error => setError(String(error)))
   const removed = (workspaceId: string) => replaceWorkspaces(rows => rows.filter(w => w.id !== workspaceId))
   const open = workspaces.filter(w => !w.closed)
-  const [themeEditor, setThemeEditor] = useState(false), [settings, setSettings] = useState(false), [resources, setResources] = useState(false)
+  const [themeEditor, setThemeEditor] = useState(false), [settings, setSettings] = useState(false), [resources, setResources] = useState(false), [history, setHistory] = useState(false)
   // The sidebar's collapsed state is the user's, kept in this renderer's localStorage.
   const [collapsed, setCollapsed] = useState(() => { try { return localStorage.getItem('stcore.sidebar') === 'collapsed' } catch { return false } })
   const toggleSidebar = () => setCollapsed(value => { try { localStorage.setItem('stcore.sidebar', value ? 'open' : 'collapsed') } catch { /* kept for this run */ } return !value })
   return <div className="app">{!collapsed && <WorkspaceNav workspaces={workspaces} active={active} live={live} onSelect={setActive} onCreate={createWorkspace} onReopen={reopenWorkspace} onRemove={id => setWorkspaceModal({ kind: 'remove', id })}
       onRename={id => setWorkspaceModal({ kind: 'options', id })} onSettings={() => setSettings(true)}/>}
-    <main><Toolbar collapsed={collapsed} onSidebar={toggleSidebar} workspace={current?.id} name={current?.name} cwd={current?.cwd} onReveal={reveal} onResources={() => setResources(true)} onOptions={current ? () => setWorkspaceModal({ kind: 'options', id: current.id }) : undefined}/>
+    <main><Toolbar collapsed={collapsed} onSidebar={toggleSidebar} workspace={current?.id} name={current?.name} cwd={current?.cwd} onReveal={reveal} onResources={() => setResources(true)} onConversations={current ? () => setHistory(true) : undefined} onOptions={current ? () => setWorkspaceModal({ kind: 'options', id: current.id }) : undefined}/>
     {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Fechar</button></div>}
     {actionsView && actionsView.workspaceId === active && actionsView.pending.length > 0 && <div className="action-queue" role="status" aria-live="polite">
       {actionsView.pending.length === 1 ? '1 aprovação pendente' : `${actionsView.pending.length} aprovações pendentes`} neste projeto: veja a faixa sobre o card</div>}
@@ -395,14 +426,15 @@ function App() {
     }) : <div className="empty"><h2>Um canvas para cada projeto</h2><p>Abra uma pasta e adicione terminais ou notas.</p></div>}
     {workspaceModal?.kind === 'options' && modalWorkspace && <WorkspaceOptions workspace={modalWorkspace} live={live[modalWorkspace.id] ?? 0} onSaved={show} onClosed={() => closed(modalWorkspace.id)} onWorktrees={() => setWorkspaceModal({ kind: 'worktrees', id: modalWorkspace.id })} onClose={() => setWorkspaceModal(null)}/>}
     {workspaceModal?.kind === 'worktrees' && modalWorkspace && <WorktreesPanel workspace={modalWorkspace.id} onClose={() => setWorkspaceModal(null)} onOpen={(type, cwd) => {
-      // To the right of every card, since nobody drew where it goes.
-      const nodes = modalWorkspace.layout.nodes, x = Math.max(0, ...nodes.map(node => node.position.x + (node.width ?? 420) + 24)), y = nodes.length ? Math.min(...nodes.map(node => node.position.y)) : 0
       setWorkspaceModal(null); setActive(modalWorkspace.id)
-      setOptions({ workspaceId: modalWorkspace.id, area: { x, y, width: 520, height: 360 }, cwd, ...(type === 'agent' ? { agent: true } : {}) })
+      setOptions({ workspaceId: modalWorkspace.id, area: besideCards(modalWorkspace.layout, { width: 520, height: 360 }), cwd, ...(type === 'agent' ? { agent: true } : {}) })
     }}/>}
     {workspaceModal?.kind === 'remove' && modalWorkspace && <RemoveWorkspace workspace={modalWorkspace} onRemoved={() => removed(modalWorkspace.id)} onClose={() => setWorkspaceModal(null)}/>}
-    <CommandPalette workspaces={open} onSelect={setActive} onCreate={createWorkspace} onThemeEditor={() => setThemeEditor(true)} onSettings={() => setSettings(true)}/>
-    {resources && <Resources onClose={() => setResources(false)} onShow={(workspace, node) => { setResources(false); reveal(workspace, node) }}/>}
+    <CommandPalette workspaces={open} onSelect={setActive} onCreate={createWorkspace} onThemeEditor={() => setThemeEditor(true)} onSettings={() => setSettings(true)} onConversations={current ? () => setHistory(true) : undefined}/>
+    {resources && <Resources onClose={() => setResources(false)} onShow={(workspace, node, conversation) => { setResources(false); reveal(workspace, node, conversation) }}/>}
+    {history && current && <Conversations key={current.id} workspace={current.id} cards={current.layout.nodes.flatMap(node => node.type === 'agent' ? [{ id: node.id, title: String(node.data.title) }] : [])} onClose={() => setHistory(false)}
+      onShow={conversation => { setHistory(false); reveal(conversation.workspaceId, conversation.nodeId, conversation.id) }}/>}
+    {closing && <CloseAgentCard {...closing} onClose={() => setClosing(null)}/>}
     {themeEditor && <ThemeEditor onClose={() => setThemeEditor(false)}/>}
     {settings && <Settings workspace={current} onClose={() => setSettings(false)} onThemeEditor={() => { setSettings(false); setThemeEditor(true) }}
       onConnectionsChanged={(workspaceId, layout) => replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout } : w))}/>}

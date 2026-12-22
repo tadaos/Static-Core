@@ -158,7 +158,7 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
       try { if (actions.grants.settle(binding, live(binding)?.pkg.manifest.actions ?? []).granted) actions.recheck(binding.workspaceId) } catch { /* the grants stay as they were */ }
     },
     // GT2 (§25.12): the terminal cards linked by an edge and the cwd each shell starts in, from the saved layout.
-    gitTerminals: binding => { const saved = store.workspace(binding.workspaceId); return gitTerminals(saved.layout, binding.nodeId, saved.cwd, (cwd, workspaceCwd) => effectiveCwd(cwd, workspaceCwd)) },
+    gitTerminals: binding => { const saved = store.workspace(binding.workspaceId); return gitTerminals({ ...saved.layout, nodes: saved.layout.nodes.map(node => node.type === 'agent' ? { ...node, data: { ...node.data, cwd: core.conversations.current(saved.id, node.id)?.cwd } } : node) }, binding.nodeId, saved.cwd, (cwd, workspaceCwd) => effectiveCwd(cwd, workspaceCwd)) },
     // v2 V1 (§20): only the count of terminal cards linked by an edge, from the saved layout.
     readers: (workspaceId, nodeId) => exposedReaders(store.workspace(workspaceId).layout, nodeId).length,
     // snapshot: without a retain it is detection and the shared cache only (no CLI run); refresh is the button.

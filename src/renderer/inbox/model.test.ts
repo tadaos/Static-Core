@@ -5,11 +5,13 @@ import type { Layout, ProgramStatus } from '../../../packages/protocol'
 import { engineFrame } from '../../main/engine-client'
 import { fromSnapshot } from '../engine/model'
 import type { Snapshot } from '../engine/protocol'
-import { addNotice, ago, inboxCards, inboxItems, queueWaitAt, terminalSignal, type Signal } from './model'
+import { addNotice, ago, destination, inboxCards, inboxItems, queueWaitAt, terminalSignal, type Signal } from './model'
 
 const node = (id: string, type: string, data: Record<string, unknown>) => ({ id, type, schemaVersion: 1, position: { x: 0, y: 0 }, data: { title: id.toUpperCase(), ...data } })
 const layout = { nodes: [node('t', 'terminal', { sessionId: 's' }), node('a', 'agent', { engineAgent: 'ana' }), node('n', 'note', {})], edges: [] } as unknown as Layout
-const cards = inboxCards([{ id: 'w', name: 'Projeto', closed: false, layout }, { id: 'x', name: 'Fechado', closed: true, layout }])
+const record = (id: string, nodeId: string | null, engineAgent: string, more: object = {}) => ({ id, workspaceId: 'w', nodeId, current: true, engineAgent, adapter: 'claude' as const, title: null, createdAt: 1, usedAt: null, ...more })
+const records = [record('c1', 'a', 'ana')]
+const cards = inboxCards([{ id: 'w', name: 'Projeto', closed: false, layout }, { id: 'x', name: 'Fechado', closed: true, layout }], records)
 const engineOf = (more: object) => fromSnapshot({ seq: 1, agents: [], messages: [], turns: [], requests: [], items: [], ...more } as unknown as Snapshot)
 const turn = (id: number, more: object = {}) => ({ id, agent: 'ana', messageId: id, status: 'completed', startedAt: 1, endedAt: id * 100, text: `fim ${id}`, ...more })
 const items = (more: Partial<Parameters<typeof inboxItems>[0]> = {}, saved: Partial<Parameters<typeof inboxItems>[1]> = {}) =>
@@ -17,7 +19,7 @@ const items = (more: Partial<Parameters<typeof inboxItems>[0]> = {}, saved: Part
 const says = (list: ReturnType<typeof items>) => list.map(item => `${item.title} ${item.reason} ${item.text}`)
 
 it('takes the terminals and agent cards of the open projects', () => {
-  expect(cards).toEqual([{ workspace: 'w', workspaceName: 'Projeto', node: 't', title: 'T', session: 's' }, { workspace: 'w', workspaceName: 'Projeto', node: 'a', title: 'A', agent: 'ana' }])
+  expect(cards).toEqual([{ workspace: 'w', workspaceName: 'Projeto', node: 't', title: 'T', session: 's' }, { workspace: 'w', workspaceName: 'Projeto', node: 'a', title: 'A', agent: 'ana', conversation: { id: 'c1', title: null, shown: true } }])
 })
 
 describe('a terminal, by what its program reports', () => {
@@ -62,6 +64,13 @@ describe('inbox items', () => {
     expect(says(items({ engine: engineOf({ turns: [turn(1)] }), signals: new Map([['s', { reason: 'failed', text: 'x', at: 9 }]]), waits: new Map([['t', { text: 'fila', at: 50 }]]), notices: [notice('n1', 'w', 't'), notice('n2', 'x', 't2'), notice('n3', 'w', null)] })))
       .toEqual(['T waiting fila', 'T failed x', 'T notice n1', 'Agente notice n3', 'A done fim 1'])
   })
+  it('tells the conversations of a card apart, and shows one that is on none', () => {
+    const cards = inboxCards([{ id: 'w', name: 'Projeto', closed: false, layout }], [...records, record('c2', 'a', 'bia', { title: 'Login', current: false }), record('c3', null, 'caio', { title: 'Loja' })])
+    const engine = engineOf({ turns: [turn(1), turn(2, { agent: 'bia' }), turn(3, { agent: 'caio' })] }), notices = [{ id: 'n', workspace: 'w', node: 'a', conversation: 'c3', text: 'oi', at: 5 }]
+    const found = items({ cards, engine, notices })
+    expect(found.map(item => [item.reason, item.title, item.node, item.conversation?.id, item.conversation?.shown])).toEqual([['notice', 'Loja', null, 'c3', true], ['done', 'A', 'a', 'c1', true], ['done', 'A', 'a', 'c2', false], ['done', 'Loja', null, 'c3', true]])
+    expect(items({ cards, engine }, { cleared: { 'c2/done': 200 } }).map(item => item.conversation?.id)).toEqual(['c1', 'c3'])
+  })
   it('names the Trello card whose hand-off started the turn', () => {
     const scope = globalThis as unknown as { TrelloModel: { handoffText(card: object): string } }
     new Function(readFileSync(join(__dirname, '../../../components/trello/model.js'), 'utf8'))()
@@ -87,4 +96,13 @@ it('joins a card\'s repeated notice in one item', () => {
 
 it('says how long ago', () => {
   expect([0, 5, 125, 3000].map(minutes => ago(minutes * 60_000))).toEqual(['agora', 'há 5 min', 'há 2 h', 'há 2 d'])
+})
+
+it('leads to the conversation where it is now: its card, or a new one', () => {
+  const rows = [record('c1', 'a', 'ana'), record('c2', 'a', 'bia', { current: false }), record('c3', null, 'caio')]
+  expect(destination('a', 'c1', rows)).toEqual({ node: 'a' })
+  expect(destination('old', 'c2', rows)).toEqual({ node: 'a', show: 'c2' })
+  expect(destination('a', 'c3', rows)).toEqual({ open: 'c3' })
+  expect(destination('t', undefined, rows)).toEqual({ node: 't' })
+  expect(destination(null, 'gone', rows)).toBeNull()
 })

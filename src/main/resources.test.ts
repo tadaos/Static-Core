@@ -25,13 +25,15 @@ it('sums each process once by card, workspace and app', () => {
   const card = (id: string, roots: number[], pids: number[]) => ({ id, title: id, type: 'x', roots, pids })
   const sample = summarize({ now, before: null, cores: 1, main: 1, renderer: 2, workspaces: [
     { id: 'a', name: 'A', cards: [card('shell', [4], []), card('p1', [], [6]), card('p2', [], [6])] },
-    { id: 'b', name: 'B', cards: [card('agent', [], []), card('inWindow', [], [2])] }
+    { id: 'b', name: 'B', cards: [{ ...card('agent', [], []), conversations: [{ id: 'c', pids: [4] }] }, card('inWindow', [], [2])] }
   ] })
   expect([sample.total, sample.main, sample.renderer, sample.other].map(usage => usage.bytes)).toEqual([60, 10, 10, 10])
   const [a, b] = sample.workspaces
   expect(a.usage.bytes).toBe(30)
   expect(a.cards.map(each => [each.pids, each.usage?.bytes, each.shared])).toEqual([[[4, 5], 20, false], [[6], 10, true], [[6], 10, true]])
   expect(b.cards.map(each => each.usage)).toEqual([null, null])
+  // A conversation's own, with the whole tree of its processes.
+  expect(b.cards[0].conversations).toEqual([{ id: 'c', pids: [4], usage: { cpu: null, bytes: 20 } }])
 })
 it('shares one reading between callers and drops a previous sample that is too old', async () => {
   const times = [0, 5000, 60_000], read = vi.fn(async () => table(times.shift()!, row(1, 0)))

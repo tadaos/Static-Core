@@ -98,7 +98,7 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
     agentName: (workspaceId, nodeId) => store.workspace(workspaceId).layout.nodes.find(node =>
       node.id === nodeId && (node.type === 'terminal' || node.type === 'agent'))?.data.title ?? 'Agente',
     send: (input, body) => dispatcher.fileDispatch(input, body),
-    engine: agentId => { try { return !!registry.get(agentId).engineNode } catch { return false } }
+    engine: agentId => { try { return !!registry.get(agentId).engineConversation } catch { return false } }
   })
   const stopRequestChanges = requests.watchBoundChanges((nodeId, workspaceId) => {
     const ref = { workspaceId, nodeId }
@@ -118,7 +118,7 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
       const agent = registry.get(actor.agentId)
       if (!registry.invocationEligible(agent.id) || (agent.provider === 'pwsh' && !agent.rawPreset))
         return fileCliError('file_unauthorized')
-      const node = store.workspace(ref.workspaceId).layout.nodes.find(node => agent.engineNode ? node.type === 'agent' && node.id === agent.engineNode :
+      const node = store.workspace(ref.workspaceId).layout.nodes.find(node => agent.engineConversation ? node.type === 'agent' && node.id === agent.engineNode :
         node.type === 'terminal' && node.data.sessionId === (agent.shellId ?? agent.id))
       return comments.cli(ref, input, { kind: 'agent', id: agent.id, name: node?.data.title ?? agent.provider }, authorized)
     }

@@ -6,7 +6,8 @@ import { PROTOCOL, type Command, type McpServer, type RequestRecord, type Server
 
 // The renderer's one connection to the agent engine (staticRelay): main starts the engine and hands its port and
 // token (engine:connect); this keeps a WebSocket to it, the engine's state built from its events, and the engine's
-// agents in step with the canvas's agent cards. Nothing starts until a canvas has an agent card.
+// agents in step with the conversations of the open projects (contrato 6.10). Nothing starts until a canvas has an agent
+// card, or someone wants to read a conversation that is on none (wake).
 // phase: off (no agent card yet), connecting (also between attempts), ready, failed (main could not start the engine;
 // retried only on request).
 // refused: why the engine did not take what a card asks of its agent, by agent; gone once it takes it.
@@ -46,18 +47,19 @@ function refuseAsides(pending: RequestRecord[]) {
       .catch(error => { refusing.delete(request.id); console.warn('[engine] aside', error) })
   }
 }
-let asking: { agent: string; workspace?: string; node: string }[] = []
+let asking: { agent: string; workspace: string; node: string | null }[] = []
 function attend() {
   const pending = view.phase === 'off' ? [] : pendingRequests(view.state)
   refuseAsides(pending)
   const cards = new Map(desired.map(agent => [agent.name, agent])), names = new Set(cards.keys())
   const owner = (request: RequestRecord) => { const name = cardAgent(view.state, request.agent, names); return name ? cards.get(name) : undefined }
   const owned = pending.flatMap(request => { const card = owner(request); return card ? [{ request, card }] : [] })
-  for (const agent of desired) if (agent.canvas) {
-    reportRequests(agent.canvas, agent.node, owned.filter(({ card }) => card === agent).map(({ request }) => ({ id: String(request.id), outcome: 'waiting' })))
-    marked.set(agent.node, agent.canvas)
+  // By card, whichever of its conversations asks; one without a card stands for itself.
+  const place = (agent: Desired) => agent.node ?? agent.conversation, nodes = new Map(desired.map(agent => [place(agent), agent.canvas]))
+  for (const [node, workspace] of nodes) {
+    reportRequests(workspace, node, owned.filter(({ card }) => place(card) === node).map(({ request }) => ({ id: String(request.id), outcome: 'waiting' })))
+    marked.set(node, workspace)
   }
-  const nodes = new Set(desired.map(agent => agent.node))
   for (const [node, workspace] of marked) if (!nodes.has(node)) { reportRequests(workspace, node, null); marked.delete(node) }
   const next = owned.map(({ card }) => ({ agent: card.name, workspace: card.canvas, node: card.node }))
   const changed = JSON.stringify(next) !== JSON.stringify(asking)
@@ -83,18 +85,17 @@ function call(method: string, params: unknown): Promise<unknown> {
 // The same id is sent again by nobody here; it is what lets the engine drop a repeat.
 const command = (body: Command) => call('command', { commandId: crypto.randomUUID(), command: body })
 
-// The host's MCP server of each card's agent (stcore), from main: asked again only when the set of agent cards
-// changes (a card added, removed, moved to another project, its project closed), never in a loop. Main without the
+// The host's MCP server of each conversation's agent (stcore), from main: asked again only when the set of them changes
+// (one created or deleted, their project closed or opened; not one that changed cards), never in a loop. Main without the
 // handler, or failing, means no server: the agents run without it and nothing is retried until the set changes.
 let access: Record<string, McpServer> = {}, accessKey: string | undefined, accessing: Promise<void> = Promise.resolve()
 function askAccess() {
-  const agents = desired.flatMap(agent => agent.canvas ? [{ name: agent.name, workspace: agent.canvas, node: agent.node }] : [])
-  const key = JSON.stringify(agents)
-  if (key === accessKey || (accessKey === undefined && !agents.length)) return
+  const key = desired.map(agent => agent.conversation).sort().join()
+  if (key === accessKey || (accessKey === undefined && !key)) return
   accessKey = key
   accessing = (async () => {
     let next: Record<string, McpServer> = {}
-    try { next = (typeof api.engineAccess === 'function' ? await api.engineAccess({ agents }) : undefined) ?? {} } catch (error) { console.warn('[engine] access', ipcMessage(error)) }
+    try { next = (typeof api.engineAccess === 'function' ? await api.engineAccess() : undefined) ?? {} } catch (error) { console.warn('[engine] access', ipcMessage(error)) }
     // A later call (the set changed meanwhile) wins.
     if (key === accessKey) access = next
   })()
@@ -203,15 +204,17 @@ export const engine = {
   subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
   view: () => view,
   viewOf: (name: string) => views.get(name) ?? views.set(name, view).get(name)!,
-  // The agent cards as they are now, of every open project.
+  // The conversations as they are now, of every open project.
   want(next: Desired[]) {
     desired = next
     titles = new Map(next.map(agent => [agent.name, agent.title]))
     if (attend()) for (const listener of listeners) listener()
     askAccess()
-    if (view.phase === 'off' && next.length) void connect(); else void sync()
+    if (view.phase === 'off' && next.some(agent => agent.node)) void connect(); else void sync()
   },
   retry() { if (view.phase === 'failed') void connect() },
+  // Before showing conversations that are on no card: the engine does not start for those alone.
+  wake() { if (view.phase === 'off') void connect() },
   command,
   // A side question to the agent's copy, made with the first one. The copy stays for the next ones until it is closed.
   async aside(name: string, text: string) {
@@ -230,8 +233,8 @@ export const engine = {
   title: (name: string) => titles.get(name) ?? name,
   // The cards whose agents wait for the person, oldest request first (the same array until it changes).
   waiting: () => asking,
-  // Where an agent's card is (workspace: the canvas project).
-  card: (name: string) => { const agent = desired.find(agent => agent.name === name); return agent && { workspace: agent.canvas, node: agent.node } },
+  // Where an agent's card is (workspace: the canvas project; node null: its conversation is on none).
+  card: (name: string) => { const agent = desired.find(agent => agent.name === name); return agent && { workspace: agent.canvas, node: agent.node, conversation: agent.conversation } },
   // A card says whether it is in front of the person (on screen, its project shown, the window not hidden).
   watch(name: string, onScreen: boolean) { if (onScreen) watched.add(name); else watched.delete(name) }
 }

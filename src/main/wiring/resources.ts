@@ -21,7 +21,11 @@ export function wireResources(core: Core, { portals }: Edges, files: FileWiring,
   const { store, terminals, window, id, handle } = core
   const meter = new ResourceMeter()
   const portalGuest = (workspaceId: string, portalId: string) => { try { return portals.guest(portals.lifecycle.snapshot({ workspaceId, portalId }).binding) } catch { return undefined } }
-  const processes = (workspaceId: string, node: CanvasNode): Pick<CardProcesses, 'roots' | 'pids'> => {
+  // The conversations with an open session on a card, or (null) on none. Not connected, the mirror's pids may be of
+  // processes that ended.
+  const sessions = (workspaceId: string, nodeId: string | null) => !engine.connected ? [] : core.conversations.list(workspaceId).filter(each => each.nodeId === nodeId)
+    .map(each => ({ id: each.id, title: each.title ?? 'Conversa sem título', pids: agentPids(engine.mirror, each.engineAgent) })).filter(each => each.pids.length)
+  const processes = (workspaceId: string, node: CanvasNode): Pick<CardProcesses, 'roots' | 'pids' | 'conversations'> => {
     if (node.type === 'terminal') { const pid = terminals.pid(String(node.data.sessionId)); return { roots: pid ? [pid] : [], pids: [] } }
     if (node.type === 'portal') return { roots: [], pids: pagePids(portalGuest(workspaceId, node.id)) }
     if (node.type === 'file') return { roots: [], pids: pagePids(files.guest({ workspaceId, nodeId: node.id })) }
@@ -30,8 +34,7 @@ export function wireResources(core: Core, { portals }: Edges, files: FileWiring,
       const pid = window.webContents.mainFrame.framesInSubtree.find(each => each.frameTreeNodeId === frame)?.osProcessId
       return { roots: [], pids: pid ? [pid] : [] }
     }
-    // Not connected, the mirror's pids may be of processes that ended.
-    if (node.type === 'agent' && engine.connected && typeof node.data.engineAgent === 'string') return { roots: agentPids(engine.mirror, node.data.engineAgent), pids: [] }
+    if (node.type === 'agent') { const open = sessions(workspaceId, node.id); return { roots: open.flatMap(each => each.pids), pids: [], conversations: open.map(({ id, pids }) => ({ id, pids })) } }
     return { roots: [], pids: [] }
   }
   handle('resources:sample', async () => {
@@ -40,7 +43,8 @@ export function wireResources(core: Core, { portals }: Edges, files: FileWiring,
       ...table, main: process.pid, renderer: window.webContents.getOSProcessId(),
       workspaces: store.list().filter(workspace => !workspace.closed).map(workspace => ({
         id: workspace.id, name: workspace.name,
-        cards: workspace.layout.nodes.filter(node => node.type !== 'note').map(node => ({ id: node.id, title: String(node.data.title ?? node.type), type: node.type, ...processes(workspace.id, node) }))
+        cards: workspace.layout.nodes.filter(node => node.type !== 'note').map(node => ({ id: node.id, title: String(node.data.title ?? node.type), type: node.type, ...processes(workspace.id, node) } as CardProcesses))
+          .concat(sessions(workspace.id, null).map(({ id, title, pids }) => ({ id, title, type: 'conversation', roots: pids, pids: [] })))
       }))
     })
   })

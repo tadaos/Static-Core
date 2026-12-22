@@ -1,0 +1,15 @@
+.modal:has(.conversations){width:min(680px,calc(100vw - 32px))}
+.modal:has(.conversations-closing){width:min(480px,calc(100vw - 32px))}
+.conversations{max-height:60vh;overflow:auto;font-size:12px}
+.conversations h3{margin:0;font-size:12px;font-weight:600;color:var(--sc-muted)}
+.modal .conversations h3 button{width:100%;margin-top:10px;padding:6px 0;border:0;border-top:1px solid var(--sc-line-strong);border-radius:0;font:inherit;text-align:left}
+.conversations ul{list-style:none;margin:0;padding:0}
+.conversations li{padding:8px 0;border-top:1px solid var(--sc-line)}
+.conversations small{color:var(--sc-muted)}
+.conversation-head{display:flex;align-items:center;gap:8px;min-width:0}
+.conversation-head b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.conversation-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px}
+.modal .conversation-actions button{font-size:11px;padding:2px 8px}
+.conversation-actions :is(input,select){flex:1;min-width:160px}
+.conversations .modal-warning{margin-top:6px}
+.conversations .modal-warning p{margin:0;font-weight:400}

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { Workspace } from '../../../packages/protocol'
+import type { Conversation } from '../../../packages/protocol/conversations'
 import { api } from '../api'
 import { engine } from '../engine/client'
 import { addNotice, inboxCards, inboxItems, terminalSignal, type InboxCard, type InboxItem, type Saved, type Signal } from './model'
@@ -21,7 +22,7 @@ const cardAt = (target: EventTarget | null) => target instanceof Element ? targe
 function update(entered = document.hasFocus() ? cardAt(document.activeElement) : undefined) {
   const read = () => inboxItems({ cards, engine: engine.view().state, signals, waits, notices: saved.notices }, saved)
   let next = read()
-  const seen = entered ? next.find(item => item.node === entered && item.reason === 'done') : undefined
+  const seen = entered ? next.find(item => item.node === entered && item.reason === 'done' && item.conversation?.shown !== false) : undefined
   if (seen) { save({ cleared: { ...saved.cleared, [seen.key]: seen.at } }); next = read() }
   if (JSON.stringify(next) === JSON.stringify(items)) return
   items = next
@@ -43,8 +44,8 @@ function report(session: string, reported: Parameters<typeof terminalSignal>[1])
   update()
 }
 
-export function setInboxCards(workspaces: Workspace[]) {
-  cards = inboxCards(workspaces)
+export function setInboxCards(workspaces: Workspace[], conversations: Conversation[]) {
+  cards = inboxCards(workspaces, conversations)
   // A terminal that was already running (the interface reloaded): what its program last reported.
   for (const { session } of cards) if (session && !known.has(session)) {
     known.add(session)
