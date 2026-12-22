@@ -17,6 +17,7 @@ import type { PortalBroker } from './portal/broker'
 import type { PortalLifecycle } from './portal/lifecycle'
 import { publicPortalUrl } from './portal/navigation'
 import type { ComponentReads } from './components/agent-reads'
+import type { UnloadedCards } from './unloaded-cards'
 import type { FileAgentReads } from './files/agent-reads'
 import { fileCliError, type FileAskAgentInput } from '../../packages/protocol/file'
 import { performance } from 'node:perf_hooks'
@@ -98,6 +99,9 @@ export class Dispatcher {
     if (this.components) throw new Error('components_already_started')
     this.components = reads
   }
+  // F1: the cards whose page is unloaded; a connected agent that uses one loads it again.
+  private unloaded?: UnloadedCards
+  useUnloaded(cards: UnloadedCards): void { this.unloaded = cards }
   private files?: FileAgentReads
   useFiles(reads: FileAgentReads): void {
     this.files = reads
@@ -369,6 +373,7 @@ export class Dispatcher {
       }),
       ...agentCards,
       ...nodes.filter(n=>n.type==='portal').flatMap(n=>{
+        if (this.unloaded?.has(n.nodeId)) return this.requests.connected(session.id,n.nodeId) ? [{id:n.nodeId,nodeId:n.nodeId,title:n.title,type:'portal',state:'unloaded'}] : []
         try {
           const snapshot = this.portal?.lifecycle.snapshot({workspaceId:session.workspaceId,portalId:n.nodeId})
           if (!snapshot || snapshot.destroyed) return []
@@ -805,6 +810,7 @@ export class Dispatcher {
       const actor = { workspaceId: session.workspaceId, agentId: session.id, generation: session.generation }
       return this.files?.run(actor, method, input) ?? fileCliError('file_failed')
     }
+    await this.unloaded?.wake(session, method, input)
     if (method === 'portal.list') {
       return (this.names?.(session.workspaceId) ?? []).filter(node => node.type === 'portal').flatMap(node => {
         try {

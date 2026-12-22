@@ -1,4 +1,4 @@
-import { app, Notification } from 'electron'
+import { app } from 'electron'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
@@ -8,6 +8,7 @@ import type { Core } from './core'
 import { EngineAccess, installationSecret } from '../engine-access'
 import { EngineClient } from '../engine-client'
 import type { Dispatcher } from '../dispatcher'
+import type { Push } from './notifications'
 
 // The agent engine (staticRelay, another repository): a local WebSocket server that runs the agents of the agent
 // cards. Main only starts it, on the first engine:connect (or a Terminal's ask or send to an agent card), and hands the
@@ -20,7 +21,7 @@ import type { Dispatcher } from '../dispatcher'
 type Target = { port: number; token: string }
 const START_TIMEOUT = 30_000
 
-export function wireEngine(core: Core, dispatcher: Dispatcher) {
+export function wireEngine(core: Core, dispatcher: Dispatcher, push: Push) {
   let running: { child: ChildProcess; target: Promise<Target> } | undefined
   const start = () => {
     const source = process.env.STCORE_RELAY_DIR
@@ -65,21 +66,17 @@ export function wireEngine(core: Core, dispatcher: Dispatcher) {
   const client = new EngineClient({ running: () => running?.target, start: target })
   dispatcher.useEngine(client, (workspaceId, nodeId) => core.store.workspace(workspaceId).layout.nodes.find(node => node.id === nodeId)?.data.title)
   core.handle('engine:connect', () => { const started = target(); void started.then(() => client.wake(), () => {}); return started })
-  // An agent stopped to ask the person something and its card is not in front of them: a system notification, as
-  // `stcore notify` gives. Clicking it brings the window forward and tells the renderer which agent to show.
+  // An agent stopped to ask the person something and its card is not in front of them: a system notification, if
+  // they are on. Clicking it brings the window forward and tells the renderer which agent to show.
   core.handle('engine:notify', (input: unknown) => {
     const { agent, title, body } = (input ?? {}) as Record<string, unknown>
     if (typeof agent !== 'string' || !/^[\w-]{1,64}$/.test(agent) || typeof title !== 'string' || typeof body !== 'string') throw new Error('Aviso inválido')
-    if (!Notification.isSupported()) return false
-    const notification = new Notification({ title: title.slice(0, 120), body: body.slice(0, 500) })
-    notification.on('click', () => {
+    return push(title, body.slice(0, 500), () => {
       if (core.window.isDestroyed()) return
       if (core.window.isMinimized()) core.window.restore()
       core.window.show(); core.window.focus()
       core.window.webContents.send('engine:reveal', agent)
     })
-    notification.show()
-    return true
   })
   // Contrato 6.7, Servidor MCP stcore: per agent card, the `stcore` server the renderer gives its agent (engine-access.ts
   // says what the credential is worth). The server is this app's own CLI (`stcore mcp`), out/cli in dev and

@@ -80,6 +80,6 @@ export function wirePortalAndEdges(core: Core, launches: Launches, { dispatcher 
   // queue); Retomar automação, after the user closed DevTools, gives the page a new generation.
   handle('portal:interrupt', input => { const node = PortalInterruptInput.parse(input); portalBroker.interrupt(node.workspaceId, node.portalId) })
   handle('portal:recover', input => { portalBroker.recover(PortalNode.parse(input)) })
-  return { interruptPortals }
+  return { interruptPortals, portals }
 }
 export type Edges = ReturnType<typeof wirePortalAndEdges>

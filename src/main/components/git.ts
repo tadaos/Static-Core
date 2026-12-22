@@ -2,8 +2,8 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { lstat, open, readFile, readlink, realpath, stat, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import {
-  ComponentGitInput, ComponentGitResult, ComponentGitDiffInput, ComponentGitDiffResult, ComponentGitStatusResult,
-  GIT_DIFF_FILES, GIT_DIFF_LINES, GIT_STATUS_ENTRIES, type ComponentGitEntry
+  ComponentGitBaseRef, ComponentGitBases, ComponentGitInput, ComponentGitResult, ComponentGitDiffInput, ComponentGitDiffResult, ComponentGitStatusResult,
+  GIT_BASES, GIT_DIFF_FILES, GIT_DIFF_LINES, GIT_STATUS_ENTRIES, type ComponentGitEntry
 } from '../../../packages/protocol/components'
 import { GitExecutor, GitFailure, within, type GitOutput } from './git-exec'
 
@@ -33,6 +33,11 @@ type Ctx = { deadline: number, signal?: AbortSignal, forbid: string[] }
 
 const display = (text: string, max: number) => text.replace(/[\p{Cc}\p{Cf}]/gu, '�').slice(0, max)
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
+// E1: an entry's stamp. Work tree: the file's size and mtime (not a proof of content, like revision).
+const stampOf = (text: string) => sha(text).slice(0, 16)
+const fileStamp = async (root: string, raw: string) => {
+  try { const info = await lstat(path.join(root, raw)); return `${info.size}:${info.mtimeMs}` } catch { return 'x' }
+}
 const LETTER: Record<string, ComponentGitEntry['status']> = { M: 'modified', T: 'typechange', A: 'added', D: 'deleted', R: 'renamed', C: 'copied', U: 'unmerged' }
 function translate(error: unknown): Error {
   if (error instanceof GitFailure) {
@@ -323,7 +328,7 @@ export class ComponentGit {
         if (type === '2' && origRaw === undefined) throw new Error('component_git_unavailable')
         const [x, y] = [fields[1][0], fields[1][1]]
         const kind = fields[2].startsWith('S') ? 'submodule' as const : 'file' as const
-        if (x !== '.') add('staged', { status: LETTER[x] ?? 'modified', kind }, rawPath, origRaw)
+        if (x !== '.') add('staged', { status: LETTER[x] ?? 'modified', kind, stamp: stampOf(`${fields[4]} ${fields[7]}`) }, rawPath, origRaw)
         if (y !== '.') { touched.push(rawPath); add('modified', { status: LETTER[y] ?? 'modified', kind }, rawPath) }
       } else if (type === 'u') {
         const parsed = tokens(record, 10)
@@ -339,9 +344,13 @@ export class ComponentGit {
     const revision = createHash('sha256').update(head.oid ?? '-').update('\0').update(head.ref ?? '-').update('\0')
     try { const index = await stat(path.join(repo.gitDir, 'index')); revision.update(`${index.size}:${index.mtimeMs}`) } catch { revision.update('no-index') }
     revision.update('\0').update(raw)
+    const stamps = new Map<string, string>()
     for (const rawPath of touched.slice(0, GIT_STATUS_ENTRIES)) {
-      try { const info = await lstat(path.join(repo.root, rawPath)); revision.update(`\0${info.size}:${info.mtimeMs}`) } catch { revision.update('\0x') }
+      const stamp = await fileStamp(repo.root, rawPath)
+      revision.update(`\0${stamp}`)
+      stamps.set(this.id(repo.worktreeId, rawPath), stampOf(stamp))
     }
+    for (const entry of [...groups.modified, ...groups.untracked, ...groups.conflicted]) entry.stamp = stamps.get(entry.id)
     const value = ComponentGitStatusResult.parse({
       revision: revision.digest('hex'),
       repo: { root: display(repo.root, 4096), repoId: repo.repoId, worktreeId: repo.worktreeId, linked: repo.linked },
@@ -349,6 +358,24 @@ export class ComponentGit {
     })
     for (const [, ref] of refs) if (ref.untracked !== undefined) ref.untracked = value.revision
     return { value, refs }
+  }
+  // E1 (§25.14): the branches a diff may be based on, without the current one. The default (its upstream, else the main
+  // branch) comes first, so the cap never drops it.
+  async bases(cwd: string, signal?: AbortSignal) {
+    try {
+      const ctx: Ctx = { deadline: Date.now() + LOG_MS, signal, forbid: [cwd] }
+      const repo = await this.repo(cwd, ctx, false)
+      const out = await this.bound(repo, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)%00%(HEAD)%00%(upstream)%00%(symref)', 'refs/heads', 'refs/remotes'], ctx)
+      if (out.code !== 0) throw new Error('component_git_unavailable')
+      const refs = out.stdout.toString('utf8').split('\n').filter(Boolean).map(line => line.split('\0'))
+      const current = refs.find(([, head]) => head === '*')
+      const bases = refs.filter(([ref, head, , symref]) => head !== '*' && !symref && ComponentGitBaseRef.safeParse(ref).success).map(([ref]) => ref)
+      const main = refs.find(([ref]) => ref === 'refs/remotes/origin/HEAD')?.[3]
+      const found = [current?.[2], main, 'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master'].find(ref => ref && bases.includes(ref)) ?? null
+      return ComponentGitBases.parse({ bases: [...(found ? [found] : []), ...bases.filter(ref => ref !== found)].slice(0, GIT_BASES), default: found })
+    } catch (error) {
+      throw translate(error)
+    }
   }
   async diff(cwd: string, owner: string, input: ComponentGitDiffInput, signal?: AbortSignal) {
     const params = ComponentGitDiffInput.parse(input)
@@ -359,7 +386,7 @@ export class ComponentGit {
       const fresh = ref?.untracked !== undefined && this.latest.get(`${owner}\0${ref.worktreeId}`) === ref.untracked
       // Shared only between identical requests of the same card on the same reference (path, original path, mark).
       const scope = `${owner}\0${cwd}\0${JSON.stringify(ref ?? null)}\0${fresh}`
-      const key = 'side' in params ? `diff\0${scope}\0${params.side}` : `commit\0${scope}\0${params.commit}`
+      const key = 'side' in params ? `diff\0${scope}\0${params.side}` : 'base' in params ? `base\0${scope}\0${params.base}` : `commit\0${scope}\0${params.commit}`
       const { value, refs } = await this.exec.shared(key, shared => this.computeDiff(cwd, params, ref, fresh, { deadline: Date.now() + DIFF_MS, signal: shared, forbid: [cwd] }), signal)
       this.remember(owner, refs, false)
       return value
@@ -371,7 +398,7 @@ export class ComponentGit {
     const repo = await this.repo(cwd, ctx)
     if (ref && ref.worktreeId !== repo.worktreeId) throw new Error('component_not_found')
     const flags = ['--no-color', '--no-ext-diff', '--no-textconv', '-U3', '--find-renames', '--submodule=short', '--ignore-submodules=dirty']
-    const file = (id: string, raw: string, source: { side: 'worktree' | 'index' } | { commit: string }, kind: 'text' | 'binary' | 'large' | 'directory' | 'submodule' | 'conflict' | 'missing', parsed?: ReturnType<typeof parseDiff>) =>
+    const file = (id: string, raw: string, source: { side: 'worktree' | 'index' } | { commit: string } | { base: string }, kind: 'text' | 'binary' | 'large' | 'directory' | 'submodule' | 'conflict' | 'missing', parsed?: ReturnType<typeof parseDiff>) =>
       ({ value: ComponentGitDiffResult.parse({ id, path: display(raw, 4096), source, kind: parsed?.binary ? 'binary' : kind, hunks: parsed && !parsed.binary ? parsed.hunks : [], truncated: parsed?.truncated ?? false }), refs: [] })
     const patch = async (args: string[]) => {
       try {
@@ -382,6 +409,32 @@ export class ComponentGit {
         if (error instanceof GitFailure && error.reason === 'overflow') return null
         throw error
       }
+    }
+    // The changed files of a --name-status -z listing, with the ids that name them.
+    const listing = async (args: string[]) => {
+      const listed = await this.bound(repo, args, ctx, STATUS_BYTES)
+      if (listed.code !== 0) throw new Error('component_git_unavailable')
+      const records = listed.stdout.toString('utf8').split('\0')
+      const files: ComponentGitEntry[] = []
+      const refs: Array<[string, FileRef]> = []
+      let truncated = false
+      let chars = 0
+      for (let i = 0; i < records.length; i++) {
+        const code = records[i]
+        if (!code || !/^[A-Z]\d*$/.test(code)) continue
+        const two = code[0] === 'R' || code[0] === 'C'
+        const origRaw = two ? records[++i] : undefined
+        const rawPath = records[++i]
+        if (rawPath === undefined) break
+        const id = this.id(repo.worktreeId, rawPath)
+        // A conflicted path is listed twice (U and its work-tree change).
+        if (files.at(-1)?.id === id) continue
+        if (files.length >= GIT_DIFF_FILES || chars + rawPath.length > STATUS_PATH_CHARS) { truncated = true; continue }
+        chars += rawPath.length + (origRaw?.length ?? 0)
+        files.push({ id, path: display(rawPath, 4096), ...(origRaw !== undefined ? { origPath: display(origRaw, 4096) } : {}), status: LETTER[code[0]] ?? 'modified', kind: 'file' })
+        refs.push([id, { worktreeId: repo.worktreeId, raw: rawPath, ...(origRaw !== undefined ? { origRaw } : {}) }])
+      }
+      return { files, refs, truncated }
     }
     if ('side' in params) {
       const id = params.id
@@ -404,6 +457,33 @@ export class ComponentGit {
       if (text === null) return file(id, ref!.raw, { side: params.side }, 'large')
       return file(id, ref!.raw, { side: params.side }, submodule ? 'submodule' : 'text', parseDiff(text, ref!.raw))
     }
+    if ('base' in params) {
+      // The full ref name (schema) resolved to its commit; only object ids reach merge-base and diff.
+      const oid = async (args: string[]) => {
+        const out = await this.bound(repo, args, ctx)
+        const value = out.stdout.toString('utf8').trim()
+        if (out.code !== 0 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value)) throw new Error('component_not_found')
+        return value
+      }
+      const mergeBase = await oid(['merge-base', await oid(['rev-parse', '--verify', '--quiet', '--end-of-options', `${params.base}^{commit}`]), 'HEAD'])
+      if (!ref) {
+        const all = await listing(['diff', '-z', '--name-status', '--no-ext-diff', '--no-textconv', '--find-renames', '--ignore-submodules=dirty', mergeBase, '--'])
+        // Without the index refresh, a file only touched (same content) is listed as modified: a real change is also in
+        // the index against the base or in the status, which refreshes in memory.
+        const real = new Set<string>()
+        for (const [args, from] of [[['diff', '--cached', '-z', '--name-only', '--no-renames', '--ignore-submodules=dirty', mergeBase, '--'], 0], [['status', '--porcelain', '-z', '--untracked-files=no', '--no-renames', '--ignore-submodules=dirty'], 3]] as const) {
+          const out = await this.bound(repo, [...args], ctx, STATUS_BYTES)
+          if (out.code !== 0) throw new Error('component_git_unavailable')
+          for (const record of out.stdout.toString('utf8').split('\0')) real.add(record.slice(from))
+        }
+        const keep = (index: number) => all.files[index].status !== 'modified' || real.has(all.refs[index][1].raw)
+        const files = all.files.filter((_, index) => keep(index)), refs = all.refs.filter((_, index) => keep(index)), truncated = all.truncated
+        for (const [index, entry] of files.entries()) entry.stamp = stampOf(await fileStamp(repo.root, refs[index][1].raw))
+        return { value: ComponentGitDiffResult.parse({ base: params.base, mergeBase, files, truncated }), refs }
+      }
+      const text = await patch(['diff', ...flags, mergeBase, '--', ref.raw, ...(ref.origRaw !== undefined ? [ref.origRaw] : [])])
+      return file(params.id!, ref.raw, { base: params.base }, text === null ? 'large' : 'text', text === null ? undefined : parseDiff(text, ref.raw))
+    }
     // Only an object that is itself a commit: peeled to a commit it must be the very same id (a tag or a tree, or a
     // ref that happens to be named like the hex, is not accepted), and cat-file must call it a commit.
     const peeled = await this.bound(repo, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${params.commit}^{commit}`], ctx)
@@ -417,26 +497,7 @@ export class ComponentGit {
     // A merge is shown against its first parent; a root commit against the empty tree.
     const trees = parent ? [parent, params.commit] : ['--root', params.commit]
     if (!ref) {
-      const listed = await this.bound(repo, ['diff-tree', '-r', '-z', '--no-commit-id', '--name-status', '--find-renames', '--ignore-submodules=dirty', ...trees], ctx, STATUS_BYTES)
-      if (listed.code !== 0) throw new Error('component_git_unavailable')
-      const records = listed.stdout.toString('utf8').split('\0')
-      const files: ComponentGitEntry[] = []
-      const refs: Array<[string, FileRef]> = []
-      let truncated = false
-      let chars = 0
-      for (let i = 0; i < records.length; i++) {
-        const code = records[i]
-        if (!code || !/^[A-Z]\d*$/.test(code)) continue
-        const two = code[0] === 'R' || code[0] === 'C'
-        const origRaw = two ? records[++i] : undefined
-        const rawPath = records[++i]
-        if (rawPath === undefined) break
-        if (files.length >= GIT_DIFF_FILES || chars + rawPath.length > STATUS_PATH_CHARS) { truncated = true; continue }
-        chars += rawPath.length + (origRaw?.length ?? 0)
-        const id = this.id(repo.worktreeId, rawPath)
-        files.push({ id, path: display(rawPath, 4096), ...(origRaw !== undefined ? { origPath: display(origRaw, 4096) } : {}), status: LETTER[code[0]] ?? 'modified', kind: 'file' })
-        refs.push([id, { worktreeId: repo.worktreeId, raw: rawPath, ...(origRaw !== undefined ? { origRaw } : {}) }])
-      }
+      const { files, refs, truncated } = await listing(['diff-tree', '-r', '-z', '--no-commit-id', '--name-status', '--find-renames', '--ignore-submodules=dirty', ...trees])
       return { value: ComponentGitDiffResult.parse({ commit: params.commit, parent, files, truncated }), refs }
     }
     const text = await patch(['diff-tree', '-r', '-p', ...flags, ...trees, '--', ref.raw, ...(ref.origRaw !== undefined ? [ref.origRaw] : [])])

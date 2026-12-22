@@ -3,6 +3,7 @@ import { NodeToolbar, Position, useStoreApi } from '@xyflow/react'
 import { CardMenu, type CardMenuItem } from '../card-title'
 import { createPortal } from 'react-dom'
 import { Context, GridBar, Maximize, OffGrid } from '../cards/context'
+import { canUnload, unloadCard, unloaded } from '../unload'
 import { useContextMenu, type MenuEntry } from './ContextMenu'
 
 const useMaximizable = (id: string) => { const maximize = useContext(Maximize), off = useContext(OffGrid); return maximize && !off.has(id) ? maximize : null }
@@ -27,6 +28,7 @@ export function useCardMenu({ id, title, end, onRename, onOptions, actions = [],
       { label: 'Opções…', onSelect: () => onOptions ? onOptions() : context.options(id) },
       ...actions.map(action => ({ label: action.label, hint: action.title, onSelect: action.run })),
       ...(duplicable ? [{ label: 'Duplicar', hint: 'Cria um card igual ao lado (sem a sessão do agente)', onSelect: () => void context.duplicate?.(id) }] : []),
+      ...(!canUnload(store.getState().nodeLookup.get(id)?.type) ? [] : unloaded.all().has(id) ? [{ label: 'Recarregar', onSelect: () => unloaded.load(id) }] : [{ label: 'Descarregar', hint: 'Encerra a página para poupar memória; o que foi digitado nela e não salvo se perde', onSelect: () => void unloadCard(context.workspace, id, 'click').then(reason => { if (reason) context.error(`${title} continua carregado: ${reason}.`) }, error => context.error(String(error))) }]),
       'separator',
       { label: 'Conectar', children: async () => { const links = entries(context.links(id)); return links.length ? links : [{ label: 'Nenhum outro card neste projeto', disabled: true }] } },
       { label: 'Conexões', disabled: !connections.length, children: async () => entries(connections) },

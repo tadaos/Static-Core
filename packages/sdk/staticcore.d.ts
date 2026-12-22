@@ -54,6 +54,8 @@ export interface ComponentGitEntry {
   id: string, path: string, origPath?: string
   status: 'added' | 'modified' | 'deleted' | 'renamed' | 'copied' | 'typechange' | 'unmerged' | 'untracked'
   kind: 'file' | 'directory' | 'submodule'
+  // Changes when the file does; absent in a commit's list.
+  stamp?: string
 }
 export interface ComponentGitStatus {
   revision: string
@@ -69,7 +71,7 @@ export interface ComponentGitLine { type: 'context' | 'add' | 'del', old: number
 export interface ComponentGitHunk { hunkId: string, header: string, section: string, oldStart: number, oldLines: number, newStart: number, newLines: number, lines: ComponentGitLine[] }
 export interface ComponentGitFileDiff {
   id: string, path: string
-  source: { side: 'worktree' | 'index' } | { commit: string }
+  source: { side: 'worktree' | 'index' } | { commit: string } | { base: string }
   kind: 'text' | 'binary' | 'large' | 'directory' | 'submodule' | 'conflict' | 'missing'
   hunks: ComponentGitHunk[], truncated: boolean
 }
@@ -86,6 +88,10 @@ export interface ComponentGitLog {
 export interface ComponentGitEvent { revision: string | null, watching: boolean, target: string | null }
 export interface ComponentGitTargets { targets: { id: string, label: string, bound: boolean }[], bound: string | null }
 export interface ComponentGitCommitFiles { commit: string, parent: string | null, files: ComponentGitEntry[], truncated: boolean }
+// git.bases: full branch names (refs/heads/…, refs/remotes/…) other than the current one; default = its upstream, else the
+// main branch. git.diff({base}): the work tree against the merge base of HEAD and that branch (untracked files left out).
+export interface ComponentGitBases { bases: string[], default: string | null }
+export interface ComponentGitBaseFiles { base: string, mergeBase: string, files: ComponentGitEntry[], truncated: boolean }
 
 export interface ComponentExposeResult { key: string, bytes: number, revision: number, dropped?: true }
 export interface ComponentExposeListed { key: string, bytes: number, updatedAt: number, revision: number }
@@ -131,6 +137,9 @@ export interface StaticCore {
     diff(options: { id: string, side: 'worktree' | 'index' }): Promise<ComponentGitFileDiff>
     diff(options: { commit: string }): Promise<ComponentGitCommitFiles>
     diff(options: { commit: string, id: string }): Promise<ComponentGitFileDiff>
+    bases(): Promise<ComponentGitBases>
+    diff(options: { base: string }): Promise<ComponentGitBaseFiles>
+    diff(options: { base: string, id: string }): Promise<ComponentGitFileDiff>
   }
   storage: { get(key: string): Promise<unknown>, set(key: string, value: unknown): Promise<unknown>, remove(key: string): Promise<unknown> }
   http: { request(options: { url: string, method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', headers?: Record<string, string>, body?: string }): Promise<unknown> }

@@ -7,7 +7,7 @@ import { Modal } from './Modal'
 
 // Configurações (spec §10): Temas and Conexões. Templates stay out (an open decision, §13). The theme
 // editor opens its own dialog from here.
-const TABS = [['themes', 'Temas'], ['connections', 'Conexões'], ['usage', 'Uso das IAs']] as const
+const TABS = [['themes', 'Temas'], ['connections', 'Conexões'], ['usage', 'Uso das IAs'], ['notifications', 'Notificações']] as const
 type Tab = typeof TABS[number][0]
 export function Settings({ workspace, onClose, onThemeEditor, onConnectionsChanged }: { workspace?: Workspace; onClose(): void; onThemeEditor(): void; onConnectionsChanged(workspaceId: string, layout: Workspace['layout']): void }) {
   const [tab, setTab] = useState<Tab>('themes')
@@ -41,6 +41,10 @@ export function Settings({ workspace, onClose, onThemeEditor, onConnectionsChang
       <h3 className="settings-title">Uso das IAs</h3>
       <UsageProviders/>
     </div>}
+    {tab === 'notifications' && <div role="tabpanel" id="settings-panel-notifications" aria-labelledby="settings-tab-notifications" className="settings-panel">
+      <h3 className="settings-title">Notificações</h3>
+      <Notifications/>
+    </div>}
     <div className="modal-actions"><button type="submit">Fechar</button></div>
   </Modal>
 }
@@ -61,6 +65,16 @@ function UsageProviders() {
     <ul className="settings-connections">{providers.map(provider => <li key={provider.id}>
       <label><input type="checkbox" checked={provider.enabled} onChange={event => toggle(provider.id, event.target.checked)}/> <b>{provider.name}</b></label>
     </li>)}</ul></>
+}
+
+// D2: the one preference of every system notification the app gives, kept in main.
+function Notifications() {
+  const [enabled, setEnabled] = useState<boolean | null>(null), [error, setError] = useState('')
+  useEffect(() => { void api.notificationsEnabled().then(setEnabled, () => setError('Não foi possível ler a preferência.')) }, [])
+  const toggle = (value: boolean) => { setError(''); void api.notificationsSet(value).then(setEnabled, () => setError('A preferência não foi salva; nada mudou.')) }
+  return <>{error && <p className="modal-error" role="alert">{error}</p>}
+    {enabled !== null && <label><input type="checkbox" checked={enabled} onChange={event => toggle(event.target.checked)}/> <b>Notificações do sistema</b></label>}
+    <p>Avisa pelo Windows quando um agente espera a sua resposta fora da sua vista ou quando você pediu para ser avisado. Desligadas, tudo fica só na caixa de entrada.</p></>
 }
 
 // The current workspace's connections (5.34: each one is the whole permission between its two cards) and Remover,

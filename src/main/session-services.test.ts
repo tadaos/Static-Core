@@ -50,8 +50,8 @@ it('5.62: create beside the caller and linked, write without revision, edit the 
   const shell=registry.create(ws.id,'pwsh'), agent=registry.create(ws.id,'claude'), other=registry.create(ws.id,'codex'); agent.shellId=shell.id
   const card=randomUUID(), loose=randomUUID()
   store.saveLayout(ws.id,{nodes:[{id:card,type:'terminal',schemaVersion:1,position:{x:500,y:100},data:{title:'Claude 1',sessionId:shell.id}},{id:loose,type:'note',schemaVersion:1,position:{x:0,y:0},data:{title:'Plano'}}],edges:[]})
-  const told:string[][]=[]
-  const services=sessionServices(store,requests,()=>[],undefined,(title,body)=>{told.push([title,body])})
+  const told:unknown[]=[]
+  const services=sessionServices(store,requests,()=>[],undefined,(notice,title)=>{told.push([notice,title]);return false})
   requests.connections=(origin,target)=>store.workspace(ws.id).layout.edges.some(edge=>edge.target===card && edge.source===target) && origin!==other.id
   try {
     // The name another card has gets a suffix; the note sits left of the caller's card, linked to it.
@@ -74,9 +74,14 @@ it('5.62: create beside the caller and linked, write without revision, edit the 
     expect(store.workspace(ws.id).layout.edges.some(e=>e.source===noteId)).toBe(false)
     expect(store.db.prepare('SELECT 1 FROM notes WHERE id=?').get(noteId)).toBeUndefined()
     expect(()=>services(agent,'note.read',{noteId})).toThrow('not found')
-    expect(services(agent,'notify',{message:'pronto'})).toEqual({ok:true})
-    expect(told).toEqual([['staticCore','Claude 1: pronto']])
+    expect(services(agent,'notify',{message:'pronto'})).toEqual({ok:true,pushed:false})
+    expect(told).toEqual([[{workspace:ws.id,node:card,text:'pronto',at:expect.any(Number)},'Claude 1']])
     expect(()=>services(agent,'notify',{message:'x'.repeat(501)})).toThrow()
+    for(let n=0;n<4;n++) services(agent,'notify',{message:'pronto'})
+    expect(()=>services(agent,'notify',{message:'pronto'})).toThrow('Notification limit reached')
+    expect(told).toHaveLength(5)
+    // Another card has its own limit.
+    expect(services(other,'notify',{message:'oi'})).toEqual({ok:true,pushed:false})
     // A session with no card on the canvas cannot place a note.
     expect(()=>services(other,'note.create',{})).toThrow('not on the canvas')
   } finally {registry.close();store.close()}

@@ -660,9 +660,13 @@ export type ComponentGitInput = z.input<typeof ComponentGitInput>
 // commit's file list); a commit only by its full object id. No path, ref, option or patch ever comes from the caller.
 export const ComponentGitFileId = z.string().regex(/^[a-f0-9]{32}$/)
 export const ComponentGitOid = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
+// E1 (§25.14): the one ref a caller names, a full branch name (git.bases lists them). Always starting with refs/, it can
+// never read as an option, nor as a revision expression.
+export const ComponentGitBaseRef = z.string().max(512).regex(/^refs\/(?:heads|remotes)\/[^\p{Cc}\p{Cf} ~^:?*[\\]+$/u).refine(value => !value.includes('..') && !value.includes('@{'))
 export const ComponentGitDiffInput = z.union([
   z.object({ id: ComponentGitFileId, side: z.enum(['worktree', 'index']) }).strict(),
-  z.object({ commit: ComponentGitOid, id: ComponentGitFileId.optional() }).strict()
+  z.object({ commit: ComponentGitOid, id: ComponentGitFileId.optional() }).strict(),
+  z.object({ base: ComponentGitBaseRef, id: ComponentGitFileId.optional() }).strict()
 ])
 export type ComponentGitDiffInput = z.input<typeof ComponentGitDiffInput>
 const request =z.object({ version: z.literal(1), kind: z.literal('request'), requestId: z.string().uuid() })
@@ -687,6 +691,7 @@ export const ComponentRequest = z.discriminatedUnion('method', [
   request.extend({ method: z.literal('git.log'), params: ComponentGitInput }).strict(),
   request.extend({ method: z.literal('git.status'), params: empty }).strict(),
   request.extend({ method: z.literal('git.diff'), params: ComponentGitDiffInput }).strict(),
+  request.extend({ method: z.literal('git.bases'), params: empty }).strict(),
   // GT2 (§25.12): the terminals linked to this card by an edge, and the card's explicit choice (null = workspace).
   request.extend({ method: z.literal('git.targets'), params: empty }).strict(),
   request.extend({ method: z.literal('git.bind'), params: z.object({ target: z.string().regex(/^[a-f0-9]{24}$/).nullable() }).strict() }).strict(),
@@ -750,7 +755,9 @@ export const ComponentGitEntry = z.object({
   path: gitText(4096),
   origPath: gitText(4096).optional(),
   status: ComponentGitEntryStatus,
-  kind: z.enum(['file', 'directory', 'submodule'])
+  kind: z.enum(['file', 'directory', 'submodule']),
+  // E1: changes when the file does (work tree: size and mtime; staged: mode and blob). Absent in a commit's list.
+  stamp: z.string().regex(/^[a-f0-9]{16}$/).optional()
 }).strict()
 export type ComponentGitEntry = z.infer<typeof ComponentGitEntry>
 export const ComponentGitRepo = z.object({
@@ -797,7 +804,7 @@ export const ComponentGitHunk = z.object({
 export const ComponentGitFileDiff = z.object({
   id: ComponentGitFileId,
   path: gitText(4096),
-  source: z.union([z.object({ side: z.enum(['worktree', 'index']) }).strict(), z.object({ commit: ComponentGitOid }).strict()]),
+  source: z.union([z.object({ side: z.enum(['worktree', 'index']) }).strict(), z.object({ commit: ComponentGitOid }).strict(), z.object({ base: ComponentGitBaseRef }).strict()]),
   kind: z.enum(['text', 'binary', 'large', 'directory', 'submodule', 'conflict', 'missing']),
   hunks: z.array(ComponentGitHunk).max(GIT_DIFF_LINES),
   truncated: z.boolean()
@@ -808,7 +815,17 @@ export const ComponentGitCommitFiles = z.object({
   files: z.array(ComponentGitEntry).max(GIT_DIFF_FILES),
   truncated: z.boolean()
 }).strict()
-export const ComponentGitDiffResult = z.union([ComponentGitFileDiff, ComponentGitCommitFiles])
+// E1: the work tree against the merge base of HEAD and the chosen branch (the branch's commits and what is uncommitted in
+// tracked files).
+export const ComponentGitBaseFiles = z.object({
+  base: ComponentGitBaseRef,
+  mergeBase: ComponentGitOid,
+  files: z.array(ComponentGitEntry).max(GIT_DIFF_FILES),
+  truncated: z.boolean()
+}).strict()
+export const GIT_BASES = 500
+export const ComponentGitBases = z.object({ bases: z.array(ComponentGitBaseRef).max(GIT_BASES), default: ComponentGitBaseRef.nullable() }).strict()
+export const ComponentGitDiffResult = z.union([ComponentGitFileDiff, ComponentGitCommitFiles, ComponentGitBaseFiles])
 export type ComponentGitDiffResult = z.infer<typeof ComponentGitDiffResult>
 export const ComponentResponse = z.object({
   version: z.literal(1),

@@ -276,6 +276,11 @@ export class ComponentActions {
     return [...this.entries.values()].filter(each => !each.direct && each.proposal.state === 'pending' && each.proposal.target.workspaceId === workspaceId)
       .sort((a, b) => a.proposal.createdAt - b.proposal.createdAt).map(each => ({ ...each.proposal }))
   }
+  // Whether a card has an action waiting for the user or being sent.
+  acting(workspaceId: string, nodeId: string) {
+    this.sweep()
+    return [...this.entries.values()].some(({ proposal }) => proposal.target.workspaceId === workspaceId && proposal.target.nodeId === nodeId && (proposal.state === 'pending' || proposal.state === 'sending'))
+  }
   // Receipts by actor (an agent's own, stcore component act --status / actions) or by card (the component's own).
   status(workspaceId: string, actor: ComponentActionActor, nodeId: string, requestId: string) {
     this.sweep()

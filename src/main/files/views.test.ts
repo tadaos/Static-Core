@@ -148,6 +148,11 @@ it('routes one Portal and two Arquivo tickets and binds requests and viewer mess
     expect(proposalGuest.destroyed).toBe(false)
     views.revoke(a, proposalId)
     expect((await routeProposal(new Request(proposalUrl))).status).toBe(403)
+    // A preview that went down comes back without the automatic read of the rest of a large workbook.
+    expect(new URL(guestB.mainFrame.url).searchParams.get('rest')).toBeNull()
+    guestB.emit('render-process-gone')
+    const again = views.reserve({ ...b, revision: revB })
+    expect(new URL(attach(again.src, again.partition).mainFrame.url).searchParams.get('rest')).toBe('0')
   } finally {
     views.close()
     gate.close()

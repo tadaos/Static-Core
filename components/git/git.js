@@ -5,6 +5,9 @@
 // (GT2, on('git')) says when the revision moved and which terminal (if any) the repository follows; while it is not
 // watching, Atualizar, the workspace event and coming back to the window (after 15 s) re-read.
 // Exposes: status, changes, log (first page), requests, and diff.<id> only when an agent asks by message.
+// Review (E1): the diff may be read against a base branch; a click on a line writes a comment, a file may be marked as
+// reviewed, and the pending comments go in one request to a linked agent (review.<id> exposed, agents.dispatch pointing at
+// it). Comments and marks are kept in the component's storage, per worktree.
 const M = globalThis.GitModel
 const $ = id => document.getElementById(id)
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -16,11 +19,17 @@ const S = {
   phase: 'bridge', // bridge | loading | ok | norepo | nogit | refused | denied | error
   problem: '', problemError: null, status: null, sampledAt: 0, tab: 'changes', inFlight: false, again: false, epoch: 0, note: '',
   sel: null, // { group, id }: the file shown in Alterações
+  scope: 'work', base: noBase(), // Alterações: what is not committed, or everything since a base branch
+  draft: null, // the comment being written on a diff line: an anchor (M.anchorFor) plus scope and text
+  edit: null, // the pending comment being edited: { id, text }
+  agents: null, agentsProblem: '', // agents.targets(), read when Comentários opens
+  sent: null, reviewNote: '', // the request on its way: { requestId, label, key, ids, review }
   diffToken: 0, diffRev: '',
   log: { commits: [], next: null, head: null, loading: false, error: '', oid: undefined, token: 0 },
   open: null // the commit expanded in Histórico: { hash, files, truncated, error, sel }
 }
 
+function noBase() { return { list: null, ref: null, mergeBase: '', files: null, truncated: false, error: '', token: 0 } }
 function el(tag, className, text) {
   const node = document.createElement(tag)
   if (className) node.className = className
@@ -42,7 +51,8 @@ async function again(call) {
 const api = {
   status: () => again(() => window.staticcore.git.status()),
   diff: options => again(() => window.staticcore.git.diff(options)),
-  log: options => again(() => window.staticcore.git.log(options))
+  log: options => again(() => window.staticcore.git.log(options)),
+  bases: () => again(() => window.staticcore.git.bases())
 }
 
 // ---- What agents read -------------------------------------------------------------------------------------------------
@@ -140,13 +150,17 @@ async function refresh(reason) {
     try { status = M.parseStatus(await api.status()) } catch (error) { return epoch === S.epoch ? fail(error) : undefined }
     if (epoch !== S.epoch) return
     if (!status) return fail(new Error('component_protocol_invalid'))
+    await loadReview(status.worktreeId)
+    if (epoch !== S.epoch) return
     const previous = S.status
     S.status = status; S.phase = 'ok'; S.problem = ''; S.problemError = null; S.sampledAt = Date.now(); S.note = ''
     // The selection survives while the file is still in its group; its diff is re-read when the snapshot changed.
-    if (S.sel && !status[S.sel.group].some(entry => entry.id === S.sel.id)) S.sel = null
+    if (S.scope === 'work' && S.sel && !entryOf(S.sel)) S.sel = null
     if (!previous || previous.revision !== status.revision) dropAgentDiffs()
     publishState()
-    if (S.sel && (!previous || previous.revision !== status.revision || S.diffRev === '')) void loadDiff()
+    if (S.tab === 'review' && (!previous || previous.revision !== status.revision)) void openReview()
+    if (S.scope === 'base') void loadBase(reason !== 'watch')
+    else if (S.sel && (!previous || previous.revision !== status.revision || S.diffRev === '')) void loadDiff()
     // The log follows HEAD: read again only when it moved (or never read).
     const oid = status.head.oid || ''
     if (S.log.oid !== oid) void loadLog(false)
@@ -161,7 +175,7 @@ function fail(error) {
   S.problem = found.text; S.problemError = error; S.sampledAt = Date.now()
   if (S.status && found.phase === 'error') { S.note = found.text; return }
   S.phase = found.phase; S.status = null; S.sel = null; S.log = { commits: [], next: null, head: null, loading: false, error: '', oid: undefined, token: S.log.token + 1 }
-  S.open = null
+  S.open = null; S.base = { ...noBase(), token: S.base.token + 1 }
   dropAgentDiffs(); publishState()
 }
 
@@ -177,7 +191,8 @@ async function loadTargets() {
 // is void. What is on screen is dropped and the status and the log are read again.
 function resetBinding() {
   S.epoch++; S.diffToken++; S.log.token++
-  S.status = null; S.sel = null; S.open = null; S.diffRev = ''; S.note = ''
+  S.status = null; S.sel = null; S.open = null; S.diffRev = ''; S.note = ''; S.draft = null; S.edit = null
+  S.base = { ...noBase(), token: S.base.token + 1 }
   S.log = { commits: [], next: null, head: null, loading: false, error: '', oid: undefined, token: S.log.token + 1 }
   changes = null; logView = null
   dropAgentDiffs()
@@ -243,7 +258,8 @@ function subscribe() {
 
 // ---- Diff view (virtualized by row) -----------------------------------------------------------------------------------
 let charWidth = 7.3
-function createDiffView(host) {
+// opts (Alterações only): onLine(diff, hunk, at) on a click in a line, marked(key) for the lines with a comment, extra(head).
+function createDiffView(host, opts = {}) {
   let observer = null, rows = [], maxLen = 0, diff = null, folded = new Set(), scroll, size, win, raf = 0
   const rowEl = row => {
     if (row.kind === 'hunk') {
@@ -253,6 +269,10 @@ function createDiffView(host) {
       return node
     }
     const node = el('div', 'dr ' + row.type)
+    if (opts.onLine) {
+      node.dataset.at = row.hunk + ':' + row.at; node.tabIndex = 0; node.title = 'Comentar esta linha'
+      if (opts.marked(M.lineKey(diff.path, diff.hunks[row.hunk].lines[row.at]))) node.classList.add('cmt')
+    }
     node.append(el('span', 'g', row.type === 'add' ? String(row.new ?? '') : String(row.old ?? '')), el('span', 's', row.type === 'add' ? '+' : row.type === 'del' ? '−' : ' '), el('span', 'x', row.text))
     return node
   }
@@ -286,6 +306,7 @@ function createDiffView(host) {
     if (diff.hunks.length > 1) {
       head.append(button('btn', 'dobrar', () => { folded = new Set(diff.hunks.map((_, index) => index)); layout() }, 'Dobrar todos os trechos'), button('btn', 'abrir', () => { folded = new Set(); layout() }, 'Abrir todos os trechos'))
     }
+    if (opts.extra) opts.extra(head)
     host.append(head)
     const note = M.diffNote(diff)
     if (note || !diff.hunks.length) { host.append(el('div', 'dn', note || 'Sem mudança de conteúdo (por exemplo, só o modo do arquivo).')); return }
@@ -301,11 +322,16 @@ function createDiffView(host) {
     scroll.tabIndex = 0; scroll.setAttribute('aria-label', 'Diff de ' + diff.path)
     size.append(win); scroll.append(size); host.append(scroll)
     scroll.addEventListener('scroll', schedule)
-    scroll.addEventListener('click', event => { const node = event.target.closest && event.target.closest('[data-hunk]'); if (node) toggle(Number(node.dataset.hunk)) })
-    scroll.addEventListener('keydown', event => {
-      const node = event.target.closest && event.target.closest('[data-hunk]')
-      if (node && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); toggle(Number(node.dataset.hunk)) }
-    })
+    const act = event => {
+      const node = event.target.closest && event.target.closest('[data-hunk],[data-at]')
+      if (!node) return
+      if (node.dataset.hunk) return toggle(Number(node.dataset.hunk))
+      const [hunk, at] = node.dataset.at.split(':').map(Number)
+      opts.onLine(diff, hunk, at)
+    }
+    // Selecting text to copy is not a click on the line.
+    scroll.addEventListener('click', event => { if (getSelection().isCollapsed) act(event) })
+    scroll.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); act(event) } })
     if ('ResizeObserver' in window) { observer = new ResizeObserver(() => { if (scroll.clientHeight) layout() }); observer.observe(scroll) }
     layout()
     if (before && before.id === diff.id) { scroll.scrollTop = before.top; scroll.scrollLeft = before.left; paint() }
@@ -317,13 +343,13 @@ function createDiffView(host) {
     diff.hunks.forEach((hunk, index) => { if (folded.has(index)) kept.add(hunk.hunkId) })
     return { id: diff.id, top: scroll ? scroll.scrollTop : 0, left: scroll ? scroll.scrollLeft : 0, seen, folded: kept }
   }
-  return { show, snapshot }
+  return { show, snapshot, repaint: paint }
 }
 
 // ---- Alterações ----------------------------------------------------------------------------------------------------------
 let changes = null // { files, view } while the Alterações split is on screen
 function groupLetter(entry, group) { return group === 'untracked' ? '?' : M.STATUS_LETTER[entry.status] || 'M' }
-function fileList(host, groups, selected, onPick, keyOf) {
+function fileList(host, groups, selected, onPick, keyOf, seen = () => false) {
   const held = document.activeElement && host.contains(document.activeElement) ? document.activeElement.dataset.key : null
   host.replaceChildren()
   for (const group of groups) {
@@ -339,6 +365,7 @@ function fileList(host, groups, selected, onPick, keyOf) {
       if (selected === key) node.setAttribute('aria-current', 'true')
       node.append(el('span', 'l ' + (group.key === 'untracked' ? 'untr' : letter), letter), el('span', 'p', M.entryLabel(entry)))
       node.title = M.entryLabel(entry)
+      if (seen(group.key, entry)) { node.classList.add('seen'); node.append(el('span', 'ok', '✓ revisado')) }
       host.append(node)
     }
     if (group.total > group.entries.length) host.append(el('div', 'more', 'Mostrando ' + group.entries.length + ' de ' + group.total + '; o limite do host cortou a lista.'))
@@ -346,26 +373,85 @@ function fileList(host, groups, selected, onPick, keyOf) {
   if (held) { const again = [...host.querySelectorAll('[data-key]')].find(node => node.dataset.key === held); if (again) again.focus({ preventScroll: true }) }
 }
 const changeKey = (group, entry) => group + ':' + entry.id
+// The groups of the current scope, and the entry a selection names in them.
+function groupsNow() {
+  if (S.scope === 'work') return M.GROUPS.map(group => ({ key: group.key, label: group.label, entries: S.status[group.key], total: S.status.counts[group.key] }))
+  const files = S.base.files || []
+  return [{ key: 'base', label: 'Desde ' + M.baseLabel(S.base.ref), entries: files, total: files.length + (S.base.truncated ? 1 : 0) }]
+}
+function entryOf(sel) { const group = groupsNow().find(each => each.key === sel.group); return group && group.entries.find(each => each.id === sel.id) }
+async function loadBase(relist) {
+  const B = S.base, token = ++B.token
+  try {
+    if (relist || !B.list) {
+      const found = M.parseBases(await api.bases())
+      if (B !== S.base || token !== B.token) return
+      if (!found) throw new Error('component_protocol_invalid')
+      B.list = found.bases
+      if (!found.bases.includes(B.ref)) { B.ref = found.default || found.bases[0] || null; B.files = null }
+    }
+    if (B.ref) {
+      const result = M.parseBaseFiles(await api.diff({ base: B.ref }))
+      if (B !== S.base || token !== B.token) return
+      if (!result) throw new Error('component_protocol_invalid')
+      Object.assign(B, result)
+    }
+    B.error = B.ref ? '' : 'Não há outra branch para comparar.'
+  } catch (error) {
+    if (B !== S.base || token !== B.token) return
+    B.files = null
+    B.error = M.code(error) === 'component_not_found' ? 'Esta base não tem um ponto em comum com a branch atual.' : M.problem(error).text
+  }
+  if (S.scope !== 'base' || !S.status) return
+  if (S.sel && !entryOf(S.sel)) clearSelection()
+  render()
+  if (S.sel) void loadDiff()
+}
+function clearSelection() {
+  S.sel = null; S.diffToken++
+  if (changes) changes.view.show({ phase: 'idle', text: 'Escolha um arquivo para ver o diff.' })
+}
+// Both ways read again: the status and the base listing hand out what the file ids mean.
+function setScope(scope, ref) {
+  S.scope = scope
+  if (ref) { S.base.ref = ref; S.base.files = null; S.base.token++ }
+  clearSelection(); render(); void refresh('scope')
+}
+function renderScope() {
+  $('scope').hidden = S.phase !== 'ok' || S.tab !== 'changes'
+  $('scope-kind').value = S.scope
+  const select = $('scope-base'), list = S.base.list || []
+  select.hidden = S.scope !== 'base' || !list.length
+  if (S.baseList !== list) { S.baseList = list; select.replaceChildren(...list.map(ref => { const option = el('option', '', M.baseLabel(ref)); option.value = ref; return option })) }
+  select.value = S.base.ref || ''
+}
 function renderChanges() {
   const body = $('body')
   if (!changes || body.dataset.view !== 'changes') {
     body.replaceChildren(); body.dataset.view = 'changes'
-    const split = el('div', 'split'), files = el('div', 'pane files'), host = el('div', 'pane dv')
+    const split = el('div', 'split'), files = el('div', 'pane files'), pane = el('div', 'pane dv'), host = el('div', 'dv grow'), compose = el('div', '')
+    pane.append(host, compose)
     files.setAttribute('aria-label', 'Arquivos alterados')
-    split.append(files, host); body.append(split)
-    changes = { files, view: createDiffView(host), host }
+    split.append(files, pane); body.append(split)
+    changes = { files, view: createDiffView(host, { onLine: startComment, marked: key => !!S.status && review().comments.some(each => each.key === key), extra: seenButton }), compose, shown: null }
+    renderDraft()
     changes.view.show({ phase: 'idle', text: 'Escolha um arquivo para ver o diff.' })
     if (S.sel) void loadDiff()
   }
-  const status = S.status
-  fileList(changes.files, M.GROUPS.map(group => ({ key: group.key, label: group.label, entries: status[group.key], total: status.counts[group.key] })), S.sel ? changeKey(S.sel.group, { id: S.sel.id }) : null,
-    (group, entry) => { S.sel = { group, id: entry.id }; renderChanges(); void loadDiff() }, changeKey)
+  fileList(changes.files, groupsNow(), S.sel ? changeKey(S.sel.group, { id: S.sel.id }) : null,
+    (group, entry) => { S.sel = { group, id: entry.id }; renderChanges(); void loadDiff() }, changeKey, isSeen)
+  if (S.scope === 'base' && !(S.base.files && S.base.files.length)) changes.files.append(el('div', 'dn' + (S.base.error ? ' bad' : ''), S.base.error || (S.base.files ? 'Nenhuma diferença desde a base.' : 'Comparando com a base…')))
 }
 async function loadDiff() {
   if (!S.sel || !changes) return
   const token = ++S.diffToken, sel = S.sel
-  const entry = S.status && S.status[sel.group].find(each => each.id === sel.id)
+  // What the diff on screen is of, as it was when asked for: a mark or a comment made on it never names a newer version.
+  const entry = S.status && entryOf(sel)
   if (!entry) return
+  const shown = { entry, seenKey: seenKey(sel.group, entry), of: {
+    scope: sel.group === 'base' ? 'desde ' + M.baseLabel(S.base.ref) : sel.group === 'staged' ? 'staged' : 'não commitado',
+    tree: sel.group === 'staged' ? 'index' : 'worktree', stamp: entry.stamp, ...(sel.group === 'base' ? { base: S.base.ref } : {})
+  } }
   S.diffRev = S.status.revision
   // The same file read again (the watch saw a new revision): the old diff stays on screen until the new one arrives and
   // keeps its scroll and folded hunks (by hunkId).
@@ -373,15 +459,212 @@ async function loadDiff() {
   const restore = kept && kept.id === sel.id ? kept : null
   if (!restore) changes.view.show({ phase: 'idle', text: 'Carregando o diff…' })
   try {
-    const diff = M.parseDiff(await api.diff({ id: sel.id, side: sel.group === 'staged' ? 'index' : 'worktree' }))
+    const diff = M.parseDiff(await api.diff(sel.group === 'base' ? { base: S.base.ref, id: sel.id } : { id: sel.id, side: sel.group === 'staged' ? 'index' : 'worktree' }))
     if (token !== S.diffToken || !changes) return
     if (!diff) return changes.view.show({ phase: 'error', text: 'O host respondeu um diff que não é válido.' })
+    changes.shown = shown
     changes.view.show({ phase: 'ok', diff, title: M.entryLabel(entry), restore })
   } catch (error) {
     if (token !== S.diffToken || !changes) return
     if (M.code(error) === 'component_not_found') { S.sel = null; S.note = 'O arquivo mudou; a lista foi relida.'; changes.view.show({ phase: 'idle', text: 'Escolha um arquivo para ver o diff.' }); void refresh('stale'); return }
     changes.view.show({ phase: 'error', text: M.problem(error).text })
   }
+}
+
+// ---- Revisão: marks, comments and the request to an agent ------------------------------------------------------------------
+// worktreeId → { id, comments, seen: Map(seenKey → stamp), known, marks (M.mergeReview), synced, unsaved, queue }.
+const reviews = new Map()
+const review = () => reviews.get(S.status.worktreeId)
+// Runs before a status is shown.
+async function loadReview(id) {
+  if (!reviews.has(id)) reviews.set(id, { id, comments: [], seen: new Map(), known: new Set(), marks: new Map(), synced: false, unsaved: false, queue: Promise.resolve() })
+  const R = reviews.get(id)
+  if (!R.synced) await syncReview(R, R.unsaved)
+}
+// Reads what is stored, merges and, with `write`, stores the result; one at a time. Nothing is written with a request on
+// its way: a storage write voids the approval the person is looking at (§22). settle writes then.
+function syncReview(R, write) {
+  return R.queue = R.queue.then(async () => {
+    const key = 'review.' + R.id, shown = JSON.stringify(R.comments)
+    try {
+      Object.assign(R, M.mergeReview(M.parseReview(await window.staticcore.storage.get(key)), R))
+      R.synced = true
+      if (write && !S.sent) {
+        const ids = R.comments.map(each => each.id), marks = [...R.marks]
+        await window.staticcore.storage.set(key, M.storedReview(R.comments, R.seen))
+        R.known = new Set(ids)
+        for (const [mark, stamp] of marks) if (R.marks.get(mark) === stamp) R.marks.delete(mark)
+        R.unsaved = false
+      }
+    } catch { R.unsaved = true }
+    if (S.status && review() === R && JSON.stringify(R.comments) !== shown) redrawReview()
+  })
+}
+const saveReview = R => syncReview(R, true)
+// The stamps now of the files with comments: from the status and, for comments made against a base, its listing.
+async function readStamps() {
+  const status = S.status, stamps = new Map()
+  for (const group of M.GROUPS) for (const entry of status[group.key]) stamps.set((group.key === 'staged' ? 'index:' : 'worktree:') + entry.path, entry.stamp)
+  for (const base of new Set(review().comments.map(each => each.base).filter(Boolean))) {
+    try { for (const entry of M.parseBaseFiles(await api.diff({ base })).files) stamps.set('worktree:' + entry.path, entry.stamp) } catch { /* the base is gone: its comments read as outdated */ }
+  }
+  if (S.status === status) S.stamps = stamps
+}
+// A mark is of one diff of the file (side, or merge base) at one stamp: another stamp means it changed again.
+const seenKey = (group, entry) => (group === 'base' ? S.base.mergeBase : group === 'staged' ? 'index' : 'worktree') + ':' + entry.path
+const isSeen = (group, entry) => !!entry.stamp && review().seen.get(seenKey(group, entry)) === entry.stamp
+function seenButton(head) {
+  const { entry, seenKey: key } = changes.shown, R = review()
+  if (!entry.stamp) return
+  const label = () => (R.seen.get(key) === entry.stamp ? '✓ revisado' : 'marcar revisado')
+  const node = button('btn', label(), () => {
+    const on = R.seen.get(key) !== entry.stamp
+    R.marks.set(key, on ? entry.stamp : '')
+    if (on) R.seen.set(key, entry.stamp); else R.seen.delete(key)
+    void saveReview(R)
+    node.textContent = label(); render()
+  })
+  head.append(node)
+}
+function startComment(diff, hunk, at) {
+  // Text already typed moves to the new line instead of being lost.
+  S.draft = { ...M.anchorFor(diff, hunk, at), ...changes.shown.of, text: S.draft ? S.draft.text : '' }
+  renderDraft()
+}
+function editor(text, onInput, onSave, onCancel) {
+  const box = el('div', 'ed'), area = el('textarea'), row = el('div', 'row')
+  area.value = text; area.maxLength = M.COMMENT_CHARS; area.rows = 3; area.setAttribute('aria-label', 'Comentário'); area.placeholder = 'Comentário para o agente'
+  const save = () => { if (area.value.trim()) onSave(area.value.trim()) }
+  area.addEventListener('input', () => onInput(area.value))
+  area.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); save() }
+    if (event.key === 'Escape') { event.stopPropagation(); onCancel() }
+  })
+  row.append(button('btn', 'Salvar', save), button('btn', 'Cancelar', onCancel), el('span', 'mu', 'Ctrl+Enter salva'))
+  box.append(area, row)
+  setTimeout(() => { if (area.isConnected) area.focus() })
+  return box
+}
+function renderDraft() {
+  if (!changes) return
+  changes.compose.replaceChildren()
+  if (!S.draft) return
+  const close = () => { S.draft = null; renderDraft(); changes.view.repaint(); render() }
+  const box = el('div', 'compose')
+  box.append(el('div', 'at', M.anchorLabel(S.draft)), el('pre', 'ex', S.draft.excerpt.join('\n')),
+    editor(S.draft.text, text => { S.draft.text = text }, text => { const at = Date.now(); review().comments.push({ ...S.draft, text, at, id: at.toString(36) + Math.random().toString(36).slice(2, 8) }); void saveReview(review()); S.reviewNote = ''; close() }, close))
+  changes.compose.append(box)
+}
+const locked = comment => !!S.sent && S.sent.ids.has(comment.id)
+function renderReview(force) {
+  const body = $('body')
+  if (!force && body.dataset.view === 'review') return
+  body.dataset.view = 'review'
+  const R = review(), comments = R.comments, wrap = el('div', 'logwrap'), bar = el('div', 'send')
+  if (!comments.length) wrap.append(el('div', 'msg', 'Nenhum comentário pendente. Em Alterações, clique numa linha do diff para comentar.'))
+  for (const comment of comments) {
+    const item = el('div', 'rc'), top = el('div', 'row')
+    top.append(el('span', 'at', M.anchorLabel(comment)), el('span', 'mu', comment.scope))
+    if (M.outdated(comment, S.stamps)) { const old = el('span', 'warn', 'desatualizado'); old.title = 'O arquivo mudou ou saiu do diff depois do comentário.'; top.append(old) }
+    item.append(top, el('pre', 'ex', comment.excerpt.join('\n')))
+    if (S.edit && S.edit.id === comment.id && !locked(comment)) {
+      const close = () => { S.edit = null; S.reviewNote = ''; renderReview(true) }
+      item.append(editor(S.edit.text, text => { S.edit.text = text }, text => { R.comments = R.comments.map(each => (each.id === comment.id ? { ...each, text, at: Date.now() } : each)); void saveReview(R); close() }, close))
+    } else {
+      item.append(el('div', 'tx', comment.text))
+      if (!locked(comment)) top.append(button('btn', 'editar', () => { S.edit = { id: comment.id, text: comment.text }; renderReview(true) }, 'Editar o comentário em ' + M.anchorLabel(comment)),
+        button('btn', 'remover', () => { R.comments = R.comments.filter(each => each.id !== comment.id); void saveReview(R); render(); renderReview(true) }, 'Remover o comentário em ' + M.anchorLabel(comment)))
+    }
+    wrap.append(item)
+  }
+  if (comments.length && !S.sent) {
+    if (S.agentsProblem) bar.append(el('span', 'warn', S.agentsProblem))
+    else if (!S.agents) bar.append(el('span', 'mu', 'Lendo os agentes ligados…'))
+    else {
+      const select = el('select', 'target'); select.setAttribute('aria-label', 'Agente ligado')
+      for (const each of S.agents) { const option = el('option', '', each.label + (each.state === 'idle' ? ' · ocioso' : each.state === 'busy' ? ' · ocupado' : '')); option.value = each.id; select.append(option) }
+      select.value = S.agentPick && S.agents.some(each => each.id === S.agentPick) ? S.agentPick : S.agents[0].id
+      select.addEventListener('change', () => { S.agentPick = select.value })
+      bar.append(select, button('btn', 'Enviar ao agente', () => void sendReview(S.agents.find(each => each.id === select.value))))
+    }
+  }
+  if (S.reviewNote) bar.append(el('span', 'mu', S.reviewNote))
+  if (R.unsaved) bar.append(el('span', 'warn', 'Comentários e marcas não estão guardados e somem se o card recarregar. Confira a permissão de guardar dados.'))
+  body.replaceChildren(wrap, bar)
+}
+// Comentários on screen: what another card stored, and which comments are outdated.
+async function openReview() {
+  if (S.phase !== 'ok') return
+  await syncReview(review(), false)
+  if (S.phase !== 'ok') return
+  await readStamps(); redrawReview()
+}
+function redrawReview() { render(); if (S.phase === 'ok' && S.tab === 'review') renderReview(true) }
+async function loadAgents() {
+  try {
+    S.agents = await window.staticcore.agents.targets()
+    S.agentsProblem = S.agents.length ? '' : 'Nenhum agente ligado. Ligue um terminal com agente ou um card de agente a este card no canvas.'
+  } catch (error) {
+    S.agentsProblem = M.code(error) === 'component_permission_denied' ? 'Permita “Entregar a agentes” em Permissões.' : 'Não deu para listar os agentes ligados.'
+  }
+  redrawReview()
+}
+const reviewKeys = [] // the exposed reviews, oldest first
+async function dropReview(key) {
+  reviewKeys.splice(reviewKeys.indexOf(key), 1)
+  try { await window.staticcore.unexpose(key) } catch { /* gone with the instance */ }
+}
+async function sendReview(target) {
+  if (S.sent || !target) return
+  if (S.edit) { S.reviewNote = 'Salve ou cancele a edição antes de enviar.'; return redrawReview() }
+  const R = review(), key = 'review.' + Date.now().toString(36)
+  const sent = S.sent = { requestId: null, label: target.label, key, ids: new Set(R.comments.map(each => each.id)), review: R }
+  S.reviewNote = 'Enviando…'
+  redrawReview()
+  try {
+    await syncReview(R, false)
+    if (!S.status || review() !== R) throw new Error('component_document_changed')
+    await readStamps()
+    if (!S.status || review() !== R) throw new Error('component_document_changed')
+    sent.ids = new Set(R.comments.map(each => each.id))
+    const value = R.comments.length ? M.reviewValue(S.status, R.comments, new Date().toISOString(), S.stamps) : null
+    if (!value) { S.sent = null; void saveReview(R); S.reviewNote = R.comments.length ? 'Comentários demais para um pedido só: encurte ou remova alguns.' : ''; return redrawReview() }
+    const count = R.comments.length
+    // The previous review stays readable: its agent may still be getting to it.
+    while (reviewKeys.length >= M.MAX_REVIEWS) await dropReview(reviewKeys[0])
+    reviewKeys.push(key)
+    if ((await window.staticcore.expose(key, value)).dropped) throw new Error('component_limit_exceeded')
+    const receipt = await window.staticcore.agents.dispatch(target.id, M.reviewText(key, count))
+    sent.requestId = receipt.requestId
+    settle([receipt])
+    void watchExpiry(sent)
+  } catch (error) {
+    S.sent = null; void saveReview(R)
+    S.reviewNote = M.code(error) === 'component_permission_denied' ? 'Permita “Entregar a agentes” em Permissões.' : M.code(error) === 'component_not_connected' ? 'Esse agente não está mais ligado a este card.' : 'Não deu para enviar; os comentários continuam aqui.'
+    if (reviewKeys.includes(key)) void dropReview(key)
+    void loadAgents()
+  }
+}
+// An approval expires after 5 min, but the host only notices when asked: without this the list could wait forever.
+async function watchExpiry(sent) {
+  await sleep(301000)
+  while (S.sent === sent) {
+    try { settle(await window.staticcore.actions.receipts()) } catch { /* asked again below */ }
+    await sleep(30000)
+  }
+}
+// The host's receipts: the comments sent leave the list only when the request was delivered.
+function settle(receipts) {
+  const sent = S.sent, receipt = sent && Array.isArray(receipts) && receipts.find(each => each && each.requestId === sent.requestId)
+  if (!receipt) return
+  const outcome = M.reviewOutcome(receipt, sent.label)
+  if (outcome.step === 'wait' && outcome.text === S.reviewNote) return
+  S.reviewNote = outcome.text
+  if (outcome.step === 'sent') sent.review.comments = sent.review.comments.filter(each => !sent.ids.has(each.id))
+  // An uncertain delivery may have arrived: its review stays readable.
+  else if (outcome.step === 'keep' && receipt.state !== 'uncertain') void dropReview(sent.key)
+  if (outcome.step !== 'wait') { S.sent = null; void saveReview(sent.review) }
+  redrawReview()
 }
 
 // ---- Histórico -----------------------------------------------------------------------------------------------------------
@@ -519,7 +802,9 @@ function render() {
   root.hidden = !ok; root.textContent = ok ? S.status.root + (S.status.linked ? ' (worktree ligada)' : '') + (S.targets.bound ? ' · pasta em que o terminal nasceu' : '') : ''
   root.title = ok ? S.status.root : ''
   $('tabs').hidden = !ok
-  $('tab-changes').setAttribute('aria-selected', String(S.tab === 'changes')); $('tab-log').setAttribute('aria-selected', String(S.tab === 'log'))
+  for (const tab of TABS) $('tab-' + tab).setAttribute('aria-selected', String(S.tab === tab))
+  $('n-review').textContent = ok && review().comments.length ? String(review().comments.length) : ''
+  renderScope()
   $('n-changes').textContent = ok && M.totalCount(S.status) ? String(M.totalCount(S.status)) : ''
   $('foot-left').textContent = S.sampledAt && ok ? 'atualizado ' + M.ago(S.sampledAt, Date.now()) + (S.status.truncated ? ' · lista cortada pelo limite' : '') : ''
   $('note').textContent = S.note
@@ -537,24 +822,29 @@ function render() {
   }
   if (S.tab === 'log') { changes = null; renderLog(); return }
   logView = null
-  if (!M.totalCount(S.status)) {
+  if (S.tab === 'review') { changes = null; renderReview(); return }
+  if (S.scope === 'work' && !M.totalCount(S.status)) {
     changes = null
     if (body.dataset.view !== 'clean') { body.replaceChildren(el('div', 'msg', 'Nada a commitar: a árvore de trabalho está limpa.')); body.dataset.view = 'clean' }
     return
   }
   renderChanges()
 }
-function setTab(tab) { if (S.tab === tab) return; S.tab = tab; render() }
+const TABS = ['changes', 'log', 'review']
+function setTab(tab) { if (S.tab === tab) return; S.tab = tab; render(); if (tab === 'review') { void loadAgents(); void openReview() } }
 
 function bind() {
   $('refresh').addEventListener('click', () => void refresh('user'))
   $('tab-changes').addEventListener('click', () => setTab('changes'))
   $('tab-log').addEventListener('click', () => setTab('log'))
-  // Arrow keys move between the two tabs.
+  $('tab-review').addEventListener('click', () => setTab('review'))
+  $('scope-kind').addEventListener('change', event => setScope(event.target.value))
+  $('scope-base').addEventListener('change', event => setScope('base', event.target.value))
+  // Arrow keys move between the tabs.
   $('tabs').addEventListener('keydown', event => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-    setTab(S.tab === 'changes' ? 'log' : 'changes')
-    $(S.tab === 'changes' ? 'tab-changes' : 'tab-log').focus()
+    setTab(TABS[(TABS.indexOf(S.tab) + (event.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length])
+    $('tab-' + S.tab).focus()
   })
   $('target').addEventListener('change', event => void choose(event.target.value))
   // Without the host's watch, coming back to the window re-reads; with it, the revision event does.
@@ -578,6 +868,7 @@ addEventListener('DOMContentLoaded', () => {
     window.staticcore.on('message', envelope => { void onMessage(envelope) })
     // Another folder for the workspace: read again.
     try { window.staticcore.on('workspace', () => void refresh('workspace')) } catch { /* older host */ }
+    try { window.staticcore.on('actions', settle); window.staticcore.on('readers', () => { if (S.tab === 'review') void loadAgents() }) } catch { /* older host */ }
     subscribe()
     void refresh('start')
     // Waiting for a permission: look again now and then; only the clock text moves otherwise. Not watching: asking for

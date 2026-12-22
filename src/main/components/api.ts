@@ -165,6 +165,7 @@ export class ComponentReadApi {
       // bound terminal's); an answer computed under a binding that changed meanwhile is never delivered.
       case 'git.log':
       case 'git.status':
+      case 'git.bases':
       case 'git.diff': {
         const card = this.gitCard(binding, workspace)
         const generation = card.generation
@@ -173,6 +174,7 @@ export class ComponentReadApi {
         const owner = `${binding.instance}#${generation}`
         const value = request.method === 'git.log' ? await this.git.log(card.cwd, owner, request.params, signal)
           : request.method === 'git.status' ? await this.git.status(card.cwd, owner, signal)
+          : request.method === 'git.bases' ? await this.git.bases(card.cwd, signal)
           : await this.git.diff(card.cwd, owner, request.params, signal)
         if (this.gitCards.get(this.gitKey(binding))?.generation !== generation) throw new Error('component_document_changed')
         return value

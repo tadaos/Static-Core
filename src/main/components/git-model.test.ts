@@ -8,6 +8,8 @@ type Entry = { id: string, path: string, origPath?: string, status: string, kind
 type Line = { type: string, old: number | null, new: number | null, text: string, cut?: boolean, noNewline?: boolean }
 type Status = { revision: string, root: string, linked: boolean, truncated: boolean, head: { ref: string | null, oid: string | null, detached: boolean, unborn: boolean }, upstream: { ref: string, ahead: number | null, behind: number | null } | null, operation: string | null, counts: Record<string, number> } & Record<'staged' | 'modified' | 'untracked' | 'conflicted', Entry[]>
 type Diff = { id: string, path: string, kind: string, truncated: boolean, hunks: { hunkId: string, header: string, section: string, lines: Line[] }[] }
+type Anchor = { path: string, side: string, line: number, key: string, excerpt: string[] }
+type Stored = { comments: { id: string, at: number, text: string }[], seen: Map<string, string> }
 type Model = {
   BUDGET: Record<string, number>, MAX_DIFFS: number, ROW: number, FOLD_LINES: number
   bytes(value: unknown): number
@@ -17,6 +19,20 @@ type Model = {
   parseStatus(raw: unknown): Status | null
   parseDiff(raw: unknown): Diff | null
   parseLog(raw: unknown): null | { commits: { hash: string }[], next: string | null, head: unknown }
+  parseBases(raw: unknown): null | { bases: string[], default: string | null }
+  parseBaseFiles(raw: unknown): null | { files: Entry[], truncated: boolean, mergeBase: string }
+  baseLabel(ref: string): string
+  MAX_REVIEWS: number
+  lineKey(path: string, line: Line): string
+  anchorFor(diff: Diff, hunk: number, at: number): Anchor
+  anchorLabel(anchor: Anchor): string
+  reviewValue(status: Status, comments: (Anchor & { scope: string, text: string })[], sampledAt: string, stamps?: Map<string, string>): null | { comments: unknown[] }
+  storedReview(comments: object[], seen: Map<string, string>): { comments: object[], seen: [string, string][] }
+  parseReview(raw: unknown): Stored
+  mergeReview(stored: Stored, mine: Stored & { known: Set<string>, marks: Map<string, string> }): Stored & { known: Set<string> }
+  outdated(comment: object, stamps: Map<string, string> | undefined): boolean
+  reviewText(key: string, count: number): string
+  reviewOutcome(receipt: { state: string } | null, label: string): { step: string, text: string }
   parseCommitFiles(raw: unknown): null | { files: Entry[], truncated: boolean }
   branchText(status: Status): string
   syncText(status: Status): string
@@ -62,10 +78,10 @@ const diff = (hunks = 2, per = 3): Diff => ({
 })
 
 describe('components/git', () => {
-  it('has a manifest the host accepts, asks only for git and declares the three exposes and the messages', () => {
+  it('has a manifest the host accepts, asks only for git, dispatch and storage and declares the three exposes and the messages', () => {
     const manifest = ComponentManifest.parse(JSON.parse(readFileSync(join(root, 'component.json'), 'utf8')))
     expect(manifest.id).toBe('git')
-    expect(manifest.requests).toEqual({ git: true })
+    expect(manifest.requests).toEqual({ git: true, dispatch: true, storage: true })
     expect(manifest.exposes!.map(expose => expose.key)).toEqual(['status', 'changes', 'log', 'requests'])
     expect(manifest.messages!.description).toContain('diff')
   })
@@ -229,8 +245,84 @@ describe('components/git', () => {
     expect(M.requestsValue(items.slice(0, 1)).items).toHaveLength(1)
     expect(M.evictDiffs(['a', 'b', 'c'])).toEqual([])
     expect(M.evictDiffs(['a', 'b', 'c', 'd', 'e'])).toEqual(['a', 'b'])
-    // Four fixed keys plus the pinned diffs stay under the instance's 256 KiB and 32 keys.
-    expect(M.BUDGET.status + M.BUDGET.changes + M.BUDGET.log + M.BUDGET.requests + M.MAX_DIFFS * M.BUDGET.diff).toBeLessThan(262144)
+    // Four fixed keys plus the pinned diffs and the reviews stay under the instance's 256 KiB and 32 keys.
+    expect(M.BUDGET.status + M.BUDGET.changes + M.BUDGET.log + M.BUDGET.requests + M.MAX_DIFFS * M.BUDGET.diff + M.MAX_REVIEWS * M.BUDGET.review).toBeLessThan(262144)
+  })
+
+  it('reads the bases and the files since one', () => {
+    expect(M.parseBases({ bases: ['refs/remotes/origin/main', 3], default: 'refs/heads/gone' })).toEqual({ bases: ['refs/remotes/origin/main'], default: null })
+    expect(M.parseBases(null)).toBeNull()
+    expect(M.baseLabel('refs/remotes/origin/main')).toBe('origin/main')
+    expect(M.parseBaseFiles({ files: [entry(1, { stamp: 'f'.repeat(16) } as object)], truncated: false, mergeBase: 'a' })).toEqual({ files: [{ ...entry(1), stamp: 'f'.repeat(16) }], truncated: false, mergeBase: 'a' })
+    expect(M.parseBaseFiles({ files: [] })).toBeNull()
+  })
+
+  it('anchors a comment to its line and builds one bounded review for the agent', () => {
+    const shown: Diff = { ...diff(1, 1), hunks: [{ hunkId: 'h', header: '@@', section: '', lines: [line('context', 4, 'a'), line('del', 5, 'velho'), line('add', 5, 'novo'), line('context', 6, 'b')] }] }
+    const removed = M.anchorFor(shown, 0, 1), added = M.anchorFor(shown, 0, 2)
+    expect(removed).toMatchObject({ path: 'src/f1.ts', side: 'old', line: 5, excerpt: [' a', '-velho', '+novo'] })
+    expect(added).toMatchObject({ side: 'new', line: 5, excerpt: ['-velho', '+novo', ' b'] })
+    expect(M.anchorLabel(added)).toBe('src/f1.ts:5')
+    expect(M.anchorLabel(removed)).toContain('linha removida')
+    expect(added.key).toBe(M.lineKey('src/f1.ts', shown.hunks[0].lines[2]))
+    expect(added.key).not.toBe(M.lineKey('src/f1.ts', line('add', 5, 'outro')))
+    const comment = { ...added, scope: 'desde origin/main', text: 'Por quê?' }
+    expect(M.reviewValue(M.parseStatus(status())!, [comment], 'agora')).toEqual({ source: 'git', kind: 'review', root: 'C:\\repo', branch: 'main', sampledAt: 'agora',
+      comments: [{ path: 'src/f1.ts', line: 5, side: 'new', diff: 'desde origin/main', excerpt: added.excerpt, comment: 'Por quê?' }] })
+    expect(M.reviewValue(M.parseStatus(status())!, Array.from({ length: 20 }, () => ({ ...comment, text: 'x'.repeat(2000) })), 'agora')).toBeNull()
+    // What the host accepts in a dispatch: one plain line up to 1 KiB.
+    const text = M.reviewText('review.mabc1234', 999)
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(1024)
+    expect(text).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u)
+    expect(text).toContain('--key review.mabc1234')
+  })
+
+  it('stores comments and marks and reads them back defensively', () => {
+    const comment = { ...M.anchorFor(diff(1, 3), 0, 1), scope: 'staged', text: 'ok', id: 'c1', at: 1 }
+    const stored = JSON.parse(JSON.stringify(M.storedReview([comment], new Map([['index:a', 's']]))))
+    expect(M.parseReview(stored)).toEqual({ comments: [comment], seen: new Map([['index:a', 's']]) })
+    expect(M.parseReview(null)).toEqual({ comments: [], seen: new Map() })
+    expect(M.parseReview({ comments: [null, { text: 'x' }, { ...comment, excerpt: [1] }], seen: [['a'], 3, ['a', 1]] })).toEqual({ comments: [], seen: new Map() })
+  })
+
+  it('drops the oldest marks so the stored value never passes the host limit', () => {
+    const marks = new Map(Array.from({ length: 3000 }, (_, n) => [`worktree:src/${'é'.repeat(20)}${n}`, 'a'.repeat(16)]))
+    const few = M.storedReview([], marks)
+    expect(few.seen.length).toBeGreaterThan(50)
+    expect(few.seen.at(-1)![0]).toMatch(/2999$/)
+    expect(M.bytes(few)).toBeLessThan(17000)
+    expect(M.bytes(M.storedReview([{ text: 'x'.repeat(60000) }], marks))).toBeLessThan(65536)
+  })
+
+  it('merges with what another card stored: nothing lost, nothing removed comes back', () => {
+    const c = (name: string, at = 1, text = name) => ({ id: name, at, text })
+    const seen = new Map<string, string>()
+    // Both knew a, b and c. The other card removed (or sent) b and added d; this one removed c and wrote e.
+    const mine = { comments: [c('a', 5, 'editado'), c('b'), c('e')], seen, known: new Set(['a', 'b', 'c']), marks: new Map([['k1', 's2'], ['k2', '']]) }
+    const merged = M.mergeReview({ comments: [c('a'), c('c'), c('d')], seen: new Map([['k1', 's1'], ['k2', 's'], ['k3', 's']]) }, mine)
+    expect(merged.comments).toEqual([c('a', 5, 'editado'), c('d'), c('e')])
+    expect([...merged.seen]).toEqual([['k3', 's'], ['k1', 's2']])
+    // Read again before anything was written: the same result, c still gone.
+    const again = M.mergeReview({ comments: [c('a'), c('c'), c('d')], seen }, { ...mine, ...merged })
+    expect(again.comments.map(each => each.id)).toEqual(['a', 'd', 'e'])
+    expect(M.mergeReview({ comments: [c('a', 9, 'deles')], seen }, { ...mine, comments: [c('a', 5)] }).comments).toEqual([c('a', 9, 'deles')])
+  })
+
+  it('marks a comment as outdated when its file changed or left the diff, also for the agent', () => {
+    const comment = { ...M.anchorFor(diff(1, 3), 0, 1), scope: 'staged', text: 'ok', tree: 'index', stamp: 's1' }
+    expect(M.outdated(comment, new Map([['index:src/f1.ts', 's1']]))).toBe(false)
+    expect(M.outdated(comment, undefined)).toBe(false)
+    expect(M.outdated(comment, new Map([['worktree:src/f1.ts', 's1']]))).toBe(true)
+    const value = (stamp: string) => M.reviewValue(M.parseStatus(status())!, [comment], 'agora', new Map([['index:src/f1.ts', stamp]]))!.comments[0]
+    expect(value('s2')).toMatchObject({ outdated: true })
+    expect(value('s1')).not.toHaveProperty('outdated')
+  })
+
+  it('empties the list only when the request was delivered', () => {
+    const step = (state: string) => M.reviewOutcome({ state }, 'Codex').step
+    expect(['pending', 'sending'].map(step)).toEqual(['wait', 'wait'])
+    expect(step('confirmed')).toBe('sent')
+    expect(['denied', 'expired', 'failed_unsent', 'uncertain'].map(step)).toEqual(['keep', 'keep', 'keep', 'keep'])
   })
 
   it('formats commit times and leaves a non-date as plain text', () => {

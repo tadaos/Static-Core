@@ -1,43 +1,77 @@
-import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { NodeProps } from '@xyflow/react'
 import { CardTitle } from '../card-title'
 import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
 import type { MenuEntry } from '../menus/ContextMenu'
 import { reportAgent } from '../agent-count'
 import { engine } from '../engine/client'
-import { ADAPTERS, DELEGATION_LABELS, FAILURES, OPTIONS, USER, agentCost, agentData, agentPhase, commandMatches, conversation, delegations, statusView, toolView, type Adapter, type AgentPhase, type Delegation, type DelegationState, type Entry, type Origin } from '../engine/model'
-import type { AgentCommand, ApprovalDecision, Command, DeliveryMode, RequestRecord, UserAnswers } from '../engine/protocol'
+import { ADAPTERS, DELEGATION_LABELS, FAILURES, USER, activity, agentCost, agentData, agentPhase, approvalView, commandMatches, conversation, delegations, duration, messageLabel, messageOrigin, moveBefore, queue, rows, statusView, steerBlock, unapplied, type ActivityState, type Adapter, type AgentData, type Delegation, type DelegationState, type Origin, type Row } from '../engine/model'
+import type { AgentCommand, AgentModel, AgentStatus, ApprovalDecision, Command, DeliveryMode, MessageRecord, RequestRecord, UserAnswers } from '../engine/protocol'
 import { CardHeader, Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
 import { useOnScreen } from './on-screen'
 
-const PHASES: Record<AgentPhase, [tone: string, label: string]> = { offline: ['error', 'sem motor'], starting: ['progress', 'preparando'], idle: ['ok', 'pronto'], working: ['progress', 'trabalhando'], waiting: ['warn', 'aguardando você'] }
+const STATES: Record<ActivityState, [tone: string, label: string]> = { unknown: ['muted', 'Desconhecido'], starting: ['progress', 'Preparando'], ready: ['ok', 'Pronto'], working: ['progress', 'Trabalhando'], waiting: ['warn', 'Esperando você'], done: ['ok', 'Terminou'], failed: ['error', 'Falhou'], interrupted: ['error', 'Interrompido'] }
 const TONES: Record<DelegationState, string> = { queued: 'progress', working: 'progress', waiting: 'warn', completed: 'ok', failed: 'error', interrupted: 'error', cancelled: 'error' }
 const DECISIONS: Record<ApprovalDecision['type'], string> = { accept: 'permitido', acceptForSession: 'permitido nesta sessão', decline: 'negado', cancel: 'negado, turno cancelado' }
-const STATUS: Partial<Record<string, string>> = { queued: 'na fila', cancelled: 'cancelada' }
 const oneLine = (value: unknown, max = 160) => { const text = (typeof value === 'string' ? value : JSON.stringify(value) ?? '').replace(/\s+/g, ' ').trim(); return text.length > max ? `${text.slice(0, max)}…` : text }
-// What a tool call is about, for the person deciding on it: the command, the files and their changes, or its input.
-function detail(input: unknown): string {
-  const data = (input ?? {}) as { command?: unknown; changes?: { path?: string; diff?: string }[]; plan?: unknown }
-  const text = typeof data.command === 'string' ? data.command
-    : typeof data.plan === 'string' ? data.plan
-    : Array.isArray(data.changes) ? data.changes.map(change => `${change.path ?? ''}\n${change.diff ?? ''}`).join('\n\n')
-    : JSON.stringify(input, null, 2) ?? ''
-  return text.length > 4000 ? `${text.slice(0, 4000)}\n…` : text
-}
+const cut = (text: string, max: number) => text.length > max ? `${text.slice(0, max)}\n… (${text.length - max} caracteres a mais)` : text
+// Text of a tool as it is; a diff with its added and removed lines told apart.
+const Code = memo(function Code({ text, diff, max = 6000 }: { text: string; diff?: boolean; max?: number }) {
+  const shown = cut(text, max)
+  return <pre className="agent-code nowheel">{diff && shown.length < 60000 ? shown.split('\n').map((line, index) => <span key={index} className={line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : undefined}>{line}{'\n'}</span>) : shown}</pre>
+})
 
-// The options of each CLI the card sets, in the CLI's own words. The first choice of each is the CLI's default, which
-// asks before what needs permission; a mode that does not ask is only ever the person's own choice here.
-const OPTION_LABELS: Record<string, string> = { effort: 'Esforço', permissionMode: 'Permissões', sandbox: 'Sandbox', approvalPolicy: 'Aprovações' }
-const CHOICES: Record<Adapter, Record<string, [value: string, label: string][]>> = {
+// Tool calls in one line, what they gave only on a closer look (drawn only then); a call that failed is always open.
+// waiting: the agent stopped for the person, so what has no result yet is not running.
+const Tools = memo(function Tools({ row: { calls, failed }, waiting }: { row: Extract<Row, { kind: 'tools' }>; waiting: boolean }) {
+  const [open, setOpen] = useState(false), { view } = calls[0]
+  const verb = !calls.some(call => call.running) ? view.verb : waiting ? 'Aguardando você:' : view.doing
+  const line = <>{verb}{calls.map((call, index) => <span key={call.key}>{index > 0 && ','} <code title={oneLine(call.view.text, 2000)}>{oneLine(call.view.text)}</code></span>)}{failed && <b> · falhou</b>}</>
+  const inside = () => calls.map(call => <div key={call.key}>
+    {calls.length > 1 && <small>{oneLine(call.view.text)}</small>}{call.view.body && <Code text={call.view.body} diff={call.view.diff}/>}{call.result?.text.trim() && <Code text={call.result.text}/>}</div>)
+  if (failed) return <div className="agent-row tool error"><p>{line}</p>{inside()}</div>
+  if (!calls.some(call => call.view.body || call.result?.text.trim())) return <p className="agent-row tool">{line}</p>
+  return <details className="agent-row tool" onToggle={event => setOpen(event.currentTarget.open)}><summary>{line}</summary>{open && inside()}</details>
+}, (a, b) => a.waiting === b.waiting && a.row.failed === b.row.failed && a.row.calls.length === b.row.calls.length && a.row.calls.every((call, index) => {
+  // The rows are made again at every change of the agent; a call never changes but for its end.
+  const other = b.row.calls[index]
+  return call.key === other.key && call.running === other.running && call.result?.text === other.result?.text && call.view.text === other.view.text
+}))
+
+// The options of each CLI the card sets, in the CLI's own words; an empty choice is the CLI's default, which asks before
+// what needs permission. A mode that does not ask is only ever the person's own choice here.
+const CHOICES: Record<Adapter, Record<string, { label: string; standard: string; choices: [value: string, label: string][] }>> = {
   claude: {
-    effort: [['low', 'low'], ['medium', 'medium'], ['high', 'high'], ['xhigh', 'xhigh'], ['max', 'max']],
-    permissionMode: [['acceptEdits', 'acceptEdits: edita sem perguntar'], ['plan', 'plan: só planeja'], ['auto', 'auto: um classificador decide'], ['bypassPermissions', 'bypassPermissions: nunca pergunta']]
+    permissionMode: { label: 'Permissões', standard: 'Pergunta antes (padrão)', choices: [['acceptEdits', 'Edita sem perguntar (acceptEdits)'], ['plan', 'Só planeja (plan)'], ['auto', 'Um classificador decide (auto)'], ['bypassPermissions', 'Nunca pergunta (bypassPermissions)']] }
   },
   codex: {
-    effort: [['minimal', 'minimal'], ['low', 'low'], ['medium', 'medium'], ['high', 'high'], ['xhigh', 'xhigh']],
-    sandbox: [['read-only', 'read-only: só leitura'], ['workspace-write', 'workspace-write: escreve no projeto'], ['danger-full-access', 'danger-full-access: sem sandbox']],
-    approvalPolicy: [['on-request', 'on-request: quando o agente pede'], ['untrusted', 'untrusted: para todo comando não confiável']]
+    sandbox: { label: 'Acesso', standard: 'Só leitura (padrão)', choices: [['read-only', 'Só leitura (read-only)'], ['workspace-write', 'Escreve no projeto (workspace-write)'], ['danger-full-access', 'Sem sandbox (danger-full-access)']] },
+    approvalPolicy: { label: 'Aprovações', standard: 'Quando o agente pede (padrão)', choices: [['on-request', 'Quando o agente pede (on-request)'], ['untrusted', 'Todo comando não confiável (untrusted)']] }
   }
+}
+const EFFORTS: Record<Adapter, string[]> = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], codex: ['minimal', 'low', 'medium', 'high', 'xhigh'] }
+function Choice({ label, value, standard, choices, title, change }: { label: string; value: string; standard: string; choices: [value: string, label: string][]; title?: string; change(value: string): void }) {
+  return <label title={title}>{label}<select value={value} onChange={event => change(event.target.value)}>
+    <option value="">{standard}</option>{choices.map(([choice, text]) => <option key={choice} value={choice}>{text}</option>)}{value && !choices.some(([choice]) => choice === value) && <option>{value}</option>}</select></label>
+}
+// The model, the effort and what the agent may do without asking, always in sight. The models (and the efforts of each)
+// are those the engine heard from the CLI.
+function Controls({ config, models, status, set }: { config: AgentData; models: AgentModel[]; status?: AgentStatus; set(patch: Record<string, string>): void }) {
+  // Claude lists its default as a model too: it is the empty choice here.
+  const named = models.filter(model => model.id !== 'default')
+  const model = models.find(model => config.model ? model.id === config.model || model.aliases?.includes(config.model) : model.default)
+  const efforts = model?.efforts ?? EFFORTS[config.adapter], using = (value?: string) => value ? `Em uso: ${value}` : undefined
+  return <div className="agent-controls nokey">
+    <Choice label="Modelo" value={config.model ?? ''} standard="Padrão do CLI" title={using(status?.model)} choices={named.map(model => [model.id, model.name ?? model.id])} change={model => set({ model })}/>
+    <Choice label="Esforço" value={config.options?.effort ?? ''} standard="Padrão do modelo" title={using(status?.effort)} choices={efforts.map(effort => [effort, effort])} change={effort => set({ effort })}/>
+    {Object.entries(CHOICES[config.adapter]).map(([key, { label, standard, choices }]) => <Choice key={key} label={label} value={config.options?.[key] ?? ''} standard={standard} title={using(status?.permissionMode)} choices={choices} change={value => set({ [key]: value })}/>)}
+  </div>
+}
+// The time since then, counting while it is on screen.
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer) }, [])
+  return <time>{duration(now - since)}</time>
 }
 
 // An agent's question (its own tool, or an `ask` to the user): each one answered by its options or in the person's words.
@@ -59,11 +93,13 @@ function Question({ request, answer }: { request: Extract<RequestRecord, { kind:
 }
 // A tool the agent may not use by itself: the person allows it once or for the session, refuses it (with a reason the
 // agent reads, where its CLI carries one), or refuses it and stops the turn.
-function Approval({ request, decide }: { request: Extract<RequestRecord, { kind: 'approval' }>; decide(decision: ApprovalDecision): void }) {
-  const [reason, setReason] = useState('')
+function Approval({ request, cwd, decide }: { request: Extract<RequestRecord, { kind: 'approval' }>; cwd?: string; decide(decision: ApprovalDecision): void }) {
+  const [reason, setReason] = useState(''), view = useMemo(() => approvalView(request.tool, request.input, cwd), [request, cwd])
   return <div className="agent-request nodrag nokey" role="group" aria-label={`Permissão para ${request.tool}`}>
-    <p>Quer usar <strong>{request.tool}</strong></p>
-    <pre className="nowheel">{detail(request.input)}</pre>
+    <p>Quer usar <strong>{request.tool}</strong>{view.path && <> em <code>{view.path}</code></>}</p>
+    {view.note && <p>{view.note}</p>}
+    <Code text={view.body} diff={view.diff} max={Infinity}/>
+    {view.rest && <><p>Também na chamada:</p><Code text={view.rest} max={Infinity}/></>}
     <div className="agent-request-actions">
       <button onClick={() => decide({ type: 'accept' })}>Permitir</button>
       <button title="Não pergunta de novo pelo mesmo nesta conversa" onClick={() => decide({ type: 'acceptForSession' })}>Sempre nesta sessão</button>
@@ -84,14 +120,19 @@ function Secret({ request, give, refuse }: { request: Extract<RequestRecord, { k
     <div className="agent-request-actions"><button type="submit" disabled={!value}>Enviar</button><button type="button" onClick={refuse}>Recusar</button></div>
   </form>
 }
-// A message of the person still in the agent's queue: changed in place or taken out before the agent reads it.
-function Queued({ text, edit, cancel }: { text: string; edit(text: string): void; cancel(): void }) {
-  const [editing, setEditing] = useState<string | null>(null)
-  if (editing === null) return <><p>{text}</p><span className="agent-row-actions"><button onClick={() => setEditing(text)}>Editar</button><button onClick={cancel}>Cancelar</button></span></>
-  return <form className="agent-edit nokey" onSubmit={event => { event.preventDefault(); if (editing.trim()) edit(editing.trim()); setEditing(null) }}>
-    <textarea aria-label="Mensagem na fila" rows={2} value={editing} autoFocus onChange={event => setEditing(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setEditing(null) } else if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit() } }}/>
+// A message still in the agent's queue. The person's own are changed in place or taken out; any of them changes places.
+// editing: the text being changed, kept by the card, which gets it back if the message leaves the queue meanwhile.
+function Queued({ message, who, up, down, editing, setEditing, save, cancel }: { message: MessageRecord; who: string; up?: () => void; down?: () => void; editing?: string; setEditing(text: string | null): void; save(): void; cancel(): void }) {
+  const mine = message.from === USER
+  if (editing !== undefined) return <li><form className="agent-edit" onSubmit={event => { event.preventDefault(); save() }}>
+    <textarea aria-label="Mensagem na fila" rows={2} value={editing} autoFocus onChange={event => setEditing(event.target.value)} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setEditing(null) } else if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); save() } }}/>
     <span className="agent-row-actions"><button type="submit">Salvar</button><button type="button" onClick={() => setEditing(null)}>Desfazer</button></span>
-  </form>
+  </form></li>
+  return <li><span title={message.text}>{!mine && <small>{who} </small>}{oneLine(message.text)}</span>
+    <span className="agent-row-actions">
+      <button aria-label="Subir na fila" title="Subir" disabled={!up} onClick={up}>↑</button><button aria-label="Descer na fila" title="Descer" disabled={!down} onClick={down}>↓</button>
+      {mine && <><button onClick={() => setEditing(message.text)}>Editar</button><button onClick={cancel}>Remover</button></>}
+    </span></li>
 }
 
 // An agent card: one agent of the engine (staticRelay), driven through its CLI's own protocol instead of a terminal.
@@ -101,11 +142,12 @@ function Queued({ text, edit, cancel }: { text: string; edit(text: string): void
 // name in the engine).
 export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBodyProps) {
   const context = useContext(Context)
-  const view = useSyncExternalStore(engine.subscribe, engine.view)
   const config = agentData(data), name = config?.engineAgent ?? ''
+  const view = useSyncExternalStore(engine.subscribe, () => engine.viewOf(name))
   const entries = useMemo(() => conversation(view.state, name), [view.state, name])
   const work = useMemo(() => delegations(view.state, name), [view.state, name])
   const phase = agentPhase(view.state, name, view.phase === 'ready')
+  const now = activity(view.state, name, view.phase === 'ready', entries), waitingLine = queue(view.state, name)
   const [draft, setDraft] = useState(''), [renaming, setRenaming] = useState(false), [settings, setSettings] = useState(false)
   // Whether the card is in front of the person (its project shown, inside the canvas's view, the window not hidden):
   // what its agent asks while it is not gives a system notification (engine/client).
@@ -128,21 +170,50 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
   useEffect(() => { menuList.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' }) }, [picked, matches?.length])
   const complete = (command: AgentCommand) => { setDraft(`/${command.name} `); setPick(0); field.current?.focus() }
   const record = view.state.agents.get(name)
+  const shown = useMemo(() => rows(entries, record?.cwd), [entries, record?.cwd])
+  // Once the agent is known: the engine's own list, if it has one, came with it.
+  const adapter = record && config?.adapter
+  useEffect(() => { if (adapter) engine.wantModels(adapter) }, [adapter, view.phase])
   const status = statusView(record?.status, useMemo(() => agentCost(view.state, name), [view.state, name]))
-  const hasStatus = !!(status.model || status.effort || status.permissionMode || status.context || status.limits.length || status.cost)
+  const full = (status.context?.percent ?? 0) >= 80, [resetting, setResetting] = useState(false)
   // The list follows its end unless the person scrolled up to read.
   const list = useRef<HTMLDivElement>(null), following = useRef(true)
   useEffect(() => { const element = list.current; if (element && following.current) element.scrollTop = element.scrollHeight }, [entries])
-  const run = (command: Command) => void engine.command(command).catch(error => context.error(`${String(data.title)}: ${error instanceof Error ? error.message : String(error)}`))
+  const attempt = (work: Promise<unknown>) => void work.catch(error => context.error(`${String(data.title)}: ${error instanceof Error ? error.message : String(error)}`))
+  const run = (command: Command) => attempt(engine.command(command))
   const busy = phase === 'working' || (phase === 'waiting' && !!record?.busy)
-  // Steer: a message sent while the agent works goes into the turn under way, where its CLI takes it (the agent's own
-  // record says, corrected by its session); otherwise it waits in the queue.
-  const steer = !!record?.capabilities?.steer
+  // Now, while the agent works: into the turn under way where its CLI takes it (the agent's own record says, corrected
+  // by its session; the engine queues what does not fit); otherwise the turn is stopped and this message goes first.
+  const nowMode: DeliveryMode = record?.capabilities?.steer ? 'steer' : 'interrupt'
+  const nowBlock = nowMode === 'steer' ? steerBlock(view.state, name, draft) : undefined
+  const nowTitle = nowBlock ?? (nowMode === 'steer' ? 'O agente lê a mensagem no meio do turno em curso e segue a partir dela (Ctrl+Enter)' : 'Interrompe o turno em curso e começa outro com esta mensagem (Ctrl+Enter)')
+  // What the card says above the field about a message that did not go where the person sent it.
+  const [notice, setNotice] = useState('')
+  // A text the engine did not take is never lost: it goes back to the field, before what was typed since.
+  const giveBack = (text: string, why: string) => { setDraft(current => current.trim() ? `${text}\n${current}` : text); setNotice(why) }
   const send = (mode?: DeliveryMode) => {
     const text = draft.trim()
     if (!text || !name || phase === 'offline' || phase === 'starting') return
-    setDraft(''); following.current = true
-    run({ type: 'message.send', to: name, text, ...(mode ? { mode } : {}) })
+    if (mode && nowBlock) return setNotice(nowBlock)
+    setDraft(''); setNotice(''); following.current = true
+    engine.command({ type: 'message.send', to: name, text, ...(mode ? { mode } : {}) }).then(
+      result => { if (mode === 'steer' && (result as { delivery?: string }).delivery === 'queued') setNotice('O turno em curso não aceitou a mensagem: ela foi para a fila.') },
+      error => giveBack(text, `A mensagem não foi enviada: ${error instanceof Error ? error.message : String(error)}`))
+  }
+  // One message of the queue at a time is edited; if its turn comes first, the agent got the text it had.
+  const [editing, setEditing] = useState<{ id: number; before: string; text: string } | null>(null)
+  const LEFT = 'A mensagem saiu da fila com o texto antigo antes de você salvar. A sua edição está no campo abaixo.'
+  const editGone = !!editing && !waitingLine.some(message => message.id === editing.id)
+  useEffect(() => {
+    if (!editing || !editGone) return
+    if (editing.text.trim() && editing.text !== editing.before) giveBack(editing.text, LEFT)
+    setEditing(null)
+  }, [editGone])
+  const saveEdit = () => {
+    if (!editing) return
+    const { id: messageId, before } = editing, text = editing.text.trim()
+    setEditing(null)
+    if (text && text !== before) engine.command({ type: 'message.edit', messageId, text }).catch(error => giveBack(text, /queued|settled/.test(String(error)) ? LEFT : `A edição não foi salva: ${error instanceof Error ? error.message : String(error)}`))
   }
   // Stopping the agent stops what it handed out too: its turn and the tasks it delegated (theirs in turn); with its own
   // turn over, the tasks still running are cancelled one by one.
@@ -158,40 +229,34 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
     { label: 'Interromper turno', hint: 'Também para os subagentes e tarefas que ele delegou', disabled: !stoppable, onSelect: interrupt },
     { label: 'Nova conversa', hint: 'O agente esquece a conversa atual', disabled: busy || phase !== 'idle', onSelect: () => run({ type: 'session.reset', agent: name }) }
   ]
-  const [tone, label] = view.phase === 'connecting' ? ['progress', 'conectando'] : PHASES[phase]
+  const [tone, label] = STATES[now.state]
   const who = (from: string, origin: Origin = 'agent') => origin === 'user' || from === USER ? 'você' : origin === 'schedule' ? 'agendamento' : origin === 'engine' ? 'motor' : engine.title(from)
-  const row = (entry: Entry, agent = name) => {
+  const row = (entry: Row, agent = name) => {
     switch (entry.kind) {
       case 'message': {
-        const queued = entry.status === 'queued' && entry.origin === 'user' && agent === name
         return <div key={entry.key} className={`agent-row from${entry.origin === 'user' ? ' mine' : ''}${entry.status === 'cancelled' ? ' cancelled' : ''}`}>
-          <small>{who(entry.from, entry.origin)}{entry.label && ` · ${entry.label}`}{entry.steered && ' · no meio do turno'}{STATUS[entry.status] && ` · ${STATUS[entry.status]}`}</small>
-          {queued ? <Queued text={entry.text} edit={text => run({ type: 'message.edit', messageId: entry.messageId, text })} cancel={() => run({ type: 'message.cancel', messageId: entry.messageId })}/> : <p>{entry.text}</p>}
+          <small>{who(entry.from, entry.origin)}{entry.label && ` · ${entry.label}`}{entry.steered && ' · no meio do turno'}{entry.status === 'cancelled' && ' · cancelada'}</small>
+          <p>{entry.text}</p>
         </div>
       }
       case 'sent': return <div key={entry.key} className="agent-row sent">
         <small>→ {engine.title(entry.to)} · {entry.label}{entry.waiting && ' · esperando'}</small><p>{entry.text}</p>
-        {entry.answer !== undefined && <details className="agent-answer"><summary>Resposta: {oneLine(entry.answer, 120)}</summary><p>{entry.answer}</p></details>}
+        {entry.answer !== undefined && <p className="agent-answer"><small>Resposta</small>{entry.answer}</p>}
         {entry.failed !== undefined && <small className="agent-failed">Sem resposta: {oneLine(entry.failed, 200)}</small>}
       </div>
       case 'said': return <div key={entry.key} className="agent-row said">{entry.toUser && <small>para você</small>}<p>{entry.text}</p></div>
       case 'plan': return <div key={entry.key} className="agent-row said plan"><small>Plano</small><p>{entry.text}</p></div>
-      case 'reasoning': return <details key={entry.key} className="agent-row reasoning"><summary>Raciocínio · {oneLine(entry.text, 80)}</summary><p>{entry.text}</p></details>
+      case 'reasoning': return <div key={entry.key} className="agent-row reasoning"><small>Raciocínio</small><p>{entry.text}</p></div>
       case 'notice': return <p key={entry.key} className={`agent-row notice ${entry.level}`}>{entry.text}</p>
-      case 'tool': {
-        const tool = toolView(entry.name, entry.input, entry.detail)
-        return tool.body
-          ? <details key={entry.key} className="agent-row tool"><summary title={oneLine(tool.text, 2000)}>⚙ {tool.label} <span>{oneLine(tool.text)}</span></summary><pre className="nowheel">{tool.body.length > 6000 ? `${tool.body.slice(0, 6000)}\n…` : tool.body}</pre></details>
-          : <p key={entry.key} className="agent-row tool" title={oneLine(tool.text, 2000)}>⚙ {tool.label} <span>{oneLine(tool.text)}</span></p>
-      }
-      case 'tool-error': return <p key={entry.key} className="agent-row tool error">⚙ {oneLine(entry.text, 300)}</p>
+      case 'tools': return <Tools key={entry.key} row={entry} waiting={phase === 'waiting'}/>
+      case 'tool-error': return <div key={entry.key} className="agent-row tool error"><p>Uma ferramenta falhou</p><Code text={entry.text}/></div>
       case 'problem': return <p key={entry.key} className="agent-row problem" role="status">{entry.turn?.failure ? entry.turn.failure.kind === 'interrupted' ? 'Turno interrompido.' : `${FAILURES[entry.turn.failure.kind] ?? 'erro'}: ${entry.text}` : entry.text}
         {entry.turn?.failure?.retryAt && ` Volta em ${new Date(entry.turn.failure.retryAt).toLocaleString('pt-BR')}.`}
         {entry.turn?.failure?.sessionReusable === false && agent === name && <button className="nodrag" disabled={busy} onClick={() => run({ type: 'session.reset', agent: name })}>Começar nova conversa</button>}</p>
       case 'request': {
         const request = entry.request, by = entry.by && <small className="agent-by">Subagente {entry.by}</small>
-        if (request.status === 'pending') return <div key={entry.key} className="agent-row asked">{by}{request.kind === 'approval'
-          ? <Approval request={request} decide={decision => run({ type: 'request.resolve', requestId: request.id, decision })}/>
+        if (request.status === 'pending') return <div key={entry.key} className="agent-row asked"><small>{request.kind === 'approval' ? 'Precisa da sua permissão' : 'Precisa da sua resposta'}</small>{by}{request.kind === 'approval'
+          ? <Approval request={request} cwd={view.state.agents.get(request.agent)?.cwd} decide={decision => run({ type: 'request.resolve', requestId: request.id, decision })}/>
           : request.kind === 'secret'
             ? <Secret request={request} give={value => run({ type: 'request.secret', requestId: request.id, value })} refuse={() => run({ type: 'request.answer', requestId: request.id, answers: null })}/>
             : <Question request={request} answer={answers => run({ type: 'request.answer', requestId: request.id, answers })}/>}</div>
@@ -200,7 +265,7 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
           : request.kind === 'secret' ? request.provided ? 'informado' : 'recusado'
           : request.answers ? Object.values(request.answers).flat().join(', ') : 'sem resposta'
         const subject = request.kind === 'approval' ? `${request.tool}: ` : request.kind === 'secret' ? `Segredo ${request.label}: ` : `${request.questions[0]?.question ?? 'Pergunta'} `
-        return <p key={entry.key} className="agent-row tool">{entry.by && `${entry.by} · `}{subject}<span>{outcome}</span></p>
+        return <p key={entry.key} className="agent-row settled">{entry.by && `${entry.by} · `}{subject}<span>{outcome}</span></p>
       }
     }
   }
@@ -219,7 +284,7 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
         <p><small>Tarefa</small>{task.text}</p>
         {task.result && <p><small>{task.status === 'completed' ? 'Resultado' : 'Motivo'}</small>{task.result}</p>}
         {task.status === 'running' && <button onClick={() => run({ type: 'task.cancel', taskId: task.id })}>Cancelar tarefa</button>}
-        <div className="agent-list nowheel">{conversation(view.state, agent, 60).filter(entry => entry.kind !== 'request').map(entry => row(entry, agent))}</div>
+        <div className="agent-list nowheel">{rows(conversation(view.state, agent, 60).filter(entry => entry.kind !== 'request'), view.state.agents.get(agent)?.cwd).map(entry => row(entry, agent))}</div>
       </div>}
     </li>
   }
@@ -233,8 +298,8 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
       // Enter on a command already written whole, which takes nothing after it, runs it.
       if (event.key === 'Tab' || event.key === 'Enter' && !event.shiftKey && (draft !== `/${chosen.name}` || !!chosen.argumentHint)) { event.preventDefault(); return complete(chosen) }
     }
-    // Enter queues while the agent works; Ctrl+Enter goes into the turn under way where the agent takes it.
-    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(busy && steer && (event.ctrlKey || event.metaKey) ? 'steer' : undefined) }
+    // Enter queues while the agent works; Ctrl+Enter does not wait for the turn.
+    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(busy && (event.ctrlKey || event.metaKey) ? nowMode : undefined) }
   }
   return <article ref={card} className={`card agent${dropTarget ? ' drop-target' : ''}${phase === 'waiting' ? ' needs-you' : ''}`} onContextMenu={event => menu.show(event, entriesMenu)}>
     {menu.element}
@@ -246,12 +311,9 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
     {!config && <p className="card-hint" role="status">Este card não tem um agente configurado. Remova-o e crie outro.</p>}
     {settings && config && <form className="agent-settings nodrag nokey" onSubmit={event => { event.preventDefault(); setSettings(false) }}>
       <label>CLI<select value={config.adapter} disabled={busy} onChange={event => setData({ adapter: event.target.value })}>{ADAPTERS.map(adapter => <option key={adapter}>{adapter}</option>)}</select></label>
-      <label>Modelo<input placeholder="padrão do CLI" defaultValue={config.model ?? ''} onBlur={event => setData({ model: event.target.value.trim() })}/></label>
-      {OPTIONS[config.adapter].map(key => { const value = config.options?.[key] ?? '', choices = CHOICES[config.adapter][key] ?? []
-        return <label key={`${config.adapter}:${key}`}>{OPTION_LABELS[key] ?? key}<select value={value} onChange={event => setData({ [key]: event.target.value })}>
-          <option value="">padrão do CLI</option>{choices.map(([choice, label]) => <option key={choice} value={choice}>{label}</option>)}{value && !choices.some(([choice]) => choice === value) && <option>{value}</option>}</select></label> })}
+      <label>Modelo (se não estiver na lista)<input key={config.model ?? ''} placeholder="padrão do CLI" defaultValue={config.model ?? ''} onBlur={event => setData({ model: event.target.value.trim() })}/></label>
       <label className="wide">Papel<textarea rows={2} placeholder="O que este agente faz (os agentes conectados também leem)" defaultValue={config.role ?? ''} onBlur={event => setData({ role: event.target.value.trim() })}/></label>
-      <p>Nome no motor: <code>{name}</code>. Mudar o CLI começa uma conversa nova. Mudar modelo, papel ou opções mantém a conversa e vale a partir do próximo turno{busy ? ' (este agente está num turno: a mudança entra quando ele terminar)' : ''}. Sem escolha aqui, o agente pergunta antes do que precisa de permissão.</p>
+      <p>Nome no motor: <code>{name}</code>. Mudar o CLI começa uma conversa nova. O resto mantém a conversa e vale a partir do próximo turno.</p>
       <button type="submit">Fechar</button>
     </form>}
     {ports}<div className="card-body nodrag">
@@ -260,8 +322,21 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
         {open && <ul>{work.map(delegation)}</ul>}
       </section>}
       <div className="agent-list nowheel" ref={list} onScroll={event => { const element = event.currentTarget; following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 40 }}>
-        {entries.length ? entries.map(entry => row(entry)) : <p className="agent-empty">Escreva abaixo para falar com este agente. Conecte este card a outros cards para que o agente fale com eles.</p>}
+        {entries.length ? shown.map(entry => row(entry)) : <p className="agent-empty">Escreva abaixo para falar com este agente. Conecte este card a outros cards para que o agente fale com eles.</p>}
       </div>
+      <div className="agent-now" role="status">
+        <i className={`state-dot tone-${tone}${now.state === 'working' ? ' pulse' : ''}`} aria-hidden/><b>{label}</b>
+        {now.action && <span title={now.action}>{oneLine(now.action)}</span>}
+        {now.since !== undefined && (now.state === 'working' || now.state === 'waiting') && <Elapsed since={now.since}/>}
+        {now.subagents > 0 && <small>{now.subagents} {now.subagents === 1 ? 'subagente ativo' : 'subagentes ativos'}</small>}
+      </div>
+      {waitingLine.length > 0 && <section className="agent-queue nowheel nokey" aria-label="Fila"><small>Na fila · entra quando o turno acabar</small><ol>
+        {waitingLine.map((message, index) => { const move = (step: -1 | 1) => () => run({ type: 'message.move', messageId: message.id, before: moveBefore(waitingLine, index, step) })
+          return <Queued key={message.id} message={message} who={[who(message.from, messageOrigin(message)), messageLabel(message)].filter(Boolean).join(' · ')} up={index > 0 ? move(-1) : undefined} down={index < waitingLine.length - 1 ? move(1) : undefined}
+            editing={editing?.id === message.id ? editing.text : undefined} setEditing={text => setEditing(text === null ? null : { id: message.id, before: editing?.id === message.id ? editing.before : message.text, text })} save={saveEdit} cancel={() => run({ type: 'message.cancel', messageId: message.id })}/> })}
+      </ol></section>}
+      {record?.held && <p className="agent-unapplied" role="status">Fila pausada<button onClick={() => run({ type: 'agent.resume', name })}>Retomar</button></p>}
+      {notice && <p className="agent-unapplied" role="status">{notice}<button onClick={() => setNotice('')}>Fechar</button></p>}
       <form className="agent-input nokey" onSubmit={event => { event.preventDefault(); send() }}>
         {!!matches?.length && <ul className="agent-commands nowheel" ref={menuList} role="listbox" aria-label="Comandos do agente">
           {matches.map((command, index) => <li key={command.name} role="option" aria-selected={index === picked} title={command.description} onMouseDown={event => { event.preventDefault(); complete(command) }}>
@@ -270,21 +345,23 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
         {/* The engine learns an agent's commands when its process first opens: with its first turn. */}
         {closed !== draft && /^\/\S*$/.test(draft) && !view.state.commands.get(name)?.length && <p className="agent-commands" role="status">Os comandos deste agente aparecem depois do primeiro turno dele.</p>}
         <textarea ref={field} aria-label={`Mensagem para ${String(data.title)}`} rows={2} value={draft} onChange={event => { setDraft(event.target.value); setPick(0); setClosed(null) }} onKeyDown={onKey}
-          placeholder={busy ? steer ? 'Mensagem (Enter põe na fila, Ctrl+Enter entra no turno agora)' : 'Mensagem (entra na fila até o turno acabar)' : 'Mensagem (Enter envia, Shift+Enter quebra a linha)'}
+          placeholder={busy ? 'Mensagem (Enter põe na fila, Ctrl+Enter envia agora)' : 'Mensagem (Enter envia, Shift+Enter quebra a linha)'}
           aria-autocomplete="list" aria-expanded={!!matches?.length}/>
         <span className="agent-input-actions">
-          {busy && draft.trim() && <button type="submit" title="Espera o turno atual acabar">Fila</button>}
-          {busy && draft.trim() && steer && <button type="button" title="Entra no turno em andamento (Ctrl+Enter)" onClick={() => send('steer')}>Agora</button>}
+          {busy && draft.trim() && <button type="submit" title="Espera o turno atual acabar (Enter)">Enfileirar</button>}
+          {busy && draft.trim() && <button type="button" title={nowTitle} disabled={!!nowBlock} onClick={() => send(nowMode)}>Enviar agora</button>}
           {!busy && <button type="submit" disabled={!draft.trim() || (phase !== 'idle' && phase !== 'waiting')}>Enviar</button>}
           {stoppable && <button type="button" onClick={interrupt}>Interromper</button>}
         </span>
       </form>
+      {config && <Controls config={config} models={view.state.models.get(config.adapter) ?? []} status={record?.status} set={setData}/>}
+      {config && unapplied(config, record) && (view.refused.has(name) || record?.busy) && <p className="agent-unapplied" role="status">
+        {view.refused.has(name) ? `O motor recusou a mudança: ${view.refused.get(name)}` : <>A mudança ainda não vale: o turno em curso segue com a configuração anterior{waitingLine.length > 0 && ', e as mensagens da fila também'}.
+          <button title="Interrompe o turno em curso e aplica a mudança; a fila segue depois" onClick={() => attempt(engine.applyNow(name))}>Interromper e aplicar</button></>}</p>}
       <Shield active={active}/></div>
-    {hasStatus && <footer className="card-foot agent-status">
-      {status.model && <span title="Modelo em uso">{status.model}</span>}
-      {status.effort && <span title="Esforço de raciocínio">{status.effort}</span>}
-      {status.permissionMode && <span title="Modo de permissão">{status.permissionMode}</span>}
-      {status.context && <span className="agent-context" title="Contexto ocupado pela conversa">{status.context.percent !== undefined && <i className={`agent-bar${status.context.percent >= 80 ? ' high' : ''}`} aria-hidden><b style={{ width: `${status.context.percent}%` }}/></i>}{status.context.text}</span>}
+    {(status.context || status.limits.length > 0 || status.cost) && <footer className="card-foot agent-status nodrag">
+      {status.context && <span className={`agent-context${full ? ' high' : ''}`} title="Quanto da janela do modelo a conversa ocupa">Contexto {status.context.percent !== undefined && <i className="agent-bar" aria-hidden><b style={{ width: `${status.context.percent}%` }}/></i>}{status.context.text}{full && ' · perto do limite'}</span>}
+      {status.context && <button disabled={busy || phase !== 'idle'} title="Começa uma conversa nova neste card; o agente esquece a atual" onBlur={() => setResetting(false)} onClick={() => { if (resetting) run({ type: 'session.reset', agent: name }); setResetting(!resetting) }}>{resetting ? 'Esquecer a conversa?' : 'Zerar'}</button>}
       {status.limits.length > 0 && <span>{status.limits.map((limit, index) => <span key={limit.text} title={limit.title}>{index > 0 && ' · '}{limit.text}</span>)}</span>}
       {status.cost && <span title="Custo da conversa atual">{status.cost}</span>}
     </footer>}

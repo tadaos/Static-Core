@@ -89,6 +89,7 @@ export class ComponentRouter {
     for (const timer of connection.timers.values()) clearTimeout(timer)
     this.api.git.forget(instance)
   }
+  calling(instance: string) { return (this.connections.get(instance)?.inflight.size ?? 0) > 0 }
   private active(connection: Connection) {
     return this.connections.get(connection.binding.instance) === connection && connection.alive()
   }

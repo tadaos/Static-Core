@@ -3,8 +3,11 @@ import type { Store } from './store'
 import type { Requests } from './requests'
 import type { ManagedSession } from './session-registry'
 import type { Role } from './roles'
-// notify: a system notification to the user (Electron Notification), titled "staticCore".
-export function sessionServices(store: Store, requests: Requests, roleList: (workspace:string)=>Role[], inspect?: (id:string)=>Promise<{lines:string[];cols:number;rows:number;exited:boolean}>, notify?: (title:string, body:string)=>void) {
+import type { InboxNotice } from '../../packages/protocol'
+// How many notices a card may send the user per minute: an agent in a loop must not flood them.
+const NOTICES_PER_MINUTE = 5
+// notify: a notice of the caller's card to the user; whether a system notification was given (else the inbox only).
+export function sessionServices(store: Store, requests: Requests, roleList: (workspace:string)=>Role[], inspect?: (id:string)=>Promise<{lines:string[];cols:number;rows:number;exited:boolean}>, notify?: (notice:InboxNotice, title:string)=>boolean) {
   // The caller's card: an invocation typed in a Terminal is that Terminal; an agent card of the engine is its node.
   const callerCard = (session: ManagedSession) => store.workspace(session.workspaceId).layout.nodes.find(n=>session.engineNode ? n.type==='agent' && n.id===session.engineNode : n.type==='terminal' && n.data.sessionId===(session.shellId??session.id))
   // 5.62 (the Maestri's answers): an unknown note is 404, a note not linked to the caller's card 403.
@@ -15,6 +18,7 @@ export function sessionServices(store: Store, requests: Requests, roleList: (wor
     const saved=store.db.prepare('SELECT content,revision FROM notes WHERE workspace_id=? AND id=?').get(session.workspaceId,noteId) as {content:string;revision:number}|undefined
     return {title:node.data.title,...saved ?? {content:'',revision:0}}
   }
+  const noticed = new Map<string, number[]>()
   return (session: ManagedSession, method: string, input: unknown): unknown => {
     if(method==='check') {
       const {target}=z.object({target:z.string().uuid()}).parse(input)
@@ -59,8 +63,11 @@ export function sessionServices(store: Store, requests: Requests, roleList: (wor
     if(method==='notify') {
       const {message}=z.object({message:z.string().min(1).max(500)}).parse(input)
       if(!notify) throw new Error('Notifications unavailable')
-      notify('staticCore',`${callerCard(session)?.data.title ?? 'staticCore'}: ${message}`)
-      return {ok:true}
+      const card=callerCard(session), key=card?.id ?? session.id, now=Date.now()
+      const recent=(noticed.get(key) ?? []).filter(at=>at>now-60_000)
+      if(recent.length>=NOTICES_PER_MINUTE) throw new Error(`Notification limit reached (${NOTICES_PER_MINUTE} per minute per card): this one was not delivered. Do not retry in a loop.`)
+      noticed.set(key,[...recent,now])
+      return {ok:true,pushed:notify({workspace:session.workspaceId,node:card?.id ?? null,text:message,at:now},card?.data.title ?? 'staticCore')}
     }
     throw new Error('Unknown session service')
   }

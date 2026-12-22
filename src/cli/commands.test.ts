@@ -253,9 +253,11 @@ it('note verbs as the Maestri\'s (5.62): create, read with line numbers and rang
   expect(await run('note','delete','Plano')).toBe('Deleted note "Plano"')
   await expect(run('note','delete','Plano','now')).rejects.toThrow('Usage')
   expect(await run('notify','build','done')).toBe('OK: notification sent.')
+  answers.notify={ok:true,pushed:false}
+  expect(await run('notify','build','done')).toContain("added to the user's inbox")
   await expect(run('notify','x'.repeat(501))).rejects.toThrow('500')
   await expect(run('notify')).rejects.toThrow('Usage')
-  expect(calls).toEqual([{m:'note.edit',p:{noteId:'Plano',old:'old text',new:'new text'}},{m:'note.delete',p:{noteId:'Plano'}},{m:'notify',p:{message:'build done'}}])
+  expect(calls).toEqual([{m:'note.edit',p:{noteId:'Plano',old:'old text',new:'new text'}},{m:'note.delete',p:{noteId:'Plano'}},{m:'notify',p:{message:'build done'}},{m:'notify',p:{message:'build done'}}])
   expect(commandOutput('notify','OK: notification sent.')).toBe('OK: notification sent.\n')
   expect(commandHelp(['help','note'])).toContain('delete')
 })

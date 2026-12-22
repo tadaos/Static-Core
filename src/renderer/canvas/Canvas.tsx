@@ -16,6 +16,7 @@ import { PortalNode } from '../cards/PortalCard'
 import { AgentNode } from '../cards/AgentCard'
 import { FileNode } from '../cards/FileCard'
 import { ComponentNode } from '../cards/ComponentCard'
+import { unloadable } from '../cards/Unloadable'
 import { api } from '../api'
 import { importDropped } from '../studio/StudioHost'
 import { cascade, dropError, routeDrop, trackFileDrags } from './file-drop'
@@ -38,7 +39,7 @@ function resizable(Card: ComponentType<NodeProps>, minWidth: number, minHeight: 
 }
 // Internal registry only; no external plugin execution.
 const MINIMUM = { terminal: [320, 180], note: [200, 140], portal: [320, 200], file: [300, 240], component: [220, 140], agent: [300, 260], unknown: [200, 100] } as const
-const nodeTypes = { terminal: resizable(TerminalNode, ...MINIMUM.terminal), note: resizable(NoteNode, ...MINIMUM.note), portal: resizable(PortalNode, ...MINIMUM.portal), file: resizable(FileNode, ...MINIMUM.file), component: resizable(ComponentNode, ...MINIMUM.component), agent: resizable(AgentNode, ...MINIMUM.agent), unknown: resizable(UnknownNode, ...MINIMUM.unknown) }
+const nodeTypes = { terminal: resizable(TerminalNode, ...MINIMUM.terminal), note: resizable(NoteNode, ...MINIMUM.note), portal: resizable(unloadable(PortalNode, true), ...MINIMUM.portal), file: resizable(unloadable(FileNode, false), ...MINIMUM.file), component: resizable(unloadable(ComponentNode, true), ...MINIMUM.component), agent: resizable(AgentNode, ...MINIMUM.agent), unknown: resizable(UnknownNode, ...MINIMUM.unknown) }
 const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
 const edgeTypes = { capability: CapabilityEdge }
 // React Flow's own buttons and regions, named in the app's language (the zoom buttons are icons only).

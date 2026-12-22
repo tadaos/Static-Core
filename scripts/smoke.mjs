@@ -981,12 +981,12 @@ try {
   await docxCard.getByRole('button', { name: 'Resultados da busca' }).click()
   await docxCard.getByRole('complementary', { name: 'Resultados da busca' }).getByRole('button').filter({ hasText: 'Tabela 1' }).waitFor()
   await removeFile(docxCard, 'relatorio.docx')
-  // A PPTX as text and notes in the presentation's order (slide2.xml is Slide 1), the notice with Abrir no PowerPoint;
+  // A PPTX drawn, with its notes, in the presentation's order (slide2.xml is Slide 1), the notice with Abrir no PowerPoint;
   // a hit in the notes is labeled as such.
   const pptxCard = await openFile('apresentacao.pptx', 40, 80, 520, 520)
   await until('PPTX com 2 slides', async () => (await pptxCard.locator('.file-total').innerText()).includes('2'))
   const pptxNotice = pptxCard.locator('.file-format-notice')
-  if (!(await pptxNotice.innerText()).includes('Somente texto e notas dos slides') || !await pptxNotice.getByRole('button', { name: 'Abrir no PowerPoint', exact: true }).count()) throw new Error('PPTX sem o aviso e Abrir no PowerPoint')
+  if (!(await pptxNotice.innerText()).includes('Visualização aproximada dos slides') || !await pptxNotice.getByRole('button', { name: 'Abrir no PowerPoint', exact: true }).count()) throw new Error('PPTX sem o aviso e Abrir no PowerPoint')
   const slides = (await guests("[...document.querySelectorAll('.slide')].map(s => s.querySelector('.slide-title').textContent + (s.classList.contains('hidden-slide') ? ' (oculto)' : '') + (s.querySelector('.slide-notes') ? ' +notas' : '')).join('|')")).find(Boolean)
   if (slides !== 'Abertura +notas|Resumo (oculto)') throw new Error('Slides do PPTX: ' + slides)
   await pptxCard.getByRole('searchbox', { name: 'Buscar no arquivo' }).fill('secreta')

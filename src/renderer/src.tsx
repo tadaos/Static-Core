@@ -18,8 +18,11 @@ import { RemoveWorkspace, WorkspaceOptions } from './workspaces/WorkspaceOptions
 import { CommandPalette, canvasCommands } from './menus/CommandPalette'
 import { ThemeEditor } from './menus/ThemeEditor'
 import { Settings } from './menus/Settings'
+import { Resources } from './menus/Resources'
+import { unloaded } from './unload'
 import { StudioHost } from './studio/StudioHost'
 import { setVisibleWorkspace } from './agent-count'
+import { setInboxCards } from './inbox/store'
 import { engine } from './engine/client'
 import { agentData, agentName, desiredAgents } from './engine/model'
 import { acceptSummary, nodeSummary } from './menus/component-exposed'
@@ -93,21 +96,15 @@ function App() {
   // The agent engine's agents follow the agent cards of the open projects and their connections (engine/client). Not
   // before the projects are loaded: an empty list would take every agent out of the engine.
   const loaded = useRef(false)
-  useEffect(() => { if (loaded.current) engine.want(desiredAgents(workspaces)) }, [workspaces])
-  // Going to the card of an agent that waits for the person: from the system notification (main) or from the topbar's
-  // count. Its project is shown first; the canvas's own focus (the palette's "go to card") then brings the card in view.
-  useEffect(() => {
-    const reveal = (agent: string) => {
-      const card = engine.card(agent)
-      if (!card?.workspace) return
-      setActive(card.workspace)
-      setTimeout(() => canvasCommands.current?.focus(card.node), 80)
-    }
-    const listener = (event: Event) => reveal(String((event as CustomEvent).detail))
-    window.addEventListener('stcore:agent-reveal', listener)
-    const off = api.onEngineReveal(reveal)
-    return () => { window.removeEventListener('stcore:agent-reveal', listener); off() }
-  }, [])
+  useEffect(() => { if (loaded.current) { engine.want(desiredAgents(workspaces)); setInboxCards(workspaces) } }, [workspaces])
+  // Going to a card that needs the person: from the inbox or a system notification (main). Its project is shown first;
+  // the canvas's own focus (the palette's "go to card") then brings the card in view.
+  const reveal = (workspace: string, node: string | null) => {
+    setActive(workspace)
+    if (node) setTimeout(() => canvasCommands.current?.focus(node), 80)
+  }
+  useEffect(() => api.onEngineReveal(agent => { const card = engine.card(agent); if (card?.workspace) reveal(card.workspace, card.node) }), [])
+  useEffect(() => api.onCardLoad(nodeIds => { for (const id of nodeIds) unloaded.load(id) }), [])
   const [live, setLive] = useState<Record<string, number>>({})
   useEffect(() => { const unsubscribe = api.onLiveTerminals(setLive); void api.liveTerminals().then(setLive, () => {}); return unsubscribe }, [])
   // 5.62: a note an agent created (`stcore note create`, linked to its card) or deleted; a Terminal an agent created
@@ -364,13 +361,13 @@ function App() {
   const reopenWorkspace = (workspaceId: string) => void api.reopenWorkspace(workspaceId).then(show, error => setError(String(error)))
   const removed = (workspaceId: string) => replaceWorkspaces(rows => rows.filter(w => w.id !== workspaceId))
   const open = workspaces.filter(w => !w.closed)
-  const [themeEditor, setThemeEditor] = useState(false), [settings, setSettings] = useState(false)
+  const [themeEditor, setThemeEditor] = useState(false), [settings, setSettings] = useState(false), [resources, setResources] = useState(false)
   // The sidebar's collapsed state is the user's, kept in this renderer's localStorage.
   const [collapsed, setCollapsed] = useState(() => { try { return localStorage.getItem('stcore.sidebar') === 'collapsed' } catch { return false } })
   const toggleSidebar = () => setCollapsed(value => { try { localStorage.setItem('stcore.sidebar', value ? 'open' : 'collapsed') } catch { /* kept for this run */ } return !value })
   return <div className="app">{!collapsed && <WorkspaceNav workspaces={workspaces} active={active} live={live} onSelect={setActive} onCreate={createWorkspace} onReopen={reopenWorkspace} onRemove={id => setWorkspaceModal({ kind: 'remove', id })}
       onRename={id => setWorkspaceModal({ kind: 'options', id })} onSettings={() => setSettings(true)}/>}
-    <main><Toolbar collapsed={collapsed} onSidebar={toggleSidebar} workspace={current?.id} name={current?.name} cwd={current?.cwd} onOptions={current ? () => setWorkspaceModal({ kind: 'options', id: current.id }) : undefined}/>
+    <main><Toolbar collapsed={collapsed} onSidebar={toggleSidebar} workspace={current?.id} name={current?.name} cwd={current?.cwd} onReveal={reveal} onResources={() => setResources(true)} onOptions={current ? () => setWorkspaceModal({ kind: 'options', id: current.id }) : undefined}/>
     {error && <div role="alert" className="error">{error}<button onClick={() => setError('')}>Fechar</button></div>}
     {actionsView && actionsView.workspaceId === active && actionsView.pending.length > 0 && <div className="action-queue" role="status" aria-live="polite">
       {actionsView.pending.length === 1 ? '1 aprovação pendente' : `${actionsView.pending.length} aprovações pendentes`} neste projeto: veja a faixa sobre o card</div>}
@@ -387,6 +384,7 @@ function App() {
     {workspaceModal?.kind === 'options' && modalWorkspace && <WorkspaceOptions workspace={modalWorkspace} live={live[modalWorkspace.id] ?? 0} onSaved={show} onClosed={() => closed(modalWorkspace.id)} onClose={() => setWorkspaceModal(null)}/>}
     {workspaceModal?.kind === 'remove' && modalWorkspace && <RemoveWorkspace workspace={modalWorkspace} onRemoved={() => removed(modalWorkspace.id)} onClose={() => setWorkspaceModal(null)}/>}
     <CommandPalette workspaces={open} onSelect={setActive} onCreate={createWorkspace} onThemeEditor={() => setThemeEditor(true)} onSettings={() => setSettings(true)}/>
+    {resources && <Resources onClose={() => setResources(false)} onShow={(workspace, node) => { setResources(false); reveal(workspace, node) }}/>}
     {themeEditor && <ThemeEditor onClose={() => setThemeEditor(false)}/>}
     {settings && <Settings workspace={current} onClose={() => setSettings(false)} onThemeEditor={() => { setSettings(false); setThemeEditor(true) }}
       onConnectionsChanged={(workspaceId, layout) => replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout } : w))}/>}

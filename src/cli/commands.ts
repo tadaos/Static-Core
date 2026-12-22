@@ -279,8 +279,8 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     const message = await text(args)
     if (!message.trim()) throw new Error('Usage: stcore notify "message"')
     if (message.length > 500) throw new Error('Notification messages are limited to 500 characters')
-    await invoke('notify',{message})
-    return 'OK: notification sent.'
+    const { pushed } = await invoke<{pushed?:boolean}>('notify',{message})
+    return pushed === false ? "OK: added to the user's inbox in staticCore. No system notification was shown (they are turned off or unavailable)." : 'OK: notification sent.'
   }
   // plano-migracao T: a new Terminal card of a preset, linked to the caller's; nothing else comes from the caller.
   if (command === 'terminal') {

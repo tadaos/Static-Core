@@ -15,6 +15,8 @@ import { QueueContainer, useCardQueue } from './use-card-queue'
 import { useTerminalView } from './use-terminal-view'
 import { ActivityContext } from '../canvas/CapabilityEdge'
 import { reportAgent, reportRequests } from '../agent-count'
+import { queueWaitAt } from '../inbox/model'
+import { reportQueueWait } from '../inbox/store'
 
 export function TerminalBody({ id, data, dropTarget, ports, active = true }: CardBodyProps) {
   const [showQueue, setShowQueue] = useState(false)
@@ -85,6 +87,8 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
   // D33: what the card has to say once it settled goes to its Avisos button; a running auto-resume keeps its strip (it
   // has Parar and ends by itself).
   const delivery = agent && !ended ? deliveryNotice(queue.snapshot!.requests, queue.snapshot!.delivery) : null
+  const waitAt = queueWaitAt(queue.snapshot?.requests ?? [])
+  useEffect(() => { reportQueueWait(id, delivery, waitAt); return () => reportQueueWait(id, null) }, [id, delivery, waitAt])
   const notices: Notice[] = [
     ...(resumeStatus && !resumeStatus.running ? [{ key: 'resume', text: resumeStatus.text, tone: resumeStatus.alert ? 'warn' as const : 'info' as const }] : []),
     ...(delivery ? [{ key: 'delivery', text: delivery, tone: 'warn' as const, action: { label: 'Abrir Fila', run: () => setShowQueue(true) } }] : [])

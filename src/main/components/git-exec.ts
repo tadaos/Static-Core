@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
+import { devNull } from 'node:os'
 import path from 'node:path'
 
 // GT1 (§6.4 §25): the only way the components' Git capability runs git. Closed argv built by the main, never a
@@ -35,10 +36,13 @@ export function gitEnvironment(source: NodeJS.ProcessEnv = process.env): Record<
     GIT_PAGER: '', GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_ASKPASS: '', SSH_ASKPASS: ''
   })
 }
-// Global options of every call: command-line config wins over the repository's local config.
+// Global options of every call: command-line config wins over the repository's local config. `git diff` would refresh and
+// rewrite the index even with GIT_OPTIONAL_LOCKS=0, running post-index-change (from the hooks folder or, since git 2.54,
+// from hook.<name>.command, which core.hooksPath does not cover): autoRefreshIndex=false stops the write itself.
 export const GIT_PREFIX = Object.freeze([
   '--no-pager', '--literal-pathspecs',
   '-c', 'core.fsmonitor=false', '-c', 'protocol.allow=never', '-c', 'submodule.recurse=false',
+  '-c', `core.hooksPath=${devNull}`, '-c', 'diff.autoRefreshIndex=false',
   '-c', 'log.showSignature=false', '-c', 'color.ui=false'
 ])
 

@@ -1,4 +1,4 @@
-import { app, Notification } from 'electron'
+import { app } from 'electron'
 import { join } from 'node:path'
 import { deliveryCaptures } from '../delivery/attempt-capture'
 import { Dispatcher, type WorkspaceName } from '../dispatcher'
@@ -7,9 +7,11 @@ import { sessionServices } from '../session-services'
 import { agentTerminal } from '../agent-queue'
 import type { Core } from './core'
 import type { Launches } from './launches'
+import type { Push } from './notifications'
 import { sessionIdentity } from '../identity'
 import { createCodexAdapter } from '../delivery/codex'
 import type { DeliveryAdapter } from '../delivery/adapter'
+import type { InboxNotice } from '../../../packages/protocol'
 
 // The plan/Enter loop is shared by every agent. Other CLIs need no Codex composer layout to be eligible;
 // retain the same visible menu/selection blockers, and let the host's settled/human-input guards decide the rest.
@@ -22,7 +24,7 @@ function commandAdapter(preset: 'opencode'|'antigravity'): DeliveryAdapter {
 }
 
 // The pipe's dispatcher (stcore list/send/ask/…) and its TUI delivery host (§6.2).
-export function createDispatcher(core: Core, launches: Launches) {
+export function createDispatcher(core: Core, launches: Launches, push: Push) {
   const { store, requests, registry, terminals, roleList } = core
   // Card names for `stcore` targets, read from the saved layout of the caller's workspace only (Plano §16, L1.2).
   const workspaceNames = (workspaceId: string): WorkspaceName[] => store.workspace(workspaceId).layout.nodes.flatMap(node =>
@@ -30,8 +32,12 @@ export function createDispatcher(core: Core, launches: Launches) {
       ...(node.type === 'agent' && typeof node.data.engineAgent === 'string' && /^[\w-]{1,64}$/.test(node.data.engineAgent) ? { engineAgent: node.data.engineAgent } : {}) }] : [])
   // Adapters and `stcore check` address the agent (invocation id); its screen is its shell's PTY (agentTerminal).
   const agentScreens = agentTerminal(registry, terminals)
-  // `stcore notify` (5.62): a system notification, only when the user asked to be told (the skill says so).
-  const notify = (title: string, body: string) => { if (!Notification.isSupported()) throw new Error('Notifications unavailable'); new Notification({ title, body }).show() }
+  // `stcore notify` (5.62), only when the user asked to be told (the skill says so): always to the inbox, and a system
+  // notification too when they are on (D3).
+  const notify = (notice: InboxNotice, title: string) => {
+    if (!core.window.isDestroyed()) core.window.webContents.send('inbox:notice', notice)
+    return push('staticCore', `${title}: ${notice.text}`)
+  }
   const dispatcher = new Dispatcher(registry, requests, sessionServices(store, requests, roleList, id => agentScreens.inspect(id), notify), workspaceNames)
   // TUI delivery (§6.2): the host types into the agent's screen. The preset is the execution's own (an invocation's
   // provider, a raw launch's preset), never the card's current options; an unknown one has no delivery.

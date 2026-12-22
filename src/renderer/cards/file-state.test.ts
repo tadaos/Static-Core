@@ -62,7 +62,7 @@ describe('file card formats (F3)', () => {
   })
   it('says what each Office preview is and offers PowerPoint for a deck', () => {
     expect(formatNotice('docx')?.text).toBe('Visualização aproximada: a paginação pode diferir do Word')
-    expect(formatNotice('pptx')).toEqual({ text: 'Somente texto e notas dos slides', open: 'Abrir no PowerPoint' })
+    expect(formatNotice('pptx')).toEqual({ text: 'Visualização aproximada dos slides: fontes e efeitos podem diferir do PowerPoint', open: 'Abrir no PowerPoint' })
     expect(formatNotice('pdf')).toBeNull()
   })
   it('blocks the preview for the Office statuses, each with Abrir no aplicativo', () => {

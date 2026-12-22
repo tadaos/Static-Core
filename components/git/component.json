@@ -4,7 +4,7 @@
   "name": "Git",
   "icon": "component",
   "defaultSize": { "width": 760, "height": 480 },
-  "requests": { "git": true },
+  "requests": { "git": true, "dispatch": true, "storage": true },
   "exposes": [
     {
       "key": "status",

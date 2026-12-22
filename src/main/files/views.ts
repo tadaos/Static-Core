@@ -60,6 +60,8 @@ const defaultTheme = {
 export class FileViews {
   private entries = new Map<string, Entry>()
   private generation = 0
+  // Revisions whose preview went down: the next one does not read the rest of a large workbook by itself (?rest=0).
+  private gone = new Set<string>()
   private theme: NonNullable<Dependencies['theme']>
 
   constructor(private deps: Dependencies) {
@@ -85,7 +87,7 @@ export class FileViews {
     const binding = { ...ref, revision: hash, ...(proposalId ? { proposalId } : {}), viewId: randomUUID(), generation: ++this.generation }
     const partition = 'stcore-file-' + binding.viewId
     const base = fileScheme.scheme + '://v-' + binding.viewId + '/g' + binding.generation + '/'
-    const entry: Entry = { binding, revision, base, url: base + 'viewer/index.html?format=' + revision.format + this.themeQuery(), abort: new AbortController(), ready: false }
+    const entry: Entry = { binding, revision, base, url: base + 'viewer/index.html?format=' + revision.format + (this.gone.has(hash) ? '&rest=0' : '') + this.themeQuery(), abort: new AbortController(), ready: false }
     this.entries.set(fileKey(ref), entry)
     try {
       const { src, cancel } = this.deps.attach.reserve('file', {
@@ -112,6 +114,8 @@ export class FileViews {
     const entry = this.entries.get(fileKey(ref))
     if (entry && (proposalId === undefined || (entry.binding.proposalId ?? null) === proposalId)) this.destroy(entry)
   }
+
+  guest(ref: FileRef): WebContents | undefined { return this.entries.get(fileKey(ref))?.guest }
 
   close(): void {
     for (const entry of this.entries.values()) this.destroy(entry)
@@ -212,6 +216,7 @@ export class FileViews {
   }
 
   private fail(entry: Entry, code: 'load_failed' | 'renderer_gone', crash = false): void {
+    if (code === 'renderer_gone') this.gone.add(entry.binding.revision)
     if (this.current(entry)) this.deps.emit({ binding: entry.binding, event: { type: 'error', code } })
     this.destroy(entry, crash)
   }

@@ -78,8 +78,12 @@ async function awaitReply(context: Context, requestId: string, seconds: number |
 
 // A Portal named by its card's title or node id, resolved to its current binding through list.
 async function portalArgs(context: Context, portal: string, command: string, flags: string[] = []) {
-  const rows = await context.call<{ type?: string; title?: string; nodeId?: string; binding?: { portalId: string; instance: string; generation: number } }[]>(context.credentials, 'list', {})
-  const matches = rows.filter(row => row.type === 'portal' && row.binding && (row.title === portal || row.nodeId === portal))
+  const list = () => context.call<{ type?: string; title?: string; nodeId?: string; state?: string; binding?: { portalId: string; instance: string; generation: number } }[]>(context.credentials, 'list', {})
+  const named = (row: { type?: string; title?: string; nodeId?: string }) => row.type === 'portal' && (row.title === portal || row.nodeId === portal)
+  let rows = await list()
+  // An unloaded Portal has no binding until portal.list loads its page again.
+  if (rows.some(row => named(row) && row.state === 'unloaded')) { await context.call(context.credentials, 'portal.list', {}); rows = await list() }
+  const matches = rows.filter(row => named(row) && row.binding)
   if (!matches.length) throw new Error(`No connected Portal ${JSON.stringify(portal)}; call list for the exact names`)
   if (matches.length > 1) throw new Error(`Ambiguous Portal name ${JSON.stringify(portal)}; use its id`)
   const { portalId, instance, generation } = matches[0].binding!
@@ -131,7 +135,7 @@ export const TOOLS: Tool[] = [
       while (lines.length && !lines.at(-1)) lines.pop()
       return text(`${screen.exited ? '(the terminal has exited)\n' : ''}${lines.join('\n')}`)
     } },
-  { name: 'notify', description: 'Send the user a system notification (up to 500 characters). Only when they asked to be notified.',
+  { name: 'notify', description: 'Notify the user (up to 500 characters): the notice goes to their staticCore inbox and, only if they turned system notifications on, also to the system; the answer says which. Only when they asked to be notified.',
     input: strict({ message: z.string().min(1).max(500) }), run: (args, context) => cli(context, ['notify', '-'], args.message) },
   { name: 'note_create', description: 'Create a new note on the canvas, next to your card and connected to it. Returns the exact name it got: use it in later note tools.',
     input: strict({ content: z.string().max(65536).optional().describe('Initial content (markdown)'), name: z.string().min(1).max(200).optional().describe('Name; without it the first line of the content, or "Nota"') }),

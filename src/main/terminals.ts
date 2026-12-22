@@ -228,6 +228,8 @@ export class Terminals {
   }
   dispose(id: string) { const s = this.get(id); if (!s.exited) throw new Error('Terminal ainda ativo'); this.release(id) }
   private get(id: string) { const s = this.sessions.get(id); if (!s) throw new Error('Terminal não existe nesta execução'); return s }
+  // The live shell's process.
+  pid(id: string) { const s = this.sessions.get(id); return s && !s.exited ? s.pty.pid : undefined }
   async snapshot(id: string): Promise<Snapshot> {
     const s = this.get(id); await s.pending
     return { sessionId: id, data: s.serialize.serialize({ scrollback: 2000 }), seq: s.parsed, cols: s.terminal.cols, rows: s.terminal.rows, exited: s.exited, reported: s.reported }

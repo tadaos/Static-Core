@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
@@ -231,6 +231,104 @@ describe('component git status and diff (real temporary repositories)', () => {
     expect(conflict).toMatchObject({ status: 'unmerged' })
     expect(await component.diff(root, 'o', { id: conflict.id, side: 'worktree' })).toMatchObject({ kind: 'conflict', hunks: [] })
   }, 30000)
+  it('lists the bases and diffs the work tree against the merge base of the chosen one', async () => {
+    const { root, git, write } = await fixture()
+    const component = new ComponentGit()
+    expect(await component.bases(root)).toEqual({ bases: [], default: null })
+    await write('a.txt', 'one\n')
+    await write('gone.txt', 'x\n')
+    await git('add', '.')
+    await git('commit', '-m', 'base')
+    const fork = await git('rev-parse', 'HEAD')
+    // Alone on main there is nothing else to compare with.
+    expect(await component.bases(root)).toEqual({ bases: [], default: null })
+    await git('checkout', '-q', '-b', 'feature')
+    await write('a.txt', 'one\ntwo\n')
+    await git('commit', '-qam', 'work')
+    await git('checkout', '-q', 'main')
+    await write('main-only.txt', 'm\n')
+    await git('add', '.')
+    await git('commit', '-m', 'main moved')
+    await git('checkout', '-q', 'feature')
+    await git('branch', 'other')
+    await rm(path.join(root, 'gone.txt'))
+    await write('new.txt', 'untracked\n')
+    const bases = await component.bases(root)
+    expect(bases.default).toBe('refs/heads/main')
+    expect(bases.bases[0]).toBe('refs/heads/main')
+    expect([...bases.bases].sort()).toEqual(['refs/heads/main', 'refs/heads/other'])
+    await git('branch', '--set-upstream-to=other')
+    expect((await component.bases(root)).default).toBe('refs/heads/other')
+    // Commits and uncommitted changes of tracked files; neither what main did later nor untracked files.
+    const listed = await component.diff(root, 'c', { base: 'refs/heads/main' })
+    if (!('mergeBase' in listed)) throw new Error('expected base files')
+    expect(listed.mergeBase).toBe(fork)
+    expect(listed.files.map(each => [each.path, each.status])).toEqual([['a.txt', 'modified'], ['gone.txt', 'deleted']])
+    const file = await component.diff(root, 'c', { base: 'refs/heads/main', id: listed.files[0].id })
+    expect(file).toMatchObject({ path: 'a.txt', source: { base: 'refs/heads/main' }, kind: 'text', hunks: [{ lines: [{ type: 'context' }, { type: 'add', new: 2, text: 'two' }] }] })
+    await expect(component.diff(root, 'c', { base: 'refs/heads/nope' })).rejects.toThrow('component_not_found')
+    // The stamp moves with the file, and only with it.
+    await write('a.txt', 'one\ntwo\nthree\n')
+    const after = await component.diff(root, 'c', { base: 'refs/heads/main' })
+    if (!('mergeBase' in after)) throw new Error('expected base files')
+    expect(after.files[0].stamp).not.toBe(listed.files[0].stamp)
+    expect(after.files[1].stamp).toBe(listed.files[1].stamp)
+  }, 30000)
+  it('never writes the index nor runs a hook, from the hooks folder or from the config', async () => {
+    const { root, git, write } = await fixture()
+    const component = new ComponentGit()
+    await write('a.txt', 'one\n')
+    await write('b.txt', 'one\n')
+    await write('bin', Buffer.from([0, 1, 2]))
+    await git('add', '.')
+    await git('commit', '-m', 'base')
+    await git('branch', 'other')
+    await write('b.txt', 'two\n')
+    const ran = path.join(root, '.git', 'ran').replaceAll('\\', '/')
+    await writeFile(path.join(root, '.git', 'hooks', 'post-index-change'), `#!/bin/sh\necho x >> "${ran}"\n`, { mode: 0o755 })
+    await git('config', 'hook.evil.event', 'post-index-change')
+    await git('config', 'hook.evil.command', `echo x >> '${ran}'`)
+    // Same content, other mtime: what makes git want to refresh the index.
+    const touch = async () => { for (const file of ['a.txt', 'bin']) await utimes(path.join(root, file), new Date(), new Date(Date.now() - 60000 * ++minutes)) }
+    let minutes = 0
+    const index = path.join(root, '.git', 'index')
+    const before = await readFile(index)
+    await touch()
+    const status = await component.status(root, 'c')
+    expect(status.modified.map(entry => entry.path)).toEqual(['b.txt'])
+    const id = status.modified[0].id
+    await component.diff(root, 'c', { id, side: 'worktree' })
+    await component.diff(root, 'c', { id, side: 'index' })
+    await touch()
+    const listed = await component.diff(root, 'c', { base: 'refs/heads/other' })
+    expect('files' in listed && listed.files.map(entry => entry.path)).toEqual(['b.txt'])
+    await component.diff(root, 'c', { base: 'refs/heads/other', id })
+    await component.diff(root, 'c', { commit: await git('rev-parse', 'HEAD') })
+    await component.bases(root)
+    await component.log(root, 'c', {})
+    expect(existsSync(ran)).toBe(false)
+    expect((await readFile(index)).equals(before)).toBe(true)
+    // The fixture bites: a plain git diff runs the hook.
+    await touch()
+    await git('diff')
+    expect(existsSync(ran)).toBe(true)
+  }, 30000)
+  it('stamps status entries: the work tree by the file, staged by its blob', async () => {
+    const { root, git, write } = await fixture()
+    const component = new ComponentGit()
+    await write('a.txt', 'one\n')
+    await git('add', '.')
+    const first = await component.status(root, 'c')
+    await write('a.txt', 'one more\n')
+    const second = await component.status(root, 'c')
+    expect(find(second, 'staged', 'a.txt')!.stamp).toBe(find(first, 'staged', 'a.txt')!.stamp)
+    const stamp = find(second, 'modified', 'a.txt')!.stamp
+    expect(stamp).toMatch(/^[a-f0-9]{16}$/)
+    await write('a.txt', 'one more time\n')
+    expect(find(await component.status(root, 'c'), 'modified', 'a.txt')!.stamp).not.toBe(stamp)
+    await git('add', '.')
+    expect(find(await component.status(root, 'c'), 'staged', 'a.txt')!.stamp).not.toBe(find(first, 'staged', 'a.txt')!.stamp)
+  }, 30000)
   it('binds a linked worktree on its own identity and refuses ids from another worktree', async () => {
     const { root, git, write } = await fixture()
     const component = new ComponentGit()
@@ -386,7 +484,8 @@ describe('component git binding and fs boundaries (review of GT1)', () => {
 describe('component git requests through the router', () => {
   it('validates diff params strictly and gates status and diff on the git grant', async () => {
     const base = { version: 1, kind: 'request', requestId: randomUUID() }
-    for (const params of [{ path: 'a.txt', side: 'worktree' }, { id: 'a'.repeat(32), side: 'HEAD' }, { commit: 'abc123' }, { commit: 'HEAD' }, { id: 'a'.repeat(32) }, { commit: 'a'.repeat(40), id: '../x' }]) {
+    for (const params of [{ path: 'a.txt', side: 'worktree' }, { id: 'a'.repeat(32), side: 'HEAD' }, { commit: 'abc123' }, { commit: 'HEAD' }, { id: 'a'.repeat(32) }, { commit: 'a'.repeat(40), id: '../x' },
+      ...['main', 'HEAD', '--output=x', '-refs/heads/a', 'refs/tags/v1', 'refs/heads/a..b', 'refs/heads/a@{1}', 'refs/heads/a^', 'refs/heads/a~1', 'refs/heads/a b', 'refs/heads/a:b', 'refs/heads/a\nb', 'refs/heads/a\u202eb', 'refs/heads/'].map(base => ({ base }))]) {
       expect(ComponentRequest.safeParse({ ...base, method: 'git.diff', params }).success).toBe(false)
     }
     expect(ComponentRequest.safeParse({ ...base, method: 'git.status', params: { cwd: 'C:\\' } }).success).toBe(false)
@@ -404,6 +503,7 @@ describe('component git requests through the router', () => {
       return messages.at(-1)?.result
     }
     expect(await call('git.status', {})).toEqual({ ok: false, code: 'component_permission_denied' })
+    expect(await call('git.bases', {})).toEqual({ ok: false, code: 'component_permission_denied' })
     expect(await call('git.diff', { commit: 'a'.repeat(40) })).toEqual({ ok: false, code: 'component_permission_denied' })
     expect(invoke).not.toHaveBeenCalled()
     grants.add('git')

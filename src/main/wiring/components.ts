@@ -499,7 +499,14 @@ export function wireComponents(core: Core, launches: Launches, services: Service
   })
   window.webContents.once('destroyed', () => previews.close())
   for (const [name, handler] of Object.entries(previewHandlers(previews))) handle(name, handler)
+  const instance = (workspaceId: string, nodeId: string) => bridge.cards().find(({ binding }) => binding.workspaceId === workspaceId && binding.nodeId === nodeId)
   return {
+    instance,
+    cards: () => bridge.cards(),
+    work(workspaceId: string, nodeId: string) {
+      const live = instance(workspaceId, nodeId)
+      return { acting: host.actions.acting(workspaceId, nodeId), calling: !!live && host.router.calling(live.binding.instance) }
+    },
     close() {
       closed = true
       for (const card of cards.values()) { card.stop(); expected.add(card.instance) }
@@ -509,3 +516,4 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     }
   }
 }
+export type Components = ReturnType<typeof wireComponents>

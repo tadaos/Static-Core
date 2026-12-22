@@ -211,6 +211,7 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
   for (const workspace of store.list()) if (!workspace.closed) cards.activate(workspace.id)
   return {
     reads,
+    guest: (ref: FileRef) => views.guest(ref),
     activate: (workspaceId: string) => cards.activate(workspaceId),
     deactivate: (workspaceId: string) => {
       proposals.revokeFiles(ref => ref.workspaceId === workspaceId)

@@ -195,9 +195,9 @@ addEventListener('message', e => {
     agents: Object.freeze({
       targets: () => call('dispatch.targets'),
       dispatch: (target, text, requestId = (crypto.randomUUID ? crypto.randomUUID() : ([1e7]+-1e3+-4e3+-8e3+-1e11).replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)))) => call('dispatch.send', {requestId, target, text})}),
-    // GT1 (§25): status() and diff({id, side} | {commit, id?}); ids come from status or a commit's file list.
+    // GT1 (§25): status() and diff({id, side} | {commit, id?} | {base, id?}); ids come from status or a file list; base from bases().
     // GT2 (§25.12): targets() and bind(target | null).
-    git: Object.freeze({log: (opts = {}) => call('git.log', opts), status: () => call('git.status'), diff: opts => call('git.diff', opts),
+    git: Object.freeze({log: (opts = {}) => call('git.log', opts), status: () => call('git.status'), diff: opts => call('git.diff', opts), bases: () => call('git.bases'),
       targets: () => call('git.targets'), bind: target => call('git.bind', {target: target === undefined ? null : target})}),
     // v2 V6: the notes linked to this card ({id, label}) and an append to the end of one (approved in the host's band).
     notes: Object.freeze({targets: () => call('notes.targets'),

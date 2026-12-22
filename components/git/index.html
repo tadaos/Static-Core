@@ -22,6 +22,11 @@
     <div class="tabs" id="tabs" role="tablist" aria-label="Seções" hidden>
       <button class="tab" id="tab-changes" type="button" role="tab" aria-selected="true">Alterações <span class="n" id="n-changes"></span></button>
       <button class="tab" id="tab-log" type="button" role="tab" aria-selected="false">Histórico</button>
+      <button class="tab" id="tab-review" type="button" role="tab" aria-selected="false">Comentários <span class="n" id="n-review"></span></button>
+    </div>
+    <div class="scope" id="scope" hidden>
+      <select class="target" id="scope-kind" aria-label="Escopo do diff"><option value="work">Não commitadas</option><option value="base">Contra a base</option></select>
+      <select class="target" id="scope-base" aria-label="Branch de base" title="A árvore de trabalho contra o ponto em que a branch atual saiu da base: commits e mudanças não commitadas. Arquivos não rastreados ficam em Não commitadas." hidden></select>
     </div>
     <div class="bd" id="body"></div>
     <div class="ft"><span id="foot-left"></span><span class="sp2"></span><span class="mu" id="note"></span><span class="tag" id="watch" hidden>atualizar manual</span><span class="tag">somente leitura</span></div>

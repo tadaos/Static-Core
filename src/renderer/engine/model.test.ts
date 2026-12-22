@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Layout } from '../../../packages/protocol'
-import { agentCost, agentData, agentName, agentPhase, applyEvent, cardAgent, commandMatches, conversation, delegations, descendants, desiredAgents, emptyState, fromSnapshot, pendingRequests, requestSummary, statusView, syncCommands, toolView, withAccess } from './model'
+import { agentCost, agentData, agentName, activity, agentPhase, applyEvent, approvalView, cardAgent, commandMatches, concerned, conversation, delegations, descendants, desiredAgents, duration, emptyState, fromSnapshot, moveBefore, pendingRequests, queue, requestSummary, rows, statusView, steerBlock, syncCommands, toolView, unapplied, withAccess } from './model'
 import type { AgentRecord, Command, EngineEvent, ItemRecord, Snapshot } from './protocol'
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -112,8 +112,11 @@ describe('the engine state and one agent\'s conversation', () => {
   it('lists the conversation in the order things happened', () => {
     const state = events.reduce(applyEvent, fromSnapshot(snapshot))
     expect(conversation(state, 'ana').map(entry => [entry.kind, 'text' in entry ? entry.text : 'request' in entry ? entry.request.status : entry.name])).toEqual([
-      ['message', 'oi'], ['said', 'vou ver'], ['tool', 'Bash'], ['request', 'resolved'], ['message', 'fila'], ['tool-error', 'negado'], ['problem', 'caiu'], ['said', 'aviso'], ['problem', 'Mensagem recusada: turn budget']
+      ['message', 'oi'], ['said', 'vou ver'], ['tool', 'Bash'], ['request', 'resolved'], ['problem', 'caiu'], ['said', 'aviso'], ['problem', 'Mensagem recusada: turn budget']
     ])
+    // The call carries its own result; what waits in the queue is apart.
+    expect(conversation(state, 'ana').find(entry => entry.kind === 'tool')).toMatchObject({ running: false, result: { isError: true, text: 'negado' } })
+    expect(queue(state, 'ana').map(message => message.text)).toEqual(['fila'])
     expect(conversation(state, 'ana', 2)).toHaveLength(2)
     expect(conversation(emptyState(), 'ana')).toEqual([])
     expect(conversation(state, '')).toEqual([])
@@ -155,13 +158,13 @@ describe('the command menu and the status footer', () => {
   it('says only what the agent told', () => {
     expect(statusView(undefined, undefined)).toEqual({ limits: [] })
     const view = statusView({ model: 'claude-haiku', effort: 'high', permissionMode: 'default', context: { usedTokens: 12345, maxTokens: 200000 }, limits: [{ name: '5h', usedPercent: 10.4, resetsAt: 1797033868496 }, { name: '7d', usedPercent: 11 }] }, 0.0123)
-    expect(view).toMatchObject({ model: 'claude-haiku', effort: 'high', permissionMode: 'default', context: { text: '12k/200k 6%' }, cost: 'US$ 0,012' })
+    expect(view).toMatchObject({ model: 'claude-haiku', effort: 'high', permissionMode: 'default', context: { text: '6% · 12k de 200k' }, cost: 'US$ 0,012' })
     expect(view.context?.percent).toBeCloseTo(6.17, 1)
     expect(view.limits.map(limit => limit.text)).toEqual(['5h 10%', '7d 11%'])
     expect(view.limits[0].title).toMatch(/renova em/)
     expect(view.limits[1].title).toBe('Franquia de 7d')
-    expect(statusView({ context: { usedTokens: 40_000, maxTokens: 1_000_000 } }, undefined).context?.text).toBe('40k/1M 4%')
-    expect(statusView({ context: { usedTokens: 1_500_000 } }, 12.5)).toEqual({ context: { text: '1,5M', percent: undefined }, limits: [], cost: 'US$ 12,50' })
+    expect(statusView({ context: { usedTokens: 40_000, maxTokens: 1_000_000 } }, undefined).context?.text).toBe('4% · 40k de 1M')
+    expect(statusView({ context: { usedTokens: 1_500_000 } }, 12.5)).toEqual({ context: { text: '1,5M tokens', percent: undefined }, limits: [], cost: 'US$ 12,50' })
   })
   it('adds up what the turns of the agent\'s current conversation cost', () => {
     const turn = (id: number, agent: string, more: object) => ({ id, agent, messageId: id, status: 'completed' as const, startedAt: id, ...more })
@@ -273,18 +276,20 @@ describe('the conversation a card shows', () => {
         { ...item(4, 1, { type: 'message', messageId: 6, text: 'no meio' }), ts: 13 }, { ...item(5, 1, { type: 'plan', text: '1. ler' }), ts: 14 }] })
     const entries = conversation(state, 'ana')
     expect(entries.map(entry => entry.kind === 'message' ? [entry.kind, entry.origin, entry.label ?? '', entry.status] : entry.kind === 'sent' ? [entry.kind, entry.to, entry.answer] : [entry.kind])).toEqual([
-      ['message', 'agent', 'pergunta', 'started'], ['message', 'engine', 'compactação automática', 'queued'], ['message', 'schedule', 'agendada', 'queued'], ['message', 'user', '', 'cancelled'], ['reasoning'], ['notice'],
-      ['sent', 'beto', 'é 42'], ['message', 'user', '', 'started'], ['message', 'agent', 'resultado de tarefa', 'queued'], ['plan']])
+      ['message', 'agent', 'pergunta', 'started'], ['message', 'user', '', 'cancelled'], ['reasoning'], ['notice'],
+      ['sent', 'beto', 'é 42'], ['message', 'user', '', 'started'], ['plan']])
+    expect(queue(state, 'ana').map(message => message.id)).toEqual([2, 3, 7])
     expect(entries.some(entry => entry.kind === 'tool')).toBe(false)
     expect(entries.find(entry => entry.kind === 'message' && entry.steered)).toMatchObject({ messageId: 6, text: 'no meio' })
     expect(entries.find(entry => entry.kind === 'message' && entry.status === 'cancelled')).toMatchObject({ messageId: 4 })
   })
   it('describes tool calls in words', () => {
-    expect(toolView('Bash', { command: 'ls' }, { kind: 'command', command: 'ls -la' })).toEqual({ label: 'Comando', text: 'ls -la' })
-    expect(toolView('Edit', {}, { kind: 'file_change', changes: [{ path: 'a.ts', operation: 'update', diff: '-x\n+y' }] })).toEqual({ label: 'Edita', text: 'a.ts', body: 'a.ts\n-x\n+y' })
-    expect(toolView('TodoWrite', {}, { kind: 'todo', steps: [{ text: 'ler', status: 'completed' }, { text: 'mudar', status: 'running' }] })).toEqual({ label: 'Tarefas', text: '1/2', body: '✓ ler\n▸ mudar' })
-    expect(toolView('mcp__stcore__note_read', { id: 'n' }, { kind: 'mcp', server: 'stcore', tool: 'note_read' })).toEqual({ label: 'staticCore', text: 'note_read {"id":"n"}' })
-    expect(toolView('Grep', { pattern: 'x' })).toEqual({ label: 'Grep', text: '{"pattern":"x"}' })
+    expect(toolView('Bash', { command: 'ls' }, { kind: 'command', command: 'ls -la' })).toEqual({ verb: 'Rodou', doing: 'Rodando', text: 'ls -la' })
+    expect(toolView('Edit', {}, { kind: 'file_change', changes: [{ path: 'C:\\p\\src\\a.ts', operation: 'update', diff: '-x\n+y' }] }, 'c:/p')).toEqual({ verb: 'Editou', doing: 'Editando', text: 'src/a.ts', body: 'src/a.ts\n-x\n+y', diff: true })
+    expect(toolView('TodoWrite', {}, { kind: 'todo', steps: [{ text: 'ler', status: 'completed' }, { text: 'mudar', status: 'running' }] })).toMatchObject({ text: '1/2', body: '✓ ler\n▸ mudar' })
+    expect(toolView('mcp__stcore__note_read', { id: 'n' }, { kind: 'mcp', server: 'stcore', tool: 'note_read' })).toMatchObject({ verb: 'Usou staticCore', text: 'note_read {"id":"n"}' })
+    expect(toolView('Read', { file_path: 'C:/other/b.ts' }, undefined, 'C:/p')).toMatchObject({ verb: 'Leu', text: 'C:/other/b.ts' })
+    expect(toolView('Estranha', { x: 1 })).toMatchObject({ verb: 'Usou', text: 'Estranha {"x":1}' })
   })
   it('keeps conversations and tasks from the snapshot and the events', () => {
     let state = stateOf({ conversations: [conv(1, 's')] })
@@ -292,4 +297,74 @@ describe('the conversation a card shows', () => {
     state = applyEvent(state, { seq: 3, ts: 1, type: 'conversation', record: conv(2, 't') })
     expect([state.tasks.size, state.conversations.size, state.seq]).toEqual([1, 2, 3])
   })
+})
+
+describe('the card at a glance', () => {
+  const turn = (id: number, more: object = {}) => ({ id, agent: 'ana', messageId: id, status: 'running' as const, startedAt: id * 10, ...more })
+  const item = (id: number, event: ItemRecord['event']) => ({ id, ts: 10 + id, agent: 'ana', turn: 1, event })
+  const use = (id: string, path: string) => ({ type: 'tool_use' as const, id, name: 'Read', input: { file_path: path } })
+  const result = (id: string, isError = false) => ({ type: 'tool_result' as const, id, isError, text: isError ? 'não existe' : 'conteúdo' })
+  const see = (more: Partial<Snapshot>, connected = true) => { const state = stateOf(more); return activity(state, 'ana', connected, conversation(state, 'ana')) }
+  const busy = [record('ana', { busy: true, cwd: 'C:\\p' })]
+  it('groups the calls that follow each other, and leaves one that failed alone', () => {
+    const state = stateOf({ agents: busy, turns: [turn(1)], items: [item(1, use('a', 'C:/p/a.ts')), item(2, result('a')), item(3, use('b', 'C:/p/b.ts')), item(4, result('b')), item(5, use('c', 'C:/p/c.ts')), item(6, result('c', true)), item(7, use('d', 'C:/p/d.ts')), item(8, { type: 'text', text: 'pronto' }), item(9, use('e', 'C:/p/e.ts'))] })
+    expect(rows(conversation(state, 'ana'), 'C:\\p').map(row => row.kind === 'tools' ? [row.failed, ...row.calls.map(call => call.view.text)] : row.kind)).toEqual([[false, 'a.ts', 'b.ts'], [true, 'c.ts'], [false, 'd.ts'], 'said', [false, 'e.ts']])
+  })
+  it('says what the agent does, waits for or how it ended', () => {
+    expect(see({ agents: busy, turns: [turn(1)] }, false).state).toBe('unknown')
+    expect(see({ agents: [record('ana')] })).toEqual({ state: 'ready', subagents: 0 })
+    expect(see({ agents: busy, turns: [turn(1)], items: [item(1, use('a', 'C:/p/a.ts'))] })).toEqual({ state: 'working', action: 'Lendo a.ts', since: 10, subagents: 0 })
+    expect(see({ agents: busy, turns: [turn(1)], items: [item(1, use('a', 'C:/p/a.ts')), item(2, result('a'))] }).action).toBe('Pensando')
+    expect(see({ agents: busy, turns: [turn(1)], requests: [{ id: 1, ts: 15, agent: 'ana', turn: 1, status: 'pending', kind: 'approval', tool: 'Bash', input: {} }] })).toMatchObject({ state: 'waiting', since: 15 })
+    for (const [status, state] of [['completed', 'done'], ['failed', 'failed'], ['interrupted', 'interrupted']] as const) expect(see({ agents: [record('ana')], turns: [turn(1, { status, endedAt: 20 })] }).state).toBe(state)
+  })
+  it('counts the subagents at work, and is not over while what it delegated runs', () => {
+    const task = { id: 1, from: 'ana', to: 'kid', messageId: 9, text: 't', status: 'running' as const, createdAt: 15, delivered: false, turn: 1, child: true }
+    expect(see({ agents: [record('ana', { status: { background: [{ id: 'x', kind: 'subagent' }, { id: 'y', kind: 'command' }] } }), record('kid', { parent: 'ana', busy: true })], turns: [turn(1, { status: 'completed', endedAt: 20 })], tasks: [task] }))
+      .toEqual({ state: 'working', action: 'Esperando o que delegou', since: 15, subagents: 2 })
+  })
+  it('orders the queue as the engine does, and names the message a moved one goes ahead of', () => {
+    const message = (id: number, order: number) => ({ id, ts: id, from: 'user', to: 'ana', kind: 'ask' as const, text: `m${id}`, status: 'queued' as const, order })
+    const line = queue(stateOf({ messages: [message(1, 3), message(2, 1), message(3, 2)] }), 'ana')
+    expect(line.map(row => row.id)).toEqual([2, 3, 1])
+    expect([moveBefore(line, 1, -1), moveBefore(line, 0, 1), moveBefore(line, 1, 1)]).toEqual([2, 1, null])
+  })
+  it('knows a choice the agent does not run with yet', () => {
+    const want = agentData({ engineAgent: 'ana', permissionMode: 'bypassPermissions' })!
+    expect(unapplied(want, record('ana', { busy: true, options: { allowedTools: ['mcp__stcore'] } }))).toBe(true)
+    expect(unapplied(want, record('ana', { options: { permissionMode: 'bypassPermissions', allowedTools: ['mcp__stcore'] } }))).toBe(false)
+    expect(unapplied(want, undefined)).toBe(false)
+  })
+  it('shows the real command or change of an approval', () => {
+    expect(approvalView('Bash', { command: 'rm -rf x', description: 'Limpa', dangerouslyDisableSandbox: true })).toEqual({ note: 'Limpa', body: 'rm -rf x', rest: '{"dangerouslyDisableSandbox":true}' })
+    // Not a tool known by name: its whole input, whatever its fields are called.
+    expect(approvalView('mcp__ops__run', { command: 'status', target: 'prod' }).body).toBe('{\n  "command": "status",\n  "target": "prod"\n}')
+    expect(approvalView('Bash', { command: ['a'] }).body).toContain('"a"')
+    expect(approvalView('MultiEdit', { file_path: 'a.ts', edits: [{ old_string: 'a', new_string: 'b', replace_all: true }] })).toEqual({ path: 'a.ts', body: '{"replace_all":true}\n-a\n+b', diff: true })
+    expect(approvalView('Edit', { file_path: 'C:\\p\\a.ts', old_string: 'a\nb', new_string: 'c', replace_all: true }, 'C:\\p')).toEqual({ path: 'a.ts', body: '-a\n-b\n+c', diff: true, rest: '{"replace_all":true}' })
+    expect(approvalView('Write', { file_path: 'a.ts', content: 'x\ny' })).toMatchObject({ body: '+x\n+y', diff: true })
+    expect(approvalView('apply_patch', { changes: [{ path: 'a.ts', kind: { type: 'update', move_path: 'b.ts' }, diff: '-x\n+y' }], grantRoot: 'C:/' })).toEqual({ body: 'a.ts {"kind":{"type":"update","move_path":"b.ts"}}\n-x\n+y', diff: true, rest: '{"grantRoot":"C:/"}' })
+    expect(approvalView('Outra', { z: 1 }).body).toBe('{\n  "z": 1\n}')
+  })
+  it('never cuts what waits for the person, however old', () => {
+    const state = stateOf({ agents: busy, turns: [turn(1)], items: [1, 2, 3, 4].map(id => item(id, { type: 'text', text: `t${id}` })), requests: [{ id: 1, ts: 5, agent: 'ana', turn: 1, status: 'pending', kind: 'approval', tool: 'Bash', input: {} }] })
+    expect(conversation(state, 'ana', 2).map(entry => entry.kind)).toEqual(['said', 'request'])
+  })
+  it('says why a message cannot go into the turn', () => {
+    const base = { agents: busy, turns: [turn(1)] }
+    expect(steerBlock(stateOf(base), 'ana', 'oi')).toBeUndefined()
+    expect(steerBlock(stateOf(base), 'ana', '/compact')).toMatch('comando')
+    expect(steerBlock(stateOf({ ...base, turns: [turn(1, { command: true })] }), 'ana', 'oi')).toMatch('comando')
+    expect(steerBlock(stateOf({ ...base, requests: [{ id: 1, ts: 5, agent: 'ana', turn: 1, status: 'pending', kind: 'question', questions: [] }] }), 'ana', 'oi')).toMatch('responda')
+  })
+  it('knows whose cards an event changes', () => {
+    const state = stateOf({ agents: [record('ana'), record('kid', { parent: 'ana' }), record('beto'), record('caio')], messages: [{ id: 5, ts: 1, from: 'caio', to: 'beto', kind: 'ask', text: '?', status: 'started', turn: 2 }],
+      tasks: [{ id: 1, from: 'kid', to: 'beto', messageId: 9, text: 't', status: 'running', createdAt: 1, delivered: false }] })
+    const of = (event: object) => concerned(state, { seq: 2, ts: 1, ...event } as EngineEvent)
+    expect([...of({ type: 'item', record: { ...item(1, { type: 'text', text: 'x' }), agent: 'caio' } })!]).toEqual(['caio'])
+    expect([...of({ type: 'item', record: { ...item(1, { type: 'text', text: 'x' }), agent: 'beto' } })!]).toEqual(['beto', 'kid', 'ana'])
+    expect([...of({ type: 'turn', record: { ...turn(2), agent: 'beto' } })!].sort()).toEqual(['ana', 'beto', 'caio', 'kid'])
+    expect(of({ type: 'models', record: { adapter: 'claude', models: [], updatedAt: 1 } })).toBeUndefined()
+  })
+  it('writes durations', () => expect([4_000, 185_000, 3_720_000].map(duration)).toEqual(['4s', '3min 05s', '1h 02min']))
 })

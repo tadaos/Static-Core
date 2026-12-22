@@ -13,6 +13,8 @@ type Entry = {
   guest?: WebContents
   visible: boolean
   active: boolean
+  // The person typed in the page since its document loaded: unloading it could lose the text.
+  typed: boolean
   revision: number
   navigationRevision: number
   dispose: Array<() => void>
@@ -77,7 +79,7 @@ export class PortalViews {
     const previous = this.entries.get(nodeKey(node))
     if (previous) this.destroy(previous.binding)
     const binding = this.lifecycle.create(node)
-    const entry: Entry = { binding, initialUrl, visible: false, active: false, revision: -1, navigationRevision: 0, dispose: [] }
+    const entry: Entry = { binding, initialUrl, visible: false, active: false, typed: false, revision: -1, navigationRevision: 0, dispose: [] }
     this.entries.set(nodeKey(node), entry)
     const partition = partitionFor(node)
     try {
@@ -212,6 +214,7 @@ export class PortalViews {
       this.lifecycle.update(entry.binding, { url: safe, canGoBack: guest.navigationHistory.canGoBack(), canGoForward: guest.navigationHistory.canGoForward() })
       try { this.deps.persistUrl(entry.binding, persistedPortalUrl(url)) } catch { this.error(entry, 'portal_transport_failed') }
     }
+    on('did-navigate', () => { entry.typed = false })
     on('did-navigate', committed)
     on('did-navigate-in-page', committed)
     on('did-start-loading', () => {
@@ -228,6 +231,7 @@ export class PortalViews {
     })
     on('before-input-event', (event: { preventDefault(): void }, input: { key: string; type: string; control: boolean; shift: boolean }) => {
       if (!entry.active || !entry.visible) event.preventDefault()
+      else if (input.type === 'keyDown' && input.key.length === 1) entry.typed = true
       if (input.type === 'keyDown' && input.key === 'Escape') {
         event.preventDefault()
         entry.active = false
@@ -344,6 +348,7 @@ export class PortalViews {
     // DOM owns webview positioning/clip; no native setBounds or focus-on-load.
     return true
   }
+  typed(node: PortalNode): boolean { return this.entries.get(nodeKey(node))?.typed ?? false }
   guest(binding: PortalBinding): WebContents {
     this.lifecycle.require(binding)
     return this.entry(binding).guest!

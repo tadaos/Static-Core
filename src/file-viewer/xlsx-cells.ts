@@ -49,9 +49,13 @@ export type GridCell = {
   link?: string
   // A solid fill's color (#RRGGBB); fonts, borders and theme colors are not in SheetJS Community Edition.
   fill?: string
+  // The cell wraps its text in the column (alignment wrapText).
+  wrap?: true
 }
 export type GridSheet = {
   name: string
+  // The sheet's part in the package, for its drawings (xlsx-drawings.ts).
+  path: string
   // 0 visible, 1 hidden, 2 very hidden (only VBA shows it in Excel).
   hidden: 0 | 1 | 2
   // The grid drawn: the used range plus a margin.
@@ -85,6 +89,8 @@ export const errorText = (code: string) => ERRORS[code] ?? code
 export const swapSeparators = (text: string) => text.replace(/[.,]/g, char => char === '.' ? ',' : '.')
 // The pt-BR form of a built-in date format SheetJS names in en-US (Excel shows the system's short date).
 export function localFormat(format: string): string {
+  // Excel's limit for a format; a longer one is not Excel's and would be read again for every cell.
+  if (format.length > 255) return 'General'
   if (format === 'm/d/yy') return 'dd/mm/yyyy'
   if (format === 'm/d/yy h:mm') return 'dd/mm/yyyy hh:mm'
   return format

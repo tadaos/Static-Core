@@ -7,20 +7,28 @@ export function onScreen(enabled: boolean, intersecting: boolean, pageVisible: b
   return enabled && intersecting && pageVisible
 }
 
-export function useOnScreen(target: RefObject<Element | null>, enabled: boolean) {
+// Some of the card is inside the visible canvas, whether or not the window is minimized.
+export function useInView(element: Element | null, enabled: boolean) {
   const [intersecting, setIntersecting] = useState(false)
+  useEffect(() => {
+    if (!enabled || !element || typeof IntersectionObserver === 'undefined') { setIntersecting(false); return }
+    const observer = new IntersectionObserver(entries => { for (const entry of entries) setIntersecting(entry.isIntersecting) })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [enabled, element])
+  return enabled && intersecting
+}
+
+export function useOnScreen(target: RefObject<Element | null>, enabled: boolean) {
+  // The ref is filled only after the render: taken in an effect, so the first one is not missed.
+  const [element, setElement] = useState<Element | null>(null)
+  useEffect(() => setElement(target.current))
+  const intersecting = useInView(element, enabled)
   const [pageVisible, setPageVisible] = useState(() => typeof document === 'undefined' || document.visibilityState !== 'hidden')
   useEffect(() => {
     const update = () => setPageVisible(document.visibilityState !== 'hidden')
     document.addEventListener('visibilitychange', update)
     return () => document.removeEventListener('visibilitychange', update)
   }, [])
-  useEffect(() => {
-    const element = target.current
-    if (!enabled || !element || typeof IntersectionObserver === 'undefined') { setIntersecting(false); return }
-    const observer = new IntersectionObserver(entries => { for (const entry of entries) setIntersecting(entry.isIntersecting) })
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [enabled, target.current])
   return onScreen(enabled, intersecting, pageVisible)
 }

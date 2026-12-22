@@ -4,12 +4,13 @@
 // what the grid leaves out come from the sheet's parts, read as text (a worker has no DOMParser).
 import { SSF, utils, type CellObject, type WorkBook, type WorkSheet } from 'xlsx'
 import {
-  BOOLEAN, DEFAULT_COLUMN_PX, DEFAULT_ROW_PX, MAX_COLUMNS, MAX_ROWS, columnPx, errorText, escapeLiteral, localFormat, rowPx, swapSeparators,
+  BOOLEAN, DEFAULT_COLUMN_PX, DEFAULT_ROW_PX, MAX_COLUMNS, MAX_ROWS, columnPx, errorText, escapeLiteral, localFormat, parseCell, rowPx, swapSeparators,
   type GridBook, type GridCell, type GridSheet
 } from './xlsx-cells'
 
-// The preview's limits (plano-arquivos, Desenho 8: one million cells): rows per sheet SheetJS reads, cells in all.
-export const ROW_CAP = 100_000, CELL_CAP = 1_000_000, TEXT_CAP = 32_767, LINK_CAP = 2048
+// What the first read takes, so a large workbook shows soon: rows per sheet, cells in all. The sheets it stops in are
+// read again whole in the background (xlsx-worker.ts), up to FULL_CELL_CAP cells, the memory the page can hold.
+export const ROW_CAP = 100_000, CELL_CAP = 1_000_000, FULL_CELL_CAP = 3_000_000, MERGE_CAP = 50_000, TEXT_CAP = 32_767, LINK_CAP = 2048
 // Margin of empty rows and columns after the used range, as a sheet looks in Excel.
 const MARGIN_ROWS = 20, MARGIN_COLUMNS = 5
 
@@ -148,27 +149,20 @@ export function sheetHead(head: string): { defaultColumnPx: number; defaultRowPx
 }
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
-// What the grid leaves out of a sheet: drawings (charts, images, shapes), comments, conditional formats, validation
-// lists, frozen panes.
+// What the grid leaves out of a sheet: charts' drawing (xlsx-drawings.ts shows their data as text), comments,
+// conditional formats, validation lists, frozen panes.
 function leftOutOf(book: WorkBook, path: string, frozen: boolean): string[] {
   const out: string[] = []
   const rels = path ? relationships(partText(book, relsOf(path)), folderOf(path)) : new Map()
-  let charts = 0, images = 0, shapes = 0, tables = 0, comments = false
+  let charts = 0, tables = 0, comments = false
   for (const rel of rels.values()) {
     if (rel.external) continue
     if (/\/drawing$/.test(rel.type)) {
-      const drawing = partText(book, rel.target)
-      for (const inner of relationships(partText(book, relsOf(rel.target)), folderOf(rel.target)).values()) {
-        if (/\/chart$/.test(inner.type)) charts++
-        else if (/\/image$/.test(inner.type)) images++
-      }
-      shapes += (drawing.match(/<(?:\w+:)?sp>/g) ?? []).length
+      for (const inner of relationships(partText(book, relsOf(rel.target)), folderOf(rel.target)).values()) if (/\/chart$/.test(inner.type)) charts++
     } else if (/\/comments$/.test(rel.type) || /\/threadedComment$/.test(rel.type)) comments = true
     else if (/\/table$/.test(rel.type)) tables++
   }
-  if (charts) out.push(plural(charts, 'gráfico', 'gráficos'))
-  if (images) out.push(plural(images, 'imagem', 'imagens'))
-  if (shapes) out.push(plural(shapes, 'forma', 'formas'))
+  if (charts) out.push(`desenho de ${plural(charts, 'gráfico', 'gráficos')} (os dados aparecem como texto)`)
   if (tables) out.push(`${plural(tables, 'tabela formatada', 'tabelas formatadas')} (estilo e filtros)`)
   if (comments) out.push('comentários do Excel')
   if (path && partHas(book, path, 'conditionalFormatting')) out.push('formatação condicional')
@@ -183,18 +177,66 @@ function sheetPaths(book: WorkBook): string[] {
   return (book.Workbook?.Sheets ?? []).map(sheet => rels.get((sheet as { id?: string }).id ?? '')?.target ?? '')
 }
 
-export function buildBook(book: WorkBook): GridBook {
+// The cell formats (indexes in cellXfs) that wrap their text: SheetJS does not keep alignment.
+export function wrapFormats(styles: string): Set<string> {
+  const formats = /<(?:\w+:)?cellXfs\b[\s\S]*?<\/(?:\w+:)?cellXfs>/.exec(styles)?.[0] ?? '', out = new Set<string>()
+  let index = 0
+  for (const [, body] of formats.matchAll(/<(?:\w+:)?xf\b(?:[^>]*\/>|[^>]*>([\s\S]*?)<\/(?:\w+:)?xf>)/g)) {
+    if (/\swrapText="(?:1|true)"/.test(body ?? '')) out.add(String(index))
+    index++
+  }
+  return out
+}
+// Marks the text cells that wrap, and gives a row with no saved height the lines its longest one needs, as Excel does
+// on opening (a merged cell never makes its row taller).
+function wrapCells(xml: string, formats: Set<string>, sheet: GridSheet) {
+  const saved = new Set(Object.keys(sheet.rowPx).map(Number))
+  const merged = new Set(sheet.merges.map(([row, column]) => `${row}:${column}`))
+  for (const [tag] of xml.matchAll(/<(?:\w+:)?c\s[^>]*>/g)) {
+    if (!formats.has(attribute(tag, 's') ?? '')) continue
+    const at = parseCell(attribute(tag, 'r') ?? ''), cell = at && sheet.data[at.row]?.[at.column]
+    if (!cell || cell.kind !== 's' || !cell.text) continue
+    cell.wrap = true
+    if (saved.has(at.row) || merged.has(`${at.row}:${at.column}`)) continue
+    const room = Math.max(1, Math.floor(((sheet.columnPx[at.column] ?? sheet.defaultColumnPx) - 6) / 7))
+    const lines = cell.text.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / room)), 0)
+    if (lines > 1) sheet.rowPx[at.row] = Math.max(sheet.rowPx[at.row] ?? 0, Math.min(546, lines * sheet.defaultRowPx))
+  }
+}
+
+// All the text of the model: each cell carries its own copy to the page, and a small file can repeat one long shared
+// string in every cell.
+const BOOK_CHARS = 64_000_000
+const charsOf = (cell: GridCell) => cell.text.length + (cell.raw?.length ?? 0) + (cell.formula?.length ?? 0) + (cell.link?.length ?? 0)
+
+// The merges in row order, without the ones that overlap an earlier one (never in a valid file; thousands of them on
+// the same cells would be drawn all at once), up to MERGE_CAP.
+export function cleanMerges(merges: GridSheet['merges']): GridSheet['merges'] {
+  // The last row taken in each column.
+  const taken = new Int32Array(MAX_COLUMNS).fill(-1), out: GridSheet['merges'] = []
+  for (const merge of [...merges].sort((a, b) => a[0] - b[0] || a[1] - b[1])) {
+    if (out.length === MERGE_CAP) break
+    const [top, left, bottom, right] = merge
+    if (taken.subarray(left, right + 1).some(row => row >= top)) continue
+    taken.fill(bottom, left, right + 1)
+    out.push(merge)
+  }
+  return out
+}
+
+// rowCap: the sheetRows the workbook was read with, 0 for all of them.
+export function buildBook(book: WorkBook, cellCap = CELL_CAP, rowCap = ROW_CAP + 1): GridBook {
   const date1904 = !!book.Workbook?.WBProps?.date1904
-  const paths = sheetPaths(book)
+  const paths = sheetPaths(book), wraps = wrapFormats(partText(book, 'xl/styles.xml'))
   const sheets: GridSheet[] = []
-  let cells = 0, capped = false
+  let cells = 0, chars = 0, capped = false
   book.SheetNames.forEach((name, index) => {
     const sheet = book.Sheets[name] as WorkSheet | undefined
     const hidden = (book.Workbook?.Sheets?.[index]?.Hidden ?? 0) as 0 | 1 | 2
     const path = paths[index] ?? ''
     const head = sheetHead(path ? partText(book, path, 16384) : '')
     const model: GridSheet = {
-      name, hidden, rows: 0, columns: 0, cut: null, columnPx: {}, rowPx: {}, defaultColumnPx: head.defaultColumnPx, defaultRowPx: head.defaultRowPx,
+      name, path, hidden, rows: 0, columns: 0, cut: null, columnPx: {}, rowPx: {}, defaultColumnPx: head.defaultColumnPx, defaultRowPx: head.defaultRowPx,
       data: [], merges: [], gridLines: head.gridLines, leftOut: leftOutOf(book, path, head.frozen)
     }
     sheets.push(model)
@@ -218,17 +260,20 @@ export function buildBook(book: WorkBook): GridBook {
           const shown = gridCell(cell, origin, date1904) ?? (fill ? { text: '', kind: 's' as const } : null)
           if (!shown) continue
           ;(out ??= {})[c] = fill ? Object.assign(shown, { fill }) : shown
-          cells++
+          cells++; chars += charsOf(shown)
+          if (chars >= BOOK_CHARS) break
         }
         model.data[r] = out
-        if (cells >= CELL_CAP) { capped = true; lastRow = r }
+        if (cells >= cellCap || chars >= BOOK_CHARS) { capped = true; lastRow = r }
       }
     }
     const usedRows = Math.max(0, lastRow + 1), usedColumns = range ? range.e.c + 1 : 0
     model.rows = Math.min(MAX_ROWS, Math.max(usedRows + MARGIN_ROWS, 30))
     model.columns = Math.min(MAX_COLUMNS, Math.max(usedColumns + MARGIN_COLUMNS, 10))
     // Stopped before the end (rows past ROW_CAP, or the cells cap): the grid ends at the last row read, and says so.
-    if (full && full.e.r + 1 > usedRows) { model.cut = { rows: full.e.r + 1, columns: full.e.c + 1 }; model.rows = Math.max(1, usedRows) }
+    // Without the sheet's dimension in the file, a read that ended at the row cap does not know the last row.
+    const unknown = !sheet['!fullref'] && !!range && range.e.r + 1 === rowCap
+    if (full && (full.e.r + 1 > usedRows || unknown)) { model.cut = { rows: unknown ? usedRows : full.e.r + 1, columns: full.e.c + 1 }; model.rows = Math.max(1, usedRows) }
     for (const [i, column] of (sheet['!cols'] ?? []).entries()) {
       if (!column || i >= model.columns) continue
       if (column.hidden) model.columnPx[i] = 0
@@ -239,8 +284,11 @@ export function buildBook(book: WorkBook): GridBook {
       if (row.hidden) model.rowPx[i] = 0
       else if (typeof row.hpt === 'number') model.rowPx[i] = rowPx(row.hpt)
     }
-    model.merges = (sheet['!merges'] ?? []).filter(merge => merge.s.r < model.rows && merge.s.c < model.columns).slice(0, 50_000)
+    const merges: GridSheet['merges'] = (sheet['!merges'] ?? []).filter(merge => merge.s.r < model.rows && merge.s.c < model.columns)
       .map(merge => [merge.s.r, merge.s.c, Math.min(merge.e.r, model.rows - 1), Math.min(merge.e.c, model.columns - 1)])
+    model.merges = cleanMerges(merges)
+    if (merges.length > MERGE_CAP) model.leftOut.push('parte das células mescladas (limite da prévia)')
+    if (wraps.size && path) wrapCells(partText(book, path), wraps, model)
   })
   const workbook = partText(book, 'xl/workbook.xml')
   const calc = /<(?:\w+:)?calcPr\b[^>]*>/.exec(workbook)?.[0] ?? ''

@@ -52,13 +52,13 @@ async function load() {
   else if (format === 'docx' || format === 'pptx') {
     try {
       // Office documents (F3): the viewer for each format loads only when it is the one shown.
-      view = format === 'docx' ? await (await import('./docx-view')).openDocx(bytes, root, report, say) : await (await import('./pptx-view')).openPptx(bytes, root, report)
+      view = format === 'docx' ? await (await import('./docx-view')).openDocx(bytes, root, report, say) : await (await import('./pptx-view')).openPptx(bytes, root, report, say)
     } catch (error) { return fail(typeof error === 'string' ? error as ViewError : 'invalid_document') }
   } else if (format === 'xlsx') {
     try {
       // F6: the grid; a selected cell is the selection (its shown text, its sheet as the unit).
       const { openXlsx } = await import('./xlsx-view')
-      view = await openXlsx(bytes, root, { ...report, cell: picked => emitCell(picked) })
+      view = await openXlsx(bytes, root, { ...report, cell: picked => emitCell(picked) }, params.get('rest') !== '0')
     } catch (error) { return fail(typeof error === 'string' ? error as ViewError : 'invalid_document') }
   } else if (format === 'pdf') {
     try {

@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { NOTE_OPEN_LINK } from '../../packages/protocol/note-link'
 import { NOTE_LOAD_IMAGE } from '../../packages/protocol/note-image'
-import type { AutoResumeProgress, CanvasCardChanged, DesktopApi, NoteChanged, PortalNode, PortalProgress, TerminalEvent } from '../../packages/protocol'
+import type { AutoResumeProgress, CanvasCardChanged, DesktopApi, InboxNotice, NoteChanged, PortalNode, PortalProgress, TerminalEvent } from '../../packages/protocol'
 const api: DesktopApi = {
   loadNoteImage: url => ipcRenderer.invoke(NOTE_LOAD_IMAGE, url),
   openNoteLink: url => ipcRenderer.invoke(NOTE_OPEN_LINK, url),
@@ -14,6 +14,10 @@ const api: DesktopApi = {
   removeWorkspace: (workspace, typedName) => ipcRenderer.invoke('workspace:remove', workspace, typedName),
   liveTerminals: () => ipcRenderer.invoke('workspace:live'),
   onLiveTerminals: callback => { const listener = (_event: unknown, live: Record<string, number>) => callback(live); ipcRenderer.on('workspace:live', listener); return () => ipcRenderer.removeListener('workspace:live', listener) },
+  resources: () => ipcRenderer.invoke('resources:sample'),
+  cardUnloadBlock: (workspace, node, idle) => ipcRenderer.invoke('card:unload-block', workspace, node, idle),
+  cardsUnloaded: nodeIds => ipcRenderer.invoke('card:unloaded', nodeIds),
+  onCardLoad: callback => { const listener = (_event: unknown, nodeIds: string[]) => callback(nodeIds); ipcRenderer.on('card:load', listener); return () => ipcRenderer.removeListener('card:load', listener) },
   saveLayout: (id, layout) => ipcRenderer.invoke('layout:save', id, layout),
   saveNote: (workspace, id, content, revision) => ipcRenderer.invoke('note:save', workspace, id, content, revision),
   onNoteChanged: callback => { const listener = (_event: unknown, change: NoteChanged) => callback(change); ipcRenderer.on('note:changed', listener); return () => ipcRenderer.removeListener('note:changed', listener) },
@@ -36,6 +40,9 @@ const api: DesktopApi = {
   onFlush: callback => { const listener = () => { void Promise.resolve().then(callback).catch(() => {}).finally(() => ipcRenderer.send('app:flushed')) }; ipcRenderer.on('app:flush', listener); return () => ipcRenderer.removeListener('app:flush', listener) },
   onTerminal: callback => { const listener = (_event: unknown, event: TerminalEvent) => callback(event); ipcRenderer.on('terminal:event', listener); return () => ipcRenderer.removeListener('terminal:event', listener) },
   engineConnect: () => ipcRenderer.invoke('engine:connect'),
+  onInboxNotice: callback => { const listener = (_event: unknown, notice: InboxNotice) => callback(notice); ipcRenderer.on('inbox:notice', listener); return () => ipcRenderer.removeListener('inbox:notice', listener) },
+  notificationsEnabled: () => ipcRenderer.invoke('notifications:enabled'),
+  notificationsSet: enabled => ipcRenderer.invoke('notifications:set', enabled),
   engineNotify: input => ipcRenderer.invoke('engine:notify', input),
   engineAccess: input => ipcRenderer.invoke('engine:access', input),
   onEngineReveal: callback => { const listener = (_event: unknown, agent: string) => callback(agent); ipcRenderer.on('engine:reveal', listener); return () => ipcRenderer.removeListener('engine:reveal', listener) },

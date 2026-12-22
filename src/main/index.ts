@@ -22,6 +22,8 @@ import { fileScheme } from './files/views'
 import { extractorScheme } from './files/extractor'
 import { wireFiles } from './wiring/files'
 import { wireEngine } from './wiring/engine'
+import { wireNotifications } from './wiring/notifications'
+import { wireResources } from './wiring/resources'
 import { WebviewAttach } from './webview-attach'
 
 // The main process, composed in the order its parts must exist (each module's comments say why):
@@ -42,7 +44,8 @@ if (!app.requestSingleInstanceLock()) app.quit()
 else void app.whenReady().then(() => {
   const core = createCore(env)
   const launches = createLaunches(core)
-  const services = createDispatcher(core, launches)
+  const push = wireNotifications(core)
+  const services = createDispatcher(core, launches, push)
   const attach = new WebviewAttach(core.window.webContents)
   const edges = wirePortalAndEdges(core, launches, services, attach)
   const files = wireFiles(core, launches, attach, services.dispatcher)
@@ -59,7 +62,8 @@ else void app.whenReady().then(() => {
   autoResume = wireBoot(core, launches, services, reopen)
   wireDelivery(core, services, pipe)
   const components = wireComponents(core, launches, services)
-  const engine = wireEngine(core, services.dispatcher)
+  wireResources(core, edges, files, components, services.dispatcher)
+  const engine = wireEngine(core, services.dispatcher, push)
   wireShutdown(core, launches, services, autoResume, pipe, { close() { engine.close(); files.close(); components.close() } })
 })
 app.on('window-all-closed', () => app.quit())

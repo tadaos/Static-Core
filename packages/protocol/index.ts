@@ -134,6 +134,8 @@ export const CardAreaSchema = z.object({ x: z.number().finite(), y: z.number().f
 export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number } | { sessionId: string; reported: ProgramStatus | null }
 export * from './note-link'
 export * from './note-image'
+// A notice an agent sent the user (`stcore notify`), for the inbox; node: the agent's card, null when it has none.
+export type InboxNotice = { workspace: string; node: string | null; text: string; at: number }
 export type LinkActivity = { workspace: string; from: string; to: string }
 
 // An MCP server as the agent engine takes one for an agent (staticrelay's McpServer, in the shapes main gives).
@@ -154,6 +156,13 @@ export interface DesktopApi {
   liveTerminals(): Promise<Record<string, number>>
   onLiveTerminals(callback: (live: Record<string, number>) => void): () => void
   // titles: the nodes whose saved title differs from the one sent (a saved node keeps its own; a new one is made unique).
+  // The Recursos panel: one reading of every card's processes; and why a card must stay loaded now (null: it can be
+  // unloaded; idle: the app asks, not the person).
+  resources(): Promise<import('./resources').ResourceSample>
+  cardUnloadBlock(workspace: string, node: string, idle: boolean): Promise<string | null>
+  // Every card unloaded now, sent on each change; onCardLoad: an agent connected to these is using them.
+  cardsUnloaded(nodeIds: string[]): Promise<void>
+  onCardLoad(callback: (nodeIds: string[]) => void): () => void
   saveLayout(id: string, layout: Layout): Promise<{ titles: Record<string, string>; grid?: Layout['grid']; gridAccepted?: boolean }>
   saveNote(workspace: string, id: string, content: string, revision: number): Promise<{ revision: number }>
   onNoteChanged(callback: (change: NoteChanged) => void): () => void
@@ -198,8 +207,12 @@ export interface DesktopApi {
   // The agent engine of the agent cards (staticRelay): main starts it on the first call and answers with where its
   // local WebSocket server listens and the token it takes. Rejects with the reason when it cannot be started.
   engineConnect(): Promise<{ port: number; token: string }>
-  // engineNotify: a system notification that an agent card's agent waits for the person (false where the system has
-  // none); onEngineReveal: the person clicked one, with the agent's name in the engine.
+  onInboxNotice(callback: (notice: InboxNotice) => void): () => void
+  // Whether the app gives system notifications (off by default), and setting it; both answer the value in effect.
+  notificationsEnabled(): Promise<boolean>
+  notificationsSet(enabled: boolean): Promise<boolean>
+  // engineNotify: a system notification that an agent card's agent waits for the person (false when they are off or the
+  // system has none); onEngineReveal: the person clicked one, with the agent's name in the engine.
   engineNotify(input: { agent: string; title: string; body: string }): Promise<boolean>
   onEngineReveal(callback: (agent: string) => void): () => void
   // engineAccess: the renderer tells main every agent card of the open projects (the agent's name in the engine and

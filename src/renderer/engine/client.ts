@@ -1,7 +1,7 @@
 import { api } from '../api'
 import { ipcMessage } from '../card-title'
 import { reportRequests } from '../agent-count'
-import { applyEvent, cardAgent, emptyState, fromSnapshot, pendingRequests, requestSummary, syncCommands, withAccess, type Desired, type EngineState } from './model'
+import { applyEvent, cardAgent, concerned, emptyState, fromSnapshot, pendingRequests, requestSummary, syncCommands, withAccess, type Desired, type EngineState } from './model'
 import { PROTOCOL, type Command, type McpServer, type RequestRecord, type ServerFrame } from './protocol'
 
 // The renderer's one connection to the agent engine (staticRelay): main starts the engine and hands its port and
@@ -9,10 +9,19 @@ import { PROTOCOL, type Command, type McpServer, type RequestRecord, type Server
 // agents in step with the canvas's agent cards. Nothing starts until a canvas has an agent card.
 // phase: off (no agent card yet), connecting (also between attempts), ready, failed (main could not start the engine;
 // retried only on request).
-export type EngineView = { phase: 'off' | 'connecting' | 'ready' | 'failed'; error?: string; state: EngineState }
-let view: EngineView = { phase: 'off', state: emptyState() }
+// refused: why the engine did not take what a card asks of its agent, by agent; gone once it takes it.
+export type EngineView = { phase: 'off' | 'connecting' | 'ready' | 'failed'; error?: string; state: EngineState; refused: ReadonlyMap<string, string> }
+let view: EngineView = { phase: 'off', state: emptyState(), refused: new Map() }
 const listeners = new Set<() => void>()
-const set = (change: Partial<EngineView>) => { view = { ...view, ...change }; attend(); for (const listener of listeners) listener() }
+// The view as each card has it: the same object until something its agent shows changes (concerned), so the events of the
+// other agents do not draw it again.
+const views = new Map<string, EngineView>()
+const set = (change: Partial<EngineView>, names?: Set<string>) => {
+  view = { ...view, ...change }
+  if (names) for (const name of names) views.delete(name); else views.clear()
+  attend()
+  for (const listener of listeners) listener()
+}
 
 let socket: WebSocket | null = null
 let nextId = 1
@@ -84,14 +93,39 @@ function askAccess() {
 // The engine's agents follow the agent cards: after every change of either side, one round at a time. A round that
 // changes something is followed by the engine's own events, which start the next one; in step, there is nothing to send.
 // A round waits for the stcore servers asked for the current cards, so an agent is added with its server.
+// The engine refuses an update in the middle of a turn, which is no failure: the event of the turn's end starts a round.
+// With messages in the queue the next turn starts first, though, and the update would wait for the queue to empty:
+// applyNow stops the turn holding the queue, and the round that updates the agent (applying) lets it go on.
 let syncing = false, again = false
+const applying = new Set<string>()
+// What each refusal was about: another choice on the card (or none) makes it old.
+const refusedFor = new Map<string, string>()
+const choice = (name: string) => { const agent = desired.find(agent => agent.name === name); return agent && JSON.stringify([agent.adapter, agent.model, agent.role, agent.options]) }
+const refusal = (name: string, message?: string) => {
+  if (view.refused.get(name) === message) return
+  const refused = new Map(view.refused)
+  if (message) refused.set(name, message); else refused.delete(name)
+  set({ refused })
+}
 async function sync() {
   if (view.phase !== 'ready') return
   if (syncing) { again = true; return }
   syncing = true
   try {
     await accessing
-    for (const each of syncCommands(withAccess(desired, access), view.state.agents.values())) await command(each).catch(error => console.warn('[engine]', each.type, error))
+    for (const [name, about] of refusedFor) if (choice(name) !== about) { refusedFor.delete(name); refusal(name) }
+    const free = [...applying].filter(name => !view.state.agents.get(name)?.busy)
+    for (const each of syncCommands(withAccess(desired, access), view.state.agents.values())) {
+      const name = each.type === 'agent.update' ? each.name : undefined, about = name && choice(name)
+      await command(each).then(() => { if (name) refusal(name) }, error => {
+        console.warn('[engine]', each.type, error)
+        if (name && about && !/middle of a turn/.test(String(error))) { refusedFor.set(name, about); refusal(name, error instanceof Error ? error.message : String(error)) }
+      })
+    }
+    for (const name of free) {
+      applying.delete(name)
+      if (view.state.agents.get(name)?.held) await command({ type: 'agent.resume', name }).catch(error => console.warn('[engine] agent.resume', error))
+    }
   } finally {
     syncing = false
     if (again) { again = false; void sync() }
@@ -135,7 +169,7 @@ async function connect() {
       const before = view.state, item = frame.item
       const state = item.kind === 'snapshot' ? fromSnapshot(item.snapshot) : applyEvent(before, item.event)
       if (state === before) return
-      set({ state })
+      set({ state }, item.kind === 'event' ? concerned(state, item.event) : undefined)
       if (item.kind === 'snapshot' || item.event.type === 'agent') void sync()
     } else if (typeof frame.id === 'number') {
       const pending = waiting.get(frame.id)
@@ -154,9 +188,11 @@ async function connect() {
   }
 }
 
+const listed = new Set<string>()
 export const engine = {
   subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
   view: () => view,
+  viewOf: (name: string) => views.get(name) ?? views.set(name, view).get(name)!,
   // The agent cards as they are now, of every open project.
   want(next: Desired[]) {
     desired = next
@@ -167,6 +203,18 @@ export const engine = {
   },
   retry() { if (view.phase === 'failed') void connect() },
   command,
+  // The card's changes now instead of at the end of the turn: the turn is interrupted, and the queue goes on after them.
+  async applyNow(name: string) {
+    await command({ type: 'turn.interrupt', agent: name, hold: true })
+    applying.add(name)
+    void sync()
+  },
+  // The models of a CLI, asked once when the engine has no list yet (it starts the CLI, without a turn or tokens).
+  wantModels(adapter: string) {
+    if (view.phase !== 'ready' || view.state.models.has(adapter) || listed.has(adapter)) return
+    listed.add(adapter)
+    void command({ type: 'models.refresh', adapter }).catch(error => console.warn('[engine] models', error))
+  },
   // The card's title of an engine agent, for who a message came from; a child without a card keeps its engine name.
   title: (name: string) => titles.get(name) ?? name,
   // The cards whose agents wait for the person, oldest request first (the same array until it changes).

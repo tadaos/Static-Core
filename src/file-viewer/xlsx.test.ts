@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { read, utils, write, type WorkSheet } from 'xlsx'
 import { cellName, columnName, columnPx, escapeLiteral, parseCell, parseSheetCell, placeLabel, rowPx } from './xlsx-cells'
-import { buildBook, formatNumber, gridCell, READ_OPTIONS, relationships, sheetHead } from './xlsx-model'
-import { indexAt, inkOn, offsets } from './xlsx-view'
+import { buildBook, cleanMerges, MERGE_CAP, formatNumber, gridCell, READ_OPTIONS, relationships, sheetHead, wrapFormats } from './xlsx-model'
+import { indexAt, inkOn, mergesByRow, offsets } from './xlsx-view'
+import { DOMParser as XmlParser } from '@xmldom/xmldom'
+import type { GridSheet } from './xlsx-cells'
+import { readObjects } from './xlsx-drawings'
 
 const bookOf = (sheets: [string, WorkSheet][], hidden: (0 | 1 | 2)[] = [], options = {}) => {
   const book = utils.book_new()
@@ -131,7 +134,7 @@ describe('XLSX what the grid leaves out (F6)', () => {
     }
     const book = { SheetNames: ['Página1'], Sheets: { Página1: { '!ref': 'A1', '!data': [[{ t: 's', v: 'x' }]] } }, Workbook: { Sheets: [{ name: 'Página1', id: 'rId5', Hidden: 0 }] }, files }
     const [sheet] = buildBook(book as never).sheets
-    expect(sheet.leftOut).toEqual(['1 gráfico', '1 tabela formatada (estilo e filtros)', 'formatação condicional', 'listas de validação', 'painéis congelados'])
+    expect(sheet.leftOut).toEqual(['desenho de 1 gráfico (os dados aparecem como texto)', '1 tabela formatada (estilo e filtros)', 'formatação condicional', 'listas de validação', 'painéis congelados'])
     expect(sheet.gridLines).toBe(false)
   })
   it('says when the workbook asks for a full recalculation and which sheet Excel opens on', () => {
@@ -139,6 +142,66 @@ describe('XLSX what the grid leaves out (F6)', () => {
     const book = { SheetNames: ['A', 'B'], Sheets: { A: {}, B: {} }, Workbook: { Sheets: [{ Hidden: 0 }, { Hidden: 0 }] }, files }
     expect(buildBook(book as never)).toMatchObject({ recalculates: true, active: 1 })
     expect(buildBook({ ...book, files: {} } as never)).not.toHaveProperty('recalculates')
+  })
+})
+
+describe('XLSX complete sheets (E2)', () => {
+  it('stops at the cell cap it is given and reads whole without the row cap', () => {
+    const rows = Array.from({ length: 50 }, (_, i) => [i + 1])
+    const bytes = write({ SheetNames: ['L'], Sheets: { L: utils.aoa_to_sheet(rows) } }, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer
+    const whole = () => read(new Uint8Array(bytes), { ...READ_OPTIONS, sheetRows: 0 })
+    expect(buildBook(whole()).sheets[0].cut).toBeNull()
+    expect(buildBook(whole(), 20).sheets[0]).toMatchObject({ rows: 20, cut: { rows: 50, columns: 1 } })
+  })
+  it('caps the merges, drops the overlapping ones and finds them by row', () => {
+    const over: GridSheet['merges'] = Array.from({ length: 20_000 }, (_, i) => [0, i % 100, 1_000_000, 16_000])
+    expect(cleanMerges(over)).toEqual([[0, 0, 1_000_000, 16_000]])
+    expect(cleanMerges(Array.from({ length: MERGE_CAP + 10 }, (_, i) => [i, 0, i, 1]))).toHaveLength(MERGE_CAP)
+    const tall: GridSheet['merges'] = [[0, 0, 1_000_000, 0], [5, 2, 6, 3]]
+    const rows = mergesByRow(tall, 4, 6)
+    expect([...rows.keys()].sort()).toEqual([4, 5, 6])
+    expect(rows.get(5)).toEqual(tall)
+  })
+  it('bounds the text it copies when one long string fills the cells, and says it was cut', () => {
+    const cell = { t: 's', v: 'x'.repeat(32_000) }, row = Array.from({ length: 100 }, () => cell)
+    const book = { SheetNames: ['S'], Sheets: { S: { '!ref': 'A1:CV100', '!data': Array.from({ length: 100 }, () => row) } }, Workbook: { Sheets: [{ Hidden: 0 }] } }
+    const { sheets: [sheet], cells } = buildBook(book as never)
+    expect(cells).toBe(2000)
+    expect(sheet.cut?.rows).toBe(100)
+  })
+  it('knows the read was cut at the row cap when the file gives no dimension', () => {
+    const book = { SheetNames: ['S'], Sheets: { S: { '!ref': 'A1:A3', '!data': [[], [], [{ t: 'n', v: 1 }]] } }, Workbook: { Sheets: [{ Hidden: 0 }] } }
+    expect(buildBook(book as never, 100, 3).sheets[0].cut).toEqual({ rows: 3, columns: 1 })
+    expect(buildBook(book as never, 100, 0).sheets[0].cut).toBeNull()
+  })
+  it('wraps the cells whose format asks for it and makes room in rows with no saved height', () => {
+    const styles = '<styleSheet><cellStyleXfs><xf><alignment wrapText="1"/></xf></cellStyleXfs><cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="0"><alignment wrapText="1"/></xf><xf><alignment horizontal="center"/></xf></cellXfs></styleSheet>'
+    expect([...wrapFormats(styles)]).toEqual(['1'])
+    const files = {
+      'xl/_rels/workbook.xml.rels': { content: '<Relationships><Relationship Id="r1" Type="x/worksheet" Target="worksheets/sheet1.xml"/></Relationships>' },
+      'xl/styles.xml': { content: styles },
+      'xl/worksheets/sheet1.xml': { content: '<worksheet><cols/><sheetData><row r="1"><c r="A1" s="1" t="s"><v>0</v></c><c r="B1" s="2" t="s"><v>0</v></c></row></sheetData></worksheet>' }
+    }
+    const cell = { t: 's', v: 'uma\nduas\ntrês' }
+    const [sheet] = buildBook({ SheetNames: ['S'], Sheets: { S: { '!ref': 'A1:B1', '!data': [[cell, cell]] } }, Workbook: { Sheets: [{ id: 'r1', Hidden: 0 }] }, files } as never).sheets
+    expect(sheet.data[0]![0].wrap).toBe(true)
+    expect(sheet.data[0]![1].wrap).toBeUndefined()
+    expect(sheet.rowPx[0]).toBe(60)
+  })
+  it('reads pictures and text boxes with their place', async () => {
+    const rel = (id: string, type: string, target: string) => `<Relationships><Relationship Id="${id}" Type="http://x/relationships/${type}" Target="${target}"/></Relationships>`
+    const from = '<from><col>1</col><colOff>9525</colOff><row>2</row><rowOff>0</rowOff></from>'
+    const files: Record<string, string> = {
+      'xl/worksheets/_rels/sheet1.xml.rels': rel('r1', 'drawing', '../drawings/d.xml'),
+      'xl/drawings/_rels/d.xml.rels': rel('i1', 'image', '../media/logo.png'),
+      'xl/drawings/d.xml': `<wsDr xmlns:r="http://x/relationships"><oneCellAnchor>${from}<ext cx="95250" cy="190500"/><pic><blipFill><blip r:embed="i1"/></blipFill></pic></oneCellAnchor><twoCellAnchor>${from}<to><col>3</col><row>9</row></to><sp><txBody><p><r><t>Aviso</t></r></p></txBody></sp></twoCellAnchor></wsDr>`
+    }
+    const objects = await readObjects({ has: name => name in files, text: async name => files[name] }, text => new XmlParser().parseFromString(text, 'application/xml') as unknown as Document, 'xl/worksheets/sheet1.xml')
+    const place = { row: 2, column: 1, x: 1, y: 0 }
+    expect(objects).toEqual([
+      { from: place, to: null, width: 10, height: 20, image: 'xl/media/logo.png' },
+      { from: place, to: { row: 9, column: 3, x: 0, y: 0 }, width: 0, height: 0, lines: ['Aviso'] }
+    ])
   })
 })
 
