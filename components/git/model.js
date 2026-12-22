@@ -48,9 +48,9 @@
   PROBLEMS.component_document_changed = { phase: 'error', text: 'O vínculo mudou durante a leitura; tente de novo.', agent: 'git_busy' }
   // Choosing a terminal (git.bind): what went wrong in the user's words.
   const BIND_PROBLEMS = {
-    component_not_found: 'Esse terminal não está mais ligado a este card.',
-    component_git_not_repo: 'A pasta em que esse terminal nasceu não é um repositório Git.',
-    component_git_binding_refused: 'Vínculo recusado: o host não aceitou a pasta em que esse terminal nasceu.'
+    component_not_found: 'Esse card não está mais ligado a este.',
+    component_git_not_repo: 'A pasta em que esse card nasceu não é um repositório Git.',
+    component_git_binding_refused: 'Vínculo recusado: o host não aceitou a pasta em que esse card nasceu.'
   }
   const bindProblem = error => BIND_PROBLEMS[code(error)] || problem(error).text
   // The label of a target: the folder a terminal was born in, never a later cd.

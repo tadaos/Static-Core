@@ -390,18 +390,17 @@ describe('git watch budget, generations and event gating (review of GT2)', () =>
 })
 
 describe('gitTerminals', () => {
-  it('lists linked terminal cards with the cwd their shell starts in', async () => {
+  it('lists linked terminal and agent cards with the cwd each starts in', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'stcore-gitw-term-'))
     roots.push(dir)
     await mkdir(path.join(dir, 'x'))
     const layout = {
       nodes: [
         { id: 'c', type: 'component', data: {} }, { id: 't1', type: 'terminal', data: { title: 'One', cwd: path.join(dir, 'x') } },
-        { id: 't2', type: 'terminal', data: { title: '', cwd: 'relative' } }, { id: 't3', type: 'terminal', data: { title: 'Far' } }, { id: 'n', type: 'note', data: {} }
-      ],
-      edges: [{ id: 'e1', source: 'c', target: 't1' }, { id: 'e2', source: 't2', target: 'c' }, { id: 'e3', source: 'c', target: 'n' }]
+        { id: 't2', type: 'terminal', data: { title: '', cwd: 'relative' } }, { id: 't3', type: 'terminal', data: { title: 'Far' } }, { id: 'n', type: 'note', data: {} }, { id: 'a', type: 'agent', data: { title: 'Agente', cwd: path.join(dir, 'x') } }],
+      edges: [{ id: 'e1', source: 'c', target: 't1' }, { id: 'e2', source: 't2', target: 'c' }, { id: 'e3', source: 'c', target: 'n' }, { id: 'e4', source: 'a', target: 'c' }]
     }
     const effective = (cwd: unknown, workspace: string) => typeof cwd === 'string' && path.isAbsolute(cwd) ? cwd : workspace
-    expect(gitTerminals(layout as never, 'c', dir, effective)).toEqual([{ nodeId: 't1', label: 'One', cwd: path.join(dir, 'x') }, { nodeId: 't2', label: 'Terminal', cwd: dir }])
+    expect(gitTerminals(layout as never, 'c', dir, effective)).toEqual([{ nodeId: 't1', label: 'One', cwd: path.join(dir, 'x') }, { nodeId: 't2', label: 'Terminal', cwd: dir }, { nodeId: 'a', label: 'Agente', cwd: path.join(dir, 'x') }])
   })
 })

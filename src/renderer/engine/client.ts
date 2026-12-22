@@ -1,7 +1,7 @@
 import { api } from '../api'
 import { ipcMessage } from '../card-title'
 import { reportRequests } from '../agent-count'
-import { applyEvent, cardAgent, concerned, emptyState, fromSnapshot, pendingRequests, requestSummary, syncCommands, withAccess, type Desired, type EngineState } from './model'
+import { applyEvent, cardAgent, childLabel, concerned, emptyState, fromSnapshot, pendingRequests, requestSummary, syncCommands, withAccess, type Desired, type EngineState } from './model'
 import { PROTOCOL, type Command, type McpServer, type RequestRecord, type ServerFrame } from './protocol'
 
 // The renderer's one connection to the agent engine (staticRelay): main starts the engine and hands its port and
@@ -56,7 +56,7 @@ function attend() {
     notified.add(request.id)
     if (watched.has(card.name) && document.hasFocus()) continue
     const summary = requestSummary(request)
-    void api.engineNotify({ agent: card.name, title: `${card.title} espera a sua resposta`, body: request.agent === card.name ? summary : `Subagente ${request.agent}: ${summary}` }).catch(() => {})
+    void api.engineNotify({ agent: card.name, title: `${card.title} espera a sua resposta`, body: request.agent === card.name ? summary : `Subagente ${childLabel(view.state, request.agent) ?? request.agent}: ${summary}` }).catch(() => {})
   }
   return changed
 }

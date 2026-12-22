@@ -20,6 +20,7 @@ import { ThemeEditor } from './menus/ThemeEditor'
 import { Settings } from './menus/Settings'
 import { Resources } from './menus/Resources'
 import { unloaded } from './unload'
+import { WorktreesPanel } from './worktrees'
 import { StudioHost } from './studio/StudioHost'
 import { setVisibleWorkspace } from './agent-count'
 import { setInboxCards } from './inbox/store'
@@ -41,6 +42,8 @@ function lastWorkspace(rows: Workspace[]) {
   try { last = localStorage.getItem(LAST_WORKSPACE) } catch { /* none */ }
   return rows.find(w => w.id === last && !w.closed)?.id ?? rows.find(w => !w.closed)?.id ?? ''
 }
+// An agent card's automatic name is its CLI's (a new one starts on Claude).
+const CLI_NAMES: Record<string, string> = { claude: 'Claude', codex: 'Codex' }, AUTOMATIC_NAME = /^(Claude|Codex|Agente)( #\d+)?$/
 function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([])
   const [active, setActive] = useState('')
@@ -245,13 +248,19 @@ function App() {
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
     }
     // An agent card is drawn like a Portal; its agent's name in the engine is made here, once (engine/model), and its
-    // CLI, model and role are chosen in the card's own settings.
-    const addAgent = (area: Area) => {
+    // CLI, model and role are chosen in the card's own settings. cwd: a worktree (contrato 6.8), else the project's folder.
+    const addAgent = (area: Area, wanted = CLI_NAMES.claude, cwd = '') => {
       const layout = layouts.get(workspaceId)
       if (!layout) return
-      const id = crypto.randomUUID(), title = freeName(layout, 'Agente')
-      const node: CanvasNode = { id, type: 'agent', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title, engineAgent: agentName(title, id), adapter: 'claude' } }
+      const id = crypto.randomUUID(), title = freeName(layout, wanted)
+      const node: CanvasNode = { id, type: 'agent', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title, engineAgent: agentName(AUTOMATIC_NAME.test(title) ? 'Agente' : title, id), adapter: 'claude', ...(cwd ? { cwd } : {}) } }
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
+      return id
+    }
+    // In a Git repository its form comes first: the card may work in a worktree of its own.
+    const drawAgent = async (area: Area) => {
+      const repository = await api.worktreeInspect(workspaceId).catch(() => null)
+      if (repository?.branches.length) setOptions({ workspaceId, area, agent: true }); else addAgent(area)
     }
     // A File (plano-arquivos F1, contrato 6.6) is main's from the start: its picker chooses the file (no path comes back
     // here), main saves node and association together and also announces the card (canvas:card); whichever arrives
@@ -298,7 +307,7 @@ function App() {
       // An agent card's copy is another agent, with the same CLI, model, role and options and a conversation of its own.
       if (node.type === 'agent') {
         const id = crypto.randomUUID(), from = agentData(node.data)
-        updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, { id, type: 'agent', schemaVersion: 1, position: { x: area.x, y: area.y }, width, height, data: { title, engineAgent: agentName(title, id), adapter: from?.adapter ?? 'claude', ...(from?.model ? { model: from.model } : {}), ...(from?.role ? { role: from.role } : {}), ...from?.options } } as CanvasNode] })
+        updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, { id, type: 'agent', schemaVersion: 1, position: { x: area.x, y: area.y }, width, height, data: { title, engineAgent: agentName(title, id), adapter: from?.adapter ?? 'claude', ...(from?.model ? { model: from.model } : {}), ...(from?.role ? { role: from.role } : {}), ...(from?.cwd ? { cwd: from.cwd } : {}), ...from?.options } } as CanvasNode] })
         return
       }
       const data = node.type === 'note' ? { title, content: node.data.content ?? '', revision: 0, ...(node.data.color ? { color: node.data.color } : {}) }
@@ -324,7 +333,10 @@ function App() {
       noteSaved: (id, content, revision) => replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(n => n.id === id ? { ...n, data: { ...n.data, content, revision } } : n) } } : w)),
       // K1: a note's Ler/Editar mode is the renderer's own data (like its color), saved with the layout.
       setNoteMode: (nodeId, mode) => { const layout = layouts.get(workspaceId); if (layout) layouts.set(workspaceId, { ...layout, nodes: layout.nodes.map(n => n.id === nodeId ? { ...n, data: { ...n.data, mode } } : n) }) },
-      setData: (nodeId, patch) => { const layout = layouts.get(workspaceId); if (layout) layouts.set(workspaceId, { ...layout, nodes: layout.nodes.map(n => n.id === nodeId ? { ...n, data: { ...n.data, ...patch } } : n) }) },
+      // An agent card still with its automatic name follows its CLI (Claude #2 → Codex).
+      setData: (nodeId, patch) => { const layout = layouts.get(workspaceId); if (layout) layouts.set(workspaceId, { ...layout, nodes: layout.nodes.map(n => n.id === nodeId ? { ...n, data: { ...n.data, ...patch } } : n) })
+        const name = CLI_NAMES[String(patch.adapter)], node = layout?.nodes.find(n => n.id === nodeId)
+        if (layout && name && node?.type === 'agent' && AUTOMATIC_NAME.test(String(node.data.title))) rename(nodeId, freeName({ nodes: layout.nodes.filter(n => n !== node) }, name)) },
       options: nodeId => setOptions({ workspaceId, nodeId }),
       autoResume: nodeId => resumes[`${workspaceId}/${nodeId}`],
       cancelAutoResume: nodeId => api.cancelAutoResume(workspaceId, nodeId).then(() => {}, error => setError(String(error)))
@@ -344,15 +356,15 @@ function App() {
       if (tool.startsWith('component:')) return void addComponent(tool.slice('component:'.length), area)
       if (tool === 'terminal' && preset) return void addPreset(preset, area).catch(error => setError(String(error)))
       if (tool === 'file') return void addFile(area).catch(error => setError(ipcMessage(error)))
-      return tool === 'note' ? addNote(area) : tool === 'portal' ? addPortal(area) : tool === 'agent' ? addAgent(area) : setOptions({ workspaceId, area })
+      return tool === 'note' ? addNote(area) : tool === 'portal' ? addPortal(area) : tool === 'agent' ? void drawAgent(area) : setOptions({ workspaceId, area })
     }
-    return { context, connect, create }
+    return { context, connect, create, addAgent }
   }
   // A4: the folder's project (a closed one opens again), its modal, Fechar (it leaves the sidebar, nothing is deleted),
   // the closed ones opened again or removed.
   const show = (workspace: Workspace) => { replaceWorkspaces(rows => rows.some(w => w.id === workspace.id) ? rows.map(w => w.id === workspace.id ? workspace : w) : [...rows, workspace]); setActive(workspace.id) }
   const createWorkspace = () => void api.createWorkspace().then(workspace => { if (workspace) show(workspace) }).catch(error => setError(String(error)))
-  const [workspaceModal, setWorkspaceModal] = useState<{ kind: 'options' | 'remove'; id: string } | null>(null)
+  const [workspaceModal, setWorkspaceModal] = useState<{ kind: 'options' | 'remove' | 'worktrees'; id: string } | null>(null)
   const modalWorkspace = workspaces.find(w => w.id === workspaceModal?.id)
   const closed = (workspaceId: string) => {
     replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, closed: true } : w))
@@ -372,16 +384,22 @@ function App() {
     {actionsView && actionsView.workspaceId === active && actionsView.pending.length > 0 && <div className="action-queue" role="status" aria-live="polite">
       {actionsView.pending.length === 1 ? '1 aprovação pendente' : `${actionsView.pending.length} aprovações pendentes`} neste projeto: veja a faixa sobre o card</div>}
     {open.length ? open.map(workspace => {
-      const { context, connect, create } = scoped(workspace.id)
+      const { context, connect, create, addAgent } = scoped(workspace.id)
       return <div key={workspace.id} className="workspace-canvas" hidden={workspace.id !== active}>
         <Context.Provider value={context}>
           <Canvas workspace={workspace.id} layout={workspace.layout} onChange={layout => updateIn(workspace.id, layout)} connect={connect} create={create}/>
-          {options?.workspaceId === workspace.id && workspace.id === active && <CardOptions target={options} workspaceCwd={workspace.cwd} layouts={layouts} warn={setError} onClose={() => setOptions(null)}/>}
-          <div className="canvas-hint">Cards conectados interagem livremente; remova a conexão em Conexões, no menu do card</div>
+          {options?.workspaceId === workspace.id && workspace.id === active && <CardOptions target={options} workspaceCwd={workspace.cwd} layouts={layouts} warn={setError} addAgent={addAgent} onCreated={node => { if ('cwd' in options) reveal(workspace.id, node) }} onClose={() => setOptions(null)}/>}
+          <div className="canvas-hint">Cards conectados interagem livremente; remova a conexão em Conexões, no menu do card · Ctrl+clique ou Shift+arrastar seleciona vários</div>
         </Context.Provider>
       </div>
     }) : <div className="empty"><h2>Um canvas para cada projeto</h2><p>Abra uma pasta e adicione terminais ou notas.</p></div>}
-    {workspaceModal?.kind === 'options' && modalWorkspace && <WorkspaceOptions workspace={modalWorkspace} live={live[modalWorkspace.id] ?? 0} onSaved={show} onClosed={() => closed(modalWorkspace.id)} onClose={() => setWorkspaceModal(null)}/>}
+    {workspaceModal?.kind === 'options' && modalWorkspace && <WorkspaceOptions workspace={modalWorkspace} live={live[modalWorkspace.id] ?? 0} onSaved={show} onClosed={() => closed(modalWorkspace.id)} onWorktrees={() => setWorkspaceModal({ kind: 'worktrees', id: modalWorkspace.id })} onClose={() => setWorkspaceModal(null)}/>}
+    {workspaceModal?.kind === 'worktrees' && modalWorkspace && <WorktreesPanel workspace={modalWorkspace.id} onClose={() => setWorkspaceModal(null)} onOpen={(type, cwd) => {
+      // To the right of every card, since nobody drew where it goes.
+      const nodes = modalWorkspace.layout.nodes, x = Math.max(0, ...nodes.map(node => node.position.x + (node.width ?? 420) + 24)), y = nodes.length ? Math.min(...nodes.map(node => node.position.y)) : 0
+      setWorkspaceModal(null); setActive(modalWorkspace.id)
+      setOptions({ workspaceId: modalWorkspace.id, area: { x, y, width: 520, height: 360 }, cwd, ...(type === 'agent' ? { agent: true } : {}) })
+    }}/>}
     {workspaceModal?.kind === 'remove' && modalWorkspace && <RemoveWorkspace workspace={modalWorkspace} onRemoved={() => removed(modalWorkspace.id)} onClose={() => setWorkspaceModal(null)}/>}
     <CommandPalette workspaces={open} onSelect={setActive} onCreate={createWorkspace} onThemeEditor={() => setThemeEditor(true)} onSettings={() => setSettings(true)}/>
     {resources && <Resources onClose={() => setResources(false)} onShow={(workspace, node) => { setResources(false); reveal(workspace, node) }}/>}

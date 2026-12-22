@@ -28,17 +28,17 @@ export function renamedData(type: string, data: Record<string, unknown>, title: 
 // The pencil or Renomear in the card menu opens the field (editing is the card's state, so the menu can open it too);
 // Enter or leaving the field saves, Esc cancels. A double click on the name is the header's (maximizar), not a rename.
 // The name itself stays a drag handle.
-export function CardTitle({ title, editing, onEditing, onRename }: { title: string; editing: boolean; onEditing(editing: boolean): void; onRename(title: string): void }) {
+export function CardTitle({ title, editing, onEditing, onRename, label = 'Nome do card' }: { label?: string; title: string; editing: boolean; onEditing(editing: boolean): void; onRename(title: string): void }) {
   if (!editing) return <><span className="card-title nopan" title={title}>{title}</span>
     <button className="card-rename nodrag" title="Renomear" aria-label={`Renomear ${title}`} onClick={() => onEditing(true)}>✎</button></>
-  return <TitleField title={title} onClose={draft => { onEditing(false); if (draft !== null && draft !== title) onRename(draft) }}/>
+  return <TitleField label={label} title={title} onClose={draft => { onEditing(false); if (draft !== null && draft !== title) onRename(draft) }}/>
 }
-function TitleField({ title, onClose }: { title: string; onClose(draft: string | null): void }) {
+function TitleField({ label, title, onClose }: { label: string; title: string; onClose(draft: string | null): void }) {
   const [draft, setDraft] = useState(title)
   // The input may still blur while unmounting after Enter or Esc; only the first close counts.
   const closed = useRef(false)
   const close = (save: boolean) => { if (closed.current) return; closed.current = true; onClose(save ? draft : null) }
-  return <input className="card-title nodrag" aria-label="Nome do card" autoFocus value={draft} onChange={event => setDraft(event.target.value)} onBlur={() => close(true)}
+  return <input className="card-title nodrag" aria-label={label} autoFocus value={draft} onChange={event => setDraft(event.target.value)} onBlur={() => close(true)}
     onKeyDown={event => { if (event.key === 'Enter') close(true); else if (event.key === 'Escape') close(false) }}/>
 }
 

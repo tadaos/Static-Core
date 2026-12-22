@@ -26,7 +26,7 @@ const connections = [
 export const SKILLS: readonly Skill[] = [
   {
     name: SKILL_NAME,
-    description: 'Communicate with connected agents and terminals inside staticCore: ask or tell another agent, check their progress, list connected cards, open another terminal, notify the user. Use when the user asks you to ask or tell another agent, check on it, list cards or be notified. Entry point for the other stcore skills (notes, files, Portals, components). Not Maestri.',
+    description: 'Communicate with connected agents and terminals inside staticCore: ask or tell another agent, check their progress, list connected cards, open another terminal, notify the user. Use when the user asks you to ask or tell another agent, names a connected card or agent for some work, or asks you to check on it, list cards or be notified. Entry point for the other stcore skills (notes, files, Portals, components). Not Maestri.',
     body: [
       '# staticCore Inter-Agent Communication',
       '',
@@ -58,6 +58,12 @@ export const SKILLS: readonly Skill[] = [
       '- `stcore terminal create --preset <preset> [--name "Name"]`: open a new Terminal card to the right of yours, linked to yours only, running that preset\'s startup (`claude`, `codex`, `shell`, … as in presets.json) in the project folder. The response prints the exact name assigned (a taken one gets " #N") and whether the startup ran (`startup`); the card stays even if it did not. Never retried automatically: on an error, check `stcore list` before trying again. Only when the user asked for another agent or terminal.',
       '- A connected Terminal with no agent (a plain PowerShell) is also a target: `stcore ask "Terminal" "<command>"` types the text as one command line at its idle prompt, presses Enter and returns its screen once the prompt is back. One line, no control characters, up to 512 characters; the user watches it run in the card. Prefer it over an internal shell when the user should see the command.',
       '- A connected agent card (an agent run by staticCore\'s agent engine, not in a terminal) is listed under Connected agent cards with its state (`idle`, `working`, `waiting` for the user, `missing`: its agent has not started, `stopped`: the engine is not running and an ask or send starts it). `stcore ask "Card" "…"` hands it a task and returns its final answer of that turn in full (not a screen), or fails with the reason (exit 2); `stcore send` reaches it at once (into its running turn when it can, else queued); `stcore check "Card"` prints its state and its text of the current or last turn; `stcore cancel <requestId>` stops an ask\'s task. No `--raw`. The card sees your card\'s title as the sender.',
+      '',
+      '## Which agent does the work',
+      '',
+      'When the user names a connected card or agent ("ask Codex #2", "have the reviewer check it"), that card does the work: find it with `stcore list` and hand it over with ask or send. Never do it with a subagent of your own instead, and never answer in its place; if it is not listed, say so and ask the user to connect it. Your own subagents are only for internal work the user did not assign to anyone.',
+      '',
+      'If you are an agent card yourself, you have an MCP server named `stcore` instead of this CLI: use its tools. Its `list` gives the agent name by which the `relay` server\'s ask, send and delegate reach another agent card. Its `agent_spawn` starts an agent of either provider (claude or codex) for one job and returns its answer; `agent_ask`, `agent_status` and `agent_cancel` follow it. Worth it for independent work that can run side by side, or a second opinion from the other provider; not for a few steps you can do yourself, nor in place of a card the user named. Put all the context in the task, and collect every answer before you end your turn.',
       '',
       '## Asking another agent',
       '',

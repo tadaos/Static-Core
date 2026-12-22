@@ -2,7 +2,7 @@ import { useContext, useState } from 'react'
 import { NodeToolbar, Position, useStoreApi } from '@xyflow/react'
 import { CardMenu, type CardMenuItem } from '../card-title'
 import { createPortal } from 'react-dom'
-import { Context, GridBar, Maximize, OffGrid } from '../cards/context'
+import { CardGroups, Context, GridBar, Maximize, OffGrid } from '../cards/context'
 import { canUnload, unloadCard, unloaded } from '../unload'
 import { useContextMenu, type MenuEntry } from './ContextMenu'
 
@@ -16,7 +16,7 @@ const entries = (items: CardMenuItem[]): MenuEntry[] => items.map(item => ({ lab
 export function useCardMenu({ id, title, end, onRename, onOptions, actions = [], duplicable = true }: { id: string; title: string; end: End; onRename(): void; onOptions?(): void; actions?: { label: string; title: string; run(): void }[]; duplicable?: boolean }) {
   const context = useContext(Context)
   const store = useStoreApi()
-  const maximize = useMaximizable(id)
+  const maximize = useMaximizable(id), groups = useContext(CardGroups)
   const { open, element } = useContextMenu()
   const show = (event: { clientX: number; clientY: number; preventDefault(): void; stopPropagation(): void }, own: MenuEntry[] = []) => {
     store.getState().addSelectedNodes([id])
@@ -32,6 +32,7 @@ export function useCardMenu({ id, title, end, onRename, onOptions, actions = [],
       'separator',
       { label: 'Conectar', children: async () => { const links = entries(context.links(id)); return links.length ? links : [{ label: 'Nenhum outro card neste projeto', disabled: true }] } },
       { label: 'Conexões', disabled: !connections.length, children: async () => entries(connections) },
+      ...(groups ? [{ label: 'Grupo', children: async () => entries(groups(id)) }] : []),
       'separator',
       end.confirm ? { label: end.label, danger: true, children: [{ label: 'Confirmar remoção', danger: true, onSelect: end.run }] } : { label: end.label, danger: true, onSelect: end.run }
     ])

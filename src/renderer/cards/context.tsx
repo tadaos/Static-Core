@@ -23,6 +23,8 @@ export const OffGrid = createContext<ReadonlySet<string>>(new Set())
 export const GridBar = createContext<HTMLElement | null>(null)
 // A card is on screen when its workspace is and, in the grid, it has a slot.
 export function useVisible(id: string) { return useContext(Context).visible !== false && !useContext(OffGrid).has(id) }
+// 6.9: a card's Grupo entries for its menu (join, leave, new); null where groups are not shown (the grid, maximized).
+export const CardGroups = createContext<((id: string) => CardMenuItem[]) | null>(null)
 // Maximizar (plano-maximizar-card): the canvas's maximized card and its toggle; null outside the canvas, where the
 // header neither toggles nor shows the button.
 export const Maximize = createContext<{ maximized: string | null; toggle(id: string): void } | null>(null)

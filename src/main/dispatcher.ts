@@ -23,6 +23,7 @@ import { fileCliError, type FileAskAgentInput } from '../../packages/protocol/fi
 import { performance } from 'node:perf_hooks'
 import { RAW_INPUT_MAX, decodeRawKeys } from './raw-keys'
 import { ENGINE_METHODS } from './engine-access'
+import { EngineChildren } from './engine-children'
 import { EngineRefusal, agentState, engineFrame, engineSummary, type EngineLink } from './engine-client'
 import type { TaskRecord } from 'staticrelay/protocol'
 export type TuiDelivery = {
@@ -115,9 +116,10 @@ export class Dispatcher {
   // Contrato 6.7, Terminais e cards de agente: main's client of the agent engine; wired with the engine.
   private engine?: EngineLink
   private engineStarting = new Set<string>()
+  private engineChildren = new EngineChildren()
   // nodeTitle: any card's title in the saved layout (names leaves components out), for the origin line of the text.
   private nodeTitle?: (workspaceId: string, nodeId: string) => string | undefined
-  useEngine(link: EngineLink, nodeTitle?: (workspaceId: string, nodeId: string) => string | undefined): void { this.engine = link; this.nodeTitle = nodeTitle }
+  useEngine(link: EngineLink, nodeTitle?: (workspaceId: string, nodeId: string) => string | undefined): void { this.engine = link; this.nodeTitle = nodeTitle; link.onAgents = () => this.engineChildren.guard(link) }
   private componentActor(session: ManagedSession) { return { workspaceId: session.workspaceId, agentId: session.id, generation: session.generation } }
   constructor(readonly registry: SessionRegistry, readonly requests: Requests, private services?: (session: ManagedSession, method: string, params: unknown) => unknown|Promise<unknown>, private names?: (workspaceId: string) => WorkspaceName[], tui?:TuiDelivery) {
     if (tui) this.useTuiDelivery(tui)
@@ -200,7 +202,7 @@ export class Dispatcher {
       // Between agent cards the engine's own relay is the way (contrato 6.7, Servidor MCP stcore). A Terminal reaches
       // one through the card's session (engine-access.ts), which exists while the renderer runs the card's agent.
       if (node.type === 'agent' && type !== 'note') {
-        if (session.engineNode) throw new Error(`"${node.title}" is an agent card: reach it with the ask or send tool of your relay server, not stcore`)
+        if (session.engineNode) throw new Error(`"${node.title}" is an agent card: reach it with the ask, send or delegate tool of your relay server${node.engineAgent ? `, agent "${node.engineAgent}"` : ''}, not stcore`)
         const card = this.registry.engineSession(session.workspaceId, node.nodeId)
         if (!card) throw new Error(`"${node.title}" is an agent card that is not running now; ask the user to check it in staticCore`)
         return card.id
@@ -338,12 +340,11 @@ export class Dispatcher {
     }
     return result
   }
-  // The agent cards linked to a Terminal's card (never listed to an agent card: the relay is its way to them), with the
-  // state of their agent in the engine: idle, working, waiting (for the user), missing (not in the engine), stopped
-  // (the engine does not run: an ask or a send starts it). id is the node, a target as good as the title.
+  // The agent cards linked to the caller's card, with the state of their agent in the engine: idle, working,
+  // waiting (for the user), missing (not in the engine), stopped (the engine does not run: an ask or a send starts it).
+  // id is the node, a target as good as the title. To an agent card, relay is the name its relay server knows the other by: the title alone (renamed at will) leads nowhere there.
   private async agentCards(session: ManagedSession) {
-    if (session.engineNode) return []
-    const cards = (this.names?.(session.workspaceId) ?? []).filter(n => n.type === 'agent' && this.requests.connected(session.id, n.nodeId))
+    const cards = (this.names?.(session.workspaceId) ?? []).filter(n => n.type === 'agent' && n.nodeId !== session.engineNode && this.requests.connected(session.id, n.nodeId))
     if (!cards.length) return []
     const engine = this.engine
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -352,7 +353,7 @@ export class Dispatcher {
     return cards.map(n => {
       const record = running && n.engineAgent ? engine!.mirror.agents.get(n.engineAgent) : undefined, model = record?.model ?? record?.status?.model
       return { id: n.nodeId, nodeId: n.nodeId, title: n.title, type: 'agent', state: running ? agentState(engine!.mirror, n.engineAgent) : 'stopped',
-        ...(record && !record.removed ? { engine: { adapter: record.adapter, ...(model ? { model } : {}) } } : {}) }
+        ...(record && !record.removed ? { engine: { adapter: record.adapter, ...(model ? { model } : {}) } } : {}), ...(session.engineNode && n.engineAgent ? { relay: n.engineAgent } : {}) }
     })
   }
   private async listing(session: ManagedSession) {
@@ -360,7 +361,7 @@ export class Dispatcher {
     const sessions = this.registry.list(session.workspaceId)
     const agentCards = await this.agentCards(session)
     // Only the cards connected to the caller's (5.34), plus itself: a connection is the whole permission. An agent card
-    // of the engine sees itself; agent cards are not listed as targets (they talk to each other through the relay).
+    // of the engine sees itself, and the other agent cards with the name its relay server reaches them by.
     return [
       ...(session.engineNode ? [{ id: session.id, self: true, title: this.cardName(session, session.id), type: 'agent', state: 'ready' }] : []),
       ...sessions.filter(s=>!s.shellId).flatMap(s => {
@@ -805,6 +806,11 @@ export class Dispatcher {
     }
     if (method === 'hook.event') return this.hook(session, input)
     if (method === 'list') return this.listing(session)
+    if (session.engineNode && method.startsWith('agent.')) {
+      const card = this.engineCard(session)
+      if (!this.engine || !card?.name) throw new Error('Your card has no agent in the agent engine')
+      return this.engineChildren.run(this.engine, card.name, card.title, method, input)
+    }
     if (method === 'file.list' || method === 'file.info' || method === 'file.read' || method === 'file.copy' ||
         method === 'file.propose' || method === 'file.comment.add' || method === 'file.comment.list') {
       const actor = { workspaceId: session.workspaceId, agentId: session.id, generation: session.generation }

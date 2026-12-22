@@ -101,9 +101,9 @@ it('lets an agent card reach only what its edges reach, through the dispatcher',
   await expect(t.dispatcher.rpc(session, 'note.read', { noteId: 'Solta' })).rejects.toThrow('No connection to note')
   await expect(t.dispatcher.rpc(session, 'note.read', { noteId: 'Alheia' })).rejects.toThrow('not found')
   await expect(t.dispatcher.rpc(session, 'note.edit', { noteId: 'Ligada', old: 'um', new: '1' })).resolves.toBeTruthy()
-  // list: itself, the linked Terminal and note; never the loose note, never the other agent card.
+  // list: itself, the linked Terminal, agent card and note; never the loose note.
   const rows = await t.dispatcher.rpc(session, 'list', {}) as { title: string; type: string; self?: boolean }[]
-  expect(rows.map(row => [row.title, row.type, row.self ?? false])).toEqual([['Agente', 'agent', true], ['Codex', 'terminal', false], ['Ligada', 'note', false]])
+  expect(rows.map(row => [row.title, row.type, row.self ?? false])).toEqual([['Agente', 'agent', true], ['Codex', 'terminal', false], ['Outro', 'agent', false], ['Ligada', 'note', false]])
   // A send to the linked Terminal is a request from this card; to another agent card, the relay is the way.
   const sent = await t.dispatcher.rpc(session, 'send', { target: 'Codex', body: 'Agente aqui: oi', requestId: 'engine-send-1' }) as { origin: string; target: string; outcome: string }
   expect(sent).toMatchObject({ origin: session.id, target: t.codex.id, outcome: 'pending' })

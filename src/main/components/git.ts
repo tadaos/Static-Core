@@ -228,7 +228,7 @@ export class ComponentGit {
       if (/^core\.worktree$/i.test(key)) throw refuse()
       // A clean/smudge filter changes what status and diff see in the work tree; the profile cannot neutralise it
       // without lying, so the repository is refused, not read halfway (plan decision 5).
-      if (filters && /^filter\..+\.(clean|smudge|process)$/i.test(key) && value.trim()) throw new Error('component_git_refused')
+      if (filters && /^filter\..*\.(clean|smudge|process)$/i.test(key) && value.trim()) throw new Error('component_git_refused')
     }
     return repo
   }

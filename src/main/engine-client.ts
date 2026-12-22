@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import type { AgentRecord, Command, EngineEvent, RequestRecord, ServerFrame, Snapshot, TaskRecord, TurnRecord } from 'staticrelay/protocol'
+import { invokedParent, parentOf } from '../../packages/protocol/invoked'
+import type { AgentRecord, Command, EngineEvent, RequestRecord, ScheduleRecord, ServerFrame, Snapshot, TaskRecord, TurnRecord } from 'staticrelay/protocol'
 
 // Contrato 6.7, Terminais e cards de agente: main's own client of the agent engine (staticRelay), so that a Terminal
 // (anything that goes through the dispatcher) reaches an agent card linked to it. The renderer keeps its own client
 // for the cards; this one only reads what the dispatcher needs (agents, tasks, pending requests, the last turn and the
 // last text blocks of each agent, capped) and sends task.start, task.cancel and message.send. No deltas.
 // It connects only to an engine that already runs (an ask or a send may start one: start()); it never adds agents
-// (the renderer does, from the cards), so an agent card whose agent is not in the engine is an error for its sender.
+// (the renderer does, from the cards), so an agent card whose agent is not in the engine is an error for its sender; the
+// only ones main adds are those a card's own agent starts (engine-children.ts).
 export const ENGINE_PROTOCOL = 1
 const TEXTS_PER_AGENT = 6, TEXT_MAX = 4000, ENDED_TASKS_KEPT = 200
 const OPEN_TIMEOUT = 10_000, CALL_TIMEOUT = 15_000, CANCEL_TIMEOUT = 30_000
@@ -21,8 +23,10 @@ export type EngineMirror = {
   texts: Map<string, AgentText[]>
   // Requests waiting for the person (approvals, questions, secrets), by id.
   pending: Map<number, RequestRecord>
+  // Schedules that are on, by id.
+  schedules: Map<number, ScheduleRecord>
 }
-export const emptyMirror = (): EngineMirror => ({ seq: 0, agents: new Map(), tasks: new Map(), lastTurn: new Map(), texts: new Map(), pending: new Map() })
+export const emptyMirror = (): EngineMirror => ({ seq: 0, agents: new Map(), tasks: new Map(), lastTurn: new Map(), texts: new Map(), pending: new Map(), schedules: new Map() })
 
 function putTurn(m: EngineMirror, turn: TurnRecord) {
   const last = m.lastTurn.get(turn.agent)
@@ -30,6 +34,9 @@ function putTurn(m: EngineMirror, turn: TurnRecord) {
 }
 function putRequest(m: EngineMirror, request: RequestRecord) {
   if (request.status === 'pending') m.pending.set(request.id, request); else m.pending.delete(request.id)
+}
+function putSchedule(m: EngineMirror, schedule: ScheduleRecord) {
+  if (schedule.enabled && !schedule.removed) m.schedules.set(schedule.id, schedule); else m.schedules.delete(schedule.id)
 }
 function putItem(m: EngineMirror, item: { id: number; agent: string; turn: number; event: { type: string; text?: unknown } }) {
   if (item.event.type !== 'text' || typeof item.event.text !== 'string' || !item.event.text.trim()) return
@@ -40,10 +47,14 @@ function putItem(m: EngineMirror, item: { id: number; agent: string; turn: numbe
   m.texts.set(item.agent, list.slice(-TEXTS_PER_AGENT))
 }
 // Ended tasks are kept for a while (a watcher registered late still finds its outcome), then the oldest go. A watched
-// task is never pruned: an old task ending after 200 newer ones would otherwise vanish before its watcher sees it.
+// task is never pruned: an old task ending after 200 newer ones would otherwise vanish before its watcher sees it. Nor
+// is the last one of an invoked agent, which holds its answer (engine-children.ts).
 export type KeepTask = (taskId: number) => boolean
 function pruneTasks(m: EngineMirror, keep?: KeepTask) {
-  const ended = [...m.tasks.values()].filter(task => task.status !== 'running' && !keep?.(task.id))
+  if (m.tasks.size <= ENDED_TASKS_KEPT) return
+  const last = new Map<string, number>()
+  for (const task of m.tasks.values()) if (invokedParent({ name: task.to })) last.set(task.to, Math.max(task.id, last.get(task.to) ?? 0))
+  const ended = [...m.tasks.values()].filter(task => task.status !== 'running' && !keep?.(task.id) && last.get(task.to) !== task.id)
   if (ended.length <= ENDED_TASKS_KEPT) return
   for (const task of ended.sort((a, b) => a.id - b.id).slice(0, ended.length - ENDED_TASKS_KEPT)) m.tasks.delete(task.id)
 }
@@ -54,6 +65,7 @@ export function mirrorSnapshot(snapshot: Snapshot, keep?: KeepTask): EngineMirro
   for (const turn of snapshot.turns) putTurn(m, turn)
   for (const request of snapshot.requests) putRequest(m, request)
   for (const item of snapshot.items) putItem(m, item)
+  for (const schedule of snapshot.schedules) putSchedule(m, schedule)
   pruneTasks(m, keep)
   m.seq = snapshot.seq
   return m
@@ -64,6 +76,7 @@ const isObject = (value: unknown): value is Record<string, unknown> => !!value &
 const RECORD_OK: Record<string, (record: Record<string, unknown>) => boolean> = {
   agent: r => typeof r.name === 'string',
   task: r => typeof r.id === 'number' && typeof r.status === 'string',
+  schedule: r => typeof r.id === 'number' && typeof r.agent === 'string',
   turn: r => typeof r.id === 'number' && typeof r.agent === 'string',
   request: r => typeof r.id === 'number' && typeof r.agent === 'string' && typeof r.status === 'string',
   item: r => typeof r.id === 'number' && typeof r.agent === 'string' && typeof r.turn === 'number' && isObject(r.event) && typeof r.event.type === 'string'
@@ -73,7 +86,7 @@ const recordOk = (type: string, record: unknown) => isObject(record) && RECORD_O
 export function eventOk(event: unknown): event is EngineEvent {
   return isObject(event) && typeof event.seq === 'number' && typeof event.type === 'string' && (!(event.type in RECORD_OK) || recordOk(event.type, event.record))
 }
-const SNAPSHOT_LISTS = { agents: 'agent', tasks: 'task', turns: 'turn', requests: 'request', items: 'item' } as const
+const SNAPSHOT_LISTS = { agents: 'agent', tasks: 'task', turns: 'turn', requests: 'request', items: 'item', schedules: 'schedule' } as const
 export function snapshotOk(snapshot: unknown): snapshot is Snapshot {
   return isObject(snapshot) && typeof snapshot.seq === 'number' && Object.entries(SNAPSHOT_LISTS).every(([list, type]) => {
     const records = snapshot[list]
@@ -88,6 +101,7 @@ export function applyEngineEvent(m: EngineMirror, event: EngineEvent, keep?: Kee
   else if (event.type === 'turn') putTurn(m, event.record)
   else if (event.type === 'request') putRequest(m, event.record)
   else if (event.type === 'item') putItem(m, event.record)
+  else if (event.type === 'schedule') putSchedule(m, event.record)
   m.seq = event.seq
   return m
 }
@@ -95,7 +109,7 @@ export function applyEngineEvent(m: EngineMirror, event: EngineEvent, keep?: Kee
 // idle, working (a turn runs), waiting (it or a child of it waits for the person), missing (not in the engine).
 export type EngineAgentState = 'idle' | 'working' | 'waiting' | 'missing'
 function descends(m: EngineMirror, agent: string, root: string) {
-  for (let name: string | undefined = agent, depth = 0; name && depth < 16; name = m.agents.get(name)?.parent, depth++) if (name === root) return true
+  for (let name: string | undefined = agent, depth = 0; name && depth < 16; name = parentOf(m.agents.get(name)), depth++) if (name === root) return true
   return false
 }
 const waitingFor = (m: EngineMirror, name: string) => [...m.pending.values()].filter(request => descends(m, request.agent, name))
@@ -175,11 +189,14 @@ export type EngineLink = {
   command(command: Command): Promise<unknown>
   // settled gets the task once it ended, or undefined when the engine no longer has it (its state was replaced).
   watchTask(taskId: number, settled: (task: TaskRecord | undefined) => void): void
+  // Called after the agents or the schedules of the mirror changed.
+  onAgents?: () => void
 }
 const OPEN = 1
 
 export class EngineClient implements EngineLink {
   mirror = emptyMirror()
+  onAgents?: () => void
   private phase: 'off' | 'connecting' | 'ready' = 'off'
   private socket?: EngineSocket
   private opening?: Promise<void>
@@ -296,11 +313,13 @@ export class EngineClient implements EngineLink {
         this.mirror = mirrorSnapshot(item.snapshot, this.keep)
         this.snapshots++
         for (const id of [...this.watchers.keys()]) this.settle(id, true)
+        this.onAgents?.()
       } else if (item.kind === 'event') {
         const event = item.event
         if (!eventOk(event)) return
         applyEngineEvent(this.mirror, event, this.keep)
         if (event.type === 'task') this.settle(event.record.id)
+        else if (event.type === 'agent' || event.type === 'schedule') this.onAgents?.()
       } else return
       if (this.catching?.ready()) this.catching.done()
     } else if (typeof frame.id === 'number') {

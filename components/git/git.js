@@ -235,7 +235,7 @@ function renderTargets() {
   select.append(root)
   for (const each of list) { const option = el('option', '', M.targetLabel(each)); option.value = each.id; select.append(option) }
   select.value = S.targets.bound || ''
-  select.title = 'Repositório: a raiz do projeto ou a pasta em que um terminal ligado nasceu (não vale um cd feito depois).'
+  select.title = 'Repositório: a raiz do projeto ou a pasta em que um terminal ou card de agente ligado nasceu (não vale um cd feito depois).'
 }
 
 // The host's 'git' event: only comes while the card is visible. The revision moved: read again. The target moved: start over.
@@ -799,7 +799,7 @@ function render() {
   $('status').textContent = statusText()
   $('refresh').disabled = S.inFlight || S.phase === 'bridge'
   const root = $('root')
-  root.hidden = !ok; root.textContent = ok ? S.status.root + (S.status.linked ? ' (worktree ligada)' : '') + (S.targets.bound ? ' · pasta em que o terminal nasceu' : '') : ''
+  root.hidden = !ok; root.textContent = ok ? S.status.root + (S.status.linked ? ' (worktree ligada)' : '') + (S.targets.bound ? ' · pasta do card ligado' : '') : ''
   root.title = ok ? S.status.root : ''
   $('tabs').hidden = !ok
   for (const tab of TABS) $('tab-' + tab).setAttribute('aria-selected', String(S.tab === tab))

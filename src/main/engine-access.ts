@@ -13,7 +13,8 @@ import { transportEnvironment } from './transport'
 //   exactly as for a Terminal, so it never reaches more than the card's edges do, and nothing once the node is gone;
 // - a card left out of a call is revoked (inactive, its token replaced) until a later call names it again;
 // - its methods are an allowlist (ENGINE_METHODS, enforced by the pipe): no hooks, no invocation lifecycle, no raw keys,
-//   no delivery resolution, no terminal creation, no note deletion.
+//   no delivery resolution, no terminal creation, no note deletion;
+// - agent.* (engine-children.ts) reaches only the agents this card's own agent started.
 // The id and token are an HMAC of the card by a secret kept in userData, so the same card gets the same definition on
 // every call and across restarts (a different one would make the renderer send agent.update and reopen the agent).
 // Whoever can read userData (the secret, or the engine's state.db) can act as the card: that is the user's own account.
@@ -22,7 +23,8 @@ export const ENGINE_METHODS: ReadonlySet<string> = new Set([
   'note.read', 'note.write', 'note.edit', 'note.create',
   'component.list', 'component.read', 'component.send', 'component.act', 'component.act-status', 'component.actions',
   'file.list', 'file.info', 'file.read', 'file.comment.add', 'file.comment.list',
-  'portal.list', 'portal.command'
+  'portal.list', 'portal.command',
+  'agent.spawn', 'agent.ask', 'agent.status', 'agent.cancel'
 ])
 export const EngineAccessInput = z.object({ agents: z.array(z.object({ name: z.string().regex(/^[\w-]{1,64}$/), workspace: z.string().uuid(), node: z.string().uuid() }).strict()).max(1000) }).strict()
 

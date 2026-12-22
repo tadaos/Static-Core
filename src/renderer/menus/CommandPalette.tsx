@@ -10,7 +10,9 @@ import { PRESETS, applyTheme } from '../theme'
 // registers what it can do (Flow), the app adds the workspaces.
 export type CanvasCommands = { cards(): { id: string; title: string }[]; focus(nodeId: string): void; fit(): void; grid: boolean; toggleView(): void; add(tool: ToolKind): void
   maximizable(): { id: string; title: string; maximized: boolean } | null; toggleMaximize(nodeId: string): void
-  gridCommands(): { id: string; label: string; run(): void }[] }
+  gridCommands(): { id: string; label: string; run(): void }[]
+  // Arrumar, the selection's and the groups' (contrato 6.9); empty in the grid.
+  tidyCommands(): { id: string; label: string; run(): void }[] }
 export const canvasCommands: { current: CanvasCommands | null } = { current: null }
 
 export function CommandPalette({ workspaces, onSelect, onCreate, onThemeEditor, onSettings }: { workspaces: { id: string; name: string }[]; onSelect(id: string): void; onCreate(): void; onThemeEditor(): void; onSettings(): void }) {
@@ -26,7 +28,8 @@ export function CommandPalette({ workspaces, onSelect, onCreate, onThemeEditor, 
       add('terminal', 'Terminal'); add('note', 'Nota'); add('portal', 'Portal'); add('file', 'Arquivo'); add('agent', 'Agente')
       for (const item of custom) if (!item.error) add(`component:${item.id}`, item.name)
       for (const command of canvas.gridCommands()) list.push({ ...command, group: 'Grade' })
-      if (!canvas.grid) for (const card of canvas.cards()) list.push({ id: `focus:${card.id}`, group: 'No canvas', label: `Focar ${card.title}`, run: () => canvas.focus(card.id) })
+      for (const command of canvas.tidyCommands()) list.push({ ...command, group: 'No canvas' })
+      if (!canvas.grid) for (const card of canvas.cards()) list.push({ id: `focus:${card.id}`, group: 'No canvas', label: `Ir para card: ${card.title}`, run: () => canvas.focus(card.id) })
     }
     for (const workspace of workspaces) list.push({ id: `ws:${workspace.id}`, group: 'Workspaces', label: `Ir para ${workspace.name}`, run: () => onSelect(workspace.id) })
     list.push({ id: 'ws:new', group: 'Ações', label: 'Novo workspace', run: onCreate })
@@ -34,7 +37,7 @@ export function CommandPalette({ workspaces, onSelect, onCreate, onThemeEditor, 
       // Maximizar (plano-maximizar-card): the active card, or the maximized one, toggles.
       const target = canvas.maximizable()
       if (target) list.push({ id: 'maximize', group: 'Ações', label: `${target.maximized ? 'Restaurar' : 'Maximizar'} ${target.title}`, run: () => canvas.toggleMaximize(target.id) })
-      if (!canvas.grid) list.push({ id: 'fit', group: 'Ações', label: 'Ajustar zoom', run: canvas.fit })
+      if (!canvas.grid) list.push({ id: 'fit', group: 'Ações', label: 'Enquadrar tudo', run: canvas.fit })
       list.push({ id: 'view', group: 'Ações', label: canvas.grid ? 'Alternar para canvas' : 'Alternar para grade', run: canvas.toggleView })
     }
     list.push({ id: 'studio:new', group: 'Componentes', label: 'Novo componente…', run: () => openStudio({ kind: 'new' }) })

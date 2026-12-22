@@ -21,7 +21,7 @@ export function normalizePrompt(provider: string, prompt: string) {
   return /^\s*<pasted_content id="([A-Za-z0-9_-]{1,64})">\r?\n([\s\S]*?)\r?\n<\/pasted_content id="\1">\s*$/.exec(prompt)?.[2] ?? prompt
 }
 // A reply kept within 128 KiB, cut at a whole character, with a marker saying so.
-function capped(result: string, marker: string) {
+export function capped(result: string, marker: string) {
   if (Buffer.byteLength(result) <= 131072) return result
   const bytes = Buffer.from(result)
   let end = 131072 - Buffer.byteLength(marker)

@@ -9,6 +9,7 @@ import { commandExitCode, commandFailureMessage, commandOutput, runCommand } fro
 import { componentOutput, runComponent } from './component'
 import { runFileCli, type FileCliCall } from './file'
 import { PORTAL_KEYS } from '../../packages/protocol/portal'
+import { AgentAskInput, AgentCancelInput, AgentSpawnInput, AgentStatusInput, type InvokedView } from '../../packages/protocol/invoked'
 
 // Contrato 6.7, Servidor MCP stcore: `stcore mcp` serves the stcore commands as MCP tools to an agent card of the
 // engine, over stdio (JSON-RPC 2.0, one message per line: initialize, tools/list, tools/call, ping; notifications are
@@ -45,13 +46,15 @@ const WAITING: Record<string, string> = {
   user_permission: 'the target waits for the user to approve something in its terminal; tell the user',
   user_choice: 'the target shows a menu or choice only the user answers; tell the user to answer it in that terminal'
 }
+// How long a call may wait. Codex gives an MCP tool 60 s by default, so its wait is shorter.
+const waitMs = (context: Context, seconds: number | undefined) => Math.min(seconds ?? (context.codex ? 50 : 600), context.codex ? 55 : 3600) * 1000
 // An ask's reply, waited for up to `seconds`. A request still open then stays open (never expired here): the target
-// keeps working and `status` waits again. Codex gives an MCP tool 60 s by default, so its wait is shorter.
+// keeps working and `status` waits again.
 // The wait counts from `started` (before the ask was sent, so the send's own time is inside the client's limit), no
 // status call outlives it, and it ends when the client goes (stdin closed): the request stays open in main either way.
 // A status call that fails keeps the request id in the error, so the agent asks again instead of resending.
 async function awaitReply(context: Context, requestId: string, seconds: number | undefined, first?: Row, started = context.now()): Promise<ToolResult> {
-  const wait = Math.min(seconds ?? (context.codex ? 50 : 600), context.codex ? 55 : 3600) * 1000
+  const wait = waitMs(context, seconds)
   const deadline = started + wait, told = new Set<string>()
   let row = first
   for (;;) {
@@ -75,6 +78,27 @@ async function awaitReply(context: Context, requestId: string, seconds: number |
   const notes = [...told].map(reason => WAITING[reason] ?? reason)
   return text(`No reply yet after ${Math.round(wait / 1000)} s; request ${requestId} stays open and the target keeps working on it.${notes.length ? ` Note: ${notes.join('; ')}.` : ''} Do not resend: call status with request_id "${requestId}" to keep waiting, or check to see the target's screen.`)
 }
+
+// An invoked agent's answer, waited for the same way (contrato 6.7, Agentes invocados).
+async function awaitAgent(context: Context, method: string, params: unknown, seconds: number | undefined): Promise<ToolResult> {
+  const deadline = context.now() + waitMs(context, seconds)
+  let row: InvokedView
+  try { row = await context.call<InvokedView>(context.credentials, method, params) }
+  catch (error) {
+    if (error instanceof RpcTransportError && error.mayHaveBeenSent && method !== 'agent.status') throw new Error(`unconfirmed (${error.message}): the agent may be working on it; check agent_status before any retry`)
+    throw error
+  }
+  const { agent } = row
+  while ((row.state === 'running' || row.state === 'waiting') && context.now() < deadline && !context.closed) {
+    await context.sleep(Math.min(500, deadline - context.now()))
+    try { row = await context.call<InvokedView>(context.credentials, 'agent.status', { agent }) }
+    catch (error) { return failure(`Could not read agent "${agent}" (${error instanceof Error ? error.message : 'failed'}); it may still be working. Call agent_status with it.`) }
+  }
+  if (row.state === 'completed') return text(`Answer of agent "${agent}" (${row.provider}):\n\n${row.result ?? ''}`)
+  if (row.state === 'running' || row.state === 'waiting') return text(`Agent "${agent}" (${row.provider}) ${row.state === 'waiting' ? 'waits for the user to answer it in your card; tell the user' : 'is working'}. Nothing wakes you when it ends: call agent_status with agent "${agent}" for its answer before you end your turn.`)
+  return failure(`Agent "${agent}" ended without an answer: ${row.state}${row.result ? ` (${row.result})` : ''}`)
+}
+const agentWait = z.number().int().min(0).max(3600).optional().describe('How long to wait for the answer in this call (default 600, or 50 under Codex); 0 returns at once, to work side by side')
 
 // A Portal named by its card's title or node id, resolved to its current binding through list.
 async function portalArgs(context: Context, portal: string, command: string, flags: string[] = []) {
@@ -102,9 +126,9 @@ const selector = z.string().min(1).max(1024).describe('CSS selector of the eleme
 
 const strict = <T extends z.ZodRawShape>(shape: T) => z.object(shape).strict()
 export const TOOLS: Tool[] = [
-  { name: 'list', description: 'List the cards connected to yours on the staticCore canvas: you, agent terminals, notes, Portals and components, with their exact names and states. Call it first: only connected cards appear, and only they can be used by the other stcore tools. Agent cards (like you) are reached with the relay server\'s tools, not these.',
+  { name: 'list', description: 'List the cards connected to yours on the staticCore canvas: you, agent terminals, agent cards, notes, Portals and components, with their exact names and states. Call it first, and whenever the user names a card or an agent: only connected cards appear, and only they can be used. An agent card (like you) is reached with the ask, send or delegate tool of the relay server, by the agent name this list gives, which is not its title.',
     input: strict({}), run: (_, context) => cli(context, ['list']) },
-  { name: 'ask', description: 'Ask a connected agent terminal something and wait for its answer: the text is typed into its terminal as a prompt, and its reply (its final message, or its screen once idle) comes back. Name yourself in the text, since it arrives as a plain prompt. If no reply arrives within wait_seconds, the request stays open: never resend, call status with the request id. Only terminals: for another agent card use the relay server\'s ask.',
+  { name: 'ask', description: 'Ask a connected agent terminal something and wait for its answer. When the user names a connected terminal or agent, ask that one: never answer for it or put a subagent of yours in its place. The text is typed into its terminal as a prompt, and its reply (its final message, or its screen once idle) comes back. Name yourself in the text, since it arrives as a plain prompt. If no reply arrives within wait_seconds, the request stays open: never resend, call status with the request id. Only terminals: for another agent card use the relay server\'s ask with the agent name list gives.',
     input: strict({ target: name('agent terminal'), text: body.describe('The prompt, plain text up to 32 KB; line breaks allowed'), wait_seconds: z.number().int().min(1).max(3600).optional().describe('How long to wait for the reply in this call (default 600, or 50 under Codex)') }),
     async run(args, context) {
       const requestId = randomUUID(), started = context.now()
@@ -135,6 +159,19 @@ export const TOOLS: Tool[] = [
       while (lines.length && !lines.at(-1)) lines.pop()
       return text(`${screen.exited ? '(the terminal has exited)\n' : ''}${lines.join('\n')}`)
     } },
+  { name: 'agent_spawn', description: 'Start a new agent of either provider (Claude Code or Codex) for one job and wait for its answer; it works in your folder, with at most your permissions, and the user follows it on your card. Worth it for independent work or a second opinion from the other provider; not for what you can do yourself in a few steps, and never in place of a connected card or agent the user named (see list). It knows only what the task says. At most 4 work at a time.',
+    input: AgentSpawnInput.extend({ wait_seconds: agentWait }), run: ({ wait_seconds, ...args }, context) => awaitAgent(context, 'agent.spawn', args, wait_seconds) },
+  { name: 'agent_ask', description: 'Send another message to an agent you started with agent_spawn, once it has answered, and wait for the new answer. It keeps its conversation.',
+    input: AgentAskInput.extend({ wait_seconds: agentWait }), run: ({ wait_seconds, ...args }, context) => awaitAgent(context, 'agent.ask', args, wait_seconds) },
+  { name: 'agent_status', description: 'Wait for the answer of an agent you started with agent_spawn; without agent, list yours and their states.',
+    input: AgentStatusInput.extend({ wait_seconds: agentWait }),
+    async run({ wait_seconds, ...args }, context) {
+      if (args.agent) return awaitAgent(context, 'agent.status', args, wait_seconds)
+      const rows = await context.call<InvokedView[]>(context.credentials, 'agent.status', {})
+      return text(rows.map(row => `- ${row.agent} (${row.provider}${row.model ? `, ${row.model}` : ''}): ${row.state}; task: ${JSON.stringify(row.task)}`).join('\n') || 'You have started no agents.')
+    } },
+  { name: 'agent_cancel', description: 'Stop what an agent you started with agent_spawn is doing. It stays available to agent_ask.',
+    input: AgentCancelInput, async run(args, context) { const row = await context.call<InvokedView>(context.credentials, 'agent.cancel', args); return text(`Agent "${row.agent}": ${row.state === 'running' ? 'stopping' : row.state}`) } },
   { name: 'notify', description: 'Notify the user (up to 500 characters): the notice goes to their staticCore inbox and, only if they turned system notifications on, also to the system; the answer says which. Only when they asked to be notified.',
     input: strict({ message: z.string().min(1).max(500) }), run: (args, context) => cli(context, ['notify', '-'], args.message) },
   { name: 'note_create', description: 'Create a new note on the canvas, next to your card and connected to it. Returns the exact name it got: use it in later note tools.',
@@ -202,7 +239,7 @@ export const TOOLS: Tool[] = [
   { name: 'portal_downloads', description: "The files a connected Portal's page downloaded (name, path, bytes, state); read a file at its path once completed.",
     input: strict({ portal }), run: (args, context) => portalTool(context, args.portal, 'downloads') }
 ]
-const INSTRUCTIONS = 'You are an agent card on the staticCore canvas. The stcore tools reach the cards connected to yours: agent terminals (ask, send, check), notes, components, File cards and browser Portals. Call list first for the exact names; a card not connected to yours is refused: ask the user to connect it on the canvas, never work around it. Other agent cards are reached with the relay server, not stcore.'
+const INSTRUCTIONS = 'You are an agent card on the staticCore canvas. The stcore tools reach the cards connected to yours: agent terminals (ask, send, check), notes, components, File cards and browser Portals. Call list first for the exact names; a card not connected to yours is refused: ask the user to connect it on the canvas, never work around it. Other agent cards are reached with the relay server, by the agent name list gives. When the user names a card or agent, that card does the work: find it with list and hand it over, and if it is not there say so. Your own subagents, delegate without agent and agent_spawn are only for work you decide to split yourself.'
 const VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05']
 const MAX_LINE = 4 * 1024 * 1024
 

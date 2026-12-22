@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Layout } from '../../../packages/protocol'
-import { agentCost, agentData, agentName, activity, agentPhase, applyEvent, approvalView, cardAgent, commandMatches, concerned, conversation, delegations, descendants, desiredAgents, duration, emptyState, fromSnapshot, moveBefore, pendingRequests, queue, requestSummary, rows, statusView, steerBlock, syncCommands, toolView, unapplied, withAccess } from './model'
+import { agentCost, agentData, agentName, activity, agentPhase, applyEvent, approvalView, cardAgent, childLabel, commandMatches, concerned, conversation, delegations, descendants, desiredAgents, duration, emptyState, fromSnapshot, moveBefore, nativeSubagents, pendingRequests, queue, requestSummary, rows, statusView, steerBlock, syncCommands, toolView, unapplied, withAccess } from './model'
 import type { AgentRecord, Command, EngineEvent, ItemRecord, Snapshot } from './protocol'
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -211,6 +211,31 @@ describe('children an agent created with delegate', () => {
     // The task beto handed to ana is beto's, not ana's.
     expect(delegations(state, 'beto').map(row => row.task.id)).toEqual([3])
     expect(requestSummary({ id: 1, ts: 1, agent: 'kid', turn: 1, status: 'pending', kind: 'secret', label: 'GITHUB_TOKEN', reason: 'publicar' })).toBe('Pede um segredo: GITHUB_TOKEN.')
+  })
+})
+
+describe('agents a card\'s agent invoked', () => {
+  const sub = record('ana--sub-1', { adapter: 'codex', model: 'gpt', busy: true, mode: 'approval-required' })
+  const task = (id: number, status: 'running' | 'completed') => ({ id, from: 'user', to: 'ana--sub-1', messageId: id, text: `t${id}`, status, createdAt: id, delivered: false })
+  it('shows them, what they ask and their last task on that card only', () => {
+    const state = stateOf({ agents: [record('ana'), record('beto'), sub], tasks: [task(1, 'completed'), task(2, 'running')],
+      turns: [{ id: 1, agent: 'ana', messageId: 90, status: 'completed', startedAt: 0, endedAt: 1 }], requests: [{ id: 9, ts: 9, agent: 'ana--sub-1', turn: 5, status: 'pending', kind: 'approval', tool: 'shell', input: {} }] })
+    expect(cardAgent(state, 'ana--sub-1', new Set(['ana', 'beto']))).toBe('ana')
+    expect([agentPhase(state, 'ana', true), agentPhase(state, 'beto', true)]).toEqual(['waiting', 'idle'])
+    expect(conversation(state, 'ana').filter(entry => entry.kind === 'request')).toMatchObject([{ by: 'ana--sub-1' }])
+    expect(delegations(state, 'ana').map(row => [row.task.id, row.invoked, row.state])).toEqual([[2, true, 'waiting']])
+    expect(delegations(state, 'beto')).toEqual([])
+    expect(childLabel(state, 'ana--sub-1')).toBe('codex gpt · sub-1')
+    expect(childLabel(state, 'ana')).toBeUndefined()
+    // Its end wakes nobody: the parent's turn being over, the card says so, and that one still works.
+    state.requests.clear()
+    expect(activity(state, 'ana', true, conversation(state, 'ana'))).toEqual({ state: 'done', subagents: 1 })
+  })
+  it('counts a subagent of the CLI once, though its call and its background task are both open', () => {
+    const call = (id: number, description: string) => ({ id, ts: id, agent: 'ana', turn: 1, event: { type: 'tool_use' as const, id: `c${id}`, name: 'Agent', input: {}, detail: { kind: 'subagent' as const, prompt: 'p', description } } })
+    const state = stateOf({ agents: [record('ana', { busy: true, status: { background: [{ id: 'x', kind: 'subagent', description: 'Lê os testes' }, { id: 'y', kind: 'subagent', description: 'Outro' }, { id: 'z', kind: 'command' }] } })],
+      turns: [{ id: 1, agent: 'ana', messageId: 1, status: 'running', startedAt: 0 }], items: [call(1, 'Lê os testes'), call(2, 'Só na chamada')] })
+    expect(nativeSubagents(state, 'ana', conversation(state, 'ana')).map(row => row.text)).toEqual(['Lê os testes', 'Só na chamada', 'Outro'])
   })
 })
 

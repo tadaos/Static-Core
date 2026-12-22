@@ -1,15 +1,19 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, MiniMap, ConnectionMode, NodeResizer, Panel, ViewportPortal, applyNodeChanges, useReactFlow, useStore, useStoreApi, useUpdateNodeInternals, type NodeProps, type Viewport } from '@xyflow/react'
-import { GRID_PRESETS, addEmpty, gridLinks, linkTags, neighbor, swap, type GridLink, placeNew, removeCell, takeOut, type Grid, type Side, applyPreset, dropOn, dropZone, equalize, type DropZone, type GridCellRect, layoutTree, placeFromOut, reconcile, resize, splitAt, type CanvasNode, type Gutter, type Tree, type GridPresetKey, type Layout, type LayoutView, type Preset, type Rect } from '../../../packages/protocol'
-import { Context, GridBar, GridTags, Maximize, OffGrid, Ports } from '../cards/context'
-import { maximizedRect } from './maximize'
+import { GRID_PRESETS, addEmpty, gridLinks, linkTags, neighbor, swap, type GridLink, placeNew, removeCell, takeOut, type Grid, type Side, applyPreset, dropOn, dropZone, equalize, type DropZone, type GridCellRect, layoutTree, placeFromOut, reconcile, resize, splitAt, type CanvasNode, type Gutter, type Tree, type GridPresetKey, type CardGroup, type Layout, type LayoutView, type Preset, type Rect } from '../../../packages/protocol'
+import { CardGroups, Context, GridBar, GridTags, Maximize, OffGrid, Ports } from '../cards/context'
+import { HEADER_CONTROLS, maximizedRect } from './maximize'
+import { arrange, frameOf, intersects, regroup, shownGroups } from './arrange'
+import { GroupFrames } from './Groups'
+import { NOTE_COLORS } from '../menus/NoteOptions'
+import { cleanName, nameError, uniqueName } from '../../../packages/protocol/card-names'
 import { snapViewport, wholePosition } from './snap'
 import { canvasCommands } from '../menus/CommandPalette'
 import { TOPBAR_SLOT } from '../menus/Toolbar'
 import { createPortal } from 'react-dom'
 import { ComponentMenu } from '../menus/ComponentMenu'
 import { DEFAULT_SIZE, DrawLayer, type Area, type ToolKind } from './DrawLayer'
-import { useContextMenu } from '../menus/ContextMenu'
+import { useContextMenu, type MenuEntry } from '../menus/ContextMenu'
 import { NoteNode } from '../cards/NoteCard'
 import { TerminalNode } from '../cards/TerminalCard'
 import { PortalNode } from '../cards/PortalCard'
@@ -29,12 +33,14 @@ function UnknownNode({ data }: NodeProps) { return <article className="card"><he
 // D9: every card resizes on the canvas from its edges and corners, down to its kind's minimum; the new size is saved
 // with the layout like a move. In the grid the size is the cell's, so the handles are off.
 const GridMode = createContext(false)
+// Several cards selected (6.9): React Flow drags them together, but none is the active card.
+const Several = createContext(false)
 function resizable(Card: ComponentType<NodeProps>, minWidth: number, minHeight: number) {
   return function Resizable(props: NodeProps) {
-    const grid = useContext(GridMode), maximized = useContext(Maximize)?.maximized ?? null
+    const grid = useContext(GridMode), maximized = useContext(Maximize)?.maximized ?? null, several = useContext(Several)
     // While resizing, pages (a Portal's webview, a component's iframe) let the pointer through so the drag never stalls.
     return <><NodeResizer isVisible={!grid && maximized === null}minWidth={minWidth} minHeight={minHeight}
-      onResizeStart={() => document.body.classList.add('card-resizing')} onResizeEnd={() => document.body.classList.remove('card-resizing')}/><Card {...props}/></>
+      onResizeStart={() => document.body.classList.add('card-resizing')} onResizeEnd={() => document.body.classList.remove('card-resizing')}/><Card {...props} selected={props.selected && !several}/></>
   }
 }
 // Internal registry only; no external plugin execution.
@@ -72,7 +78,7 @@ function Zoom({ minimap, onMinimap }: { minimap: boolean; onMinimap(shown: boole
   const flow = useReactFlow(), zoom = useStore(state => state.transform[2])
   return <Controls className="zoom-bar" position="bottom-right" orientation="horizontal" showFitView={false} showInteractive={false}>
     <ControlButton className="zoom-reset" title="Voltar a 100%" onClick={() => void flow.zoomTo(1)}>{Math.round(zoom * 100)}%</ControlButton>
-    <ControlButton className="zoom-fit" title="Ajustar ao conteúdo" onClick={() => void flow.fitView()}>ajustar</ControlButton>
+    <ControlButton className="zoom-fit" title="Enquadrar tudo" onClick={() => void flow.fitView()}>ajustar</ControlButton>
     <ControlButton className="zoom-map" title={minimap ? 'Ocultar minimapa' : 'Mostrar minimapa'} aria-pressed={minimap} onClick={() => onMinimap(!minimap)}>mapa</ControlButton>
   </Controls>
 }
@@ -92,6 +98,9 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
   const [minimap, setMinimap] = useState(() => { try { return localStorage.getItem(MINIMAP) === '1' } catch { return false } })
   const showMinimap = (shown: boolean) => { setMinimap(shown); try { localStorage.setItem(MINIMAP, shown ? '1' : '0') } catch { /* kept for this run */ } }
   const cancel = useCallback(() => setTool(null), [])
+  // The multiple selection (6.9): never saved, never one card (that is the active one), never beside an active card.
+  const [picked, setPicked] = useState<readonly string[]>([])
+  const select = (ids: readonly string[]) => { setActive(ids.length === 1 ? ids[0] : null); setPicked(ids.length > 1 ? ids : []) }
   // The pairs each terminal reports as busy (session ids), with its agent's invocation id, so every pair is read in
   // card ids for the edges.
   const [busy, setBusy] = useState<Record<string, { agent: string | null; pairs: readonly string[] }>>({})
@@ -122,7 +131,7 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
     // The canvas's Esc: a maximized card is restored first (and stays active), the next Esc lets it go.
     const leave = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || (event.target instanceof Element && event.target.closest(OWNS_ESCAPE))) return
-      if (maximizedRef.current !== null) setMaximized(null); else setActive(null)
+      if (maximizedRef.current !== null) setMaximized(null); else { setActive(null); setPicked([]) }
     }
     window.addEventListener('keydown', leave)
     // Esc in a Portal's page or a component's iframe also restores that card when it is the maximized one.
@@ -134,7 +143,7 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
   // filled, beside an occupied one a new cell; none: the first empty, else a new column), never drawn.
   const choose = (kind: ToolKind | null) => {
     if (grid && kind) { const cell = selectedCell; setMaximized(null); setTool(null); createIn(kind, cell); return }
-    setMaximized(null); setActive(null); setTool(kind)
+    setMaximized(null); select([]); setTool(kind)
   }
   // The canvas's right-click menu (like the Maestri's): Adicionar puts the card at the clicked point in its default
   // size (a preset's Terminal is created at once, Novo terminal… opens its options), then the view's own toggles.
@@ -179,7 +188,7 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
   }
   const paneMenu = useContextMenu()
   const openPane = (event: React.MouseEvent | MouseEvent) => {
-    setActive(null)
+    select([])
     const at = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY })
     const area = (kind: string) => ({ x: at.x, y: at.y, ...(DEFAULT_SIZE[kind] ?? DEFAULT_SIZE.component) })
     paneMenu.open(event, 'Menu do canvas', [
@@ -196,7 +205,9 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
         { label: 'Componente', children: async () => (await api.componentsList().catch(() => [])).map(item => ({ label: item.name, onSelect: () => create(`component:${item.id}`, area('component')) })) }
       ] },
       'separator',
-      { label: 'Ajustar ao conteúdo', onSelect: () => void flow.fitView() },
+      { label: 'Arrumar cards', hint: 'Sem sobreposição, com os cards ligados juntos', disabled: layout.nodes.length < 2, onSelect: () => tidy() },
+      ...(untidy ? [{ label: 'Desfazer arrumação', onSelect: undoTidy }] : []),
+      { label: 'Enquadrar tudo', onSelect: () => void flow.fitView() },
       { label: minimap ? 'Ocultar minimapa' : 'Mostrar minimapa', onSelect: () => showMinimap(!minimap) }
     ])
   }
@@ -217,6 +228,7 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
   }, [grid, layout])
   useEffect(() => { if (reconciled !== layout) onChange(reconciled) }, [reconciled, layout])
   const out = grid ? reconciled.grid?.out ?? [] : []
+  const domNode = useStore(state => state.domNode)
   const width = useStore(state => state.width), height = useStore(state => state.height)
   // G4: the grid takes the whole height below the component panel, less the bottom bar's.
   const area = { x: 0, y: GRID_TOP, width: Math.max(0, width), height: Math.max(0, height - GRID_TOP - GRID_BOTTOM) }
@@ -290,7 +302,7 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
   const saveGrid = (next: Grid) => { if (reconciled.grid && next !== reconciled.grid) onChange({ ...reconciled, grid: next }) }
   // G4: the selected cell: the active card's, or an empty one picked (never saved, like the active card).
   const [emptySelected, selectEmpty] = useState<string | null>(null)
-  useEffect(() => { if (active !== null) selectEmpty(null) }, [active])
+  useEffect(() => { if (active !== null) { selectEmpty(null); setPicked([]) } }, [active])
   const selectedCell = !grid ? null : active !== null ? cells[active]?.id ?? null : emptySelected !== null && all.some(cell => cell.id === emptySelected && cell.nodeId === null) ? emptySelected : null
   // A card made from the grid: on the canvas it goes right of the others (its grid place is the cell).
   const canvasArea = (kind: ToolKind): Area => {
@@ -370,8 +382,107 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
     window.addEventListener('keydown', key, true)
     return () => window.removeEventListener('keydown', key, true)
   })
+  // Grid or maximized: the view is fixed at zoom 1 and nothing moves, connects or zooms.
+  const fixed = grid || maximized !== null
+  const chosen = fixed ? [] : picked.filter(id => layout.nodes.some(node => node.id === id)), several = chosen.length > 1
+  useEffect(() => { if (picked.length && !several) select(chosen) }, [picked.length, several])
+  // Ctrl or Shift+click on a card adds it to the selection or takes it out. Inside the active card they are its own (a
+  // terminal's selection and links), except on its header.
+  const pickable = (event: React.MouseEvent) => {
+    const target = event.target as Element, nodeId = target.closest?.('.react-flow__node')?.getAttribute('data-id')
+    return fixed || tool || event.button !== 0 || !nodeId || !(event.ctrlKey || event.metaKey || event.shiftKey) || target.closest(HEADER_CONTROLS) || (nodeId === active && !target.closest('header')) ? null : nodeId
+  }
+  // The press is taken too, so it neither reaches the card's body (a terminal) nor moves the focus into it; whatever
+  // had the keyboard lets it go.
+  const pressPick = (event: React.MouseEvent) => {
+    if (!pickable(event)) return startLasso(event)
+    event.preventDefault(); event.stopPropagation()
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+  }
+  const pick = (event: React.MouseEvent) => {
+    const nodeId = pickable(event)
+    if (!nodeId) return
+    event.preventDefault(); event.stopPropagation()
+    const before = active !== null ? [active] : chosen
+    select(before.includes(nodeId) ? before.filter(id => id !== nodeId) : [...before, nodeId])
+  }
+  const boxOf = (node: CanvasNode): Rect => {
+    const measured = flow.getNode(node.id)?.measured, size = DEFAULT_SIZE[node.type] ?? DEFAULT_SIZE.component
+    return { ...node.position, width: node.width ?? measured?.width ?? size.width, height: node.height ?? measured?.height ?? size.height }
+  }
+  // Shift+drag on the pane selects the cards it touches; stopped here, before React Flow's own pan (its mousedown).
+  const [lasso, setLasso] = useState<Rect | null>(null)
+  const startLasso = (event: React.MouseEvent) => {
+    if (fixed || tool || event.button !== 0 || !event.shiftKey || !(event.target as Element).classList?.contains('react-flow__pane')) return
+    event.preventDefault(); event.stopPropagation(); select([])
+    const box = domNode!.getBoundingClientRect(), from = { x: event.clientX, y: event.clientY }
+    const area = (to: MouseEvent): Rect => ({ x: Math.min(from.x, to.clientX), y: Math.min(from.y, to.clientY), width: Math.abs(to.clientX - from.x), height: Math.abs(to.clientY - from.y) })
+    const move = (to: MouseEvent) => { const shown = area(to); setLasso({ ...shown, x: shown.x - box.left, y: shown.y - box.top }) }
+    const up = (to: MouseEvent) => {
+      window.removeEventListener('mousemove', move, true); window.removeEventListener('mouseup', up, true); setLasso(null)
+      const shown = area(to), zoom = flow.getZoom(), rect = { ...flow.screenToFlowPosition(shown), width: shown.width / zoom, height: shown.height / zoom }
+      select(nodesNow.current.filter(node => intersects(boxOf(node), rect)).map(node => node.id))
+      // The click that follows the drag must not end the selection.
+      const swallow = (click: MouseEvent) => { click.stopPropagation(); click.preventDefault() }
+      window.addEventListener('click', swallow, { capture: true, once: true }); setTimeout(() => window.removeEventListener('click', swallow, true), 0)
+    }
+    window.addEventListener('mousemove', move, true); window.addEventListener('mouseup', up, true)
+  }
+  // Named groups (Layout.groups): made from the selection, the name open for editing at once.
+  const groups = fixed ? [] : shownGroups(layout).map(group => ({ ...group, frame: frameOf(layout.nodes.filter(node => group.nodeIds.includes(node.id)).map(boxOf)) }))
+  const [naming, setNaming] = useState<string | null>(null)
+  const createGroup = (ids: readonly string[]) => {
+    const group: CardGroup = { id: crypto.randomUUID(), title: uniqueName('Grupo', groups.map(each => each.title)), nodeIds: [] }
+    onChange(regroup(layout, ids, group)); select([]); setNaming(group.id)
+  }
+  const changeGroup = (id: string, change: Partial<CardGroup>) => onChange({ ...layout, groups: shownGroups(layout).map(group => group.id === id ? { ...group, ...change } : group) })
+  const renameGroup = (group: CardGroup, input: string) => { const title = cleanName(input), error = nameError(title); if (error) cardContext.error(error); else changeGroup(group.id, { title }) }
+  const groupEntries = (group: CardGroup): MenuEntry[] => [
+    { label: 'Renomear', onSelect: () => setNaming(group.id) },
+    { label: 'Cor', children: NOTE_COLORS.map(([color, label]) => ({ label: `${label}${(group.color ?? '') === color ? ' ✓' : ''}`, onSelect: () => changeGroup(group.id, { color: color || undefined }) })) },
+    { label: 'Selecionar os cards', onSelect: () => select(group.nodeIds) },
+    'separator',
+    { label: 'Desfazer grupo', hint: 'Os cards ficam onde estão', onSelect: () => onChange(regroup(layout, group.nodeIds)) }
+  ]
+  // Cards without a group dropped with their center inside a frame join it. The drop itself goes
+  // in the same write: this render's layout is from before it.
+  const dropInGroup = (dragged: readonly { id: string; position: CanvasNode['position'] }[]) => {
+    const dropped = { ...layout, nodes: applyNodeChanges(dragged.map(({ id, position }) => ({ type: 'position' as const, id, position: wholePosition(position), dragging: false })), layout.nodes) as CanvasNode[] }
+    let next: Layout = dropped
+    for (const { id } of dragged) {
+      const node = dropped.nodes.find(node => node.id === id)
+      if (!node || groups.some(group => group.nodeIds.includes(id))) continue
+      const { x, y, width, height } = boxOf(node)
+      const group = groups.find(({ frame }) => intersects(frame, { x: x + width / 2, y: y + height / 2, width: 0, height: 0 }))
+      if (group) next = regroup(next, [id], group)
+    }
+    if (next !== dropped) onChange(next)
+  }
+  const cardGroups = (nodeId: string) => {
+    const mine = groups.find(group => group.nodeIds.includes(nodeId))
+    return [...(mine ? [{ label: `Tirar de ${mine.title}`, onSelect: () => onChange(regroup(layout, [nodeId])) }] : []),
+      ...groups.filter(group => group !== mine).map(group => ({ label: `Pôr em ${group.title}`, onSelect: () => onChange(regroup(layout, [nodeId], group)) })),
+      { label: 'Novo grupo', onSelect: () => createGroup([nodeId]) }]
+  }
+  // Arrumar (arrange.ts): every card, or the selected ones clear of the others. The places before it stay in memory, and
+  // are offered back only while the cards are the same and where it left them (a later move is never undone with it).
+  const [tidied, setTidied] = useState<{ before: Record<string, CanvasNode['position']>; after: Record<string, CanvasNode['position']> } | null>(null)
+  const untidy = tidied && Object.keys(tidied.after).length === layout.nodes.length && layout.nodes.every(({ id, position }) => tidied.after[id]?.x === position.x && tidied.after[id].y === position.y) ? tidied.before : null
+  useEffect(() => { if (tidied && !untidy) setTidied(null) }, [tidied, untidy])
+  const place = (at: Record<string, CanvasNode['position']>) => onChange({ ...layout, nodes: layout.nodes.map(node => at[node.id] ? { ...node, position: at[node.id] } : node) })
+  const tidy = (ids: readonly string[] = layout.nodes.map(node => node.id)) => {
+    const wanted = layout.nodes.filter(node => ids.includes(node.id))
+    const others = [...layout.nodes.filter(node => !ids.includes(node.id)).map(boxOf), ...groups.filter(group => !group.nodeIds.some(id => ids.includes(id))).map(group => group.frame)]
+    const at = arrange(wanted.map(node => ({ ...boxOf(node), id: node.id, hub: node.type === 'agent' || node.type === 'terminal' })), layout.edges, groups.filter(group => group.nodeIds.every(id => ids.includes(id))), others)
+    if (wanted.some(node => node.position.x !== at[node.id].x || node.position.y !== at[node.id].y)) {
+      const places = Object.fromEntries(layout.nodes.map(node => [node.id, node.position]))
+      setTidied({ before: places, after: { ...places, ...at } }); place(at)
+    }
+    void flow.fitView({ nodes: wanted.map(node => ({ id: node.id })), maxZoom: 1, duration: 200 })
+  }
+  const undoTidy = () => { if (untidy) place(untidy); setTidied(null) }
   const placed = (n: CanvasNode) => {
-    const shown = { ...n, type: n.type in nodeTypes ? n.type : 'unknown', selected: n.id === active }
+    const shown = { ...n, type: n.type in nodeTypes ? n.type : 'unknown', selected: n.id === active || chosen.includes(n.id) }
     if (!grid) return { ...shown, className: n.width && n.height ? 'sized' : undefined }
     const cell = cells[n.id]
     // Off the grid, a card stays mounted but out of sight (its terminal or page goes on, like a hidden workspace's).
@@ -388,7 +499,6 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
     return { ...node, position: { x: rect.x, y: rect.y }, width: rect.width, height: rect.height, draggable: false, zIndex: 2000, className: 'sized maximized' }
   })
   // Focus goes to the maximized card and comes back where it was on restore; the change is announced.
-  const domNode = useStore(state => state.domNode)
   const [announced, setAnnounced] = useState('')
   useEffect(() => {
     if (maximized === null) return
@@ -427,6 +537,11 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
         return node ? { id: node.id, title: String(node.data.title ?? node.type), maximized: node.id === maximized } : null
       },
       toggleMaximize: toggleMaximized,
+      tidyCommands: () => fixed ? [] : [
+        ...(layout.nodes.length > 1 ? [{ id: 'tidy', label: 'Arrumar cards', run: () => tidy() }] : []), ...(untidy ? [{ id: 'tidy:undo', label: 'Desfazer arrumação', run: undoTidy }] : []),
+        ...(several ? [{ id: 'tidy:selection', label: 'Arrumar seleção', run: () => tidy(chosen) }, { id: 'group:new', label: 'Agrupar seleção', run: () => createGroup(chosen) }] : []),
+        ...groups.map(group => ({ id: `group:${group.id}`, label: `Ir para grupo: ${group.title}`, run: () => void flow.fitView({ nodes: group.nodeIds.map(id => ({ id })), maxZoom: 1, duration: 200 }) }))
+      ],
       // G6: in the grid (not maximized), a command per cell, then the grid's own actions as the topbar and bar have them.
       gridCommands: () => {
         if (!linking) return []
@@ -451,14 +566,18 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
     const base = reconcile({ ...layout, view: { mode: 'grid' } })
     setTool(null); onChange({ ...base, grid: applyPreset(base.grid!, key) })
   }
-  // Grid or maximized: the view is fixed at zoom 1 and nothing moves, connects or zooms.
-  const fixed = grid || maximized !== null
-  return <GridMode.Provider value={grid}><GridBar.Provider value={grid && maximized === null ? bar : null}><GridTags.Provider value={tags}><OffGrid.Provider value={off}><Maximize.Provider value={maximize}><ActivityContext.Provider value={activity}><ReactFlow ariaLabelConfig={ARIA} minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: fixed }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
+  return <Several.Provider value={several}><CardGroups.Provider value={fixed ? null : cardGroups}><GridMode.Provider value={grid}><GridBar.Provider value={grid && maximized === null ? bar : null}><GridTags.Provider value={tags}><OffGrid.Provider value={off}><Maximize.Provider value={maximize}><ActivityContext.Provider value={activity}><ReactFlow ariaLabelConfig={ARIA} minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: fixed }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
     panOnDrag={!tool && !fixed} zoomOnScroll={false} panOnScroll={!fixed} zoomOnPinch={!fixed} zoomOnDoubleClick={!fixed} nodesDraggable={!fixed} nodesConnectable={!fixed}
     // A pan or zoom that ends between device pixels leaves every card's page resampled (blurred text): put the
     // translation on the pixel grid. Null when it already is, so the move this asks for does not ask for another.
     onMoveEnd={(_, viewport) => { if (fixed) return; const snapped = snapViewport(viewport, window.devicePixelRatio); if (snapped) void flow.setViewport(snapped) }}
-    multiSelectionKeyCode={null} selectionKeyCode={null} onPaneClick={() => { setActive(null); selectEmpty(null) }} onPointerDownCapture={headerPress} className={[grid && 'grid-mode', maximized !== null && 'maximizing'].filter(Boolean).join(' ') || undefined}
+    multiSelectionKeyCode={null} selectionKeyCode={null} onPaneClick={() => { select([]); selectEmpty(null) }} onPointerDownCapture={headerPress}
+    onClickCapture={pick} onMouseDownCapture={pressPick} onNodeDragStop={(_, _node, dragged) => dropInGroup(dragged)} onNodeClick={(_, node) => { if (several) setActive(node.id) }}
+    onContextMenuCapture={event => {
+      if (!several || !chosen.includes((event.target as Element).closest?.('.react-flow__node')?.getAttribute('data-id') ?? '')) return
+      paneMenu.open(event, 'Menu da seleção', [{ label: 'Agrupar', onSelect: () => createGroup(chosen) }, { label: 'Arrumar seleção', onSelect: () => tidy(chosen) }])
+    }}
+    className={[grid && 'grid-mode', maximized !== null && 'maximizing'].filter(Boolean).join(' ') || undefined}
     // T7 and F3: an OS file drag (the connection drag is React Flow's pointer events, not HTML drag and drop) dropped
     // on the canvas's empty area is routed by extension: one .json opens the component import review, documents
     // open as File cards at the drop point. Over a card nothing drops; a hint says to drop outside the cards.
@@ -487,16 +606,20 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
       if (!node) return
       event.preventDefault(); event.stopPropagation()
       const by = event.shiftKey ? 32 : 8, [dx, dy] = [step[0] * by, step[1] * by]
-      let next: CanvasNode
-      if (event.altKey) {
-        const measured = flow.getNode(node.id)?.measured, [minWidth, minHeight] = MINIMUM[node.type as keyof typeof MINIMUM] ?? MINIMUM.unknown
-        const width = node.width ?? measured?.width ?? minWidth, height = node.height ?? measured?.height ?? minHeight
-        next = { ...node, width: Math.max(minWidth, Math.round(width + dx)), height: Math.max(minHeight, Math.round(height + dy)) }
-      } else next = { ...node, position: { x: node.position.x + dx, y: node.position.y + dy } }
+      if (!event.altKey) {
+        const moving = chosen.includes(node.id) ? chosen : [node.id]
+        return place(Object.fromEntries(layout.nodes.filter(item => moving.includes(item.id)).map(item => [item.id, { x: item.position.x + dx, y: item.position.y + dy }])))
+      }
+      const measured = flow.getNode(node.id)?.measured, [minWidth, minHeight] = MINIMUM[node.type as keyof typeof MINIMUM] ?? MINIMUM.unknown
+      const width = node.width ?? measured?.width ?? minWidth, height = node.height ?? measured?.height ?? minHeight
+      const next = { ...node, width: Math.max(minWidth, Math.round(width + dx)), height: Math.max(minHeight, Math.round(height + dy)) }
       onChange({ ...layout, nodes: layout.nodes.map(item => item.id === node.id ? next : item) })
     }}
     onNodesChange={changes => {
-      for (const change of changes) if (change.type === 'select') setActive(current => change.selected ? change.id : current === change.id ? null : current)
+      for (const change of changes) if (change.type === 'select') {
+        setActive(current => change.selected ? change.id : current === change.id ? null : current)
+        if (!change.selected) setPicked(current => current.includes(change.id) ? current.filter(id => id !== change.id) : current)
+      }
       // In the grid (or maximized) the nodes' place and size are the view's: only the canvas's changes are saved.
       // Card positions stay whole (snap.ts): a dragged card never rests on a fraction of a pixel.
       const kept = fixed ? [] : changes.filter(change => change.type !== 'select').map(change => change.type === 'position' && change.position ? { ...change, position: wholePosition(change.position) } : change)
@@ -513,6 +636,15 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
     }}>
     <GridViewport identity={fixed}/>
     {paneMenu.element}
+    {groups.length > 0 && <GroupFrames groups={groups} editing={naming} onEditing={setNaming} onRename={renameGroup} onMenu={paneMenu.open} entries={groupEntries}
+      onMove={(from, by) => place(Object.fromEntries([...from].map(([id, at]) => [id, wholePosition({ x: at.x + by.x, y: at.y + by.y })])))}/>}
+    {lasso && <div className="draw-rect lasso" style={{ left: lasso.x, top: lasso.y, width: lasso.width, height: lasso.height }}/>}
+    {several && <Panel position="bottom-center" className="grid-bar nodrag nopan"><div role="toolbar" aria-label="Cards selecionados">
+      <span className="grid-bar-name">{chosen.length} cards selecionados</span>
+      <button onClick={() => createGroup(chosen)}>Agrupar</button>
+      <button onClick={() => tidy(chosen)}>Arrumar seleção</button>
+      <button onClick={() => select([])}>Limpar seleção</button>
+    </div></Panel>}
     {/* The backdrop lives in the viewport (zoom 1 here, so screen coordinates), between the other cards and the maximized
         one; .maximizing lifts the renderer over the panels. A click restores and never reaches the pane. */}
     {maximized !== null && <ViewportPortal><div className="maximize-backdrop nopan" aria-hidden="true" style={{ width, height }}
@@ -547,10 +679,12 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
         <div className="grid-bar-card" ref={setBar}/>
       </div>
     </Panel>}
+    {slot && !fixed && layout.nodes.length > 1 && createPortal(<><button title="Reorganiza os cards sem sobreposição, com os ligados juntos" onClick={() => tidy()}>Arrumar</button>
+      {untidy && <button title="Volta os cards para onde estavam" onClick={undoTidy}>Desfazer arrumação</button>}</>, slot)}
     {slot && createPortal(<ViewSwitch grid={grid} onView={view} onPreset={preset} onEdge={addEdge}
       outside={grid && out.length > 0 ? <OffGridMenu items={out.map(nodeId => ({ id: nodeId, title: String(layout.nodes.find(node => node.id === nodeId)?.data.title) }))} swaps={active !== null && !!cells[active]} onBring={bring} onPress={(event, nodeId) => startMove(event, { node: nodeId })}/> : null}/>, slot)}
     {tool && <DrawLayer tool={tool} onCancel={cancel} onDraw={area => { setTool(null); create(tool, area) }}/>}
-  </ReactFlow></ActivityContext.Provider></Maximize.Provider></OffGrid.Provider></GridTags.Provider></GridBar.Provider></GridMode.Provider>
+  </ReactFlow></ActivityContext.Provider></Maximize.Provider></OffGrid.Provider></GridTags.Provider></GridBar.Provider></GridMode.Provider></CardGroups.Provider></Several.Provider>
 }
 
 // The canvas's viewport is kept while the grid or a maximized card shows (at zoom 1, unmoved) and comes back with the

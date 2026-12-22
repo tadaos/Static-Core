@@ -58,11 +58,11 @@ export function dispatchTargets(layout: Pick<Layout, 'nodes' | 'edges'>, binding
     return [{ id, nodeId: reader.nodeId, label: (reader.title || 'Terminal').slice(0, 80), agentId: current.agent.id, state }]
   })
 }
-// GT2 (§6.4 §25.12): the terminal cards linked to the node by an edge (any terminal, with or without an agent) and
-// the cwd each one's shell starts in: effective(data.cwd, workspace cwd) is presets.effectiveCwd (the card's main-owned
+// GT2 (§6.4 §25.12): the terminal cards linked to the node by an edge (any terminal, with or without an agent) and the
+// agent cards (their worktree, contrato 6.8), and the cwd each one starts in: effective(data.cwd, workspace cwd) is presets.effectiveCwd (the card's main-owned
 // cwd when it is an existing absolute folder, else the workspace's). Never the shell's later `cd`.
 export function gitTerminals(layout: Pick<Layout, 'nodes' | 'edges'>, nodeId: string, workspaceCwd: string, effective: (cwd: unknown, workspaceCwd: string) => string) {
-  return linkedTerminals(layout, nodeId).map(reader => {
+  return exposedReaders(layout, nodeId).map(reader => {
     const node = layout.nodes.find(each => each.id === reader.nodeId)
     return { nodeId: reader.nodeId, label: (reader.title || 'Terminal').slice(0, 80), cwd: effective(node?.data.cwd, workspaceCwd) }
   })

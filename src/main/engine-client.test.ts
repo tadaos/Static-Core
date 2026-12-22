@@ -136,7 +136,7 @@ it('lists the agent cards linked to a Terminal, with their state, and not the ot
   ])
   expect(rows.some(row => row.title === 'Solta')).toBe(false)
   expect(commandOutput('list', rows)).toContain('Connected agent cards:\n  - name: "Agente"; state: "working"; cli: "claude"; model: "opus"\n  - name: "Fantasma"; state: "missing"\n')
-  // An agent card never sees the others through stcore (the relay is its way).
+  // "Fantasma" is not linked to this agent card: it sees only itself.
   const own = await t.dispatcher.rpc(t.agentSession, 'list', {}) as { type: string; self?: boolean }[]
   expect(own.filter(row => row.type === 'agent')).toEqual([expect.objectContaining({ self: true })])
   await expect(t.dispatcher.rpc(t.agentSession, 'send', { target: 'Fantasma', body: 'oi', requestId: randomUUID() })).rejects.toThrow('relay server')

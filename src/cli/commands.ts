@@ -19,12 +19,12 @@ export function commandOutput(command: string | undefined, result: unknown, args
       if (!cards.length) lines.push('  (none)')
       for (const card of cards) lines.push(`  - name: ${JSON.stringify(card.title)}; state: ${JSON.stringify(card.state)}${card.reported ? `; reports: ${JSON.stringify(card.reported.state + (card.reported.kind ? ':' + card.reported.kind : ''))}` : ''}${card.deferred ? `; ${card.deferred}` : ''}`)
     }
-    // Contrato 6.7: agent cards (agents of the engine) linked to a Terminal, only when there are any (an agent card
-    // itself never gets them: it reaches them by its relay server).
+    // Contrato 6.7: the linked agent cards (agents of the engine), only when there are any. relay: the caller is an
+    // agent card too, and reaches the other by that name through its relay server.
     const agents = result.filter(row => row.type === 'agent' && row.self !== true)
     if (agents.length) {
       lines.push('', 'Connected agent cards:')
-      for (const card of agents) lines.push(`  - name: ${JSON.stringify(card.title)}; state: ${JSON.stringify(card.state)}${card.engine ? `; cli: ${JSON.stringify(card.engine.adapter)}${card.engine.model ? `; model: ${JSON.stringify(card.engine.model)}` : ''}` : ''}`)
+      for (const card of agents) lines.push(`  - name: ${JSON.stringify(card.title)}; state: ${JSON.stringify(card.state)}${card.engine ? `; cli: ${JSON.stringify(card.engine.adapter)}${card.engine.model ? `; model: ${JSON.stringify(card.engine.model)}` : ''}` : ''}${card.relay ? `; reach it with the relay server's ask, send or delegate, agent: ${JSON.stringify(card.relay)}` : ''}`)
     }
     // v1.2 §13: the component cards connected to yours; their name is component-provided text, escaped.
     lines.push('', 'Connected components:')

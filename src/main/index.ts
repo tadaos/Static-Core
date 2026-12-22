@@ -24,6 +24,7 @@ import { wireFiles } from './wiring/files'
 import { wireEngine } from './wiring/engine'
 import { wireNotifications } from './wiring/notifications'
 import { wireResources } from './wiring/resources'
+import { wireWorktrees } from './wiring/worktrees'
 import { WebviewAttach } from './webview-attach'
 
 // The main process, composed in the order its parts must exist (each module's comments say why):
@@ -63,6 +64,7 @@ else void app.whenReady().then(() => {
   wireDelivery(core, services, pipe)
   const components = wireComponents(core, launches, services)
   wireResources(core, edges, files, components, services.dispatcher)
+  wireWorktrees(core)
   const engine = wireEngine(core, services.dispatcher, push)
   wireShutdown(core, launches, services, autoResume, pipe, { close() { engine.close(); files.close(); components.close() } })
 })

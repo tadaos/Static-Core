@@ -5,9 +5,10 @@ import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
 import type { MenuEntry } from '../menus/ContextMenu'
 import { reportAgent } from '../agent-count'
 import { engine } from '../engine/client'
-import { ADAPTERS, DELEGATION_LABELS, FAILURES, USER, activity, agentCost, agentData, agentPhase, approvalView, commandMatches, conversation, delegations, duration, messageLabel, messageOrigin, moveBefore, queue, rows, statusView, steerBlock, unapplied, type ActivityState, type Adapter, type AgentData, type Delegation, type DelegationState, type Origin, type Row } from '../engine/model'
+import { ADAPTERS, DELEGATION_LABELS, FAILURES, USER, activity, agentCost, agentData, agentPhase, approvalView, childLabel, commandMatches, conversation, delegations, duration, messageLabel, messageOrigin, moveBefore, nativeSubagents, queue, rows, statusView, steerBlock, unapplied, type ActivityState, type Adapter, type AgentData, type Delegation, type DelegationState, type Origin, type Row } from '../engine/model'
 import type { AgentCommand, AgentModel, AgentStatus, ApprovalDecision, Command, DeliveryMode, MessageRecord, RequestRecord, UserAnswers } from '../engine/protocol'
 import { CardHeader, Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
+import { WorktreeBadge } from '../worktrees'
 import { useOnScreen } from './on-screen'
 
 const STATES: Record<ActivityState, [tone: string, label: string]> = { unknown: ['muted', 'Desconhecido'], starting: ['progress', 'Preparando'], ready: ['ok', 'Pronto'], working: ['progress', 'Trabalhando'], waiting: ['warn', 'Esperando você'], done: ['ok', 'Terminou'], failed: ['error', 'Falhou'], interrupted: ['error', 'Interrompido'] }
@@ -216,12 +217,12 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
     if (text && text !== before) engine.command({ type: 'message.edit', messageId, text }).catch(error => giveBack(text, /queued|settled/.test(String(error)) ? LEFT : `A edição não foi salva: ${error instanceof Error ? error.message : String(error)}`))
   }
   // Stopping the agent stops what it handed out too: its turn and the tasks it delegated (theirs in turn); with its own
-  // turn over, the tasks still running are cancelled one by one.
-  const running = work.filter(row => row.task.status === 'running')
+  // turn over, the tasks still running are cancelled one by one, as the agents it invoked always are.
+  const running = work.filter(row => row.task.status === 'running'), natives = nativeSubagents(view.state, name, entries), going = running.length + natives.length
   const stoppable = busy || running.some(row => row.from === name)
   const interrupt = () => {
     if (busy) run({ type: 'turn.interrupt', agent: name, tasks: true })
-    else for (const row of running) if (row.from === name) run({ type: 'task.cancel', taskId: row.task.id })
+    for (const row of running) if (row.from === name && (!busy || row.invoked)) run({ type: 'task.cancel', taskId: row.task.id })
   }
   const end = { label: 'Remover' as const, confirm: true, run: () => void context.remove(id) }
   const menu = useCardMenu({ id, title: String(data.title), end, onRename: () => setRenaming(true), onOptions: () => setSettings(true) })
@@ -230,7 +231,8 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
     { label: 'Nova conversa', hint: 'O agente esquece a conversa atual', disabled: busy || phase !== 'idle', onSelect: () => run({ type: 'session.reset', agent: name }) }
   ]
   const [tone, label] = STATES[now.state]
-  const who = (from: string, origin: Origin = 'agent') => origin === 'user' || from === USER ? 'você' : origin === 'schedule' ? 'agendamento' : origin === 'engine' ? 'motor' : engine.title(from)
+  const title = (agent: string) => childLabel(view.state, agent) ?? engine.title(agent)
+  const who = (from: string, origin: Origin = 'agent') => origin === 'user' || from === USER ? 'você' : origin === 'schedule' ? 'agendamento' : origin === 'engine' ? 'motor' : title(from)
   const row = (entry: Row, agent = name) => {
     switch (entry.kind) {
       case 'message': {
@@ -240,7 +242,7 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
         </div>
       }
       case 'sent': return <div key={entry.key} className="agent-row sent">
-        <small>→ {engine.title(entry.to)} · {entry.label}{entry.waiting && ' · esperando'}</small><p>{entry.text}</p>
+        <small>→ {title(entry.to)} · {entry.label}{entry.waiting && ' · esperando'}</small><p>{entry.text}</p>
         {entry.answer !== undefined && <p className="agent-answer"><small>Resposta</small>{entry.answer}</p>}
         {entry.failed !== undefined && <small className="agent-failed">Sem resposta: {oneLine(entry.failed, 200)}</small>}
       </div>
@@ -254,7 +256,7 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
         {entry.turn?.failure?.retryAt && ` Volta em ${new Date(entry.turn.failure.retryAt).toLocaleString('pt-BR')}.`}
         {entry.turn?.failure?.sessionReusable === false && agent === name && <button className="nodrag" disabled={busy} onClick={() => run({ type: 'session.reset', agent: name })}>Começar nova conversa</button>}</p>
       case 'request': {
-        const request = entry.request, by = entry.by && <small className="agent-by">Subagente {entry.by}</small>
+        const request = entry.request, by = entry.by && <small className="agent-by">Subagente {title(entry.by)}</small>
         if (request.status === 'pending') return <div key={entry.key} className="agent-row asked"><small>{request.kind === 'approval' ? 'Precisa da sua permissão' : 'Precisa da sua resposta'}</small>{by}{request.kind === 'approval'
           ? <Approval request={request} cwd={view.state.agents.get(request.agent)?.cwd} decide={decision => run({ type: 'request.resolve', requestId: request.id, decision })}/>
           : request.kind === 'secret'
@@ -265,25 +267,27 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
           : request.kind === 'secret' ? request.provided ? 'informado' : 'recusado'
           : request.answers ? Object.values(request.answers).flat().join(', ') : 'sem resposta'
         const subject = request.kind === 'approval' ? `${request.tool}: ` : request.kind === 'secret' ? `Segredo ${request.label}: ` : `${request.questions[0]?.question ?? 'Pergunta'} `
-        return <p key={entry.key} className="agent-row settled">{entry.by && `${entry.by} · `}{subject}<span>{outcome}</span></p>
+        return <p key={entry.key} className="agent-row settled">{entry.by && `${title(entry.by)} · `}{subject}<span>{outcome}</span></p>
       }
     }
   }
   // The work handed out (subagents and tasks): open while some of it runs, until the person closes it.
   const [workOpen, setWorkOpen] = useState<boolean | null>(null), [expanded, setExpanded] = useState<number | null>(null)
-  const open = workOpen ?? running.length > 0
-  // A row of that work, expanded: the task, its result, and the conversation of who carries it out (what it asks the
-  // person is already in this card's own list).
-  const delegation = ({ task, agent, from, state }: Delegation) => {
-    const shown = expanded === task.id
+  const open = workOpen ?? (going > 0 || work.some(row => row.narrowed))
+  // A row of that work: who, what was asked, how it goes and what it does now, with its own stop. Expanded: the task, its
+  // result, and the conversation of who carries it out (what it asks the person is already in this card's own list).
+  const delegation = ({ task, agent, from, state, narrowed }: Delegation) => {
+    const shown = expanded === task.id, going = task.status === 'running'
+    const doing = state === 'working' ? activity(view.state, agent, true, conversation(view.state, agent, 60)).action : narrowed ? 'Parado: a permissão deste card diminuiu enquanto ele trabalhava.' : task.result
     return <li key={task.id} className={shown ? 'open' : undefined}>
-      <button className="agent-task" aria-expanded={shown} onClick={() => setExpanded(shown ? null : task.id)}>
-        <i className={`state-dot tone-${TONES[state]}`} aria-hidden/><b>{engine.title(agent)}</b><small>{DELEGATION_LABELS[state]}{from !== name && ` · de ${from}`}</small>
-        <span>{oneLine(task.result ?? task.text, 100)}</span></button>
+      <div className="agent-task-line"><button className="agent-task" aria-expanded={shown} onClick={() => setExpanded(shown ? null : task.id)}>
+        <i className={`state-dot tone-${TONES[state]}`} aria-hidden/><b>{title(agent)}</b><small>{DELEGATION_LABELS[state]} · {going ? <Elapsed since={task.createdAt}/> : duration((task.endedAt ?? task.createdAt) - task.createdAt)}{from !== name && ` · de ${title(from)}`}</small>
+        <span title={oneLine(task.text, 2000)}>{oneLine(task.text, 100)}</span></button>
+        {going && <button title="Para só este trabalho e o que ele delegou" onClick={() => run({ type: 'task.cancel', taskId: task.id })}>Parar</button>}</div>
+      {!shown && doing && <p className="agent-task-now" title={oneLine(doing, 2000)}>{oneLine(doing)}</p>}
       {shown && <div className="agent-task-detail">
         <p><small>Tarefa</small>{task.text}</p>
         {task.result && <p><small>{task.status === 'completed' ? 'Resultado' : 'Motivo'}</small>{task.result}</p>}
-        {task.status === 'running' && <button onClick={() => run({ type: 'task.cancel', taskId: task.id })}>Cancelar tarefa</button>}
         <div className="agent-list nowheel">{rows(conversation(view.state, agent, 60).filter(entry => entry.kind !== 'request'), view.state.agents.get(agent)?.cwd).map(entry => row(entry, agent))}</div>
       </div>}
     </li>
@@ -306,7 +310,7 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
     <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)} onOptions={() => setSettings(value => !value)}
       actions={stoppable ? [{ label: 'Interromper', title: 'Interrompe o turno do agente e o que ele delegou', run: interrupt }] : []}/>
     <CardHeader id={id} title={String(data.title)}><span className="card-icon" aria-hidden>✦</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
-      <small className="card-state"><i className={`state-dot tone-${tone}`} aria-hidden/>{label}{config && ` · ${config.adapter}${config.model ? ` ${config.model}` : ''}`}</small></CardHeader>
+      <WorktreeBadge workspace={context.workspace} cwd={data.cwd}/><small className="card-state"><i className={`state-dot tone-${tone}`} aria-hidden/>{label}{config && ` · ${config.adapter}${config.model ? ` ${config.model}` : ''}`}</small></CardHeader>
     {view.phase === 'failed' && <p className="card-hint" role="status">{view.error}<button className="nodrag" onClick={() => engine.retry()}>Tentar de novo</button></p>}
     {!config && <p className="card-hint" role="status">Este card não tem um agente configurado. Remova-o e crie outro.</p>}
     {settings && config && <form className="agent-settings nodrag nokey" onSubmit={event => { event.preventDefault(); setSettings(false) }}>
@@ -317,9 +321,10 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
       <button type="submit">Fechar</button>
     </form>}
     {ports}<div className="card-body nodrag">
-      {work.length > 0 && <section className="agent-work nowheel">
-        <button className="agent-work-head" aria-expanded={open} onClick={() => setWorkOpen(!open)}>Subagentes e tarefas · {running.length ? `${running.length} em andamento` : `${work.length} ${work.length === 1 ? 'terminada' : 'terminadas'}`}</button>
-        {open && <ul>{work.map(delegation)}</ul>}
+      {work.length + natives.length > 0 && <section className="agent-work nowheel">
+        <button className="agent-work-head" aria-expanded={open} onClick={() => setWorkOpen(!open)}>Subagentes e tarefas · {going ? `${going} em andamento` : `${work.length} ${work.length === 1 ? 'terminada' : 'terminadas'}`}</button>
+        {open && <ul>{work.map(delegation)}{natives.map(native => <li key={native.key}><div className="agent-task" title={oneLine(native.prompt ?? native.text, 2000)}>
+          <i className="state-dot tone-progress" aria-hidden/><b>subagente do CLI</b><small>trabalhando{native.since !== undefined && <> · <Elapsed since={native.since}/></>}</small><span>{oneLine(native.text, 100)}</span></div></li>)}</ul>}
       </section>}
       <div className="agent-list nowheel" ref={list} onScroll={event => { const element = event.currentTarget; following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 40 }}>
         {entries.length ? shown.map(entry => row(entry)) : <p className="agent-empty">Escreva abaixo para falar com este agente. Conecte este card a outros cards para que o agente fale com eles.</p>}

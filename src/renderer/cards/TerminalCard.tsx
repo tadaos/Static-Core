@@ -12,6 +12,7 @@ import type { MenuEntry } from '../menus/ContextMenu'
 import { CaptureDialog } from '../menus/CaptureDialog'
 import { CardHeader, Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
 import { QueueContainer, useCardQueue } from './use-card-queue'
+import { WorktreeBadge } from '../worktrees'
 import { useTerminalView } from './use-terminal-view'
 import { ActivityContext } from '../canvas/CapabilityEdge'
 import { reportAgent, reportRequests } from '../agent-count'
@@ -124,7 +125,7 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
     <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)} dev={dev} actions={own}/>
     {capturing && agent && <CaptureDialog binding={agent.binding} diagnostic={capturing === 'diagnostic'} onClose={() => setCapturing(false)}/>}
     <CardHeader id={id} title={String(data.title)}><span className="card-icon" aria-hidden>{preset === 'shell' ? '$_' : '>_'}</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
-      {role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}
+      <WorktreeBadge workspace={context.workspace} cwd={data.cwd}/>{role && <small title={`${role.path}\nSHA256 ${role.hash}\nRole congelada no início desta sessão`}>{role.name} · {role.hash.slice(0, 8)}</small>}
       <small className="card-state"><i className={`state-dot tone-${stateTone}`} aria-hidden/>{state}</small>{reported && !ended && <small className="card-reported" title={`O programa declara (OSC 7501): ${reported.state}${reported.kind ? ' / ' + reported.kind : ''}${reported.message ? ' — ' + reported.message : ''}`}>{reported.state}{reported.kind ? `:${reported.kind}` : ''}</small>}{actions}{(queue.snapshot?.inFlight??0)>0 && <small className="agent-badge">{queue.snapshot!.inFlight} em voo</small>}<Notices notices={notices}/>{fila}</CardHeader>
     {hint && !ended && !agent && <p className="card-hint" role="status">{hint}</p>}
     {resumeStatus?.running && <p className="card-hint auto-resume" role="status">{resumeStatus.text}<button className="nodrag" onClick={() => void context.cancelAutoResume(id)}>Parar</button></p>}

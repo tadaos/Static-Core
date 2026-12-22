@@ -47,7 +47,11 @@ export const LayoutViewSchema = z.object({ mode: z.enum(['canvas', 'grid']), spl
 export const GridDataSchema = z.object({ slot: z.number().int().nonnegative().max(8), out: z.literal(true).optional() })
 // An edge is the whole permission (5.34): two connected cards interact freely, in both directions. It carries no
 // capability selection any more; a `data` left by earlier versions is ignored.
-export const LayoutSchema = z.object({ nodes: z.array(NodeSchema).max(100), edges: z.array(z.object({ id: z.string().max(200), source: z.string().uuid(), target: z.string().uuid(), data: z.record(z.string(), z.unknown()).optional() })).max(500), view: LayoutViewSchema.optional(), grid: GridSchema.optional() })
+// A named group of cards (contrato 6.9): only a frame drawn around them. Never a node, so never a card, a target or a
+// permission; the renderer's own, main only keeps it.
+export const CardGroupSchema = z.object({ id: z.string().uuid(), title: z.string().min(1).max(200), color: z.enum(['blue', 'green', 'yellow', 'red', 'purple']).optional(), nodeIds: z.array(z.string().uuid()).max(100) })
+export type CardGroup = z.infer<typeof CardGroupSchema>
+export const LayoutSchema = z.object({ nodes: z.array(NodeSchema).max(100), edges: z.array(z.object({ id: z.string().max(200), source: z.string().uuid(), target: z.string().uuid(), data: z.record(z.string(), z.unknown()).optional() })).max(500), view: LayoutViewSchema.optional(), grid: GridSchema.optional(), groups: z.array(CardGroupSchema).max(100).optional() })
 export type GridSplit = z.infer<typeof GridSplitSchema>
 export type LayoutView = z.infer<typeof LayoutViewSchema>
 // Terminal card options and presets (contract §6.1 §1-2). preset/startup/cwd/autoResume belong to main: only
@@ -158,6 +162,11 @@ export interface DesktopApi {
   // titles: the nodes whose saved title differs from the one sent (a saved node keeps its own; a new one is made unique).
   // The Recursos panel: one reading of every card's processes; and why a card must stay loaded now (null: it can be
   // unloaded; idle: the app asks, not the person).
+  // Worktrees (contrato 6.8): of the repository of `cwd` (a card's folder), else of the workspace's.
+  worktreeInspect(workspace: string, cwd?: string): Promise<import('./worktrees').WorktreeInfo | null>
+  worktreeCreate(workspace: string, input: { name: string; base?: string; cwd?: string }): Promise<import('./worktrees').WorktreeCreated>
+  worktrees(workspace: string): Promise<import('./worktrees').WorktreeEntry[]>
+  worktreeRemove(workspace: string, path: string): Promise<{ leftover: boolean }>
   resources(): Promise<import('./resources').ResourceSample>
   cardUnloadBlock(workspace: string, node: string, idle: boolean): Promise<string | null>
   // Every card unloaded now, sent on each change; onCardLoad: an agent connected to these is using them.
