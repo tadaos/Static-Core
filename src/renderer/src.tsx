@@ -29,6 +29,7 @@ import { setInboxCards } from './inbox/store'
 import { engine } from './engine/client'
 import { conversations, useConversationRecords } from './engine/conversations'
 import { agentName, desiredAgents } from './engine/model'
+import { startData, type AgentStart } from './engine/agent-start'
 import { acceptSummary, nodeSummary } from './menus/component-exposed'
 import type { ComponentActionsView, ComponentCardSummary } from '../../packages/protocol/components'
 import { applyTheme, loadTheme } from './theme'
@@ -45,7 +46,7 @@ function lastWorkspace(rows: Workspace[]) {
   try { last = localStorage.getItem(LAST_WORKSPACE) } catch { /* none */ }
   return rows.find(w => w.id === last && !w.closed)?.id ?? rows.find(w => !w.closed)?.id ?? ''
 }
-// An agent card's automatic name is its CLI's (a new one starts on Claude).
+// An agent card's automatic name is its CLI's.
 const CLI_NAMES: Record<string, string> = { claude: 'Claude', codex: 'Codex' }, AUTOMATIC_NAME = /^(Claude|Codex|Agente)( #\d+)?$/
 // To the right of every card, for one nobody drew.
 const besideCards = ({ nodes }: Layout, size: { width: number; height: number }): Area => ({ x: Math.max(0, ...nodes.map(node => node.position.x + (node.width ?? 420) + 24)), y: nodes.length ? Math.min(...nodes.map(node => node.position.y)) : 0, ...size })
@@ -266,20 +267,16 @@ function App() {
       const node: CanvasNode = { id: crypto.randomUUID(), type: 'portal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title: freeName(layout, 'Portal') } }
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
     }
-    // An agent card is drawn like a Portal; its agent's name in the engine is made here, once (engine/model), and its
-    // CLI, model and role are chosen in the card's own settings. cwd: a worktree (contrato 6.8), else the project's folder.
-    const addAgent = (area: Area, wanted = CLI_NAMES.claude, cwd = '') => {
+    // An agent card is made by its form (CardOptions), always: how its first conversation runs goes in the node's data,
+    // which main reads to make that conversation (contrato 6.10), so the agent never runs any other way. Its agent's name
+    // in the engine is made here, once (engine/model). cwd: a worktree (contrato 6.8), else the project's folder.
+    const addAgent = (area: Area, wanted: string, start: AgentStart, cwd: string) => {
       const layout = layouts.get(workspaceId)
       if (!layout) return
       const id = crypto.randomUUID(), title = freeName(layout, wanted)
-      const node: CanvasNode = { id, type: 'agent', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title, engineAgent: agentName(AUTOMATIC_NAME.test(title) ? 'Agente' : title, id), adapter: 'claude', ...(cwd ? { cwd } : {}) } }
+      const node: CanvasNode = { id, type: 'agent', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { title, engineAgent: agentName(AUTOMATIC_NAME.test(title) ? 'Agente' : title, id), ...startData(start), ...(cwd ? { cwd } : {}) } }
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
       return id
-    }
-    // In a Git repository its form comes first: the card may work in a worktree of its own.
-    const drawAgent = async (area: Area) => {
-      const repository = await api.worktreeInspect(workspaceId).catch(() => null)
-      if (repository?.branches.length) setOptions({ workspaceId, area, agent: true }); else addAgent(area)
     }
     // A File (plano-arquivos F1, contrato 6.6) is main's from the start: its picker chooses the file (no path comes back
     // here), main saves node and association together and also announces the card (canvas:card); whichever arrives
@@ -387,7 +384,7 @@ function App() {
       if (tool.startsWith('component:')) return void addComponent(tool.slice('component:'.length), area)
       if (tool === 'terminal' && preset) return void addPreset(preset, area).catch(error => setError(String(error)))
       if (tool === 'file') return void addFile(area).catch(error => setError(ipcMessage(error)))
-      return tool === 'note' ? addNote(area) : tool === 'portal' ? addPortal(area) : tool === 'agent' ? void drawAgent(area) : setOptions({ workspaceId, area })
+      return tool === 'note' ? addNote(area) : tool === 'portal' ? addPortal(area) : setOptions({ workspaceId, area, ...(tool === 'agent' ? { agent: true } : {}) })
     }
     return { context, connect, create, addAgent }
   }

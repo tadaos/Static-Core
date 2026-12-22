@@ -199,7 +199,7 @@ function openAside(name: string): Promise<string> {
   opening.set(name, made)
   return made
 }
-const listed = new Set<string>()
+const listed = new Set<string>(), unlisted = new Map<string, string>()
 export const engine = {
   subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
   view: () => view,
@@ -223,12 +223,20 @@ export const engine = {
     const open = asideOf(view.state, name)?.name ?? await (opening.get(name) ?? openAside(name))
     await command({ type: 'message.send', to: open, text })
   },
-  // The models of a CLI, asked once when the engine has no list yet (it starts the CLI, without a turn or tokens).
-  wantModels(adapter: string) {
-    if (view.phase !== 'ready' || view.state.models.has(adapter) || listed.has(adapter)) return
+  // The models of a CLI, asked once when the engine has no list yet (it starts the CLI, without a turn or tokens);
+  // again: also after it failed.
+  wantModels(adapter: string, again = false) {
+    if (view.phase !== 'ready' || view.state.models.has(adapter) || listed.has(adapter) && !(again && unlisted.has(adapter))) return
     listed.add(adapter)
-    void command({ type: 'models.refresh', adapter }).catch(error => console.warn('[engine] models', error))
+    void command({ type: 'models.refresh', adapter }).then(() => { unlisted.delete(adapter) }, error => {
+      console.warn('[engine] models', error)
+      unlisted.set(adapter, error instanceof Error ? error.message : String(error))
+      // Whoever reads modelsError reads it again; no card shows it.
+      set({}, new Set())
+    })
   },
+  // Why the last request for them failed, if it did.
+  modelsError: (adapter: string) => unlisted.get(adapter),
   // The card's title of an engine agent, for who a message came from; a child without a card keeps its engine name.
   title: (name: string) => titles.get(name) ?? name,
   // The cards whose agents wait for the person, oldest request first (the same array until it changes).

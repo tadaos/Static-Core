@@ -8,10 +8,11 @@ import { reportAgent } from '../agent-count'
 import { engine } from '../engine/client'
 import { conversations, useCurrentConversation } from '../engine/conversations'
 import { ADAPTERS, DELEGATION_LABELS, FAILURES, LINEAGE_KINDS, LINEAGE_LABELS, USER, activity, agentCost, agentPhase, approvalView, asideOf, childLabel, commandMatches, conversation, conversationRows, delegations, duration, lineage, lineageCount, lineageSpent, messageLabel, messageOrigin, messageText, moveBefore, nativeSubagents, queue, rows, statusView, subagentConversation, toolView, unapplied, unappliedPermission, type ActivityState, type Adapter, type AgentData, type ConversationRow, type Delegation, type DelegationState, type Entry, type NativeSubagent, type EngineState, type Lineage, type LineageState, type Origin, type Row } from '../engine/model'
-import type { AgentCommand, AgentModel, AgentStatus, ApprovalDecision, Command, DeliveryMode, MessageRecord, RequestRecord, UserAnswers } from '../engine/protocol'
+import type { AgentCommand, ApprovalDecision, Command, DeliveryMode, MessageRecord, RequestRecord, UserAnswers } from '../engine/protocol'
 import { CardHeader, Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
 import type { Conversation, ConversationPatch } from '../../../packages/protocol/conversations'
 import { WorktreeBadge } from '../worktrees'
+import { AgentChoices } from './AgentChoices'
 import { useOnScreen } from './on-screen'
 import { renderNoteMarkdown } from './note-markdown'
 import { api } from '../api'
@@ -57,35 +58,6 @@ const Tools = memo(function Tools({ row: { calls, failed }, waiting }: { row: Ex
   return call.key === other.key && call.running === other.running && call.result?.text === other.result?.text && call.view.text === other.view.text
 }))
 
-// The options of each CLI the card sets, in the CLI's own words; an empty choice is the CLI's default, which asks before
-// what needs permission. A mode that does not ask is only ever the person's own choice here.
-const CHOICES: Record<Adapter, Record<string, { label: string; standard: string; choices: [value: string, label: string][] }>> = {
-  claude: {
-    permissionMode: { label: 'Permissões', standard: 'Pergunta antes (padrão)', choices: [['acceptEdits', 'Edita sem perguntar (acceptEdits)'], ['plan', 'Só planeja (plan)'], ['auto', 'Um classificador decide (auto)'], ['bypassPermissions', 'Nunca pergunta (bypassPermissions)']] }
-  },
-  codex: {
-    sandbox: { label: 'Acesso', standard: 'Só leitura (padrão)', choices: [['read-only', 'Só leitura (read-only)'], ['workspace-write', 'Escreve no projeto (workspace-write)'], ['danger-full-access', 'Sem sandbox (danger-full-access)']] },
-    approvalPolicy: { label: 'Aprovações', standard: 'Quando o agente pede (padrão)', choices: [['on-request', 'Quando o agente pede (on-request)'], ['untrusted', 'Todo comando não confiável (untrusted)']] }
-  }
-}
-const EFFORTS: Record<Adapter, string[]> = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], codex: ['minimal', 'low', 'medium', 'high', 'xhigh'] }
-function Choice({ label, value, standard, choices, title, change }: { label: string; value: string; standard: string; choices: [value: string, label: string][]; title?: string; change(value: string): void }) {
-  return <label title={title}>{label}<select value={value} onChange={event => change(event.target.value)}>
-    <option value="">{standard}</option>{choices.map(([choice, text]) => <option key={choice} value={choice}>{text}</option>)}{value && !choices.some(([choice]) => choice === value) && <option>{value}</option>}</select></label>
-}
-// The model, the effort and what the agent may do without asking, always in sight. The models (and the efforts of each)
-// are those the engine heard from the CLI.
-function Controls({ config, models, status, set }: { config: AgentData; models: AgentModel[]; status?: AgentStatus; set(patch: Record<string, string>): void }) {
-  // Claude lists its default as a model too: it is the empty choice here.
-  const named = models.filter(model => model.id !== 'default')
-  const model = models.find(model => config.model ? model.id === config.model || model.aliases?.includes(config.model) : model.default)
-  const efforts = model?.efforts ?? EFFORTS[config.adapter], using = (value?: string) => value ? `Em uso: ${value}` : undefined
-  return <div className="agent-controls nokey">
-    <Choice label="Modelo" value={config.model ?? ''} standard="Padrão do CLI" title={using(status?.model)} choices={named.map(model => [model.id, model.name ?? model.id])} change={model => set({ model })}/>
-    <Choice label="Esforço" value={config.options?.effort ?? ''} standard="Padrão do modelo" title={using(status?.effort)} choices={efforts.map(effort => [effort, effort])} change={effort => set({ effort })}/>
-    {Object.entries(CHOICES[config.adapter]).map(([key, { label, standard, choices }]) => <Choice key={key} label={label} value={config.options?.[key] ?? ''} standard={standard} title={using(status?.permissionMode)} choices={choices} change={value => set({ [key]: value })}/>)}
-  </div>
-}
 // The time since then, counting while it is on screen.
 function Elapsed({ since }: { since: number }) {
   const [now, setNow] = useState(Date.now)
@@ -600,7 +572,7 @@ function AgentConversation({ id, data, active, config, card, linesOpen, setLines
           {stoppable && <button type="button" onClick={interrupt}>Interromper</button>}
         </span>
       </form>
-      {config && <Controls config={config} models={view.state.models.get(config.adapter) ?? []} status={record?.status} set={setData}/>}
+      {config && <div className="agent-controls nokey"><AgentChoices config={config} models={view.state.models.get(config.adapter) ?? []} status={record?.status} set={setData}/></div>}
       {config && record && !record.removed && record.adapter !== config.adapter && busy && <p className="agent-unapplied" role="status">O CLI não pode ser trocado no meio de um turno: {config.adapter} entra quando o agente ficar livre.</p>}
       {config && unapplied(config, record) && (view.refused.has(name) || record?.busy) && <p className="agent-unapplied" role="status">{view.refused.has(name) ? `O motor recusou a mudança: ${view.refused.get(name)}` : unappliedPermission(config, record) ? 'A mudança aplica no fim deste turno. Até lá, a permissão antiga segue valendo para este agente; os agentes que ele invocou já obedecem à nova.' : 'A mudança aplica no fim deste turno.'}</p>}
       <Shield active={active}/></div>

@@ -3,8 +3,10 @@ import { cleanName, uniqueName } from '../../../packages/protocol/card-names'
 import { api } from '../api'
 import { normalizeTitle, renamedData } from '../card-title'
 import type { Layouts } from '../card-actions'
+import type { AgentStart } from '../engine/agent-start'
 import { startupMessage } from '../startup-message'
 import { AgentOptions } from './AgentOptions'
+import { ADAPTER_NAMES } from './conversations-view'
 import { NoteOptions } from './NoteOptions'
 import { TerminalOptions, type Named } from './TerminalOptions'
 
@@ -16,11 +18,11 @@ const DRAFT = { title: 'Terminal', preset: 'shell', startup: '', autoResume: fal
 // The options modal of a card (A1b): a Terminal's go to main (card:configure, after the card itself was saved); a
 // note's name and color are the renderer's own data. A drawn Terminal is created by main with its options
 // (terminal:create), which also runs its startup; the card joins the local layout as main saved it.
-export function CardOptions({ target, workspaceCwd, layouts, warn, addAgent, onCreated, onClose }: { target: OptionsTarget; workspaceCwd: string; layouts: Layouts; warn(message: string): void; addAgent(area: CardArea, title: string, cwd: string): string | undefined; onCreated(nodeId: string): void; onClose(): void }) {
+export function CardOptions({ target, workspaceCwd, layouts, warn, addAgent, onCreated, onClose }: { target: OptionsTarget; workspaceCwd: string; layouts: Layouts; warn(message: string): void; addAgent(area: CardArea, title: string, start: AgentStart, cwd: string): string | undefined; onCreated(nodeId: string): void; onClose(): void }) {
   const titles = (except?: string) => (layouts.get(target.workspaceId)?.nodes ?? []).filter(other => other.id !== except).map(other => String(other.data.title))
   // A new Terminal's name is explicit (terminal:create exact): it starts as a free default; a repeated one is refused.
-  if ('area' in target && target.agent) return <AgentOptions title={uniqueName('Claude', titles())} workspace={target.workspaceId} cwd={target.cwd} onClose={onClose} normalize={input => normalizeTitle(input, titles())} save={(title, cwd, note) => {
-    const nodeId = addAgent(target.area, title, cwd)
+  if ('area' in target && target.agent) return <AgentOptions suggest={adapter => uniqueName(ADAPTER_NAMES[adapter], titles())} warn={warn} workspace={target.workspaceId} cwd={target.cwd} onClose={onClose} normalize={input => normalizeTitle(input, titles())} save={(title, start, cwd, note) => {
+    const nodeId = addAgent(target.area, title, start, cwd)
     if (nodeId) onCreated(nodeId)
     if (note) warn(note)
   }}/>

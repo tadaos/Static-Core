@@ -33,6 +33,7 @@ it('sends a change made in the middle of a turn once, shows a refusal until the 
           this.change(this.agent.busy ? { pendingUpdate: { options: command.options as Record<string, unknown> } } : { options: command.options as Record<string, unknown> })
         }
         if (command?.type === 'agent.fork') { this.other({ name: command.agent.name, adapter: 'claude', busy: false, peers: [] }) }
+        if (command?.type === 'models.refresh') return this.frame({ id, error: { code: 'rejected', message: 'spawn claude ENOENT' } })
         this.frame({ id, result: {} })
       })
     }
@@ -65,4 +66,12 @@ it('sends a change made in the middle of a turn once, shows a refusal until the 
   sent.length = 0
   ask({ id: 7, ts: 1, agent: 'ana--btw-1', turn: 1, status: 'pending', kind: 'approval', tool: 'Bash', input: {} })
   await vi.waitFor(() => expect(sent).toMatchObject([{ type: 'request.resolve', requestId: 7, decision: { type: 'decline' } }]))
+  // A list of models that did not come says why, and is asked for again only on request.
+  sent.length = 0
+  engine.wantModels('claude')
+  await vi.waitFor(() => expect(engine.modelsError('claude')).toContain('ENOENT'))
+  engine.wantModels('claude')
+  expect(sent).toHaveLength(1)
+  engine.wantModels('claude', true)
+  await vi.waitFor(() => expect(sent).toHaveLength(2))
 })

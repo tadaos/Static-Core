@@ -14,7 +14,7 @@ const agent = (id: string, data: Record<string, unknown> = {}) => ({ id, type: '
 function setup() {
   const store = new Store(':memory:'), W = store.create('w', process.cwd()).id, A = randomUUID(), B = randomUUID()
   // As a layout from before 6.10 kept it.
-  store.saveLayout(W, { nodes: [agent(A, { engineAgent: 'ana-1', adapter: 'codex', model: 'gpt-x', sandbox: 'workspace-write', cwd: 'C:\\copia' }), agent(B, { engineAgent: 'beto-1' })], edges: [] })
+  store.saveLayout(W, { nodes: [agent(A, { engineAgent: 'ana-1', adapter: 'codex', model: 'gpt-x', effort: 'high', sandbox: 'workspace-write', cwd: 'C:\\copia' }), agent(B, { engineAgent: 'beto-1', permissionMode: 'plan' })], edges: [] })
   const conversations = new Conversations(store), changes: string[] = []
   conversations.onChange(id => changes.push(id))
   cleanup.push(() => { conversations.close(); store.close() })
@@ -24,7 +24,7 @@ const record = (agent: string, more: Partial<ConversationRecord> = {}) => ({ id:
 
 it('makes each saved agent card\'s agent its first conversation, once', () => {
   const t = setup()
-  expect(t.first).toMatchObject({ engineAgent: 'ana-1', adapter: 'codex', model: 'gpt-x', cwd: 'C:\\copia', options: { sandbox: 'workspace-write' }, workspaceId: t.W, nodeId: t.A, current: true, title: null, usedAt: null })
+  expect(t.first).toMatchObject({ engineAgent: 'ana-1', adapter: 'codex', model: 'gpt-x', cwd: 'C:\\copia', options: { effort: 'high', sandbox: 'workspace-write' }, workspaceId: t.W, nodeId: t.A, current: true, title: null, usedAt: null })
   // Another start, and another save of the same layout, change nothing.
   const again = new Conversations(t.store)
   t.store.saveLayout(t.W, t.store.workspace(t.W).layout)

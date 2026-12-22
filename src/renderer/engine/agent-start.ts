@@ -1,0 +1,58 @@
+import type { AgentModel } from './protocol'
+import { ADAPTERS, agentData, type Adapter, type AgentData } from './model'
+
+// How an agent runs, as the person chooses it: the lists the card's controls and the form of a new card share, and what
+// that form starts with and gives the card. Without React.
+
+// The options of each CLI the card sets, in the CLI's own words; an empty choice is the CLI's default, which asks before
+// what needs permission. A mode that does not ask is only ever the person's own choice.
+export const CHOICES: Record<Adapter, Record<string, { label: string; standard: string; choices: [value: string, label: string][] }>> = {
+  claude: {
+    permissionMode: { label: 'Permissões', standard: 'Pergunta antes (padrão)', choices: [['acceptEdits', 'Edita sem perguntar (acceptEdits)'], ['plan', 'Só planeja (plan)'], ['auto', 'Um classificador decide (auto)'], ['bypassPermissions', 'Nunca pergunta (bypassPermissions)']] }
+  },
+  codex: {
+    sandbox: { label: 'Acesso', standard: 'Só leitura (padrão)', choices: [['read-only', 'Só leitura (read-only)'], ['workspace-write', 'Escreve no projeto (workspace-write)'], ['danger-full-access', 'Sem sandbox (danger-full-access)']] },
+    approvalPolicy: { label: 'Aprovações', standard: 'Quando o agente pede (padrão)', choices: [['on-request', 'Quando o agente pede (on-request)'], ['untrusted', 'Todo comando não confiável (untrusted)']] }
+  }
+}
+const EFFORTS: Record<Adapter, string[]> = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], codex: ['minimal', 'low', 'medium', 'high', 'xhigh'] }
+export type AgentStart = Pick<AgentData, 'adapter' | 'model' | 'options'>
+const named = (models: AgentModel[], name: string) => models.find(model => model.id === name || model.aliases?.includes(name))
+// The efforts of the model chosen, or of the CLI's default one.
+export const effortsOf = ({ adapter, model }: AgentStart, models: AgentModel[]) => (model ? named(models, model) : models.find(each => each.default))?.efforts ?? EFFORTS[adapter]
+
+// A choice made in the form, in the controls' flat fields; an empty one goes back to the CLI's default.
+export function changeStart({ adapter, model, options }: AgentStart, patch: Record<string, string>): AgentStart {
+  return clean({ ...options, model, ...patch }, adapter)
+}
+function clean(flat: Record<string, unknown>, adapter: Adapter): AgentStart {
+  const { model, options } = agentData({ ...flat, adapter, engineAgent: 'x' })!
+  return { adapter, ...(model ? { model } : {}), ...(options ? { options } : {}) }
+}
+// Without what its CLI does not offer. Before the CLI's list of models comes (models empty), the model and the effort
+// cannot be told and stay.
+export function validStart(start: AgentStart, models: AgentModel[]): AgentStart {
+  const kept = start.model && models.length && !named(models, start.model) ? changeStart(start, { model: '' }) : start
+  const offered = (key: string, value: string) => key === 'effort' ? !models.length || effortsOf(kept, models).includes(value) : !!CHOICES[kept.adapter][key]?.choices.some(([choice]) => choice === value)
+  return changeStart(kept, Object.fromEntries(Object.entries(kept.options ?? {}).filter(([key, value]) => !offered(key, value)).map(([key]) => [key, ''])))
+}
+// The fields of a new card's node data, which seed its first conversation (contrato 6.10).
+export const startData = ({ adapter, model, options }: AgentStart): Record<string, string> => ({ adapter, ...(model ? { model } : {}), ...options })
+
+// The last choices made in the form, by CLI, and the CLI of the last one.
+export type Starts = { last: Adapter; starts: Record<Adapter, AgentStart> }
+export function parseStarts(text: string | null): Starts {
+  let read: unknown
+  try { read = JSON.parse(text ?? '') } catch { /* First time, or not ours. */ }
+  const saved = (read && typeof read === 'object' ? read : {}) as Record<string, unknown>
+  const of = (adapter: Adapter) => validStart(clean((saved[adapter] ?? {}) as Record<string, unknown>, adapter), [])
+  return { last: ADAPTERS.find(adapter => adapter === saved.last) ?? 'claude', starts: { claude: of('claude'), codex: of('codex') } }
+}
+export const formatStarts = ({ starts }: Starts, start: AgentStart) => JSON.stringify({ last: start.adapter, claude: startData(starts.claude), codex: startData(starts.codex), [start.adapter]: startData(start) })
+const KEY = 'stcore.agent-start'
+export function loadStarts(): Starts { try { return parseStarts(localStorage.getItem(KEY)) } catch { return parseStarts(null) } }
+export function saveStart(start: AgentStart) { try { localStorage.setItem(KEY, formatStarts(loadStarts(), start)) } catch { /* the card is made anyway */ } }
+
+// Why the list of models did not come, for the form; the card is made with the CLI's default all the same.
+export const modelsNote = (cli: string, error: string) => /ENOENT/.test(error) ? `O CLI do ${cli} não foi encontrado neste computador. O card pode ser criado, mas só vai trabalhar depois que ele for instalado.`
+  : `Não deu para ler a lista de modelos do ${cli}. Confira se o CLI dele está instalado e com login feito.`
