@@ -1,7 +1,7 @@
 import type { CanvasNode, CardArea, TerminalOptions as Options } from '../../../packages/protocol'
 import { cleanName, uniqueName } from '../../../packages/protocol/card-names'
 import { api } from '../api'
-import { normalizeTitle, renamedData } from '../card-title'
+import { normalizeTitle } from '../card-title'
 import type { Layouts } from '../card-actions'
 import type { AgentStart } from '../engine/agent-start'
 import { startupMessage } from '../startup-message'
@@ -14,7 +14,7 @@ import { TerminalOptions, type Named } from './TerminalOptions'
 // area: a Terminal (or an agent card, agent) still to be created in that drawn area (A1c); cwd: in that worktree, picked in
 // the worktrees panel, so the new card is then shown.
 export type OptionsTarget = { workspaceId: string; nodeId: string } | { workspaceId: string; area: CardArea; agent?: true; cwd?: string }
-const DRAFT = { title: 'Terminal', preset: 'shell', startup: '', autoResume: false }
+const DRAFT = { title: 'Terminal', startup: '', autoRun: false }
 // The options modal of a card (A1b): a Terminal's go to main (card:configure, after the card itself was saved); a
 // note's name and color are the renderer's own data. A drawn Terminal is created by main with its options
 // (terminal:create), which also runs its startup; the card joins the local layout as main saved it.
@@ -57,7 +57,7 @@ export function CardOptions({ target, workspaceCwd, layouts, warn, addAgent, onC
     await layouts.settled()
     const saved = title === node.data.title ? title : (await api.renameCard(workspaceId, nodeId, title)).title
     change(node => {
-      const { color: _, ...data } = renamedData(node.type, node.data, saved)
+      const { color: _, ...data }: Record<string, unknown> = { ...node.data, title: saved }
       return color ? { ...data, color } : data
     })
   }}/>

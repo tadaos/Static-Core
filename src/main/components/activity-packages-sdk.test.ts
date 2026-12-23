@@ -4,38 +4,10 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { runInNewContext } from 'node:vm'
-import { ComponentAgents } from './agents'
 import { listPackages, loadInstalledPackage } from './packages'
 import { componentSdk } from './protocol'
-import type { ManagedSession } from '../session-registry'
 
-describe('agent activity for dispatch targets, factory package priority and the SDK bootstrap', () => {
-  it('derives activity only from current authenticated root hooks, with turn/generation isolation', () => {
-    const workspaceId = randomUUID()
-    const shell: ManagedSession = { id: randomUUID(), generation: 1, workspaceId, token: '', provider: 'pwsh', providerId: null, active: true, paused: false, version: null }
-    const agent: ManagedSession = { ...shell, id: randomUUID(), shellId: shell.id, provider: 'claude', providerId: randomUUID(), providerConfirmed: true, invocationState: 'running' }
-    const registry = { list: () => [shell, agent], agentForCard: () => agent }
-    const agents = new ComponentAgents({ registry, cards: () => [] })
-    const payload = { session_id: agent.providerId, prompt_id: 't1' }
-    expect(agents.status(workspaceId, shell.id).state).toBe('unknown')
-    expect(agents.hook(agent, 'UserPromptSubmit', { ...payload, agent_id: 'sub' })).toBe(false)
-    expect(agents.hook(agent, 'UserPromptSubmit', payload)).toBe(true)
-    expect(agents.status(workspaceId, shell.id).state).toBe('busy')
-    expect(agents.hook(agent, 'Stop', { ...payload, prompt_id: 'older' })).toBe(false)
-    expect(agents.hook(agent, 'Stop', payload)).toBe(true)
-    expect(agents.status(workspaceId, shell.id).state).toBe('idle')
-    expect(agents.hook(agent, 'UserPromptSubmit', payload)).toBe(false)
-    expect(agents.hook({ ...agent, generation: 2 }, 'Stop', payload)).toBe(false)
-    agent.generation++
-    expect(agents.status(workspaceId, shell.id).state).toBe('unknown')
-    expect(agents.hook(agent, 'UserPromptSubmit', { session_id: agent.providerId })).toBe(true)
-    expect(agents.hook(agent, 'Stop', { session_id: agent.providerId })).toBe(true)
-    agents.forget(agent.id)
-    expect(agents.status(workspaceId, shell.id).state).toBe('unknown')
-    agent.active = false
-    shell.active = false
-    expect(agents.status(workspaceId, shell.id)).toMatchObject({ state: 'stopped', agent: null })
-  })
+describe('factory package priority and the SDK bootstrap', () => {
   it('always gives factory ids priority, including broken factory packages, without modifying them', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'component-factory-'))
     const factory = path.join(root, 'extraResources', 'components')

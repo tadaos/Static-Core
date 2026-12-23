@@ -1,9 +1,9 @@
 import { _electron as electron } from '@playwright/test'
-import { appendFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { crc32 } from 'node:zlib'
 // B3.3a: the Portal's pages, from an ephemeral local server (no external network); hits count each page's loads.
@@ -199,55 +199,13 @@ const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/
 const historyMark = `stcore-smoke-${randomUUID()}`
 const historyFile = resolve(process.env.APPDATA ?? '', 'Microsoft', 'Windows', 'PowerShell', 'PSReadLine', 'ConsoleHost_history.txt')
 const historyUntouched = () => { if (existsSync(historyFile) && readFileSync(historyFile, 'utf8').includes(historyMark)) throw new Error(`O smoke gravou no histórico real do PowerShell (${historyFile})`) }
-// A fake Codex first on PATH, laid out as npm installs it (resolveCommand runs codex.js with node): it prints its
-// arguments and stays open, with no hooks and no real session.
-const fakeBin = resolve(directory, 'bin'), fakeScript = resolve(fakeBin, 'node_modules', '@openai', 'codex', 'bin')
-mkdirSync(fakeScript, { recursive: true })
-writeFileSync(resolve(fakeBin, 'codex.cmd'), '@echo off\r\n')
-// B3.3b: as the agent, it runs the commands the smoke leaves for its own invocation (SMOKE_AGENT_OUT/in/<its
-// STCORE_SESSION>/<id>.json, a JSON array of arguments) as `stcore <args>`, with the invocation's inherited identity,
-// and writes the exit status and output to SMOKE_AGENT_OUT/<id>.json. Files, not keys typed in its card: the console
-// and the screen stay out of it.
-const agentOut = resolve(directory, 'agent-out'); mkdirSync(agentOut)
-writeFileSync(resolve(fakeScript, 'codex.js'), [
-  "if (process.argv.includes('--version')) { console.log('codex-cli 0.0.0'); process.exit(0) }",
-  "console.log('FAKE_CODEX_READY')",
-  "const { spawn, spawnSync } = require('node:child_process'), { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs'), { join } = require('node:path')",
-  "const cli = (process.env.PATH ?? process.env.Path ?? '').split(';').map(dir => join(dir, 'index.cjs')).find(file => existsSync(file) && existsSync(join(file, '..', 'stcore.cmd')))",
-  "const inbox = process.env.SMOKE_AGENT_OUT && process.env.STCORE_SESSION ? join(process.env.SMOKE_AGENT_OUT, 'in', process.env.STCORE_SESSION) : null",
-  "setInterval(() => {",
-  // F (plano-migracao S): what the smoke leaves in SMOKE_AGENT_OUT/emit-<its STCORE_SESSION> is written to its screen
-  // (OSC 7501 reports, lines that change the screen).
-  "  const emit = process.env.SMOKE_AGENT_OUT && join(process.env.SMOKE_AGENT_OUT, 'emit-' + process.env.STCORE_SESSION)",
-  "  if (emit && existsSync(emit)) { process.stdout.write(readFileSync(emit, 'utf8')); rmSync(emit) }",
-  "  if (!inbox || !existsSync(inbox)) return",
-  "  for (const name of readdirSync(inbox).filter(name => name.endsWith('.json')).sort()) {",
-  "    const file = join(inbox, name), args = JSON.parse(readFileSync(file, 'utf8')); rmSync(file)",
-  "    if (args.edit) { writeFileSync(args.edit, Buffer.from(args.bytes, 'base64')); writeFileSync(join(process.env.SMOKE_AGENT_OUT, name), JSON.stringify({ status: 0, stdout: '{}' })); continue }",
-  // Mensagens M4: {parallel: [args, ...]} runs them all at once (a burst past the message limits); one result file.
-  "    if (!Array.isArray(args)) {",
-  "      const run = each => new Promise(done => { const child = spawn(process.execPath, [cli, ...each], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); let stdout = '', stderr = ''; child.stdout.on('data', chunk => { stdout += chunk }); child.stderr.on('data', chunk => { stderr += chunk }); child.on('close', status => done({ status, stdout, stderr })) })",
-  "      Promise.all(args.parallel.map(run)).then(results => writeFileSync(join(process.env.SMOKE_AGENT_OUT, name), JSON.stringify({ parallel: results })))",
-  "      continue",
-  "    }",
-  "    const result = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })",
-  "    writeFileSync(join(process.env.SMOKE_AGENT_OUT, name), JSON.stringify({ status: result.status, stdout: result.stdout, stderr: result.stderr }))",
-  "  }",
-  "}, 100)",
-  // 5.10 modo Maestri: delivery pastes and presses Enter. Each line it submits lands in SMOKE_AGENT_OUT/received-<its
-  // STCORE_SESSION>.log, so the smoke sees whether anything was typed into it.
-  "if (process.stdin.isTTY) process.stdin.setRawMode(true)",
-  "let line = ''",
-  "process.stdin.on('data', chunk => { for (const char of String(chunk).replace(/\\x1b\\[20[01]~/g, '')) {",
-  "  if (char === '\\x03') process.exit(130)",
-  "  if (char !== '\\r') { line += char; continue }",
-  "  if (process.env.SMOKE_AGENT_OUT) require('node:fs').appendFileSync(join(process.env.SMOKE_AGENT_OUT, `received-${process.env.STCORE_SESSION ?? 'none'}.log`), line + '\\n')",
-  "  console.log('FAKE_CODEX_GOT ' + line.length); line = ''",
-  "} })", ''].join('\n'))
+// No agent runs in this smoke: `claude` and `codex` are stubs first on PATH, and STCORE_RELAY_DIR (start) names a folder
+// that does not exist, so the agent engine never starts. An agent card is still there with its conversation, and the
+// smoke acts as its agent with the credential main gives it (engine:access), through the real CLI, MCP server and pipe.
+const fakeBin = resolve(directory, 'bin'); mkdirSync(fakeBin)
+for (const name of ['claude', 'codex']) writeFileSync(resolve(fakeBin, `${name}.cmd`), '@echo off\r\necho AGENT_STUB\r\nexit /b 1\r\n')
 const pathKey = Object.keys(env).find(name => /^path$/i.test(name)) ?? 'Path'
 env[pathKey] = `${fakeBin};${env[pathKey] ?? ''}`
-// Claude's own config of this run: the boot resumes a Claude conversation only if its transcript is on disk (D39).
-env.CLAUDE_CONFIG_DIR = resolve(directory, 'claude-config')
 // Uso das IAs (U4): the app reads usage from this file (STCORE_USAGE_FAKE, unpackaged only), never a real CLI.
 const usageFake = resolve(directory, 'usage-fake.json')
 const usageState = session => ({ scannedAt: '2026-11-15T10:00:00.000Z', providers: [
@@ -266,7 +224,7 @@ writeFileSync(usageFake, JSON.stringify(usageState(20)))
 const openFake = resolve(directory, 'opened.txt')
 // The flags keep the window painting when it is covered or the screen is locked: without them the terminals' DOM rows
 // stay blank and every step that reads a card's screen times out.
-const start = () => electron.launch({ args: ['.', '--disable-features=CalculateNativeWinOcclusion', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'], env: { ...env, STCORE_USAGE_FAKE: usageFake, STCORE_OPEN_FAKE: openFake,STCORE_INSTANCE: `smoke-${Date.now()}`, STCORE_DATA_DIR: directory, STCORE_SHELL_ISOLATION: '1', STCORE_NO_AUTORUN: '1', SMOKE_AGENT_OUT: agentOut } })
+const start = () => electron.launch({ args: ['.', '--disable-features=CalculateNativeWinOcclusion', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'], env: { ...env, STCORE_USAGE_FAKE: usageFake, STCORE_OPEN_FAKE: openFake,STCORE_INSTANCE: `smoke-${Date.now()}`, STCORE_DATA_DIR: directory, STCORE_SHELL_ISOLATION: '1', STCORE_NO_AUTORUN: '1', STCORE_RELAY_DIR: resolve(directory, 'sem-motor') } })
 let application = await start()
 const errors = []
 try {
@@ -343,23 +301,10 @@ try {
   })
   await until('grade do xterm inteira no card e PTY do mesmo tamanho', async () => { const g = await geometry(), s = await page.evaluate(id => window.stcore.snapshot(id), id); return g.inside && g.rows === s.rows }, 5000)
     .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await geometry())}`) })
-  // Queue IPC without launching any agent (L4.4 F3): an idle Terminal has no agent, its normal state; the actions name
-  // an agent and are refused (agent_changed) while none holds the card.
-  // 6.2 §5: the Fila is read by the card's stable node.
-  const queue = await page.evaluate(async id => {
-    const workspace = (await window.stcore.workspaces())[0], node = workspace.layout.nodes.find(node => node.data.sessionId === id), read = () => window.stcore.queue(workspace.id, node.id)
-    const before = await read(); const pause = await window.stcore.pauseQueue(id, crypto.randomUUID(), true).then(() => 'accepted', error => String(error)); return { before, pause, after: await read() }
-  }, id)
-  if (queue.before.agent !== null || queue.before.paused || queue.after.paused || queue.before.requests.length || queue.before.delivery.enabled || queue.before.delivery.blockedBy?.length || queue.before.delivery.reason !== 'Nenhum agente ativo neste terminal.' || 'codexVersion' in queue.before.delivery || !/agent_changed/.test(queue.pause)) throw new Error('Fila inconsistente: ' + JSON.stringify(queue))
-  // L4.1: the agent and "Entrega desligada" badges and the Fila follow the agent; an idle Terminal shows the chips.
-  if (await page.locator('.card.terminal .delivery-off, .card.terminal .agent-badge').count() || await page.locator('.card.terminal').getByRole('button', { name: 'Fila', exact: true }).count()) throw new Error('Selo ou Fila num Terminal ocioso')
-  await page.locator('.card.terminal').getByRole('button', { name: 'claude', exact: true }).waitFor()
-  await page.evaluate(async id => { await window.stcore.input(id, 'Write-Output ("ENV_" + [bool]$env:STCORE_SESSION + "_" + ($env:STCORE_TOKEN.Length))\r') }, id)
-  await until('credenciais STCORE_ no ambiente', async () => (await screen()).includes('ENV_True_64'))
-  // CLI on PATH -> named pipe (ACL applied) -> token auth -> registry, from inside the session.
-  // The JSON must never carry a session token, own or other.
-  await page.evaluate(async id => { await window.stcore.input(id, "$l = stcore list --json; $j = $l | ConvertFrom-Json; 'LIST_' + $j[0].program + '_' + ($j[0].state -ne 'exited') + '_TOKEN_' + ($l -match $env:STCORE_TOKEN -or $l -match 'token')\r") }, id)
-  await until('stcore list pelo pipe, sem token', async () => (await screen()).includes('LIST_pwsh_True_TOKEN_False'), 20000)
+  // A terminal is only a terminal: nothing of an agent on its card, and no stcore credential in its environment.
+  if (await page.locator('.card.terminal').getByRole('button', { name: /^(claude|codex|Fila)$/ }).count()) throw new Error('Card de terminal com controles de agente')
+  await page.evaluate(async id => { await window.stcore.input(id, 'Write-Output ("ENV_" + [bool]$env:STCORE_SESSION + "_" + [bool]$env:STCORE_TOKEN)\r') }, id)
+  await until('terminal sem credencial STCORE_', async () => (await screen()).includes('ENV_False_False'))
   // Card names (L1.2), renamed in the UI and persisted in the layout. Before the edge below, which is saved through
   // IPC behind the renderer's back: a later layout save from the UI would drop it.
   // L4.5: the ways in, pencil (by keyboard and by click) and Renomear in the card menu, for both card kinds. A double
@@ -383,19 +328,12 @@ try {
     await page.getByRole('button', { name: `Renomear ${to}`, exact: true }).waitFor()
   }
   await until('nomes salvos no layout', () => page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.map(node => `${node.data.title}:${node.data.program ?? ''}`).sort().join()).then(names => names === 'Plano do dia:,Servidor:pwsh'))
-  // 5.34: the connection is the whole permission. Without an edge the shell cannot read the note; with the edge saved
-  // in the layout it can, at once; removing the edge refuses again, at once.
+  // A connection saved in the layout: the note and the terminal.
   const edge = await page.evaluate(async () => {
     const workspace = (await window.stcore.workspaces())[0], terminal = workspace.layout.nodes.find(node => node.type === 'terminal'), note = workspace.layout.nodes.find(node => node.type === 'note')
     return { workspace: workspace.id, id: crypto.randomUUID(), terminal: terminal.id, note: note.id }
   })
   const setEdges = edges => page.evaluate(async ({ workspace, edges }) => { const saved = (await window.stcore.workspaces()).find(w => w.id === workspace); await window.stcore.saveLayout(workspace, { ...saved.layout, edges }) }, { workspace: edge.workspace, edges })
-  const readNote = async marker => { await page.evaluate(async ({ id, note, marker }) => { await window.stcore.input(id, `$r = stcore note read ${note} 2>&1; '${marker}_' + ([string]$r -match 'persistida')\r`) }, { id, note: edge.note, marker }) }
-  await readNote('BEFORE')
-  await until('nota recusada sem conexão', async () => (await screen()).includes('BEFORE_False'), 20000)
-  await setEdges([{ id: edge.id, source: edge.terminal, target: edge.note }])
-  await readNote('AFTER')
-  await until('nota lida pela conexão', async () => (await screen()).includes('AFTER_True'), 20000)
   // K3: a task box in Ler flips only its marker, through the same save (revision +1), and the CLI reads [x].
   await activate('Plano do dia')
   await noteReader.dblclick()
@@ -437,14 +375,9 @@ try {
   if (await noteReader.locator('img').count()) throw new Error('Ocultar deixou a imagem')
   // The edge above was saved behind the renderer's back; switching the note's mode saved the renderer's layout over it.
   await setEdges([{ id: edge.id, source: edge.terminal, target: edge.note }])
-  await page.evaluate(async ({ id, note }) => { await window.stcore.input(id, `$r = stcore note read ${note} 2>&1; 'TASK_' + ([string]$r -match '- \\[x\\] tarefa')\r`) }, { id, note: edge.note })
-  await until('stcore note read mostra [x]', async () => (await screen()).includes('TASK_True'), 20000)
-  // Card names (L1.2): the cards were renamed above; both are reachable by name.
-  await page.evaluate(async id => { await window.stcore.input(id, "$r = stcore note read 'Plano do dia' 2>&1; $n = (stcore list --json | ConvertFrom-Json | Where-Object title -eq 'Servidor').Count; 'NAMED_' + ([string]$r -match 'persistida') + '_' + $n\r") }, id)
-  await until('nota e terminal pelo nome', async () => (await screen()).includes('NAMED_True_1'), 20000)
-  await setEdges([])
-  await readNote('REVOKED')
-  await until('nota recusada após remover a conexão', async () => (await screen()).includes('REVOKED_False'), 20000)
+  await until('a tarefa marcada foi salva', () => page.evaluate(async note => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.id === note).data.content.includes('- [x] tarefa'), edge.note))
+  await page.evaluate(async id => { await window.stcore.input(id, "'FIM_' + (6 * 7)\r") }, id)
+  await until('última linha antes do reload', async () => (await screen()).includes('FIM_42'))
   await setEdges([{ id: edge.id, source: edge.terminal, target: edge.note }])
   // The saved connection renders as a bare line (no label); the card's Conexões menu lists it with Remover conexão.
   await page.reload()
@@ -471,7 +404,7 @@ try {
     throw new Error(`Saída perdida no reload (evidência em ${directory})`)
   }
   // The visible rows show the end of the restored screen; the first output is already in the scrollback (checked above).
-  await until('saída renderizada após reload', () => page.locator('.xterm-rows').innerText().then(text => text.includes('REVOKED_False')))
+  await until('saída renderizada após reload', () => page.locator('.xterm-rows').innerText().then(text => text.includes('FIM_42')))
   await page.screenshot({ path: resolve(directory, 'canvas.png') })
   // A2b: Fechar in the active terminal's menu ends its session; the card stays.
   await activate('Servidor')
@@ -481,27 +414,25 @@ try {
   // prompt with nothing typed (skipped). The new session takes over the card; its edge stays as it was.
   await application.close()
   application = await start(); page = await application.firstWindow(); page.on('pageerror', error => errors.push(String(error))); page.on('console', message => { if (message.text().includes('[grade]')) console.error('DIAG grade warn after step:', diagStep) })
-  const boot = () => page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0]; return (await window.stcore.autoResumeState(workspace.id)).items })
-  await until('Shell restaurado pelo boot', async () => (await boot()).some(item => item.state === 'skipped' && item.reason === 'empty'), 20000)
-    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await boot())}`) })
+  const sessionNow = () => page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal').data.sessionId)
+  await until('Shell reaberto ao abrir o app', async () => await sessionNow() !== id, 20000)
   await page.getByText('Ativo', { exact: true }).waitFor().catch(async error => {
     const saved = await page.evaluate(async () => { const node = (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal'); return { data: node.data, screen: await window.stcore.snapshot(node.data.sessionId).then(snapshot => ({ exited: snapshot.exited, tail: snapshot.data.slice(-300) }), String) } })
     throw new Error(`${error.message}: ${JSON.stringify({ alert: await page.locator('[role=alert]').allInnerTexts(), state: await page.locator('.card.terminal header small').allInnerTexts(), saved })}`)
   })
   const reopened = await page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0], node = workspace.layout.nodes.find(node => node.type === 'terminal'); return { workspace: workspace.id, sessionId: node.data.sessionId, title: node.data.title, edges: workspace.layout.edges.map(edge => edge.id) } })
   if (reopened.sessionId === id || reopened.title !== 'Servidor' || JSON.stringify(reopened.edges) !== JSON.stringify([edge.id])) throw new Error('Reabrir inconsistente: ' + JSON.stringify(reopened))
-  // data.providerId is written only by main (SessionStart); a layout save from the renderer cannot plant one.
-  const planted = await page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0]; await window.stcore.saveLayout(workspace.id, { ...workspace.layout, nodes: workspace.layout.nodes.map(node => node.type === 'terminal' ? { ...node, data: { ...node.data, providerId: crypto.randomUUID() } } : node) }); return (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal').data.providerId })
-  if (planted !== undefined) throw new Error('providerId aceito do renderer')
+  // The card's session is written only by main; a layout save from the renderer cannot plant one.
+  const planted = await page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0]; await window.stcore.saveLayout(workspace.id, { ...workspace.layout, nodes: workspace.layout.nodes.map(node => node.type === 'terminal' ? { ...node, data: { ...node.data, sessionId: crypto.randomUUID() } } : node) }); return (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal').data.sessionId })
+  if (planted !== reopened.sessionId) throw new Error('sessionId aceito do renderer')
   const fresh = () => page.evaluate(id => window.stcore.snapshot(id), reopened.sessionId).then(snapshot => snapshot.data)
   await until('prompt do pwsh reaberto', async () => (await fresh()).includes('PS '))
-  await page.evaluate(async id => { await window.stcore.input(id, "$r = stcore note read 'Plano do dia' 2>&1; 'REOPENED_' + ([string]$r -match 'persistida')\r") }, reopened.sessionId)
-  await until('nota lida pela sessão reaberta', async () => (await fresh()).includes('REOPENED_True'), 20000)
-  // L1.3: an ended card offers Reabrir (no Continuar conversa for a shell), which runs again in a new session.
+  await page.evaluate(async id => { await window.stcore.input(id, "'REOPENED_' + (6 * 7)\r") }, reopened.sessionId)
+  await until('a sessão reaberta roda um comando', async () => (await fresh()).includes('REOPENED_42'), 20000)
+  // L1.3: an ended card offers Reabrir, which runs again in a new session.
   await activate('Servidor')
   await actions('Servidor').getByRole('button', { name: 'Fechar', exact: true }).click()
   await page.getByText(/^Encerrado/).waitFor()
-  if (await page.getByRole('button', { name: 'Continuar conversa' }).count()) throw new Error('Shell comum oferece continuar conversa')
   await page.getByRole('button', { name: 'Reabrir', exact: true }).press('Enter')
   await page.getByText('Ativo', { exact: true }).waitFor()
   // Remover: only once the terminal ended (Fechar, then Remover in the same menu); the card's connection goes with it.
@@ -511,8 +442,6 @@ try {
   await until('card e conexão removidos', () => page.evaluate(async () => { const { layout } = (await window.stcore.workspaces())[0]; return layout.nodes.length === 1 && layout.edges.length === 0 }))
   // L3.1: the window's X ends every PTY with its whole process tree (a ping attached to the pseudoconsole and one with
   // a console of its own), saves the last layout change, and the next run marks pending requests app_restarted.
-  // L4.4: a Terminal's chips pre-type `codex` or `claude`, not run. Each line is cleared with Ctrl+C before the next
-  // step. Only the text up to the cursor counts: PSReadLine may show a prediction after it.
   await choose('Terminal')
   await draw(460, 90, 680, 420)
   await created('Opções do terminal')
@@ -520,22 +449,6 @@ try {
   const last = await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal').data.sessionId)
   const lastScreen = () => page.evaluate(id => window.stcore.snapshot(id), last).then(snapshot => snapshot.data)
   await until('prompt do pwsh final', async () => (await lastScreen()).includes('PS '))
-  // The rows from the last prompt to the end (a long path wraps it), without spaces: wrapped rows come trimmed.
-  const typedLine = () => page.locator('.card.terminal .xterm-rows').evaluate(rows => {
-    const lines = [...rows.children].map(row => row.textContent.replace(/\s/g, ''))
-    return lines.slice(lines.findLastIndex(line => line.startsWith('PS'))).join('')
-  })
-  for (const agent of ['codex', 'claude']) {
-    await card('Terminal').getByRole('button', { name: agent, exact: true }).dispatchEvent('click')
-    const typed = new RegExp(`^PS[^>]*>${agent}`)
-    await until(`${agent} pré-digitado`, async () => typed.test(await typedLine()))
-      .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ line: await typedLine(), alert: await page.locator('.card-hint, [role=alert]').allInnerTexts(), raw: (await lastScreen()).slice(-400) })}`) })
-    await page.waitForTimeout(800)
-    // Not run: the last prompt still carries the text (a run would print and show a new prompt), and no hint.
-    if (!typed.test(await typedLine()) || await page.locator('.card-hint, [role=alert]').count()) throw new Error(`${agent} pré-digitado foi executado ou recusado: ${JSON.stringify(await typedLine())}`)
-    await page.evaluate(async id => { await window.stcore.input(id, '\x03') }, last)
-    await until(`linha de ${agent} limpa`, async () => /^PS[^>]*>$/.test(await typedLine()))
-  }
   if (await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.type === 'terminal').data.title) !== 'Terminal') throw new Error('Título padrão do card não é Terminal')
   // L4.3 + 5.34: connecting without the small handles saves one edge for the pair. First a real drag from the
   // shell's handle dropped on the note's header (off its handles), then Conectar in the note's menu, which by then
@@ -602,19 +515,15 @@ try {
   const listed = new Set(execFileSync('tasklist.exe', ['/FO', 'CSV', '/NH']).toString().split(/\r?\n/).map(line => Number(line.split('","')[1])))
   const survivors = tree.filter(row => listed.has(row.ProcessId)).concat(listed.has(shell) ? [{ ProcessId: shell, Name: 'pwsh.exe' }] : [])
   if (survivors.length) throw new Error('Processos sobreviveram ao fechamento: ' + JSON.stringify({ survivors, pids }))
-  // Two requests left pending by a run that ended (one queued, one written without confirmation).
+  // Two requests left pending by a run of an earlier version (one queued, one written without confirmation).
   const store = new DatabaseSync(resolve(directory, 'workspace.sqlite'))
   for (const [id, state] of [[randomUUID(), 'queued'], [randomUUID(), 'injected_unconfirmed']]) store.prepare("INSERT INTO agent_requests(id,origin,target,body,body_hash,delivery_state,outcome,created_at) VALUES(?,?,?,'x','x',?,'pending',?)").run(id, randomUUID(), randomUUID(), state, Date.now())
-  // L4.4 F3, without any agent session: what main would have saved before v5 for a Terminal whose claude ran (its
-  // options and the conversation SessionStart confirmed; no preset/startup yet, so the boot migration derives them),
-  // and a legacy codex card from before Terminals.
+  // Cards as a version that ran agents in terminals saved them: one whose preset was Claude, with its startup command,
+  // role and conversation, and a codex card from before Terminals had options.
   const conversation = randomUUID(), legacyConversation = randomUUID()
   const workspaceRow = store.prepare("SELECT id, cwd, layout FROM workspaces WHERE name='Projeto A'").get(), plantedLayout = JSON.parse(workspaceRow.layout)
-  const transcripts = resolve(env.CLAUDE_CONFIG_DIR, 'projects', workspaceRow.cwd.replace(/[^A-Za-z0-9]/g, '-'))
-  mkdirSync(transcripts, { recursive: true }); writeFileSync(resolve(transcripts, `${conversation}.jsonl`), '')
   const savedTitles = plantedLayout.nodes.map(node => node.data.title).sort().join()
-  for (const node of plantedLayout.nodes) if (node.data.title === 'Último nome') for (const key of ['preset', 'startup', 'autoResume']) delete node.data[key]
-  for (const node of plantedLayout.nodes) if (node.data.title === 'Último nome') Object.assign(node.data, { agent: { provider: 'claude', providerId: conversation }, agentCommand: { provider: 'claude', argv: ['--model', 'opus'] } })
+  for (const node of plantedLayout.nodes) if (node.data.title === 'Último nome') { delete node.data.autoRun; Object.assign(node.data, { preset: 'claude', startup: 'claude --model opus', autoResume: true, role: 'revisor', agent: { provider: 'claude', providerId: conversation }, agentCommand: { provider: 'claude', argv: ['--model', 'opus'] } }) }
   plantedLayout.nodes.push({ id: randomUUID(), type: 'terminal', schemaVersion: 1, position: { x: 900, y: 500 }, data: { title: 'Legado', program: 'codex', sessionId: randomUUID(), providerId: legacyConversation } })
   store.prepare('UPDATE workspaces SET layout=? WHERE id=?').run(JSON.stringify(plantedLayout), workspaceRow.id)
   store.close()
@@ -624,10 +533,8 @@ try {
   const rows = restarted.prepare("SELECT delivery_state, outcome, reason FROM agent_requests WHERE body='x' ORDER BY delivery_state").all()
   restarted.close()
   if (JSON.stringify(rows.map(row => [row.delivery_state, row.outcome, row.reason])) !== '[["injected_unconfirmed","unknown","app_restarted"],["queued","failed","target_exited"]]') throw new Error('Pedidos pendentes sem app_restarted/target_exited: ' + JSON.stringify(rows))
-  // §6.5 (A3) + L4.4 F3: the boot restores both cards in the saved order, each through Reabrir's path with its
-  // migrated startup and the conversation's resume: the Terminal whose claude ran, and the legacy card, migrated to a
-  // Terminal with startup `codex` and its conversation kept. Under STCORE_NO_AUTORUN=1 each line is typed, never
-  // entered (prefilled/no_autorun), and nothing waits for an agent.
+  // Both cards open as plain terminals: the first with its command typed and not entered (a card that was an agent's no
+  // longer runs it by itself), the second at a bare prompt. No conversation is resumed.
   const titled = name => page.locator('.card', { has: page.getByRole('button', { name: `Renomear ${name}`, exact: true }) })
   const promptLine = name => titled(name).locator('.xterm-rows').evaluate(rows => {
     const lines = [...rows.children].map(row => row.textContent.replace(/\s/g, ''))
@@ -642,20 +549,15 @@ try {
     return /[\r\n]/.test(tail.trimEnd()) ? '' : tail.replace(/\s/g, '')
   }, name).catch(() => '')
   const wasTyped = async (name, expected) => expected.test(await promptLine(name)) || expected.test(await ptyLine(name))
-  const restored = async () => { const titles = Object.fromEntries((await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes)).map(node => [node.id, node.data.title])); return (await boot()).map(item => ({ title: titles[item.nodeId], state: item.state, reason: item.reason, resume: item.resume, association: item.association })) }
-  const expectedBoot = JSON.stringify([{ title: 'Último nome', state: 'prefilled', reason: 'no_autorun', resume: 'exact', association: 'saved' }, { title: 'Legado', state: 'prefilled', reason: 'no_autorun', resume: 'exact', association: 'saved' }])
-  await until('boot restaurou os dois cards sem Enter', async () => JSON.stringify(await restored()) === expectedBoot, 30000)
-    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await restored())}`) })
-  for (const [name, typed] of [['Último nome', `claude--modelopus--resume${conversation}`], ['Legado', `codexresume${legacyConversation}`]]) {
-    // No end anchor: PSReadLine may show a prediction after the cursor. No '>' either: the card's fit right after the
-    // line was typed redraws a wrapped prompt with gaps and overwritten cells (the product holds the resize only when an
-    // Enter follows, never under STCORE_NO_AUTORUN). The text still on the last prompt's line means it did not run.
-    const expected = new RegExp(`^PS.*${typed}`)
-    await until(`boot pré-digitou em ${name}`, async () => wasTyped(name, expected), 20000)
-      .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ line: await promptLine(name), alert: await page.locator('[role=alert]').allInnerTexts(), saved: await page.evaluate(async title => { const node = (await window.stcore.workspaces())[0].layout.nodes.find(node => node.data.title === title); return { data: node.data, screen: await window.stcore.snapshot(node.data.sessionId).then(snapshot => snapshot.data.slice(-300), String) } }, name) })}`) })
-    await page.waitForTimeout(800)
-    if (!await wasTyped(name, expected)) throw new Error(`O boot executou o comando de ${name}: ${await promptLine(name)}`)
-  }
+  const plain = async () => Object.fromEntries((await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes)).filter(node => node.type === 'terminal').map(node => [node.data.title, [node.data.program, node.data.startup, node.data.autoRun, 'preset' in node.data, 'autoResume' in node.data]]))
+  const expectedPlain = JSON.stringify({ 'Último nome': ['pwsh', 'claude --model opus', false, false, false], Legado: ['pwsh', '', false, false, false] })
+  if (JSON.stringify(await plain()) !== expectedPlain) throw new Error('Cards antigos não viraram terminais simples: ' + JSON.stringify(await plain()))
+  // No end anchor: PSReadLine may show a prediction after the cursor.
+  await until('comando do card antigo digitado', async () => wasTyped('Último nome', /^PS.*claude--modelopus/), 30000)
+    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ line: await promptLine('Último nome'), alert: await page.locator('[role=alert]').allInnerTexts() })}`) })
+  await until('card antigo sem comando no prompt', async () => /^PS[^>]*>$/.test(await promptLine('Legado')), 30000)
+  await page.waitForTimeout(800)
+  if (!await wasTyped('Último nome', /^PS.*claude--modelopus/) || !/^PS[^>]*>$/.test(await promptLine('Legado'))) throw new Error('O boot executou ou digitou algo a mais: ' + JSON.stringify([await promptLine('Último nome'), await promptLine('Legado')]))
   // A1a: choosing a component makes the canvas its drawing tool; the drawn area becomes the card, at the drawn size, and
   // its options open. Esc leaves the tool (a drag pans again); a rectangle below the minimum is discarded.
   const nodes = () => page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes)
@@ -712,34 +614,34 @@ try {
   await page.keyboard.press('Escape')
   await page.waitForTimeout(500)
   if ((await nodes()).length !== counted + 2) throw new Error('Opções fechadas criaram um terminal')
-  // A1b: choosing a preset fills the name and the startup, both editable; a likely secret warns without blocking. Main
-  // saves the startup verbatim and a layout save from the renderer cannot change it. A1c: main runs it at the new
-  // card's prompt; under STCORE_NO_AUTORUN=1 it stays typed, without Enter.
+  // A1b: the options are the name, the startup command (a likely secret warns without blocking), the folder and whether
+  // the command runs when the app opens. Main saves the command verbatim and a layout save from the renderer cannot
+  // change it. A1c: main runs it at the new card's prompt; under STCORE_NO_AUTORUN=1 it stays typed, without Enter.
   await choose('Terminal')
   await draw(480, 140, 520, 300)
-  await page.getByRole('combobox', { name: 'Preset' }).selectOption('claude')
-  if (await page.getByRole('textbox', { name: 'Nome do componente' }).inputValue() !== 'Claude' || await startupField.inputValue() !== 'claude') throw new Error('Preset Claude não preencheu nome e startup')
-  await startupField.fill('claude --api-key abcdef')
+  if (await page.getByRole('combobox', { name: 'Preset' }).count()) throw new Error('Opções do terminal ainda têm presets de agente')
+  await page.getByRole('textbox', { name: 'Nome do componente' }).fill('Preparado')
+  await startupField.fill('deploy --api-key abcdef')
   await terminalDialog.getByText(/parece conter um segredo/).waitFor()
-  const verbatim = 'claude --model opus --advisor opus'
+  const verbatim = 'pnpm dev --porta 4000'
   await startupField.fill(verbatim)
   await page.getByRole('button', { name: 'Concluir', exact: true }).click()
   await terminalDialog.waitFor({ state: 'detached' })
-  const drawn = await sizedCard('Claude', 520, 300)
+  const drawn = await sizedCard('Preparado', 520, 300)
   const options = async () => (await nodes()).find(row => row.id === drawn.id).data
-  await until('startup salvo verbatim', async () => { const data = await options(); return data.preset === 'claude' && data.startup === verbatim && data.autoResume === true && !('cwd' in data) })
-  await page.evaluate(async id => { const workspace = (await window.stcore.workspaces())[0]; await window.stcore.saveLayout(workspace.id, { ...workspace.layout, nodes: workspace.layout.nodes.map(node => node.id === id ? { ...node, data: { ...node.data, preset: 'shell', startup: 'calc', autoResume: false, cwd: 'C:\\' } } : node) }) }, drawn.id)
+  await until('startup salvo verbatim', async () => { const data = await options(); return data.startup === verbatim && data.autoRun === false && !('cwd' in data) })
+  await page.evaluate(async id => { const workspace = (await window.stcore.workspaces())[0]; await window.stcore.saveLayout(workspace.id, { ...workspace.layout, nodes: workspace.layout.nodes.map(node => node.id === id ? { ...node, data: { ...node.data, startup: 'calc', autoRun: true, cwd: 'C:\\' } } : node) }) }, drawn.id)
   const kept = await options()
-  if (kept.preset !== 'claude' || kept.startup !== verbatim || kept.autoResume !== true || 'cwd' in kept) throw new Error('saveLayout alterou as opções do terminal: ' + JSON.stringify(kept))
+  if (kept.startup !== verbatim || kept.autoRun !== false || 'cwd' in kept) throw new Error('saveLayout alterou as opções do terminal: ' + JSON.stringify(kept))
   // As in the boot's check: a fit right after the prefill may garble the wrapped prompt's cells, not the typed text.
-  const typedStartup = /^PS.*claude--modelopus--advisoropus/
-  await until('startup pré-digitado no Terminal desenhado', async () => wasTyped('Claude', typedStartup))
-    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ line: await promptLine('Claude'), alert: await page.locator('[role=alert]').allInnerTexts() })}`) })
+  const typedStartup = /^PS.*pnpmdev--porta4000/
+  await until('startup pré-digitado no Terminal desenhado', async () => wasTyped('Preparado', typedStartup))
+    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ line: await promptLine('Preparado'), alert: await page.locator('[role=alert]').allInnerTexts() })}`) })
   await page.waitForTimeout(800)
   // Not run: still after the last prompt with no line break. Only the typed text's end is required here: a fit in the
   // meantime makes PSReadLine redraw the wrapped line from its cursor, and the line's start may read garbled in both the
-  // DOM rows and the PTY's stream (seen in the F3 close: "projde--modelopus…"); a run line would have a new prompt after it.
-  if (!await wasTyped('Claude', /^PS.*--modelopus--advisoropus/)) throw new Error('O startup rodou com STCORE_NO_AUTORUN: ' + await promptLine('Claude'))
+  // DOM rows and the PTY's stream (seen in the F3 close: "projde--porta…"); a run line would have a new prompt after it.
+  if (!await wasTyped('Preparado', /^PS.*--porta4000/)) throw new Error('O startup rodou com STCORE_NO_AUTORUN: ' + await promptLine('Preparado'))
   // A Shell runs nothing: its prompt stays bare.
   await choose('Terminal')
   await draw(480, 470, 300, 200)
@@ -748,72 +650,16 @@ try {
   await page.getByRole('button', { name: 'Concluir', exact: true }).click()
   await terminalDialog.waitFor({ state: 'detached' })
   const shellDrawn = await sizedCard('Só shell', 300, 200)
-  if (shellDrawn.data.preset !== 'shell' || shellDrawn.data.startup !== '') throw new Error('Terminal Shell com opções erradas: ' + JSON.stringify(shellDrawn.data))
+  if (shellDrawn.data.startup !== '') throw new Error('Terminal sem comando com opções erradas: ' + JSON.stringify(shellDrawn.data))
   await until('prompt do Shell desenhado', async () => /^PS[^>]*>$/.test(await promptLine('Só shell')))
   await page.waitForTimeout(800)
   if (!/^PS[^>]*>$/.test(await promptLine('Só shell'))) throw new Error('O Shell digitou algo: ' + await promptLine('Só shell'))
   if ((await nodes()).length !== counted + 4) throw new Error('Cards desenhados a mais')
-  const migrated = await page.evaluate(async () => (await window.stcore.workspaces())[0].layout.nodes.find(node => node.data.title === 'Legado').data)
-  if (migrated.program !== 'pwsh' || migrated.agent?.provider !== 'codex' || migrated.agent?.providerId !== legacyConversation || 'providerId' in migrated) throw new Error('Card legado não migrou para Terminal: ' + JSON.stringify(migrated))
-  // A5b, 5.10: `stcore send` from a shell to a card running (the fake) Codex is queued for the TUI delivery host. The
-  // fake shows no composer: the screen is not ready, so the request is held and nothing is pasted into it (no hook is
-  // needed nor waited for; a dispatcher without the host would say so instead).
-  const ends = await page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0], find = title => workspace.layout.nodes.find(node => node.data.title === title); return { workspace: workspace.id, origin: find('Só shell'), target: find('Legado') } })
-  await page.evaluate(async id => { await window.stcore.input(id, '\r') }, ends.target.data.sessionId)
-  const delivery = () => page.evaluate(({ workspace, target }) => window.stcore.queue(workspace, target.id), ends)
-  await until('Codex falso rodando no Legado', async () => (await delivery()).agent?.preset === 'codex', 20000)
-    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await delivery())} ${await page.evaluate(id => window.stcore.snapshot(id), ends.target.data.sessionId).then(snapshot => snapshot.data.slice(-400))}`) })
-  // The edge between the two cards is all the fake Codex needs to be asked (5.34).
-  await page.evaluate(async ({ workspace, origin, target }) => {
-    const layout = (await window.stcore.workspaces()).find(w => w.id === workspace).layout, edge = { id: crypto.randomUUID(), source: origin.id, target: target.id }
-    await window.stcore.saveLayout(workspace, { ...layout, edges: [...layout.edges, edge] })
-  }, ends)
-  await page.evaluate(async id => { await window.stcore.input(id, "$s = stcore send Legado 'SMOKE_SEND' | ConvertFrom-Json; 'SENT_' + $s.outcome\r") }, ends.origin.data.sessionId)
-  await until('pedido na fila do host', async () => { const queue = await delivery(); return queue.requests.length === 1 && queue.requests[0].deliveryState === 'queued' && queue.requests[0].outcome === 'pending' && queue.agent?.preset === 'codex' }, 20000)
-    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ queue: await delivery(), screen: await page.evaluate(id => window.stcore.snapshot(id), ends.origin.data.sessionId).then(snapshot => snapshot.data.slice(-400)) })}`) })
-  await page.waitForTimeout(1500)
-  const held = await delivery(), received = resolve(agentOut, `received-${held.agent?.binding.agentId}.log`)
-  if (held.requests[0]?.deliveryState !== 'queued' || existsSync(received)) throw new Error('Tela não pronta e o pedido saiu da fila: ' + JSON.stringify(held.requests[0]) + (existsSync(received) ? ' ' + readFileSync(received, 'utf8') : ''))
-  // 6.2 §5: the card's Fila shows the request waiting for a ready box, cancellable while queued, with no other action.
-  await titled('Legado').getByRole('button', { name: 'Fila', exact: true }).press('Enter')
-  const filaItem = titled('Legado').getByRole('listitem').filter({ hasText: 'Aguardando caixa pronta' })
-  await filaItem.waitFor()
-  if (!await filaItem.getByRole('button', { name: /^Cancelar pedido / }).count() || await filaItem.getByRole('button', { name: /Marcar entregue|Reenviar|Cancelar espera/ }).count()) throw new Error('Fila v5 com ações erradas para um pedido na fila')
-  // 6.2 dev: the Dev menu of a card with an agent captures a delivery fixture from its screen. The fake Codex shows no
-  // composer, so nothing is captured nor saved; a binding main does not see is refused. Keyboard activation: the cards
-  // overlap.
-  const fixtureFile = resolve('src/main/fixtures/delivery/codex/real-0.0.0.json')
-  await page.locator('.react-flow__node', { has: titled('Legado') }).focus()
-  await page.keyboard.press('Enter')
-  await actions('Legado').getByRole('button', { name: 'Dev', exact: true }).click()
-  await actions('Legado').getByRole('menuitem', { name: 'Capturar fixture de entrega', exact: true }).click()
-  const captureDialog = page.getByRole('dialog', { name: 'Capturar fixture de entrega' })
-  await captureDialog.getByRole('textbox', { name: 'Versão do CLI' }).fill('0.0.0')
-  await captureDialog.getByRole('button', { name: 'Capturar', exact: true }).click()
-  await captureDialog.getByRole('alert').filter({ hasText: /^capture_/ }).waitFor()
-  // Esc closes the dialog even with the focus dropped by the button disabled during the capture.
-  await page.keyboard.press('Escape')
-  await captureDialog.waitFor({ state: 'detached' })
-  const forged = await page.evaluate(async ({ workspace, target }) => {
-    const { agent } = await window.stcore.queue(workspace, target.id)
-    return window.stcore.captureDelivery({ workspaceId: workspace, nodeId: target.id, binding: { ...agent.binding, generation: agent.binding.generation + 1 }, version: '0.0.0' }).then(() => 'captured', String)
-  }, ends)
-  if (!/capture_target_changed/.test(forged) || existsSync(fixtureFile)) throw new Error('Captura de fixture aceitou o que devia recusar: ' + forged)
-  // Maximizar X2: raising and restoring the agent's card while its request waits neither delivers, duplicates nor loses it.
-  const waiting = async what => { const queue = await delivery(); if (queue.requests.length !== 1 || !held.requests[0].id || queue.requests[0].id !== held.requests[0].id || queue.requests[0].deliveryState !== 'queued' || existsSync(received)) throw new Error(`${what}: ` + JSON.stringify(queue.requests)) }
-  await page.getByRole('button', { name: 'Maximizar Legado', exact: true }).press('Enter')
-  await page.locator('.workspace-canvas:not([hidden]) .react-flow__node.maximized').filter({ has: titled('Legado') }).waitFor()
-  await page.waitForTimeout(1200)
-  await waiting('Maximizar durante a entrega mexeu no pedido')
-  await page.getByRole('button', { name: 'Restaurar Legado', exact: true }).press('Enter')
-  await page.locator('.workspace-canvas:not([hidden]) .react-flow__node.maximized').waitFor({ state: 'detached' })
-  await page.waitForTimeout(1200)
-  await waiting('Restaurar durante a entrega mexeu no pedido')
-  // A4: two projects open. Projeto B gets a terminal of its own; `stcore list` there sees only B's card. Projeto A's
+  // A4: two projects open. Projeto B gets a terminal of its own. Projeto A's
   // terminals keep running while hidden (a line run meanwhile shows when A is back) and the sidebar counts them.
   // Projeto B is renamed in its modal, closed (its terminal ends, nothing deleted), opened again from Fechados, closed
   // again and removed by typing its name.
-  const workspaceA = ends.workspace, hiddenShell = ends.origin.data.sessionId
+  const workspaceA = edge.workspace, hiddenShell = shellDrawn.data.sessionId
   await page.getByRole('button', { name: 'Projeto B', exact: true }).click()
   await choose('Terminal')
   await draw(60, 90, 520, 300)
@@ -822,9 +668,6 @@ try {
   const projectB = await page.evaluate(async () => { const workspace = (await window.stcore.workspaces()).find(w => w.name === 'Projeto B'); return { id: workspace.id, session: workspace.layout.nodes[0].data.sessionId } })
   const screenB = () => page.evaluate(id => window.stcore.snapshot(id), projectB.session).then(snapshot => snapshot.data)
   await until('prompt do pwsh em B', async () => (await screenB()).includes('PS '))
-  await page.evaluate(async id => { await window.stcore.input(id, "$l = @(stcore list --json | ConvertFrom-Json); 'BLIST_' + $l.Count + '_' + $l[0].title\r") }, projectB.session)
-  await until('stcore list restrito a B', async () => (await screenB()).includes('BLIST_1_Terminal'), 20000)
-    .catch(async error => { throw new Error(`${error.message}: ${(await screenB()).slice(-400)}`) })
   // B3.3a: a Portal drawn in B attaches, opens the local server by its URL bar (a host alone becomes http for
   // localhost), navigates by the bar, goes back and forward, and main saves the page as data.url. An address the
   // network policy refuses is said on the card. Zoomed in, the page stays inside its card.
@@ -1129,13 +972,6 @@ try {
   await until('vínculo desenhado na grade', async () => JSON.stringify(await drawnB()) === JSON.stringify([pairB('Terminal', 'Rascunho B')]))
     .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await drawnB())}`) })
   await until('etiquetas no cabeçalho', async () => (await inB('Terminal').locator('header .link-tag').allInnerTexts()).join() === '↔ Rascunho B' && (await inB('Rascunho B').locator('header .link-tag').allInnerTexts()).join() === '↔ Terminal')
-  const readsExtra = async marker => {
-    await page.evaluate(async ({ id, marker }) => { await window.stcore.input(id, `stcore note read 'Extra B' *> $null; '${marker}_' + ($LASTEXITCODE -eq 0)\r`) }, { id: projectB.session, marker })
-    let found
-    await until(`leitura de Extra B ${marker}`, async () => !!(found = (await inB('Terminal').locator('.xterm-rows').innerText()).match(new RegExp(`${marker}_(True|False)`))), 20000)
-    return found[1]
-  }
-  if (await readsExtra('XREAD0') !== 'False') throw new Error('O terminal de B lê Extra B sem conexão')
   const sendTo = async () => { await activateB('Terminal'); await shown('.grid-bar').getByRole('button', { name: 'Enviar para…', exact: true }).click() }
   await sendTo()
   await until('Enviar para… marca as outras células', async () => await shown('.grid-send-target').count() === 3)
@@ -1145,7 +981,6 @@ try {
   await page.getByRole('button', { name: 'Enviar para Extra B', exact: true }).click()
   await until('Enviar para… cria a aresta', async () => JSON.stringify((await layoutB()).edges.map(edge => [edge.source, edge.target].sort().join('|')).sort()) === JSON.stringify([pairB('Terminal', 'Rascunho B'), pairB('Terminal', 'Extra B')].sort()))
   await until('aresta nova desenhada', async () => (await drawnB()).length === 2)
-  if (await readsExtra('XREAD1') !== 'True') throw new Error('A aresta de Enviar para… não autoriza o par')
   await activateB('Terminal')
   await actionsB('Terminal').getByRole('button', { name: 'Conexões', exact: true }).click()
   await page.getByRole('menuitem', { name: /^↔ Extra B/ }).click()
@@ -1372,31 +1207,70 @@ try {
   const portalBack = (await portal()).progress
   if (hits['/b'] !== portalMax.loads || portalBack.binding.instance !== portalMax.progress.binding.instance || portalBack.epoch !== portalMax.progress.epoch || !portalBack.attached) throw new Error('Maximizar recarregou o Portal: ' + JSON.stringify({ before: portalMax, after: portalBack }))
   if (await boxesB() !== savedB) throw new Error('Maximizar mexeu no layout salvo de B')
-  // B3.3b + 5.34: a (fake) agent in B's terminal drives the Portal. `stcore portal list` shows its binding; with no
-  // edge a command is refused; Conectar is all it takes (no dialog), then navigate/read/type/click act on a local page
-  // and the card shows the band; Interromper stops the agent's commands but keeps the connection; a new agent in the
-  // same card has it too.
+  await until('terminal de B de volta ao tamanho do canvas', async () => (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).cols === canvasB.cols)
+  // Contrato 6.7 (Servidor MCP stcore) and 6.10: an agent card takes the terminal's place in B, the terminal going off
+  // screen. Main makes its first conversation from the saved card and grants it a credential of its own.
   const terminalB = (await layoutB()).nodes.find(node => node.type === 'terminal'), portalNodeB = (await layoutB()).nodes.find(node => node.type === 'portal')
-  const agentB = () => page.evaluate(({ workspace, node }) => window.stcore.queue(workspace, node), { workspace: projectB.id, node: terminalB.id })
-  const startAgentB = async () => {
-    await page.evaluate(id => window.stcore.input(id, 'codex\r'), projectB.session)
-    await until('agente falso no terminal de B', async () => (await agentB()).agent?.preset === 'codex', 20000)
-    currentAgent = (await agentB()).agent.binding.agentId
-    return currentAgent
+  const agentNodeB = { id: randomUUID() }
+  await page.evaluate(async ({ workspace, terminal, id }) => {
+    const { layout } = (await window.stcore.workspaces()).find(w => w.id === workspace), place = layout.nodes.find(node => node.id === terminal)
+    const agent = { id, type: 'agent', schemaVersion: 1, position: place.position, width: place.width, height: place.height, data: { title: 'Agente', engineAgent: 'agente-smoke-b', adapter: 'claude' } }
+    await window.stcore.saveLayout(workspace, { ...layout, nodes: [...layout.nodes.map(node => node.id === terminal ? { ...node, position: { x: -3000, y: node.position.y } } : node), agent] })
+  }, { workspace: projectB.id, terminal: terminalB.id, id: agentNodeB.id })
+  await page.reload()
+  await inB('Agente').waitFor()
+  // What the agent of the card's shown conversation gets as its stcore server: the command and its environment.
+  const agentOf = async node => {
+    let server
+    await until('credencial da conversa do card', async () => !!(server = await page.evaluate(async node => {
+      const servers = await window.stcore.engineAccess(), conversation = (await window.stcore.conversations()).find(each => each.nodeId === node && each.current)
+      return conversation ? servers[conversation.engineAgent] ?? null : null
+    }, node)))
+    return server
   }
-  let runs = 0, currentAgent = ''
-  // args: one CLI command, a parallel batch, or a fixture edit performed by the fake agent.
-  const agentRun = async args => {
-    const runId = `r${++runs}`, file = resolve(agentOut, `${runId}.json`), inbox = resolve(agentOut, 'in', currentAgent)
-    mkdirSync(inbox, { recursive: true })
-    writeFileSync(resolve(inbox, `${runId}.tmp`), JSON.stringify(args)); renameSync(resolve(inbox, `${runId}.tmp`), resolve(inbox, `${runId}.json`))
-    const label = args.edit ? 'edição da cópia' : (Array.isArray(args) ? args : args.parallel[0]).slice(0, 2).join(' ')
-    await until(`agente rodou ${label}`, async () => existsSync(file), 25000)
-      .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await agentB())} ${(await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).data.slice(-600)}`) })
-    const result = JSON.parse(readFileSync(file, 'utf8'))
-    try { result.json = JSON.parse(result.stdout) } catch { result.json = null }
-    return result
+  const runAs = (agent, args) => new Promise(done => {
+    const child = spawn(agent.command, [agent.args[0], ...args], { windowsHide: true, env: { ...env, ...agent.env }, stdio: ['ignore', 'pipe', 'pipe'] })
+    let stdout = '', stderr = ''
+    child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk }); child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+    child.on('close', status => { let json = null; try { json = JSON.parse(stdout) } catch { /* Text. */ } done({ status, stdout, stderr, json }) })
+  })
+  let currentAgent = await agentOf(agentNodeB.id)
+  // args: one CLI command, or a parallel batch, with the credential of the agent acted as.
+  const agentRun = async args => Array.isArray(args) ? runAs(currentAgent, args) : { parallel: await Promise.all(args.parallel.map(each => runAs(currentAgent, each))) }
+  // The tools as the agent itself calls them: one `stcore mcp` over stdio, one call at a time.
+  const tools = async (agent, calls) => {
+    const child = spawn(agent.command, agent.args, { windowsHide: true, env: { ...env, ...agent.env }, stdio: ['pipe', 'pipe', 'pipe'] })
+    const waiting = new Map(), closed = new Promise(done => child.on('close', done))
+    let buffer = '', next = 0
+    child.stdout.setEncoding('utf8').on('data', chunk => { buffer += chunk; for (let end; (end = buffer.indexOf('\n')) >= 0; buffer = buffer.slice(end + 1)) { const message = JSON.parse(buffer.slice(0, end)); waiting.get(message.id)?.(message) } })
+    const request = (method, params) => Promise.race([new Promise(done => { const id = ++next; waiting.set(id, done); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n') }), closed.then(() => { throw new Error('stcore mcp encerrou') })])
+    const { result: hello } = await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '1' } })
+    if (hello?.serverInfo?.name !== 'stcore') throw new Error('stcore mcp sem initialize: ' + JSON.stringify(hello))
+    const answers = []
+    for (const [name, args] of calls) { const { result, error } = await request('tools/call', { name, arguments: args }); answers.push({ error: !!error || result?.isError === true, text: result?.content?.[0]?.text ?? JSON.stringify(error) }) }
+    child.stdin.end(); await closed
+    return answers
   }
+  // 5.34: the connection is the whole permission, checked at each call. The card lists itself and nothing else; a note
+  // is refused until it is connected.
+  const alone = await agentRun(['list', '--json'])
+  if (alone.status !== 0 || alone.json?.length !== 1 || alone.json[0].self !== true || alone.json[0].title !== 'Agente' || alone.stdout.includes(currentAgent.env.STCORE_TOKEN)) throw new Error('Lista de um card sem conexões: ' + JSON.stringify(alone))
+  const linkB = async name => {
+    await activateB('Agente')
+    await actionsB('Agente').getByRole('button', { name: 'Conectar', exact: true }).click()
+    await page.getByRole('menuitem', { name, exact: true }).click()
+  }
+  if ((await agentRun(['note', 'read', 'Extra B'])).status === 0) throw new Error('O agente leu uma nota sem conexão')
+  await linkB('Extra B')
+  await until('nota lida pela conexão', async () => (await agentRun(['note', 'read', 'Extra B'])).status === 0)
+  await activateB('Agente')
+  await actionsB('Agente').getByRole('button', { name: 'Conexões', exact: true }).click()
+  await page.getByRole('menuitem', { name: /^↔ Extra B/ }).click()
+  await page.getByRole('menuitem', { name: 'Remover conexão', exact: true }).click()
+  await until('nota recusada após remover a conexão', async () => (await agentRun(['note', 'read', 'Extra B'])).status !== 0)
+  // B3.3b + 5.34: the agent drives the Portal. `stcore portal list` shows its binding; with no edge a command is
+  // refused; Conectar is all it takes (no dialog), then navigate/read/type/click act on a local page and the card shows
+  // the band; Interromper stops the agent's commands but keeps the connection; another conversation of the card has it too.
   const portalBinding = async () => {
     const listed = await agentRun(['portal', 'list'])
     const found = Array.isArray(listed.json) ? listed.json.find(item => item.binding?.portalId === portalNodeB.id) : undefined
@@ -1405,11 +1279,8 @@ try {
   }
   const portalCommand = async (operation, ...flags) => { const binding = await portalBinding(); return agentRun(['portal', operation, '--portal', binding.portalId, '--instance', binding.instance, '--generation', String(binding.generation), ...flags]) }
   const refused = result => result.status !== 0 && JSON.stringify(result).includes('portal_forbidden')
-  const firstAgent = await startAgentB()
   if (!refused(await portalCommand('read'))) throw new Error('stcore portal read sem conexão não foi recusado')
-  await activateB('Terminal')
-  await actionsB('Terminal').getByRole('button', { name: 'Conectar', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'Portal', exact: true }).click()
+  await linkB('Portal')
   const portalEdge = async () => page.evaluate(async ({ workspace, portal }) => { const layout = (await window.stcore.workspaces()).find(w => w.id === workspace).layout; return layout.edges.find(edge => edge.target === portal || edge.source === portal) ?? null }, { workspace: projectB.id, portal: portalNodeB.id })
   // D24/5.34: no dialog; the connection is the permission.
   await until('Portal conectado pelo menu', async () => !!(await portalEdge()))
@@ -1426,33 +1297,33 @@ try {
   // the field stays empty (reported for the broker, B3.2 review).
   if (!sent.json?.data?.text?.startsWith('Enviado por')) throw new Error('O clique do agente não agiu na página: ' + JSON.stringify(sent))
   const band = shown('.card.portal .portal-driver')
-  await band.filter({ hasText: /^Agente dirigindo: Terminal · localhost/ }).waitFor()
+  await band.filter({ hasText: /^Agente dirigindo: Agente · localhost/ }).waitFor()
   await page.screenshot({ path: resolve(directory, 'portal-agent.png') })
   await band.getByRole('button', { name: 'Interromper', exact: true }).click()
   await until('Interromper tirou o agente da faixa', async () => !await band.count())
   // The connection stays: the agent may command again, and removing the edge is what refuses it.
   const again = await portalCommand('read', '--selector', '#msg')
   if (again.status !== 0 || again.json?.ok !== true) throw new Error('Comando depois de Interromper foi recusado com a conexão mantida: ' + JSON.stringify(again))
-  // Removed in the saved layout; the page is reloaded so the canvas state follows (the fake agent's PTY survives).
+  // Removed in the saved layout; the page is reloaded so the canvas state follows.
   await page.evaluate(async ({ workspace, portal }) => { const saved = (await window.stcore.workspaces()).find(w => w.id === workspace); await window.stcore.saveLayout(workspace, { ...saved.layout, edges: saved.layout.edges.filter(edge => edge.target !== portal && edge.source !== portal) }) }, { workspace: projectB.id, portal: portalNodeB.id })
   await until('conexão com o Portal removida', async () => !(await portalEdge()))
   await page.reload()
-  await inB('Terminal').waitFor()
-  await until('Portal de B reaberto após recarregar', async () => (await agentB()).agent?.preset === 'codex', 20000)
+  await inB('Agente').waitFor()
   if (!refused(await portalCommand('read'))) throw new Error('Comando depois de remover a conexão não foi recusado')
-  await activateB('Terminal')
-  await actionsB('Terminal').getByRole('button', { name: 'Conectar', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'Portal', exact: true }).click()
+  await linkB('Portal')
   await until('Portal conectado de novo', async () => !!(await portalEdge()))
-  await page.evaluate(id => window.stcore.input(id, '\x03'), projectB.session)
-  await until('agente falso encerrado', async () => !(await agentB()).agent, 20000)
-  const secondAgent = await startAgentB()
-  if (secondAgent === firstAgent) throw new Error('O novo agente reaproveitou a invocação anterior')
-  // The card's connection serves whoever runs in it: the new agent needs nothing more.
+  const firstAgent = currentAgent
+  const second = await page.evaluate(({ workspace, node }) => window.stcore.conversationCreate(workspace, node), { workspace: projectB.id, node: agentNodeB.id })
+  await until('a conversa nova é a do card', async () => (currentAgent = await agentOf(agentNodeB.id)).env.STCORE_SESSION !== firstAgent.env.STCORE_SESSION)
   const inherited = await portalCommand('read')
-  if (inherited.status !== 0 || inherited.json?.ok !== true) throw new Error('Um novo agente no mesmo card não herdou o Portal: ' + JSON.stringify(inherited))
-  await until('terminal de B de volta ao tamanho do canvas', async () => (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).cols === canvasB.cols)
-  // Arquivo F2: the same fake agent reads snapshots over the real CLI and pipe.
+  if (inherited.status !== 0 || inherited.json?.ok !== true) throw new Error('Outra conversa do mesmo card não tem o Portal: ' + JSON.stringify(inherited))
+  // Deleted, its credential ends at once; the card's first conversation goes on.
+  const gone = currentAgent
+  await page.evaluate(id => window.stcore.conversationDelete(id), second.id)
+  if ((await runAs(gone, ['list'])).status === 0) throw new Error('A credencial de uma conversa apagada ainda vale')
+  currentAgent = await agentOf(agentNodeB.id)
+  if (currentAgent.env.STCORE_SESSION !== firstAgent.env.STCORE_SESSION) throw new Error('A primeira conversa do card não voltou')
+  // Arquivo F2: the agent reads snapshots over the real CLI and pipe.
   {
     const workspaceId = projectB.id
     await application.evaluate(({ app, BrowserWindow, dialog }, paths) => {
@@ -1481,13 +1352,13 @@ try {
       // to main is not in the renderer's layout, and its next save (the new File cards' first measure saves one) wrote
       // over it: `file list` then saw no edge (F3 close, Fable's gate).
       const fileEdge = nodeId => page.evaluate(async ({ workspaceId, terminal, nodeId }) => (await window.stcore.workspaces()).find(w => w.id === workspaceId).layout.edges
-        .some(edge => (edge.source === terminal && edge.target === nodeId) || (edge.source === nodeId && edge.target === terminal)), { workspaceId, terminal: terminalB.id, nodeId })
+        .some(edge => (edge.source === terminal && edge.target === nodeId) || (edge.source === nodeId && edge.target === terminal)), { workspaceId, terminal: agentNodeB.id, nodeId })
       // Each link waits for the renderer to know the previous ones (its Conectar marks them "já ligado"), not only main:
       // the renderer's own follow-up of the save (titles, grid) re-renders the toolbar after main has the edge.
       const quoted = title => title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
       const connectFile = async (file, previous) => {
-        await activateB('Terminal')
-        const toolbar = actionsB('Terminal'), button = toolbar.getByRole('button', { name: 'Conectar', exact: true })
+        await activateB('Agente')
+        const toolbar = actionsB('Agente'), button = toolbar.getByRole('button', { name: 'Conectar', exact: true })
         await button.click()
         const fail = what => async error => { throw new Error(`F2: ${what}: ${error.message.split('\n')[0]} ` + JSON.stringify({
           expanded: await button.getAttribute('aria-expanded').catch(String), items: await page.getByRole('menuitem').allInnerTexts(),
@@ -1497,7 +1368,7 @@ try {
         for (const linked of previous)
           await toolbar.getByRole('menuitem', { name: new RegExp(`^${quoted(linked.data.title)}\\s*já ligado$`) }).waitFor({ timeout: 10000 }).catch(fail(`${linked.data.title} sem "já ligado"`))
         await toolbar.getByRole('menuitem', { name: file.data.title, exact: true }).click({ timeout: 10000 }).catch(fail(`${file.data.title} fora do Conectar`))
-        await until(`F2: ${file.data.title} ligado ao Terminal`, () => fileEdge(file.id))
+        await until(`F2: ${file.data.title} ligado ao agente`, () => fileEdge(file.id))
       }
       for (const [index, file] of files.entries()) await connectFile(file, files.slice(0, index))
       const listed = await agentRun(['file', 'list'])
@@ -1544,7 +1415,7 @@ try {
         added = result.json?.comment
         return !!added
       })
-      if (added.author.kind !== 'agent' || added.author.id !== currentAgent || added.anchor.quote !== anchor.quote)
+      if (added.author.kind !== 'agent' || added.author.id !== currentAgent.env.STCORE_SESSION || added.anchor.quote !== anchor.quote)
         throw new Error('F5: identidade ou âncora de agente incorreta')
       const humanInput = { ...ref, id: randomUUID(), revision: line.revision, anchor, text: 'Observação da pessoa' }
       await until('F5: pessoa adicionou observação', async () => {
@@ -1561,7 +1432,7 @@ try {
         throw new Error('F5: a pessoa não conseguiu excluir sua observação')
       // The card's side (the card sits off screen: clicks are dispatched): Observações counts and lists the agent's note
       // as text; the person adds one at the line on screen and removes it with the second click; Pedir ao agente lists
-      // the linked Terminal and shows main's exact message before sending (not sent: the fake agent has no TUI queue).
+      // the linked agent card and shows main's exact message before sending (not sent: no agent engine here).
       {
         const card = shown(`.react-flow__node[data-id="${txt.id}"] .card.file`)
         const press = (name, scope = card) => scope.getByRole('button', { name, exact: true }).dispatchEvent('click')
@@ -1601,7 +1472,7 @@ try {
       const extractors = await application.evaluate(() => globalThis.smokeExtractorWindows)
       if (extractors.length !== 3 || extractors.some(entry => !entry.process || entry.process === entry.canvas || entry.visible || entry.persistent))
         throw new Error('F2: isolamento das janelas de extração: ' + JSON.stringify(extractors))
-      // Arquivo F6: sheet metadata, row pagination, cell comments and a formula proposal via the real pipe.
+      // Arquivo F6: sheet metadata, row pagination and cell comments via the real pipe.
       {
         const workbook = (await open()).node
         await connectFile(workbook, files)
@@ -1634,21 +1505,10 @@ try {
         const comment = await cli('comment', 'Confirmar esta fórmula', '--revision', second.revision,
           '--anchor', Buffer.from(JSON.stringify(uncached.anchor)).toString('base64url'))
         if (comment.comment?.anchor?.path !== 'Vendas!B4') throw new Error('F6: comentário sem âncora de célula')
-        const original = readFileSync(xlsxFile)
-        const copy = await cli('copy')
-        writeFileSync(copy.path, xlsxFixture(true))
-        const { proposal } = await cli('propose', copy.path, '--summary', 'Ajuste da fórmula')
-        const visible = await page.evaluate(ref => window.stcore.fileProposals(ref), ref)
-        const diff = visible.find(candidate => candidate.id === proposal.id)?.xlsxDiff
-        const change = diff?.changes[0]
-        if (diff?.total !== 1 || change?.sheet !== 'Vendas' || change.cell !== 'B3' || change.before?.savedValue?.text !== '4500' ||
-            change.after?.formula?.text !== 'SUM(B2)+1' || change.after.savedValue !== null || !change.recalculateOnOpen)
-          throw new Error('F6: diferença de células via IPC: ' + JSON.stringify(diff))
-        if (!readFileSync(xlsxFile).equals(original)) throw new Error('F6: a proposta alterou o original gerado')
       }
       // Removed as a user removes it (Conexões, Remover conexão): the renderer's next save must not bring it back.
-      await activateB('Terminal')
-      await actionsB('Terminal').getByRole('button', { name: 'Conexões', exact: true }).click()
+      await activateB('Agente')
+      await actionsB('Agente').getByRole('button', { name: 'Conexões', exact: true }).click()
       await page.getByRole('menuitem', { name: new RegExp('^↔ ' + quoted(pdf.data.title)) }).click()
       await page.getByRole('menuitem', { name: 'Remover conexão', exact: true }).click()
       await until('F2: conexão do PDF removida', async () => !await fileEdge(pdf.id))
@@ -1662,88 +1522,6 @@ try {
       for (const file of files) await page.evaluate(ref => window.stcore.fileRemove(ref), { workspaceId, nodeId: file.id })
     }
   }
-  // Arquivo F4: the fake agent edits only CLI work copies. The human export goes through the native save IPC.
-  {
-    const workspaceId = projectB.id
-    const sources = [txtFile, docxFile]
-    const edits = [Buffer.from('Texto proposto pelo agente\r\n'), docxFixture(true)]
-    const zone = '[ZoneTransfer]\r\nZoneId=3\r\n'
-    if (process.platform === 'win32') writeFileSync(txtFile + ':Zone.Identifier', zone)
-    const targets = ['proposta-smoke.txt', 'proposta-smoke.docx'].map(name => resolve(directory, name))
-    await application.evaluate(({ dialog }, { sources, targets }) => {
-      globalThis.smokeSaveDialog = dialog.showSaveDialog
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [sources.shift()] })
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath: targets.shift() })
-    }, { sources, targets })
-    const refs = []
-    const edit = async args => {
-      let result
-      await until('F4 ' + args[1] + ' de ' + args[2], async () => {
-        result = await agentRun(args)
-        if (result.status !== 0 || !result.json?.ok) throw new Error('F4: ' + JSON.stringify(result))
-        return result.json.status !== 'processing'
-      }, 30000)
-      return result.json
-    }
-    try {
-      for (const [index, source] of sources.entries()) {
-        const before = readFileSync(source)
-        const { node } = await page.evaluate(workspaceId => window.stcore.fileOpen({ workspaceId, position: { x: 3000, y: 3000 } }), workspaceId)
-        const ref = { workspaceId, nodeId: node.id }
-        refs.push(ref)
-        await activateB('Terminal')
-        const toolbar = actionsB('Terminal')
-        await toolbar.getByRole('button', { name: 'Conectar', exact: true }).click()
-        await toolbar.getByRole('menuitem', { name: node.data.title, exact: true }).click()
-        await until('F4: revisão e conexão', async () => await page.evaluate(async ({ ref, terminalId }) => {
-          const layout = (await window.stcore.workspaces()).find(project => project.id === ref.workspaceId).layout
-          return !!(await window.stcore.fileState(ref))?.revision &&
-            layout.edges.some(edge => [edge.source, edge.target].includes(ref.nodeId) && [edge.source, edge.target].includes(terminalId))
-        }, { ref, terminalId: terminalB.id }))
-        const copy = await edit(['file', 'copy', node.id])
-        const root = resolve(directory, 'file-work', workspaceId)
-        if (!copy.path?.startsWith(root + '\\') || !readFileSync(copy.path).equals(before)) throw new Error('F4: cópia inválida')
-        await agentRun({ edit: copy.path, bytes: edits[index].toString('base64') })
-        const { proposal } = await edit(['file', 'propose', node.id, copy.path, '--summary', 'Edição do smoke'])
-        const visible = await page.evaluate(ref => window.stcore.fileProposals(ref), ref)
-        if (visible[0]?.id !== proposal?.id || proposal.base !== copy.revision || proposal.stale) throw new Error('F4: proposta ausente ou divergente')
-        // The card's side (the card sits off screen at 3000,3000: clicks are dispatched): the band names the agent, the
-        // preview shows the proposal through its own reservation and goes back to the original.
-        const card = shown(`.react-flow__node[data-id="${node.id}"] .card.file`)
-        const band = card.locator('section[aria-label="Propostas de edição"]')
-        const foot = () => card.locator('footer').innerText()
-        const previewReady = () => card.getByRole('button', { name: 'Aumentar zoom', exact: true }).isEnabled()
-        const press = (name, scope = band) => scope.getByRole('button', { name, exact: true }).dispatchEvent('click')
-        await until('F4: faixa da proposta no card', async () => (await band.count()) > 0 && (await band.innerText()).includes(`Proposta de ${proposal.author.name}`) &&
-          (await band.innerText()).includes('Edição do smoke'), 15000)
-        if ((await band.innerText()).includes('Baseada numa versão anterior')) throw new Error('F4: proposta nova marcada como antiga')
-        await press(`Proposta de ${proposal.author.name}`)
-        await until('F4: prévia da proposta', async () => (await foot()).includes(`Proposta de ${proposal.author.name}`) && await previewReady(), 30000)
-        if (index === 0) await until('F4: texto da proposta na prévia', async () => (await guests("document.body.innerText.includes('Texto proposto pelo agente')")).includes(true), 20000)
-        await press('Original')
-        await until('F4: prévia do original de volta', async () => !(await foot()).includes('Proposta de') && await previewReady(), 30000)
-        const saved = await page.evaluate(input => window.stcore.fileProposalSave(input), { ...ref, proposalId: proposal.id })
-        if (!saved?.receipt || !readFileSync(targets[index]).equals(edits[index]) || !readFileSync(source).equals(before))
-          throw new Error('F4: exportação não preservou os bytes esperados')
-        if (index === 0 && process.platform === 'win32' && readFileSync(targets[index] + ':Zone.Identifier', 'utf8') !== zone)
-          throw new Error('F4: metadados de origem ausentes')
-        // Saving keeps the proposal; Descartar in the card asks once more, then main drops it and the band says so.
-        await press('Descartar')
-        await until('F4: confirmação do descarte', async () => (await band.getByRole('button', { name: 'Confirmar descarte', exact: true }).count()) > 0)
-        await press('Confirmar descarte')
-        await until('F4: proposta descartada pelo card', async () => (await page.evaluate(ref => window.stcore.fileProposals(ref), ref)).length === 0 &&
-          (await band.locator('[role=status]').innerText()).includes('Proposta descartada.'), 15000)
-        if (!readFileSync(source).equals(before)) throw new Error('F4: descartar alterou o original')
-      }
-    } finally {
-      await application.evaluate(({ dialog }) => {
-        dialog.showOpenDialog = globalThis.smokeOpenDialog
-        dialog.showSaveDialog = globalThis.smokeSaveDialog
-      })
-      for (const ref of refs) await page.evaluate(ref => window.stcore.fileRemove(ref), ref)
-    }
-  }
-  // B2 part 1: the user's "Smoke" component (Olá's files), installed in this run's components folder, is created from the menu; its
   // page (sandboxed iframe, CSP from the protocol, SDK at /__sdk/v1.js) completes the handshake through main and gets
   // its port; a change to one of its files reloads it as a new instance, connected again. No CSP violation is logged.
   const cspProblems = []
@@ -1839,7 +1617,7 @@ try {
   const cutShort = await (await componentFrame()).evaluate(() => window.smokeSlow)
   if (cutShort.ok || cutShort.code !== 'component_permission_denied') throw new Error('A revogação não cortou a requisição em voo: ' + JSON.stringify(cutShort))
   await expectCode('http.request depois da revogação', sdk('http.request', { url: `${fixtureOrigin}/component-data` }), 'component_permission_denied')
-  // E4 (v1.2 §13): the factory Olá exposes contador (its Contar button) and saudacao (its setting). B's (fake) agent
+  // E4 (v1.2 §13): the factory Olá exposes contador (its Contar button) and saudacao (its setting). B's agent
   // reads them with stcore component list/read only once its card is connected to Olá's by an edge: before it, even
   // naming Olá's very node and instance, the answer is the generic component_not_connected, revealing nothing.
   // Recarregar drops what the old instance exposed and its binding fails; the studio's preview (T8 below) is never
@@ -1882,11 +1660,11 @@ try {
   if (await olaIndicators.count()) throw new Error('Indicador no card do Olá sem aresta')
   await notConnected('leitura pelo nome sem conexão', ['Olá'])
   await notConnected('leitura pelo binding sem conexão', ['--node', olaNode.id, '--instance', firstOla, '--generation', '1', '--json'])
-  await activateB('Terminal')
-  await actionsB('Terminal').getByRole('button', { name: 'Conectar', exact: true }).click()
+  await activateB('Agente')
+  await actionsB('Agente').getByRole('button', { name: 'Conectar', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Olá', exact: true }).click()
-  const olaEdge = async () => (await layoutB()).edges.find(edge => [edge.source, edge.target].sort().join() === [olaNode.id, terminalB.id].sort().join()) ?? null
-  await until('Olá conectado ao terminal de B', async () => !!(await olaEdge()))
+  const olaEdge = async () => (await layoutB()).edges.find(edge => [edge.source, edge.target].sort().join() === [olaNode.id, agentNodeB.id].sort().join()) ?? null
+  await until('Olá conectado ao agente de B', async () => !!(await olaEdge()))
   // The values reach main through the SDK's coalescing; the read is retried until the second click is there.
   let envelope = null
   await until('agente leu contador 2', async () => { const result = await agentRun(['component', 'read', 'Olá', '--json']); envelope = result.json; return result.status === 0 && envelope?.values?.contador?.value === 2 }, 20000)
@@ -1899,7 +1677,7 @@ try {
   await exposedIndicator.click()
   const olaDialog = page.getByRole('dialog', { name: 'Componente: Olá' })
   await olaDialog.getByRole('tab', { name: 'Agentes', selected: true }).waitFor()
-  await olaDialog.getByRole('list', { name: 'Agentes conectados' }).getByText('Terminal', { exact: true }).waitFor()
+  await olaDialog.getByRole('list', { name: 'Agentes conectados' }).getByText('Agente', { exact: true }).waitFor()
   await olaDialog.getByRole('button', { name: 'Concluir', exact: true }).click()
   await olaDialog.waitFor({ state: 'detached' })
   const olaRows = await componentList(), olaRow = olaRows[0]
@@ -2073,8 +1851,8 @@ try {
   if (!readFileSync(resolve(directory, 'components', 'smoke-studio-import', 'index.html'), 'utf8').includes('Editado no smoke')) throw new Error('O componente importado não trouxe o arquivo editado')
   // E4: removing the edge (Conexões, Remover conexão) refuses at once, by name and by the live binding, with the same
   // generic answer; the list is empty again.
-  await activateB('Terminal')
-  await actionsB('Terminal').getByRole('button', { name: 'Conexões', exact: true }).click()
+  await activateB('Agente')
+  await actionsB('Agente').getByRole('button', { name: 'Conexões', exact: true }).click()
   await page.getByRole('menuitem', { name: /^↔ Olá/ }).click()
   await page.getByRole('menuitem', { name: 'Remover conexão', exact: true }).click()
   await until('conexão com o Olá removida', async () => !(await olaEdge()))
@@ -2093,8 +1871,8 @@ try {
   // change on disk, the card reloads): listed messages: not listening, and a send is component_not_listening.
   const smokeCard = shown('.card.component').filter({ has: page.getByRole('button', { name: 'Renomear Smoke', exact: true }) })
   const smokeInstance = () => smokeCard.locator('iframe.component-view').getAttribute('data-component-instance').catch(() => null)
-  await activateB('Terminal')
-  await actionsB('Terminal').getByRole('button', { name: 'Conectar', exact: true }).click()
+  await activateB('Agente')
+  await actionsB('Agente').getByRole('button', { name: 'Conectar', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Smoke', exact: true }).click()
   let smokeRows = []
   await until('Smoke na lista do agente', async () => { smokeRows = await componentList(); return smokeRows.length === 1 && smokeRows[0].componentId === 'smoke' && smokeRows[0].state === 'connected' })
@@ -2285,7 +2063,7 @@ try {
   await closeProject()
   await until('terminal de B encerrado ao fechar', () => page.evaluate(id => window.stcore.snapshot(id).then(snapshot => snapshot.exited, () => true), projectB.session))
   const stored = () => page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id) ?? null, projectB.id)
-  if (!(await stored())?.closed || (await stored()).layout.nodes.length !== 7 || await page.getByRole('button', { name: 'Projeto Beta', exact: true }).count()) throw new Error('Fechar projeto inconsistente: ' + JSON.stringify(await stored()))
+  if (!(await stored())?.closed || (await stored()).layout.nodes.length !== 8 || await page.getByRole('button', { name: 'Projeto Beta', exact: true }).count()) throw new Error('Fechar projeto inconsistente: ' + JSON.stringify(await stored()))
   await page.getByText(/^Fechados/).click()
   await page.getByRole('button', { name: 'Abrir', exact: true }).click()
   await page.getByRole('button', { name: 'Projeto Beta', exact: true }).waitFor()
@@ -2298,10 +2076,10 @@ try {
   await removeDialog.getByRole('button', { name: 'Remover projeto', exact: true }).click()
   await until('projeto removido', async () => await stored() === null)
   if (await page.evaluate(async id => (await window.stcore.workspaces()).some(w => w.id === id), workspaceA) !== true) throw new Error('Remover levou outro projeto')
-  // Nomes únicos (N3): in the empty Projeto C, two Shell terminals from the canvas menu's preset are "Terminal" and
-  // "Terminal #2"; renaming one to another's name in other case is refused (in the card and by card:rename) and the
-  // title stays; Duplicar "Terminal #2" gives "Terminal #3"; two new notes are "Nota" and "Nota #2"; the numbered name
-  // in quotes reaches the right card from a shell (stcore note read / stcore list).
+  // Nomes únicos (N3): in the empty Projeto C, two terminals from the canvas menu are "Terminal" and "Terminal #2";
+  // renaming one to another's name in other case is refused (in the card and by card:rename) and the title stays;
+  // Duplicar "Terminal #2" gives "Terminal #3"; two new notes are "Nota" and "Nota #2"; the numbered name reaches the
+  // right card from an agent card.
   await page.getByRole('button', { name: 'Projeto C', exact: true }).click()
   const workspaceC = await page.evaluate(async () => (await window.stcore.workspaces()).find(w => w.name === 'Projeto C').id)
   const titlesC = () => page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id).layout.nodes.map(node => node.data.title), workspaceC)
@@ -2311,9 +2089,11 @@ try {
     await page.mouse.click(box.x + x, box.y + y, { button: 'right' })
     for (const name of path) await page.getByRole('menuitem', { name, exact: true }).first().click()
   }
-  await paneMenu(60, 80, 'Adicionar', 'Terminal', 'Shell')
+  await paneMenu(60, 80, 'Adicionar', 'Terminal…')
+  await created('Opções do terminal')
   await until('primeiro Terminal em C', async () => JSON.stringify(await titlesC()) === '["Terminal"]')
-  await paneMenu(560, 80, 'Adicionar', 'Terminal', 'Shell')
+  await paneMenu(560, 80, 'Adicionar', 'Terminal…')
+  await created('Opções do terminal')
   await until('Terminal e Terminal #2 em C', async () => JSON.stringify(await titlesC()) === '["Terminal","Terminal #2"]')
     .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await titlesC())}`) })
   await inC('Terminal #2').waitFor()
@@ -2338,77 +2118,46 @@ try {
   await inC('Nota #2').getByRole('textbox', { name: 'Conteúdo da nota' }).fill('marca da nota dois')
   const nodesC = await page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id).layout.nodes, workspaceC)
   await until('conteúdo da Nota #2 salvo', async () => page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id).layout.nodes.find(node => node.data.title === 'Nota #2').data.content === 'marca da nota dois', workspaceC))
-  const shellC = nodesC.find(node => node.data.title === 'Terminal'), noteC2 = nodesC.find(node => node.data.title === 'Nota #2')
-  await page.evaluate(async ({ id, source, target }) => { const layout = (await window.stcore.workspaces()).find(w => w.id === id).layout; await window.stcore.saveLayout(id, { ...layout, edges: [...layout.edges, { id: crypto.randomUUID(), source, target }] }) }, { id: workspaceC, source: shellC.id, target: noteC2.id })
-  const screenC = () => page.evaluate(id => window.stcore.snapshot(id), shellC.data.sessionId).then(snapshot => snapshot.data)
-  await until('prompt do pwsh em C', async () => (await screenC()).includes('PS '))
-  await page.evaluate(async id => { await window.stcore.input(id, "$r = stcore note read 'Nota #2' 2>&1; $l = @(stcore list --json | ConvertFrom-Json | Where-Object title -eq 'Nota #2');'CNAMED_' + ([string]$r -match 'nota dois') + '_' + $l.Count\r") }, shellC.data.sessionId)
-  await until('nome numerado entre aspas resolve o card certo', async () => (await screenC()).includes('CNAMED_True_1'), 20000)
-    .catch(async error => { throw new Error(`${error.message}: ${(await screenC()).slice(-600)}`) })
-  // stcore ask to the numbered Shell "Terminal #2" by its quoted name, through an edge: the line runs in that card (its
-  // own screen shows the result, "Terminal #3"'s does not) and the reply comes back to the asking shell.
-  const shellC2 = nodesC.find(node => node.data.title === 'Terminal #2'), shellC3 = nodesC.find(node => node.data.title === 'Terminal #3')
-  await page.evaluate(async ({ id, source, target }) => { const layout = (await window.stcore.workspaces()).find(w => w.id === id).layout; await window.stcore.saveLayout(id, { ...layout, edges: [...layout.edges, { id: crypto.randomUUID(), source, target }] }) }, { id: workspaceC, source: shellC.id, target: shellC2.id })
+  // The agent card, made by its form as a person does, in free space of the canvas.
+  const shellC2 = nodesC.find(node => node.data.title === 'Terminal #2'), shellC3 = nodesC.find(node => node.data.title === 'Terminal #3'), noteC2 = nodesC.find(node => node.data.title === 'Nota #2')
+  for (let i = 0; i < 4; i++) await zoomOut.click()
+  const agentAt = await freeArea(200, 140)
+  await choose('Agente')
+  await draw(agentAt.x, agentAt.y, 200, 140)
+  const agentDialog = page.getByRole('dialog', { name: 'Novo card de agente' })
+  await agentDialog.getByRole('textbox', { name: 'Nome do agente' }).fill('Criado')
+  await agentDialog.getByRole('button', { name: 'Criar', exact: true }).click()
+  await agentDialog.waitFor({ state: 'detached' })
+  await inC('Criado').waitFor()
+  for (let i = 0; i < 4; i++) await zoomIn.click()
+  let createdC
+  await until('card de agente salvo', async () => !!(createdC = await page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id).layout.nodes.find(node => node.data.title === 'Criado'), workspaceC)))
+  if (createdC.type !== 'agent') throw new Error('Card de agente com outro tipo: ' + JSON.stringify(createdC))
+  await page.evaluate(async ({ id, source, targets }) => { const layout = (await window.stcore.workspaces()).find(w => w.id === id).layout; await window.stcore.saveLayout(id, { ...layout, edges: [...layout.edges, ...targets.map(target => ({ id: crypto.randomUUID(), source, target }))] }) }, { id: workspaceC, source: createdC.id, targets: [shellC2.id, noteC2.id] })
+  await page.reload()
+  await inC('Criado').waitFor()
   const screenOf = id => page.evaluate(id => window.stcore.snapshot(id), id).then(snapshot => snapshot.data)
   await until('prompt do Terminal #2', async () => (await screenOf(shellC2.data.sessionId)).includes('PS '))
-  await page.evaluate(async id => { await window.stcore.input(id, "$a = stcore ask 'Terminal #2' \"'ASKED_' + (6*7)\" --timeout-ms 30000 2>&1; 'CASK_' + ([string]$a -match 'ASKED_42')\r") }, shellC.data.sessionId)
-  await until('stcore ask pelo nome numerado responde', async () => (await screenC()).includes('CASK_True'), 40000)
-    .catch(async error => { throw new Error(`${error.message}: ${(await screenC()).slice(-600)} | #2: ${(await screenOf(shellC2.data.sessionId)).slice(-300)}`) })
-  if (!(await screenOf(shellC2.data.sessionId)).includes('ASKED_42') || (await screenOf(shellC3.data.sessionId)).includes('ASKED_')) throw new Error('stcore ask "Terminal #2" não rodou no card certo')
-  // F (plano-migracao R): `stcore ask --raw '\x03'` interrupts a long command that a delivery started in a connected
-  // shell (accepted, recorded on that request); a delivery to the target left unresolved refuses it (nothing written).
-  await page.evaluate(async id => { await window.stcore.input(id, "$s = stcore send 'Terminal #2' 'ping -n 120 127.0.0.1' | ConvertFrom-Json; 'CSEND_' + $s.outcome\r") }, shellC.data.sessionId)
+  // What an agent card does with a terminal connected to its own, by its MCP tools: list it, run a line and get the
+  // screen it left, type without waiting, read the screen. The line runs in the named card only, and a terminal it is
+  // not connected to is refused with nothing written.
+  const agentC = await agentOf(createdC.id)
+  const [listedC, noteReadC, askedC, strangerC] = await tools(agentC, [['list', {}], ['note_read', { note: 'Nota #2' }], ['ask', { target: 'Terminal #2', text: "'ASKED_' + (6*7)", wait_seconds: 30 }], ['ask', { target: 'Terminal #3', text: "'ASKED_' + (6*7)", wait_seconds: 5 }]])
+  if (listedC.error || !listedC.text.includes('Terminal #2') || !listedC.text.includes('Nota #2') || listedC.text.includes('Terminal #3')) throw new Error('Lista do card de agente: ' + JSON.stringify(listedC))
+  if (noteReadC.error || !noteReadC.text.includes('marca da nota dois')) throw new Error('note_read pelo nome numerado: ' + JSON.stringify(noteReadC))
+  if (askedC.error || !askedC.text.includes('ASKED_42')) throw new Error('ask no terminal ligado: ' + JSON.stringify(askedC))
+  if (!strangerC.error || !strangerC.text.includes('não está conectado')) throw new Error('ask num terminal sem conexão não foi recusado: ' + JSON.stringify(strangerC))
+  if (!(await screenOf(shellC2.data.sessionId)).includes('ASKED_42') || (await screenOf(shellC3.data.sessionId)).includes('ASKED_')) throw new Error('ask "Terminal #2" não rodou no card certo')
+  const [longC] = await tools(agentC, [['send', { target: 'Terminal #2', text: 'ping -n 120 127.0.0.1' }]])
+  if (longC.error) throw new Error('send no terminal ligado: ' + JSON.stringify(longC))
   await until('ping longo rodando no Terminal #2', async () => /(Reply from|Resposta de) 127\.0\.0\.1/.test(await screenOf(shellC2.data.sessionId)), 30000)
-    .catch(async error => { throw new Error(`${error.message}: ${(await screenC()).slice(-400)} | #2: ${(await screenOf(shellC2.data.sessionId)).slice(-400)}`) })
-  await page.evaluate(async id => { await window.stcore.input(id, "$r = stcore ask 'Terminal #2' --raw '\\x03' 2>&1; 'CRAW_' + $LASTEXITCODE + '_' + ([string]$r -match 'recorded on request')\r") }, shellC.data.sessionId)
-  await until('raw \\x03 aceito e registrado no pedido', async () => (await screenC()).includes('CRAW_0_True'), 20000)
-    .catch(async error => { throw new Error(`${error.message}: ${(await screenC()).slice(-600)}`) })
-  await page.evaluate(async id => { await window.stcore.input(id, "'BACK_' + (6*7)\r") }, shellC2.data.sessionId)
-  await until('ping interrompido: o Terminal #2 voltou ao prompt', async () => (await screenOf(shellC2.data.sessionId)).includes('BACK_42'), 20000)
-  const plantedRaw = randomUUID(), plant = new DatabaseSync(resolve(directory, 'workspace.sqlite'), { timeout: 5000 })
-  plant.prepare("INSERT INTO agent_requests(id,origin,target,body,body_hash,delivery_state,outcome,created_at,target_binding) VALUES(?,?,?,'x','x','injected_unconfirmed','unknown',?,?)").run(plantedRaw, shellC.data.sessionId, shellC2.data.sessionId, Date.now(), JSON.stringify({ workspaceId: workspaceC, nodeId: shellC2.id }))
-  await page.evaluate(async id => { await window.stcore.input(id, "$r = stcore ask 'Terminal #2' --raw 'RAWNO\\n' 2>&1; 'CINFLIGHT_' + ([string]$r -match 'delivery_in_flight')\r") }, shellC.data.sessionId)
-  await until('raw recusado com entrega não resolvida', async () => (await screenC()).includes('CINFLIGHT_True'), 20000)
-    .finally(() => { plant.prepare('DELETE FROM agent_requests WHERE id=?').run(plantedRaw); plant.close() })
-  if ((await screenOf(shellC2.data.sessionId)).includes('RAWNO')) throw new Error('raw recusado escreveu no alvo')
-  // F (plano-migracao T): `stcore terminal create --preset shell` from a card opens a card connected only to it; a
-  // layout save from the renderer afterwards (a rename in the UI) keeps both; the creator's `ask` reaches the new card.
-  await page.evaluate(async id => { await window.stcore.input(id, "$c = stcore terminal create --preset shell --name Criado 2>&1; 'CCREATE_' + $LASTEXITCODE\r") }, shellC.data.sessionId)
-  await until('terminal create respondeu', async () => (await screenC()).includes('CCREATE_0'), 30000)
-    .catch(async error => { throw new Error(`${error.message}: ${(await screenC()).slice(-600)}`) })
-  await inC('Criado').waitFor()
-  await inC('Nota').getByRole('button', { name: 'Renomear Nota', exact: true }).press('Enter')
-  await page.getByRole('textbox', { name: 'Nome do card' }).fill('Nota F')
-  await page.keyboard.press('Enter')
-  await until('renome salvo pelo renderer', async () => (await titlesC()).includes('Nota F'))
-  const layoutC = await page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id).layout, workspaceC), createdC = layoutC.nodes.find(node => node.data.title === 'Criado')
-  const createdEdges = layoutC.edges.filter(edge => edge.source === createdC?.id || edge.target === createdC?.id)
-  if (!createdC || createdEdges.length !== 1 || ![createdEdges[0].source, createdEdges[0].target].includes(shellC.id) || !await inC('Criado').count()) throw new Error('Card criado ou sua aresta não sobreviveram ao layout:save atrasado: ' + JSON.stringify(layoutC))
-  await page.evaluate(async id => { await window.stcore.input(id, "$a = stcore ask Criado \"'MADE_' + (6*7)\" --timeout-ms 30000 2>&1; 'CMADE_' + ([string]$a -match 'MADE_42')\r") }, shellC.data.sessionId)
-  await until('stcore ask ao card criado responde', async () => (await screenC()).includes('CMADE_True'), 40000)
-    .catch(async error => { throw new Error(`${error.message}: ${(await screenC()).slice(-600)}`) })
-  // F (plano-migracao S): the label follows what the (fake) agent declares by OSC 7501: idle while its screen keeps
-  // changing; working as declared; back at the prompt the report is gone.
-  const createdSession = createdC.data.sessionId, agentC = () => page.evaluate(({ workspace, node }) => window.stcore.queue(workspace, node), { workspace: workspaceC, node: createdC.id })
-  await page.evaluate(id => window.stcore.input(id, 'codex\r'), createdSession)
-  await until('agente falso no card criado', async () => (await agentC()).agent?.preset === 'codex', 20000)
-  const fakeC = (await agentC()).agent.binding.agentId, emit = text => writeFileSync(resolve(agentOut, `emit-${fakeC}`), text)
-  const labelC = async marker => { await page.evaluate(async ({ id, marker }) => { await window.stcore.input(id, `$l = @(stcore list --json | ConvertFrom-Json | Where-Object title -eq 'Criado'); '${marker}_' + $l[0].state + '_'\r`) }, { id: shellC.data.sessionId, marker }); let found; await until(`rótulo ${marker}`, async () => !!(found = (await screenC()).match(new RegExp(`${marker}_(\\w+)_`))), 20000); return found[1] }
-  emit('\x1b]7501;state=idle\x1b\\TICK_0\r\n')
-  await until('relato idle lido pelo agente falso', async () => !existsSync(resolve(agentOut, `emit-${fakeC}`)))
-  const ticking = setInterval(() => { try { emit(`TICK_${Date.now()}\r\n`) } catch {} }, 250)
-  let idleLabel
-  try { await page.waitForTimeout(1500); idleLabel = await labelC('CIDLE') } finally { clearInterval(ticking) }
-  if (idleLabel !== 'idle') throw new Error('Relato idle com a tela mudando não deu idle: ' + idleLabel + ' ' + (await screenC()).slice(-900))
-  emit('\x1b]7501;state=working\x1b\\')
-  await page.waitForTimeout(1500)
-  if (await labelC('CWORK') !== 'working') throw new Error('Relato working não deu working')
-  await page.evaluate(id => window.stcore.input(id, '\x03'), createdSession)
-  await until('agente falso do card criado encerrado', async () => !(await agentC()).agent, 20000)
-  // Without the report the shell's label is the screen's hash again: idle once it settles.
-  let clears = 0
-  await until('relato limpo na volta ao prompt', async () => await labelC(`CCLEAR${++clears}`) === 'idle', 20000)
-    .catch(async error => { throw new Error(`${error.message}: ${(await screenC()).slice(-900)}`) })
+  const [checkedC, runningC] = await tools(agentC, [['check', { target: 'Terminal #2' }], ['list', {}]])
+  if (checkedC.error || !/(Reply from|Resposta de) 127\.0\.0\.1/.test(checkedC.text) || !/Terminal #2.*running/.test(runningC.text)) throw new Error('check no terminal ligado: ' + JSON.stringify({ checkedC, runningC }))
+  // The person takes it back: Ctrl+C, and for a moment the agent is refused.
+  await page.evaluate(async id => { await window.stcore.input(id, '\x03') }, shellC2.data.sessionId)
+  const [humanC] = await tools(agentC, [['send', { target: 'Terminal #2', text: "'HUMANO_' + 1" }]])
+  if (!humanC.error || !humanC.text.includes('human_control')) throw new Error('send logo depois de a pessoa digitar: ' + JSON.stringify(humanC))
+  await until('o Terminal #2 voltou ao prompt', async () => (await tools(agentC, [['list', {}]]))[0].text.match(/Terminal #2.*idle/), 20000)
   // Uso das IAs (U4): the factory card in C, granted in its dialog, shows the two fake providers; a change of the
   // fake source arrives as a 'usage' event and the session ring moves (20% → 75%, the main color past 60).
   for (let i = 0; i < 2; i++) await zoomOut.click()
@@ -2429,7 +2178,7 @@ try {
   const usageFrame = page.frameLocator(`.workspace-canvas:not([hidden]) iframe.component-view[data-component-instance="${await usageCard.locator('iframe.component-view').getAttribute('data-component-instance')}"]`)
   await until('Uso das IAs mostra dois providers', async () => await usageFrame.locator('section.ai').count() === 2, 20000)
   const sessionRing = usageFrame.locator('section.ai[data-provider=claude] .rg[role=img]').first()
-  if (await sessionRing.getAttribute('aria-label') !== 'sessão 20%' || !(await usageFrame.locator('section.ai[data-provider=claude] .rv i').allTextContents()).includes('Fable')) throw new Error('Anel da sessão do Claude inconsistente: ' + await sessionRing.getAttribute('aria-label'))
+  if (await sessionRing.getAttribute('aria-label') !== 'sessão 80% restante' || !(await usageFrame.locator('section.ai[data-provider=claude] .rv i').allTextContents()).includes('Fable')) throw new Error('Anel da sessão do Claude inconsistente: ' + await sessionRing.getAttribute('aria-label'))
   // U5: the observed charts (the line in two runs, 7 bars with 6 absent) and the first day's note; Codex has none.
   const claudeSection = usageFrame.locator('section.ai[data-provider=claude]')
   if (await claudeSection.locator('svg.sp path.ln').count() !== 2 || await claudeSection.locator('.bars i').count() !== 7 || await claudeSection.locator('.bars i.none').count() !== 6
@@ -2438,9 +2187,9 @@ try {
   // An update changes the section that is there (no rebuild, so no blink): a mark left on its nodes survives it.
   await claudeSection.evaluate(node => { node.dataset.kept = '1'; node.querySelector('.rg').dataset.kept = '1' })
   writeFileSync(usageFake, JSON.stringify(usageState(75)))
-  await until('anel muda com o evento usage', async () => await sessionRing.getAttribute('aria-label') === 'sessão 75%' && (await sessionRing.getAttribute('class')).includes('mid'), 20000)
+  await until('anel muda com o evento usage', async () => await sessionRing.getAttribute('aria-label') === 'sessão 25% restante' && (await sessionRing.getAttribute('class')).includes('mid'), 20000)
   if (await claudeSection.getAttribute('data-kept') !== '1' || await sessionRing.getAttribute('data-kept') !== '1') throw new Error('Uso das IAs reconstruiu a seção numa atualização')
-  await until('o número do anel conta até o valor', async () => await sessionRing.locator('.rv b').textContent() === '75%', 5000)
+  await until('o número do anel conta até o valor', async () => await sessionRing.locator('.rv b').textContent() === '25%', 5000)
   for (let i = 0; i < 2; i++) await zoomIn.click()
   // Trello T2 (§6.4 §17): creating the card opens its dialog on Chaves (required secret in parts missing); the two parts
   // are joined by the host into the header the fake API checks; after the grants the board renders from one GET, the
@@ -2534,17 +2283,16 @@ try {
   await page.keyboard.press('Enter')
   await until('Abrir no Trello chegou ao abridor do host', async () => existsSync(openFake) && readFileSync(openFake, 'utf8').includes('https://trello.com/c/c1'), 15000)
     .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ state: await openButton.getAttribute('data-state'), urlShown: await firstCard.locator('.url').isVisible() })}`) })
-  // An agent in C (the fake Codex in Criado again): unconnected it is refused; connected it reads the index, asks for
+  // The agent of the card Criado, in C: unconnected it is refused; connected it reads the index, asks for
   // c2's detail and reads task.c2 (a comment that reads like an order stays data); a bad id comes back as a closed code.
-  await page.evaluate(id => window.stcore.input(id, 'codex\r'), createdSession)
-  await until('agente falso de volta no card criado', async () => (await agentC()).agent?.preset === 'codex', 20000)
-  currentAgent = (await agentC()).agent.binding.agentId
+  currentAgent = agentC
   const trelloRead = (...extra) => agentRun(['component', 'read', 'Trello Smoke', ...extra, '--json'])
   const trelloDenied = await trelloRead()
   if (trelloDenied.status === 0 || !(trelloDenied.stdout + trelloDenied.stderr).includes('component_not_connected') || (trelloDenied.stdout + trelloDenied.stderr).includes('Cartão')) throw new Error('Agente sem aresta leu o Trello: ' + JSON.stringify(trelloDenied))
   await activateB('Criado')
-  await actionsB('Criado').getByRole('button', { name: 'Conectar', exact: true }).click()
-  await page.getByRole('menuitem', { name: 'Trello Smoke', exact: true }).click()
+  // Dispatched: the card is near the top, where the canvas's own bar covers its menu.
+  await actionsB('Criado').getByRole('button', { name: 'Conectar', exact: true }).dispatchEvent('click')
+  await page.getByRole('menuitem', { name: 'Trello Smoke', exact: true }).dispatchEvent('click')
   // v2 V1: the new edge reaches the component as a count only.
   await trelloFrame.locator('#exposed', { hasText: '2 tarefas expostas a 1 card ligado' }).waitFor({ timeout: 20000 })
   let trelloValues = null
@@ -2611,7 +2359,7 @@ try {
   const putRefused = await trelloFrame.locator('body').evaluate(origin => window.staticcore.http.request({ url: origin + '/1/cards/c1', method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{"idList":"l1"}' }).then(() => 'enviou', error => String(error && error.message || error)), fixtureOrigin)
   if (!putRefused.includes('component_http_denied') || trello.writes.length !== 1) throw new Error('PUT por http.request com a chave: ' + JSON.stringify({ putRefused, writes: trello.writes }))
   // v2 V5 (§23): Entregar a… on task c2 lists the linked agent card (Criado), the host's band shows the destination and
-  // the fixed text, and after Aprovar the fake agent receives it by the normal message path; the badge says enviada.
+  // the fixed text, and Aprovar hands it to the agent engine, which does not run here: nothing was sent, and it says so.
   const c2 = trelloFrame.locator('.tc[data-card=c2]')
   if (await c2.locator('.tc-h').getAttribute('aria-expanded') !== 'true') await c2.locator('.tc-h').evaluate(node => node.click())
   await c2.getByRole('button', { name: 'Entregar a…', exact: true }).evaluate(node => node.click())
@@ -2622,15 +2370,12 @@ try {
   if (!handoffBand.includes('Entregar a Criado') || !handoffBand.includes('Tarefa Trello') || !handoffBand.includes('task.c2') || handoffBand.includes('Detalhe dois') || !handoffBand.includes('O componente')) throw new Error('Faixa de entrega: ' + handoffBand)
   await page.waitForTimeout(900)
   await band.getByRole('button', { name: 'Aprovar uma vez', exact: true }).click()
-  // The fake agent's screen is never "ready" for the TUI delivery host in this harness (no smoke test reaches a
-  // confirmed delivery to it), so the check stops at the normal queue: one request from the Trello node to the agent,
-  // body = the fixed text, queued; the receipt stays sending and the badge says na fila.
   const trelloNode = await page.evaluate(async () => (await window.stcore.workspaces()).flatMap(w => w.layout.nodes).find(node => node.data.title === 'Trello Smoke').id)
-  let queued = null
-  await until('pedido do Trello na fila do agente', async () => { queued = (await agentC()).requests.find(row => row.origin === trelloNode); return queued?.deliveryState === 'queued' }, 20000)
-    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ receipts: await trelloFrame.locator('body').evaluate(() => window.staticcore.actions.receipts()).catch(String), agent: await agentC() })}`) })
-  if (queued.target !== currentAgent) throw new Error('entrega para outro alvo: ' + JSON.stringify(queued))
-  await until('selo na fila de Criado', async () => (await c2.locator('.ho-badge').textContent().catch(() => '')) === 'na fila de Criado', 20000)
+  await until('selo não enviada a Criado', async () => /^não enviada a Criado/.test(await c2.locator('.ho-badge').textContent().catch(() => '')), 20000)
+    .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify({ badge: await c2.locator('.ho-badge').textContent().catch(String), receipts: await trelloFrame.locator('body').evaluate(() => window.staticcore.actions.receipts()).catch(String) })}`) })
+  const handedOver = new DatabaseSync(resolve(directory, 'workspace.sqlite'), { readOnly: true, timeout: 5000 })
+  const handRow = handedOver.prepare('SELECT target, outcome, reason FROM agent_requests WHERE origin=?').get(trelloNode); handedOver.close()
+  if (handRow?.target !== agentC.env.STCORE_SESSION || handRow.outcome !== 'failed' || handRow.reason !== 'engine_unavailable') throw new Error('Pedido da entrega: ' + JSON.stringify(handRow))
   if (!(await trelloFrame.locator('#exposed').textContent()).includes('com detalhe')) throw new Error('entregar não fixou a tarefa')
   // v2 V6 (§24): a note linked to the Trello card; Copiar para nota… lists it, the band shows the note and the exact
   // Markdown; the user edits the note while the band waits; after Aprovar the block is appended to the end and the
@@ -2772,5 +2517,5 @@ try {
   if (errors.length) throw new Error(errors.join('\n'))
 } finally { await application.close(); fixture.close() }
 historyUntouched()
-writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot auto-resume after restart with remembered edge (A3, STCORE_NO_AUTORUN)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'stcore send queued for the TUI delivery host (A5b)', 'dev fixture capture refuses a non-idle screen and a foreign binding (6.2)', 'two projects: hidden terminals keep running, stcore list per workspace, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'File cards (Arquivo F1): a text PDF and a TXT from main\'s picker beside the Portal, each in an isolated preview (canvas + text layer, numbered virtualized lines), zoom, accent-folding search with its result list going to the page, line navigation, fitted to the width on open and refitted on maximize/restore until a manual zoom, the user\'s theme in the preview, the current hit marked and counted (n/N), a PDF without text says so in the card band (F1b), no Duplicar, Remover through main stays removed','File CLI (Arquivo F2): linked fake agent reads PDF by page, TXT by line, and a PDF without text, with processing, signed continuation, hidden isolated renderer and denial after edge removal', 'File CLI (Arquivo F6): XLSX sheets and dimensions, row cursors, saved formula values and missing caches, cell observation, frozen proposal diff over IPC and original intact', 'File notes card side (Arquivo F5): Observações counts and lists the agent\'s note as text with author and line, the person adds one at the line on screen and removes it with confirmation, Pedir ao agente lists the linked Terminal and shows main\'s exact message before sending', 'File XLSX card side (Arquivo F6): the generated workbook as a read-only grid with the notice and Abrir no Excel, sheets as the bar\'s unit and tabs, a merge drawn as one box, a formula without saved value marked, a hit on the second sheet listed as Resumo!A1, a cell picked in the grid shows formula and saved value apart and anchors an observation (Célula Vendas!B3) whose click goes back to it; a CSV drop is refused naming Excel', 'File proposals (Arquivo F4): the fake agent copies and proposes a TXT and a DOCX by the CLI; the card band names the agent, Proposta shows it in its own isolated preview and Original goes back, the save keeps bytes and Zone.Identifier, Descartar with confirmation in the card drops it and leaves the original untouched','grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, granted on connecting with no dialog, band, Interromper revokes, new agent in the same card inherits (B3.3b, 5.30b)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight (B2 part 2)', 'studio: Novo componente from the Olá template, preview connected with settings and theme.get, console relay, CodeMirror typing + Ctrl+S reloads the preview, preview CSP blocks an outside fetch and its self-navigation is refused (same instance, revoked), export by IPC, import under another id through the review screen, closing ends the preview (T8)', 'component exposes (E4): Olá exposes contador and saudacao, the agent connected by an edge reads them with stcore component list/read (text, --json envelope untrusted:true, --key, stcore list section), component_not_connected revealing nothing without the edge and after removing it, Recarregar clears and the old binding fails (component_document_changed), the studio preview is never listed', 'component messages (Mensagens M4, §14): the connected agent sends text by name (shown by Olá) and --data {contador:7} by binding (read back by component read), a parallel burst gets component_limit_exceeded without the payload, the old binding after Recarregar is component_document_changed, the studio preview takes Enviar mensagem de teste (from Teste) and never a CLI send, no edge is component_not_connected, a manifest without messages is component_not_accepting and declared without on(message) is component_not_listening', 'card indicators (Acabamentos A1, §15): none without an edge, expose and messages buttons (counts only) with it, opening the dialog on Agentes, gone when the edge is removed', 'switch card to the copy (C1): Editar duplicates Tarefas with origin, the studio notice, Usar cópia… and Voltar ao original in the card menu open new instances, the grant is not copied and the original keeps its own, an imported package drops origin (shown in the review) and is not offered as a copy', 'draft in the preview (B1/B2): Ctrl+Shift+Enter shows the unsaved file in the preview with the disk untouched, Ctrl+S clears the band, an invalid draft manifest blocks the preview and Ver última prévia válida resumes', 'unique card names (N3): two Shell presets are Terminal and Terminal #2, renaming to another card\'s name in other case is refused in the card and by card:rename, Duplicar Terminal #2 gives Terminal #3, two new notes are Nota and Nota #2, the numbered name in quotes reaches the right connected note (stcore note read / list) and the right Shell (stcore ask "Terminal #2" runs the line there and replies)', 'Trello (T2): creating the card opens Chaves for the required secret in parts, the host joins key and token into the header the fake API checks, board picked from the list, columns, plain-text title and description, overdue/checklist/member, meus filter, truncated answer keeps the board marked desatualizado, 401 stops with its state', 'Trello (T3/T4): Abrir no Trello through staticcore.open (fake opener), an unconnected agent gets component_not_connected, the connected one reads status/board/index, asks detail by component send and reads task.<id>, a bad id is a closed code in requests, losing access clears the expose', 'Trello (T5): queue has the user tasks by due date, after a board change and an agent refresh changes says moved and created, queue and the Minha fila view follow', 'Trello v2 V1: search folds accents and needs every word, the footer says N tarefas expostas a M terminais ligados with M from readers (0, then 1 after the edge)', 'Trello v2 V3: an agent proposes move by stcore component act, the host band over the card shows the action, PUT and built path and the params, Aprovar starts disabled, Esc denies with no request, Aprovar uma vez makes exactly one PUT with the write token (use actions) and the body, repeating the request id returns the confirmed receipt with no second PUT', 'Trello v2 V4: the factory manifest\'s write token in parts and actions; after the confirmed move the component re-reads the board and c1 is in Feito; a PUT by http.request with the one GET-only key is component_http_denied with nothing sent', 'Trello v2 V5: Entregar a… lists the linked agent card, the host band shows the destination and the fixed text (no description), after Aprovar it enters the agent\'s normal message queue with the Trello node as origin, the task is pinned and the badge says na fila de Criado', 'Trello v3 W3: one key for reading and writing, the factory preset refused for a user package', 'Trello v3 W2+W4: grants by the host API (stale revision refused), create from the list footer with no band (POST, idList in the query, exact body, the new card opened from the returned id), an agent move with no band after both scope GETs, a list of another board refused with nothing sent, archive and Desfazer (closed=true/false), delete asks the band without the switch (iframe and agent, Esc sends nothing) and goes straight with Excluir sem perguntar, revoked grants go back to the band', 'Trello v2 V6: Copiar para nota… lists the linked note, the band shows the note and the exact Markdown, the user edits the note during the wait, after Aprovar the block is appended at the end and the edit is kept, the badge says copiada', 'real PowerShell history untouched'], errors }, null, 2))
+writeFileSync(resolve(directory, 'result.json'), JSON.stringify({ passed: true, cases: ['note persist', 'shell Unicode', 'real keyboard input', 'card names', 'boot reopens the terminals, and cards saved with a terminal agent open as plain ones (typed, not entered)', 'card menu keys stay in the menu (A2)','remove ended card', 'workspace switch', 'renderer reload', 'terminal stop', 'window close ends process trees, saves layout, marks app_restarted', 'draw component area (A1a)', 'terminal and note options (A1b)', 'startup run on create and reopen (A1c, STCORE_NO_AUTORUN)', 'two projects: hidden terminals keep running, rename, close, reopen, remove (A4)', 'Portal card: local page by the URL bar, back/forward, data.url by main, policy refusal, zoom inside the card, kept across workspaces (B3.3a)', 'File cards (Arquivo F1): a text PDF and a TXT from main\'s picker beside the Portal, each in an isolated preview (canvas + text layer, numbered virtualized lines), zoom, accent-folding search with its result list going to the page, line navigation, fitted to the width on open and refitted on maximize/restore until a manual zoom, the user\'s theme in the preview, the current hit marked and counted (n/N), a PDF without text says so in the card band (F1b), no Duplicar, Remover through main stays removed','File CLI (Arquivo F2): linked agent card reads PDF by page, TXT by line, and a PDF without text, with processing, signed continuation, hidden isolated renderer and denial after edge removal', 'File CLI (Arquivo F6): XLSX sheets and dimensions, row cursors, saved formula values and missing caches, cell observation', 'File notes card side (Arquivo F5): Observações counts and lists the agent\'s note as text with author and line, the person adds one at the line on screen and removes it with confirmation, Pedir ao agente lists the linked agent card and shows main\'s exact message before sending', 'File XLSX card side (Arquivo F6): the generated workbook as a read-only grid with the notice and Abrir no Excel, sheets as the bar\'s unit and tabs, a merge drawn as one box, a formula without saved value marked, a hit on the second sheet listed as Resumo!A1, a cell picked in the grid shows formula and saved value apart and anchors an observation (Célula Vendas!B3) whose click goes back to it; a CSV drop is refused naming Excel', 'grid mode: same terminal, Portal and connection, slots saved, off-grid swap, canvas positions restored (B1)', 'agent drives the Portal: stcore portal list/navigate/read/type/click, granted on connecting with no dialog, band, Interromper, another conversation of the card has it and a deleted one is refused (B3.3b, 6.10)', 'custom component "Olá": installed by copying, created from the menu, handshake and port through main, reload on a file change, no CSP violation (B2 part 1)', 'component permissions: factory components win their ids, nothing allowed before a decision, storage granted in the dialog and set/get surviving the card reload, network denied until its origin is allowed, redirect followed by main, revocation cuts a request in flight (B2 part 2)', 'studio: Novo componente from the Olá template, preview connected with settings and theme.get, console relay, CodeMirror typing + Ctrl+S reloads the preview, preview CSP blocks an outside fetch and its self-navigation is refused (same instance, revoked), export by IPC, import under another id through the review screen, closing ends the preview (T8)', 'component exposes (E4): Olá exposes contador and saudacao, the agent connected by an edge reads them with stcore component list/read (text, --json envelope untrusted:true, --key, stcore list section), component_not_connected revealing nothing without the edge and after removing it, Recarregar clears and the old binding fails (component_document_changed), the studio preview is never listed', 'component messages (Mensagens M4, §14): the connected agent sends text by name (shown by Olá) and --data {contador:7} by binding (read back by component read), a parallel burst gets component_limit_exceeded without the payload, the old binding after Recarregar is component_document_changed, the studio preview takes Enviar mensagem de teste (from Teste) and never a CLI send, no edge is component_not_connected, a manifest without messages is component_not_accepting and declared without on(message) is component_not_listening', 'card indicators (Acabamentos A1, §15): none without an edge, expose and messages buttons (counts only) with it, opening the dialog on Agentes, gone when the edge is removed', 'switch card to the copy (C1): Editar duplicates Tarefas with origin, the studio notice, Usar cópia… and Voltar ao original in the card menu open new instances, the grant is not copied and the original keeps its own, an imported package drops origin (shown in the review) and is not offered as a copy', 'draft in the preview (B1/B2): Ctrl+Shift+Enter shows the unsaved file in the preview with the disk untouched, Ctrl+S clears the band, an invalid draft manifest blocks the preview and Ver última prévia válida resumes', 'unique card names (N3): two terminals are Terminal and Terminal #2, renaming to another card\'s name in other case is refused in the card and by card:rename, Duplicar Terminal #2 gives Terminal #3, two new notes are Nota and Nota #2, an agent card made by its form reaches by the numbered name the right note and terminal through its MCP server: list, ask, send, check, refused without an edge or while the person types', 'Trello (T2): creating the card opens Chaves for the required secret in parts, the host joins key and token into the header the fake API checks, board picked from the list, columns, plain-text title and description, overdue/checklist/member, meus filter, truncated answer keeps the board marked desatualizado, 401 stops with its state', 'Trello (T3/T4): Abrir no Trello through staticcore.open (fake opener), an unconnected agent gets component_not_connected, the connected one reads status/board/index, asks detail by component send and reads task.<id>, a bad id is a closed code in requests, losing access clears the expose', 'Trello (T5): queue has the user tasks by due date, after a board change and an agent refresh changes says moved and created, queue and the Minha fila view follow', 'Trello v2 V1: search folds accents and needs every word, the footer says N tarefas expostas a M terminais ligados with M from readers (0, then 1 after the edge)', 'Trello v2 V3: an agent proposes move by stcore component act, the host band over the card shows the action, PUT and built path and the params, Aprovar starts disabled, Esc denies with no request, Aprovar uma vez makes exactly one PUT with the write token (use actions) and the body, repeating the request id returns the confirmed receipt with no second PUT', 'Trello v2 V4: the factory manifest\'s write token in parts and actions; after the confirmed move the component re-reads the board and c1 is in Feito; a PUT by http.request with the one GET-only key is component_http_denied with nothing sent', 'Trello v2 V5: Entregar a… lists the linked agent card, the host band shows the destination and the fixed text (no description), after Aprovar without the engine nothing is sent, the row is failed (engine_unavailable), the task is pinned and the badge says não enviada', 'Trello v3 W3: one key for reading and writing, the factory preset refused for a user package', 'Trello v3 W2+W4: grants by the host API (stale revision refused), create from the list footer with no band (POST, idList in the query, exact body, the new card opened from the returned id), an agent move with no band after both scope GETs, a list of another board refused with nothing sent, archive and Desfazer (closed=true/false), delete asks the band without the switch (iframe and agent, Esc sends nothing) and goes straight with Excluir sem perguntar, revoked grants go back to the band', 'Trello v2 V6: Copiar para nota… lists the linked note, the band shows the note and the exact Markdown, the user edits the note during the wait, after Aprovar the block is appended at the end and the edit is kept, the badge says copiada', 'real PowerShell history untouched'], errors }, null, 2))
 console.log(`SMOKE PASS ${directory}`)

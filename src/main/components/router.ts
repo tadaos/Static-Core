@@ -225,7 +225,7 @@ export class ComponentRouter {
       connection.timers.set(topic, setTimeout(() => { void this.emit(connection, topic) }, 100))
     }
   }
-  // v2 V1 (§20): the workspace's layout was saved (an edge or a terminal card added or removed): its subscribed
+  // v2 V1 (§20): the workspace's layout was saved (an edge or an agent card added or removed): its subscribed
   // instances get the readers count again, sent only when it changed.
   readersChanged(workspaceId: string) {
     this.notify(workspaceId, 'readers')

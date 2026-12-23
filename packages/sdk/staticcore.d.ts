@@ -101,7 +101,7 @@ export interface ComponentEventValue {
   workspace: { id: string, name: string, cwd?: string }
   settings: Record<string, unknown>
   usage: ComponentUsageState
-  // How many terminal and agent cards are linked to this card (never who).
+  // How many agent cards are linked to this card (never who).
   readers: { count: number }
   // This card's receipts, newest first.
   actions: ComponentActionReceipt[]
@@ -120,7 +120,7 @@ export interface StaticCore {
   agents: { targets(): Promise<ComponentDispatchTarget[]>, dispatch(target: string, text: string, requestId?: string): Promise<ComponentActionReceipt> }
   // requests.notes (§24): the notes linked to this card and a text (up to 8 KiB) proposed for the end of one.
   notes: { targets(): Promise<ComponentNoteTarget[]>, append(target: string, text: string, requestId?: string): Promise<ComponentActionReceipt> }
-  // No grant: how many terminal and agent cards are linked to this card (0 in the studio preview).
+  // No grant: how many agent cards are linked to this card (0 in the studio preview).
   readers: { get(): Promise<{ count: number }> }
   // §22: propose an action declared in the manifest's actions (only inside a user gesture; grant action:<key>); the
   // host's band approves each use. receipts(): this card's receipts.

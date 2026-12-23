@@ -1,8 +1,8 @@
 import { app, dialog, session, shell } from 'electron'
 import { join } from 'node:path'
-import { FileAgentRequestPreviewInput, FileAgentRequestRef, FileAskAgentInput, FileCommentCreateInput, FileCommentDeleteInput, FileDropInput,
+import { FileAgentRequestPreviewInput, FileAskAgentInput, FileCommentCreateInput, FileCommentDeleteInput, FileDropInput,
   FileOpenInput, FileProposalInput, FileRef, FileReserveViewInput, FileSavedCopyInput, FileViewBinding, FileViewCommandInput,
-  fileCliError, type FileAgentTarget } from '../../../packages/protocol/file'
+  type FileAgentTarget } from '../../../packages/protocol/file'
 import { validateSelection } from '../files/paths'
 import { FileRecords } from '../files/records'
 import { FileCards } from '../files/service'
@@ -60,13 +60,8 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
     publishWindows: (...args) => helper.publish(...args),
     validateRequest: (...args) => agentRequests.validateResponse(...args),
     revokeView: (ref, id) => views.revoke(ref, id),
-    grant: actor => {
-      const agent = core.registry.get(actor.agentId)
-      if (!agent.workRoot) return
-      const node = store.workspace(actor.workspaceId).layout.nodes.find(node =>
-        node.type === 'terminal' && node.data.sessionId === (agent.shellId ?? agent.id))
-      return { root: agent.workRoot, author: { id: agent.id, name: node?.data.title ?? agent.provider } }
-    }
+    // No agent has a folder to edit a copy in: the ones that had it ran in terminals.
+    grant: () => undefined
   })
   const anchors = new FileAnchors(cards, jobs)
   const comments = new FileComments({
@@ -79,17 +74,9 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
     cards.editing(ref)
     return store.workspace(ref.workspaceId).layout.nodes.flatMap(node => {
       // Contrato 6.7: an agent card linked to the File card is a target through its card session (engine-access.ts).
-      if (node.type === 'agent') {
-        const card = registry.engineSession(ref.workspaceId, node.id)
-        return card && requests.connected(ref.nodeId, card.id) ? [{ nodeId: node.id, agentId: card.id, generation: card.generation, name: node.data.title }] : []
-      }
-      if (node.type !== 'terminal' || !node.data.sessionId) return []
-      try {
-        const agent = registry.agentForCard(node.data.sessionId)
-        if (!agent || agent.providerChanged || (agent.provider === 'pwsh' && !agent.rawPreset) || !registry.invocationEligible(agent.id) ||
-          !requests.connected(ref.nodeId, agent.id)) return []
-        return [{ nodeId: node.id, agentId: agent.id, generation: agent.generation, name: node.data.title }]
-      } catch { return [] }
+      const card = node.type === 'agent' ? registry.engineSession(ref.workspaceId, node.id) : undefined
+      if (card && requests.connected(ref.nodeId, card.id)) return [{ nodeId: node.id, agentId: card.id, generation: card.generation, name: node.data.title }]
+      return []
     })
   }
   const agentRequests = new FileAgentRequests({
@@ -97,8 +84,7 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
     title: ref => store.workspace(ref.workspaceId).layout.nodes.find(node => node.id === ref.nodeId)?.data.title ?? ref.nodeId,
     agentName: (workspaceId, nodeId) => store.workspace(workspaceId).layout.nodes.find(node =>
       node.id === nodeId && (node.type === 'terminal' || node.type === 'agent'))?.data.title ?? 'Agente',
-    send: (input, body) => dispatcher.fileDispatch(input, body),
-    engine: agentId => { try { return !!registry.get(agentId).engineConversation } catch { return false } }
+    send: (input, body) => dispatcher.fileDispatch(input, body)
   })
   const stopRequestChanges = requests.watchBoundChanges((nodeId, workspaceId) => {
     const ref = { workspaceId, nodeId }
@@ -116,10 +102,7 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
     edit: (...args) => proposals.edit(...args),
     comment: (actor, ref, input, authorized) => {
       const agent = registry.get(actor.agentId)
-      if (!registry.invocationEligible(agent.id) || (agent.provider === 'pwsh' && !agent.rawPreset))
-        return fileCliError('file_unauthorized')
-      const node = store.workspace(ref.workspaceId).layout.nodes.find(node => agent.engineConversation ? node.type === 'agent' && node.id === agent.engineNode :
-        node.type === 'terminal' && node.data.sessionId === (agent.shellId ?? agent.id))
+      const node = store.workspace(ref.workspaceId).layout.nodes.find(node => node.type === 'agent' && node.id === agent.engineNode)
       return comments.cli(ref, input, { kind: 'agent', id: agent.id, name: node?.data.title ?? agent.provider }, authorized)
     }
   })

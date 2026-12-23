@@ -10,13 +10,12 @@ import type { Core } from './core'
 import type { Launches } from './launches'
 import type { Services } from './dispatcher'
 
-// The live, current agent of its card: same workspace and generation, an invocation still its shell's active one, its
-// workspace open and not closing. The Portal's broker and the components' reads (v1.2 §13) judge an actor by it.
+// The live agent of a conversation: same workspace and generation, its workspace open and not closing. The Portal's broker
+// and the components' reads (v1.2 §13) judge an actor by it.
 export const liveAgent = ({ registry, store }: Core, launches: Launches) => (actor: { workspaceId: string; agentId: string; generation: number }) => {
   try {
     const agent = registry.get(actor.agentId), workspace = store.workspace(actor.workspaceId)
-    const current = !agent.shellId || registry.activeInvocation(agent.shellId)?.id === agent.id
-    return agent.active && current && agent.workspaceId === actor.workspaceId && agent.generation === actor.generation && !workspace.closed && !launches.closing.has(actor.workspaceId)
+    return !!agent.engineConversation && agent.active && agent.workspaceId === actor.workspaceId && agent.generation === actor.generation && !workspace.closed && !launches.closing.has(actor.workspaceId)
   } catch { return false }
 }
 const samePortal =(a: PortalBinding, b: PortalBinding) => a.workspaceId === b.workspaceId && a.portalId === b.portalId && a.instance === b.instance && a.generation === b.generation
@@ -24,7 +23,7 @@ const samePortal =(a: PortalBinding, b: PortalBinding) => a.workspaceId === b.wo
 // Portal cards (§6.3). An agent drives a Portal while its card is connected to the Portal's (5.34): no grant, no
 // confirmation; the edge is the permission.
 export function wirePortalAndEdges(core: Core, launches: Launches, { dispatcher }: Services, attach: WebviewAttach) {
-  const { store, requests, window, registry, handle } = core
+  const { store, requests, window, handle } = core
   // Portal cards (§6.3, B3.3a): PortalViews owns each card's <webview> guest (attach token, partition per workspace,
   // navigation policy). Only a Portal node of an open workspace's saved layout gets one; data.url is main's, written
   // as each navigation commits. Local network: localhost yes, private addresses only by a workspace policy (none yet).
@@ -49,8 +48,7 @@ export function wirePortalAndEdges(core: Core, launches: Launches, { dispatcher 
   portals.lifecycle.onProgress(progress => { if (!window.isDestroyed()) window.webContents.send('portal:progress', progress) })
   // The Portal's current binding: the canonical snapshot, while its instance is not destroyed.
   const currentPortal = (node: PortalNode) => { try { const state = portals.lifecycle.snapshot(node); return state.destroyed ? undefined : state } catch { return undefined } }
-  // The CDP broker (§6.3, B3.2): an agent's command runs while it is the live, current agent of its card (same
-  // workspace and generation; an invocation still its shell's active one), its workspace open, the binding the
+  // The CDP broker (§6.3, B3.2): an agent's command runs while it is live (liveAgent), the binding the
   // Portal's current one, and its card connected to the Portal's.
   const portalBroker = new PortalBroker({
     views: portals,

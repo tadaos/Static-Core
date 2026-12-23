@@ -43,7 +43,7 @@ export class ComponentReadApi {
     usage?: ComponentUsageSource
     // v1.6: opens an https url in the system browser (shell.openExternal). Absent: open is component_permission_denied.
     openExternal?: (url: string) => Promise<void>
-    // v2 V1 (§20): terminal cards linked to (workspace, node) by an edge (exposedReaders). Absent: 0.
+    // v2 V1 (§20): agent cards linked to (workspace, node) by an edge (exposedReaders). Absent: 0.
     readers?: (workspaceId: string, nodeId: string) => number
     // v2 V3 (§22): the host's action proposals (the user's own from the SDK) and this card's receipts.
     actions?: Pick<ComponentActions, 'propose' | 'receipts' | 'grants'>
@@ -109,7 +109,7 @@ export class ComponentReadApi {
         return componentSettingsStatus(manifest?.settings, this.settings(binding, manifest))
       case 'theme.get':
         return this.deps.theme()
-      // v2 V1 (§20): basic, only the count of terminal cards linked to this node (a preview: none).
+      // v2 V1 (§20): basic, only the count of agent cards linked to this node (a preview: none).
       case 'readers.get':
         return this.readers(binding)
       // v2 V3 (§22): the user's own proposal from inside the card (the SDK asks for a user gesture; the host's band

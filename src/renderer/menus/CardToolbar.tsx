@@ -44,10 +44,9 @@ export function useCardMenu({ id, title, end, onRename, onOptions, actions = [],
 // linked to; dragging from a handle onto a card still works), Renomear, Opções (the modal of A1b) and the card's end:
 // a running terminal closes, an ended one is removed, a note asks first. nokey: its keys stay its own (React Flow's
 // node would move the card on an arrow and deselect it on the Escape that closes Conectar).
-// dev: the development-only actions (a delivery fixture's capture), in a menu of their own when there are any.
 // actions: the kind's own (a terminal's Limpar); Duplicar is every card's (§6). Esc leaves the menu with the focus on
 // the card's node (the canvas then ends the selection as before).
-export function CardToolbar({ id, title, active, end, onRename, onOptions, dev = [], actions = [], duplicable = true }: { id: string; title: string; active: boolean; end: End; onRename(): void; onOptions?(): void; dev?: CardMenuItem[]; actions?: { label: string; title: string; run(): void }[]; duplicable?: boolean }) {
+export function CardToolbar({ id, title, active, end, onRename, onOptions, actions = [], duplicable = true }: { id: string; title: string; active: boolean; end: End; onRename(): void; onOptions?(): void; actions?: { label: string; title: string; run(): void }[]; duplicable?: boolean }) {
   const context = useContext(Context)
   const [confirming, setConfirming] = useState(false)
   // Maximizar (plano-maximizar-card): null outside the canvas; in the grid only a card in a slot rises.
@@ -65,7 +64,6 @@ export function CardToolbar({ id, title, active, end, onRename, onOptions, dev =
       <button onClick={() => onOptions ? onOptions() : context.options(id)}>Opções</button>
       {actions.map(action => <button key={action.label} title={action.title} onClick={action.run}>{action.label}</button>)}
       {duplicable && <button title="Cria um card igual ao lado (sem a sessão do agente)" onClick={() => void context.duplicate?.(id)}>Duplicar</button>}
-      {dev.length > 0 && <CardMenu label="Dev" name="Dev" hint="Ações de desenvolvimento" items={dev}/>}
       {confirming
         ? <><button onClick={() => { setConfirming(false); end.run() }}>Confirmar remoção</button><button onClick={() => setConfirming(false)}>Manter</button></>
         : <button onClick={() => end.confirm ? setConfirming(true) : end.run()}>{end.label}</button>}

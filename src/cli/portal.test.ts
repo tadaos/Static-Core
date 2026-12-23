@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
 import { commandExitCode, commandFailureMessage, runCommand } from './commands'
-import type { RpcCall } from '../hooks/dispatch'
+import type { RpcCall } from './client'
 
 it('lists without granting and sends strict portal commands with a bounded transport deadline', async () => {
   const credentials = { pipe: 'pipe', sessionId: randomUUID(), generation: 1, token: 'token' }
@@ -32,13 +32,10 @@ it('lists without granting and sends strict portal commands with a bounded trans
   await expect(runCommand(['portal', 'downloads', ...binding, '--text', 'x'], credentials, call as RpcCall, io)).rejects.toThrow()
   expect(commandExitCode('portal', { ok: false })).toBe(3)
 })
-it('reports failures by command, keeping the ask warning out of Portal failures', () => {
+it('says what a failed Portal command did and what to do next', () => {
   expect(commandFailureMessage('portal', { code: 'portal_timeout', mayHaveActed: true })).toBe('stcore portal: portal_timeout; may have acted; inspect the Portal before retrying\n')
-  expect(commandFailureMessage('portal', { code: 'portal_forbidden', mayHaveActed: false })).not.toMatch(/stcore ask|no confirmed reply/)
   // D51b: the open dialog and how to answer it.
   expect(commandFailureMessage('portal', { code: 'portal_dialog_open', mayHaveActed: false, dialog: { type: 'confirm', message: 'Excluir?' } })).toBe('stcore portal: portal_dialog_open; no action confirmed; the page has a confirm dialog open ("Excluir?"): answer it with stcore portal dialog --accept or --dismiss\n')
   // D51a: the agent learns the format the date field takes.
   expect(commandFailureMessage('portal', { code: 'portal_value_invalid', mayHaveActed: false })).toContain('date 2026-11-30')
-  expect(commandFailureMessage('ask', {})).toContain('stcore check <alvo> e stcore status <id>')
-  expect(commandFailureMessage('ask', {})).toContain('não reenvie automaticamente')
 })

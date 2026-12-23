@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import { commandExitCode, commandOutput, runCommand } from './commands'
 import { commandHelp } from './help'
-import type { RpcCall } from '../hooks/dispatch'
+import type { RpcCall } from './client'
 import type { ComponentListed, ComponentReadResult } from '../../packages/protocol/components'
 
 const credentials = { pipe: 'pipe', sessionId: randomUUID(), generation: 1, token: 'token' }

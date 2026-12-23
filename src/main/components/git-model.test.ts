@@ -274,7 +274,7 @@ describe('components/git', () => {
     const text = M.reviewText('review.mabc1234', 999)
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(1024)
     expect(text).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u)
-    expect(text).toContain('--key review.mabc1234')
+    expect(text).toContain('chave review.mabc1234 ')
   })
 
   it('stores comments and marks and reads them back defensively', () => {

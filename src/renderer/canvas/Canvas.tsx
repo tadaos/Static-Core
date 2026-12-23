@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, MiniMap, ConnectionMode, NodeResizer, Panel, ViewportPortal, applyNodeChanges, useReactFlow, useStore, useStoreApi, useUpdateNodeInternals, type NodeProps, type Viewport } from '@xyflow/react'
-import { GRID_PRESETS, addEmpty, gridLinks, linkTags, neighbor, swap, type GridLink, placeNew, removeCell, takeOut, type Grid, type Side, applyPreset, dropOn, dropZone, equalize, type DropZone, type GridCellRect, layoutTree, placeFromOut, reconcile, resize, splitAt, type CanvasNode, type Gutter, type Tree, type GridPresetKey, type CardGroup, type Layout, type LayoutView, type Preset, type Rect } from '../../../packages/protocol'
+import { GRID_PRESETS, addEmpty, gridLinks, linkTags, neighbor, swap, type GridLink, placeNew, removeCell, takeOut, type Grid, type Side, applyPreset, dropOn, dropZone, equalize, type DropZone, type GridCellRect, layoutTree, placeFromOut, reconcile, resize, splitAt, type CanvasNode, type Gutter, type Tree, type GridPresetKey, type CardGroup, type Layout, type LayoutView, type Rect } from '../../../packages/protocol'
 import { CardGroups, Context, GridBar, GridTags, Maximize, OffGrid, Ports } from '../cards/context'
 import { HEADER_CONTROLS, maximizedRect } from './maximize'
 import { arrange, frameOf, intersects, regroup, shownGroups } from './arrange'
@@ -24,7 +24,7 @@ import { unloadable } from '../cards/Unloadable'
 import { api } from '../api'
 import { importDropped } from '../studio/StudioHost'
 import { cascade, dropError, routeDrop, trackFileDrags } from './file-drop'
-import { ActivityContext, CapabilityEdge, busyPair } from './CapabilityEdge'
+import { CapabilityEdge, LivePairs, busyPair } from './CapabilityEdge'
 
 const osFiles = (event: { dataTransfer: DataTransfer }) => event.dataTransfer.types.includes('Files')
 const onCard = (event: { target: EventTarget }) => event.target instanceof Element && !!event.target.closest('.react-flow__node')
@@ -83,10 +83,10 @@ function Zoom({ minimap, onMinimap }: { minimap: boolean; onMinimap(shown: boole
   </Controls>
 }
 const LINK_FLASH = 1800
-export function Canvas(props: { workspace: string; layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area, preset?: Preset): void }) {
+export function Canvas(props: { workspace: string; layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area): void }) {
   return <ReactFlowProvider><Flow {...props}/></ReactFlowProvider>
 }
-function Flow({ workspace, layout, onChange, connect, create }: { workspace: string; layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area, preset?: Preset): void }) {
+function Flow({ workspace, layout, onChange, connect, create }: { workspace: string; layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area): void }) {
   const [tool, setTool] = useState<ToolKind | null>(null)
   const [active, setActive] = useState<string | null>(null)
   // Maximizar (plano-maximizar-card): the card risen over the canvas, in memory only, never saved. `maximizedRef` is
@@ -101,32 +101,23 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
   // The multiple selection (6.9): never saved, never one card (that is the active one), never beside an active card.
   const [picked, setPicked] = useState<readonly string[]>([])
   const select = (ids: readonly string[]) => { setActive(ids.length === 1 ? ids[0] : null); setPicked(ids.length > 1 ? ids : []) }
-  // The pairs each terminal reports as busy (session ids), with its agent's invocation id, so every pair is read in
-  // card ids for the edges.
-  const [busy, setBusy] = useState<Record<string, { agent: string | null; pairs: readonly string[] }>>({})
-  const report = useCallback((card: string, agent: string | null, pairs: readonly string[]) => setBusy(current => current[card]?.agent === agent && (current[card]?.pairs ?? []).join() === pairs.join() ? current : { ...current, [card]: { agent, pairs } }), [])
-  // L2: main's link activity (one event per message on a connection, ids of nodes or cards' sessions) lights the pair
-  // for 1.8 s, renewed by the next; only this workspace's. Kept as 'from>to' in session ids, like the Filas' pairs.
+  // L2: main's link activity (one event per use of a connection) lights the pair for 1.8 s, renewed by the next; only
+  // this workspace's. Kept as 'from>to' in node ids.
   const [flashed, setFlashed] = useState<readonly string[]>([])
   const nodesNow = useRef(layout.nodes)
   nodesNow.current = layout.nodes
   useEffect(() => {
     const timers = new Map<string, ReturnType<typeof setTimeout>>()
-    const sessionFor = (id: string) => { const node = nodesNow.current.find(node => node.id === id); return node ? String(node.data.sessionId ?? node.id) : id }
     const stop = api.onLinkActivity?.(event => {
       if (event.workspace !== workspace) return
-      const key = `${sessionFor(event.from)}>${sessionFor(event.to)}`
+      const key = `${event.from}>${event.to}`
       clearTimeout(timers.get(key))
       timers.set(key, setTimeout(() => { timers.delete(key); setFlashed(current => current.filter(other => other !== key)) }, LINK_FLASH))
       setFlashed(current => current.includes(key) ? current : [...current, key])
     })
     return () => { stop?.(); for (const timer of timers.values()) clearTimeout(timer); setFlashed([]) }
   }, [workspace])
-  const activity = useMemo(() => {
-    const cardOf = new Map(Object.entries(busy).flatMap(([card, { agent }]) => agent ? [[agent, card] as const] : []))
-    const normalize = (id: string) => cardOf.get(id) ?? id
-    return { live: new Set([...Object.values(busy).flatMap(({ pairs }) => pairs.map(pair => pair.split('>').map(normalize).join('>'))), ...flashed]), report }
-  }, [busy, report, flashed])
+  const live = useMemo(() => new Set(flashed), [flashed])
   useEffect(() => {
     // The canvas's Esc: a maximized card is restored first (and stays active), the next Esc lets it go.
     const leave = (event: KeyboardEvent) => {
@@ -146,7 +137,7 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
     setMaximized(null); select([]); setTool(kind)
   }
   // The canvas's right-click menu (like the Maestri's): Adicionar puts the card at the clicked point in its default
-  // size (a preset's Terminal is created at once, Novo terminal… opens its options), then the view's own toggles.
+  // size (a Terminal's and an agent's options open first), then the view's own toggles.
   const flow = useReactFlow()
   // The saved layout carries no `measured` (the main drops it): a node handed to React Flow without it loses its
   // handle bounds, and they are measured again only when the card's size changes. Until then its handles stay on
@@ -193,11 +184,7 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
     const area = (kind: string) => ({ x: at.x, y: at.y, ...(DEFAULT_SIZE[kind] ?? DEFAULT_SIZE.component) })
     paneMenu.open(event, 'Menu do canvas', [
       { label: 'Adicionar', children: [
-        { label: 'Terminal', children: async () => {
-          const presets = (await api.presets().catch(() => ({ presets: [] }))).presets
-          return [{ label: 'Novo terminal…', onSelect: () => create('terminal', area('terminal')) }, ...(presets.length ? ['separator' as const] : []),
-            ...presets.map(preset => ({ label: preset.label, hint: preset.startup || 'Só o PowerShell', onSelect: () => create('terminal', area('terminal'), preset) }))]
-        } },
+        { label: 'Terminal…', hint: 'PowerShell na pasta do projeto', onSelect: () => create('terminal', area('terminal')) },
         { label: 'Nota', onSelect: () => create('note', area('note')) },
         { label: 'Portal', onSelect: () => create('portal', area('portal')) },
         { label: 'Agente', hint: 'Claude ou Codex pelo motor de agentes', onSelect: () => create('agent', area('agent')) },
@@ -247,15 +234,15 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
   // G3: a header dragged (or a card of the list) onto a zone of the grid. Pointer events on the window; once it moves
   // 6 px a cover over every card body (iframes and xterm keep their events otherwise) shows the zone's preview.
   const [moving, setMoving] = useState<{ zone: DropZone | null } | null>(null)
-  const live = useRef({ all, inner, grid: reconciled.grid, onChange, layout: reconciled })
-  live.current = { all, inner, grid: reconciled.grid, onChange, layout: reconciled }
+  const drag = useRef({ all, inner, grid: reconciled.grid, onChange, layout: reconciled })
+  drag.current = { all, inner, grid: reconciled.grid, onChange, layout: reconciled }
   const press = useRef<{ source: { cell: string } | { node: string }; pointer: number; x: number; y: number; element: Element; active: boolean; cleanup(): void } | null>(null)
   const startMove = (event: React.PointerEvent, source: { cell: string } | { node: string }) => {
     if (event.button !== 0 || press.current || maximizedRef.current !== null) return
     const at = { x: event.clientX, y: event.clientY }, pointer = event.pointerId, element = event.currentTarget
     const zoneAt = (clientX: number, clientY: number) => {
       const box = domNode?.getBoundingClientRect()
-      return box ? dropZone({ x: clientX - box.left, y: clientY - box.top }, live.current.all, live.current.inner) : null
+      return box ? dropZone({ x: clientX - box.left, y: clientY - box.top }, drag.current.all, drag.current.inner) : null
     }
     const move = (next: PointerEvent) => {
       const current = press.current
@@ -272,7 +259,7 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
       if (!current || (next && next.pointerId !== pointer)) return
       current.cleanup()
       if (!next || !current.active) return
-      const zone = zoneAt(next.clientX, next.clientY), { grid: shownGrid, layout: base, onChange: save } = live.current
+      const zone = zoneAt(next.clientX, next.clientY), { grid: shownGrid, layout: base, onChange: save } = drag.current
       // The click that follows a drag (a list item) must not also act.
       window.addEventListener('click', swallow, { capture: true, once: true }); setTimeout(() => window.removeEventListener('click', swallow, true), 0)
       if (!zone || !shownGrid) return
@@ -309,9 +296,9 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
     const right = layout.nodes.reduce((edge, node) => Math.max(edge, node.position.x + (node.width ?? 300)), 0)
     return { x: Math.round(right + 40), y: 0, ...(DEFAULT_SIZE[kind.startsWith('component:') ? 'component' : kind] ?? DEFAULT_SIZE.component) }
   }
-  const createIn = (kind: ToolKind, cell: string | null, preset?: Preset) => {
+  const createIn = (kind: ToolKind, cell: string | null) => {
     intent.current = cell ? { cell, known: new Set(layout.nodes.map(node => node.id)) } : null
-    create(kind, canvasArea(kind), preset)
+    create(kind, canvasArea(kind))
   }
   const [bar, setBar] = useState<HTMLElement | null>(null)
   const cellAction = (run: (gridNow: Grid, cell: string) => { grid: Grid; select: string | null }) => {
@@ -348,9 +335,7 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
     window.addEventListener('keydown', escape, true)
     return () => window.removeEventListener('keydown', escape, true)
   }, [sendFrom])
-  const sessionOf = (nodeId: string) => String(layout.nodes.find(node => node.id === nodeId)?.data.sessionId ?? nodeId)
-  // L2: the two cards of a lit link wear an accent outline while it lasts (its ends read even when not neighbours).
-  const lit = new Set(links.flatMap(link => busyPair(activity.live, sessionOf(link.source), sessionOf(link.target)) ? [link.source, link.target] : []))
+  const lit = new Set(links.flatMap(link => busyPair(live, link.source, link.target) ? [link.source, link.target] : []))
   // G6: a cell chosen by keys or the palette: its card becomes the active one and takes the focus (a terminal its
   // typing, by its own activation); an empty one is selected.
   const selectCell = (cellId: string) => {
@@ -567,7 +552,7 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
     const base = reconcile({ ...layout, view: { mode: 'grid' } })
     setTool(null); onChange({ ...base, grid: applyPreset(base.grid!, key) })
   }
-  return <Several.Provider value={several}><CardGroups.Provider value={fixed ? null : cardGroups}><GridMode.Provider value={grid}><GridBar.Provider value={grid && maximized === null ? bar : null}><GridTags.Provider value={tags}><OffGrid.Provider value={off}><Maximize.Provider value={maximize}><ActivityContext.Provider value={activity}><ReactFlow ariaLabelConfig={ARIA} minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: fixed }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
+  return <Several.Provider value={several}><CardGroups.Provider value={fixed ? null : cardGroups}><GridMode.Provider value={grid}><GridBar.Provider value={grid && maximized === null ? bar : null}><GridTags.Provider value={tags}><OffGrid.Provider value={off}><Maximize.Provider value={maximize}><LivePairs.Provider value={live}><ReactFlow ariaLabelConfig={ARIA} minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: fixed }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
     panOnDrag={!tool && !fixed} zoomOnScroll={false} panOnScroll={!fixed} zoomOnPinch={!fixed} zoomOnDoubleClick={!fixed} nodesDraggable={!fixed} nodesConnectable={!fixed}
     // A pan or zoom that ends between device pixels leaves every card's page resampled (blurred text): put the
     // translation on the pixel grid. Null when it already is, so the move this asks for does not ask for another.
@@ -656,14 +641,14 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
     {createPortal(<div ref={hint} className="drop-hint" role="status" hidden>Solte fora dos cards para abrir o arquivo</div>, document.body)}
     {!fixed && <><Background gap={24} size={2} color="var(--sc-dot)"/><Zoom minimap={minimap} onMinimap={showMinimap}/>{minimap && <Minimap/>}</>}
     <Panel position="top-center" className="component-panel" inert={maximized !== null}><ComponentMenu tool={tool} disabled={false} choose={choose}/></Panel>
-    {linking && <ViewportPortal><GridLinks links={links} width={width} height={height} sessionOf={sessionOf}/></ViewportPortal>}
+    {linking && <ViewportPortal><GridLinks links={links} width={width} height={height}/></ViewportPortal>}
     {sendFrom !== null && <ViewportPortal><GridSend from={cells[sendFrom]} targets={all.filter(cell => cell.nodeId !== null && cell.nodeId !== sendFrom).map(cell => ({ ...cell, nodeId: cell.nodeId!, title: titleOf(cell.nodeId!) }))}
       width={width} height={height} domNode={domNode} onPick={nodeId => { setSending(null); connect(sendFrom, nodeId) }}/></ViewportPortal>}
     {grid && root && maximized === null && <ViewportPortal><GridGutters root={root} gutters={gutters} onSizing={setSizing} onSave={saveRoot}/></ViewportPortal>}
     {grid && moving && <ViewportPortal><div className="grid-drag-cover nodrag nopan" aria-hidden="true" style={{ width, height }}>
       {moving.zone && <div className={`grid-drop-preview ${moving.zone.kind}`} style={{ left: moving.zone.preview.x, top: moving.zone.preview.y, width: moving.zone.preview.width, height: moving.zone.preview.height }}/>}
     </div></ViewportPortal>}
-    {grid && root && maximized === null && <ViewportPortal><GridEmpty cells={all} selected={selectedCell} onSelect={cell => { setActive(null); selectEmpty(cell) }} onCreate={(kind, cell, chosen) => { selectEmpty(cell); createIn(kind, cell, chosen) }}/></ViewportPortal>}
+    {grid && root && maximized === null && <ViewportPortal><GridEmpty cells={all} selected={selectedCell} onSelect={cell => { setActive(null); selectEmpty(cell) }} onCreate={(kind, cell) => { selectEmpty(cell); createIn(kind, cell) }}/></ViewportPortal>}
     {/* G4: the bottom bar, for the selected cell: new empty cells around it, Tirar da grade, Remover célula, and the
         active card's own menu (CardToolbar renders into it). */}
     {grid && maximized === null && selectedCell !== null && <Panel position="bottom-center" className="grid-bar nodrag nopan">
@@ -685,7 +670,7 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
     {slot && createPortal(<ViewSwitch grid={grid} onView={view} onPreset={preset} onEdge={addEdge}
       outside={grid && out.length > 0 ? <OffGridMenu items={out.map(nodeId => ({ id: nodeId, title: String(layout.nodes.find(node => node.id === nodeId)?.data.title) }))} swaps={active !== null && !!cells[active]} onBring={bring} onPress={(event, nodeId) => startMove(event, { node: nodeId })}/> : null}/>, slot)}
     {tool && <DrawLayer tool={tool} onCancel={cancel} onDraw={area => { setTool(null); create(tool, area) }}/>}
-  </ReactFlow></ActivityContext.Provider></Maximize.Provider></OffGrid.Provider></GridTags.Provider></GridBar.Provider></GridMode.Provider></CardGroups.Provider></Several.Provider>
+  </ReactFlow></LivePairs.Provider></Maximize.Provider></OffGrid.Provider></GridTags.Provider></GridBar.Provider></GridMode.Provider></CardGroups.Provider></Several.Provider>
 }
 
 // The canvas's viewport is kept while the grid or a maximized card shows (at zoom 1, unmoved) and comes back with the
@@ -701,11 +686,11 @@ function GridViewport({ identity }: { identity: boolean }) {
 // G5/L2: the grid's links, under the cards at zoom 1 (screen coordinates), along the gaps, never taking the pointer.
 // At rest all but invisible (the header tags tell the connection); lit, flowing and glowing in the gap while a request
 // or a message travels on it.
-function GridLinks({ links, width, height, sessionOf }: { links: GridLink[]; width: number; height: number; sessionOf(nodeId: string): string }) {
-  const { live } = useContext(ActivityContext)
+function GridLinks({ links, width, height }: { links: GridLink[]; width: number; height: number }) {
+  const live = useContext(LivePairs)
   if (!links.length) return null
   return <svg className="grid-links" width={width} height={height} aria-hidden="true">{links.map(link => {
-    const busy = busyPair(live, sessionOf(link.source), sessionOf(link.target))
+    const busy = busyPair(live, link.source, link.target)
     return <g key={link.id} className="grid-link" data-source={link.source} data-target={link.target}>
       <path className={`react-flow__edge-path edge-line${busy ? ' on' : ''}`} d={link.path}/>
     </g>
@@ -811,19 +796,16 @@ function OffGridMenu({ items, swaps, onBring, onPress }: { items: { id: string; 
         onPointerDown={event => onPress(event, item.id)} onClick={() => { setOpen(false); onBring(item.id) }}>{item.title}</button>)}</div>}
   </span>
 }
-// G4: each empty cell, dashed, selectable, with the component bar's kinds (and the terminal presets): the card is made
+// G4: each empty cell, dashed, selectable, with the component bar's kinds: the card is made
 // in that cell.
-function GridEmpty({ cells, selected, onSelect, onCreate }: { cells: GridCellRect[]; selected: string | null; onSelect(cell: string): void; onCreate(kind: ToolKind, cell: string, preset?: Preset): void }) {
-  const [presets, setPresets] = useState<Preset[]>([])
+function GridEmpty({ cells, selected, onSelect, onCreate }: { cells: GridCellRect[]; selected: string | null; onSelect(cell: string): void; onCreate(kind: ToolKind, cell: string): void }) {
   const empty = cells.filter(cell => cell.nodeId === null)
-  useEffect(() => { if (empty.length) void api.presets().then(result => setPresets(result.presets), () => {}) }, [empty.length > 0])
   return <>{empty.map(cell => <div key={cell.id} className={`grid-empty nodrag nopan${selected === cell.id ? ' selected' : ''}`} role="group" aria-label="Célula vazia"
     style={{ left: cell.x, top: cell.y, width: cell.width, height: cell.height }} onClick={event => { event.stopPropagation(); onSelect(cell.id) }}>
     <span className="grid-empty-label">célula vazia</span>
     <span className="grid-empty-kinds">
       {([['terminal', '>_ Terminal'], ['note', '≡ Nota'], ['portal', '◎ Portal'], ['file', '▤ Arquivo'], ['agent', '✦ Agente']] as [ToolKind, string][]).map(([kind, label]) =>
         <button key={kind} onClick={event => { event.stopPropagation(); onCreate(kind, cell.id) }}>{label}</button>)}
-      {presets.map(preset => <button key={preset.id} title={preset.startup || 'Só o PowerShell'} onClick={event => { event.stopPropagation(); onCreate('terminal', cell.id, preset) }}>{preset.label}</button>)}
     </span>
   </div>)}</>
 }

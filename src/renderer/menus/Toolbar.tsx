@@ -11,7 +11,7 @@ export function Toolbar({ collapsed, onSidebar, workspace, name, cwd, onOptions,
     <button className="topbar-sidebar" aria-label={collapsed ? 'Mostrar workspaces' : 'Recolher workspaces'} title={collapsed ? 'Mostrar workspaces' : 'Recolher workspaces'} aria-pressed={!collapsed} onClick={onSidebar}>☰</button>
     <span className="topbar-mark" aria-hidden="true">sc<i>_</i></span>
     <nav className="topbar-crumb" aria-label="Workspace atual">{name ? <><b>{name}</b><span title={cwd}>{cwd}</span></> : <span>Abra uma pasta para começar</span>}</nav>
-    {workspace && <small className="topbar-agents" role="status" title="Agentes ativos neste workspace: terminais com agente e cards de agente"><i className={`state-dot tone-${agents ? 'ok' : 'muted'}`} aria-hidden/>{agents} {agents === 1 ? 'agente' : 'agentes'}</small>}
+    {workspace && <small className="topbar-agents" role="status" title="Agentes ativos neste workspace"><i className={`state-dot tone-${agents ? 'ok' : 'muted'}`} aria-hidden/>{agents} {agents === 1 ? 'agente' : 'agentes'}</small>}
     <Inbox onReveal={onReveal}/>
     <div id={TOPBAR_SLOT} className="topbar-slot"/>
     <button className="topbar-search" title="Paleta de comandos (Ctrl/Cmd+K fora do terminal, Ctrl/Cmd+Shift+P em qualquer lugar)" onClick={() => window.dispatchEvent(new Event('stcore:palette'))}>Buscar <kbd>Ctrl K</kbd></button>

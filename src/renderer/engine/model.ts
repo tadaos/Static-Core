@@ -100,7 +100,7 @@ export function desiredAgents(workspaces: { id: string; cwd: string; closed?: bo
   })
 }
 // The host's own MCP server main gives each card's agent (api.engineAccess): the card's way to the app's notes,
-// Portals, files, components and Terminal agents, limited by its edges as a Terminal's stcore CLI is. On Claude its
+// Portals, files, components and terminals, limited by its edges. On Claude its
 // tools are pre-approved (the edge of the canvas is the whole permission; main checks it on every call). Codex has no
 // such option outside full access: each call asks, and "always in this session" holds until its process reopens. The
 // children the agent creates with `delegate` get no server: with its credential they would act as the card.

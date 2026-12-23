@@ -6,6 +6,14 @@ import { PORTAL_RESPONSE_LIMIT } from '../../packages/protocol/portal'
 import { COMPONENT_READ_FRAME_LIMIT } from '../../packages/protocol/components'
 export type Credentials = { pipe: string; sessionId: string; generation: number; token: string }
 export const MAX_FRAME = 262144
+export type RpcCall = <T>(credentials: Credentials, method: string, params: unknown, options?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<T>
+// The credential main gave an agent card's MCP server in its environment; null when any part is missing or malformed.
+export function envCredentials(env: NodeJS.ProcessEnv): Credentials | null {
+  const { STCORE_PIPE: pipe, STCORE_SESSION: sessionId, STCORE_GENERATION: generation, STCORE_TOKEN: token } = env
+  if (!pipe || !sessionId || !generation || !token) return null
+  if (!/^\\\\\.\\pipe\\[\w.-]{1,200}$/.test(pipe) || !/^[0-9a-f-]{36}$/i.test(sessionId) || !/^\d{1,15}$/.test(generation) || !/^[0-9a-f]{64}$/.test(token)) return null
+  return { pipe, sessionId, generation: Number(generation), token }
+}
 function nodeExchange(pipe:string,frame:string,timeoutMs:number,signal?:AbortSignal,responseLimit=MAX_FRAME):Promise<string> {
   return new Promise((resolve,reject)=>{
     const socket=createConnection(pipe);let buffer='',bytes=0,done=false,written=false

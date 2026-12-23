@@ -5,9 +5,10 @@ import { Store } from '../store'
 import { Requests } from '../requests'
 import { SessionRegistry } from '../session-registry'
 import { sessionServices } from '../session-services'
+import { testAgent } from '../test-agent'
 import { forwardNoteCards, forwardNoteChanges } from './note-events'
 
-it('5.62: a note main created or deleted reaches the renderer; a save sent before it learned keeps it, until one agrees',()=>{
+it('5.62: a card main created or removed reaches the renderer; a save sent before it learned keeps it, until one agrees',()=>{
   const store=new Store(':memory:'), workspace=store.create('P',process.cwd()), card=randomUUID()
   const base={nodes:[{id:card,type:'terminal',schemaVersion:1 as const,position:{x:0,y:0},data:{title:'Claude'}}],edges:[]}
   store.saveLayout(workspace.id,base)
@@ -25,7 +26,7 @@ it('5.62: a note main created or deleted reaches the renderer; a save sent befor
     cards.reconcile(workspace.id,copy(kept))
     expect(cards.reconcile(workspace.id,copy(base)).nodes).toHaveLength(1)
     store.saveLayout(workspace.id,kept)
-    store.deleteNote(workspace.id,added.node.id)
+    store.announceCard({workspaceId:workspace.id,removed:added.node.id})
     expect(send).toHaveBeenLastCalledWith('canvas:card',{workspaceId:workspace.id,removed:added.node.id})
     // A stale save still holding the deleted note drops it and its edges.
     const dropped=cards.reconcile(workspace.id,copy(kept))
@@ -36,14 +37,14 @@ it('5.62: a note main created or deleted reaches the renderer; a save sent befor
   } finally {store.close()}
 })
 
-it('forwards committed CLI and desktop CAS writes; conflicts/closed windows never publish',()=>{
+it('forwards committed agent and desktop CAS writes; conflicts/closed windows never publish',()=>{
   const store=new Store(':memory:'), requests=new Requests(store.db), registry=new SessionRegistry('pipe')
-  const workspace=store.create('P',process.cwd()), nodeId=randomUUID(), session=registry.create(workspace.id,'claude')
+  const workspace=store.create('P',process.cwd()), nodeId=randomUUID(), session=testAgent(registry,workspace.id)
   store.saveLayout(workspace.id,{nodes:[{id:nodeId,type:'note',schemaVersion:1,position:{x:0,y:0},data:{title:'Note'}}],edges:[]})
   let closed=false,closeListener=()=>{}
   const send=vi.fn()
   forwardNoteChanges(store,{isDestroyed:()=>closed,webContents:{send},once:(_event,cb)=>{closeListener=cb}})
-  const services=sessionServices(store,requests,()=>[])
+  const services=sessionServices(store,requests)
   try {
     expect(services(session,'note.write',{noteId:nodeId,revision:0,content:'from agent'})).toEqual({revision:1})
     const event={workspaceId:workspace.id,nodeId,content:'from agent',revision:1}

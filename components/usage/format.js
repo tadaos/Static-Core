@@ -4,6 +4,8 @@
   const DAYS = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb']
   // Thresholds of the SPEC: up to 59% support color, 60–84% main color, 85%+ error color and "perto do limite".
   const level = p => (p >= 85 ? 'hi' : p >= 60 ? 'mid' : '')
+  // The rings show what is left of the window; the host sends what was used (it may pass 100). Colors still go by use.
+  const remaining = p => Math.min(100, Math.max(0, 100 - Math.round(p)))
   const near = provider => provider.limitsApply && provider.windows.some(w => w.usedPercent >= 85)
   const ringLabel = w => (w.kind === 'session' ? 'sessão' : w.kind === 'weekly' ? 'semana' : String(w.label || 'extra'))
   // "2h 05m" / "4m 09s" under a day; otherwise the local weekday and time of the reset.
@@ -68,5 +70,5 @@
   }
   const dayLabel = d => { const [, m, day] = d.date.split('-'); return day + '/' + m + (d.rise === null ? ': sem amostra' : ': +' + d.rise + '%' + (d.partial ? ' (parcial)' : '')) }
   const latest = providers => providers.reduce((best, p) => (p.sampledAt && (!best || p.sampledAt > best) ? p.sampledAt : best), null)
-  globalThis.UsageFormat = Object.freeze({ level, near, ringLabel, reset, ago, notice, latest, clock, sparkPaths, bars, collecting, dayLabel })
+  globalThis.UsageFormat = Object.freeze({ level, remaining, near, ringLabel, reset, ago, notice, latest, clock, sparkPaths, bars, collecting, dayLabel })
 })()

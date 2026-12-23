@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { NOTE_OPEN_LINK } from '../../packages/protocol/note-link'
 import { NOTE_LOAD_IMAGE } from '../../packages/protocol/note-image'
-import type { AutoResumeProgress, CanvasCardChanged, DesktopApi, InboxNotice, NoteChanged, PortalNode, PortalProgress, TerminalEvent } from '../../packages/protocol'
+import type { CanvasCardChanged, DesktopApi, InboxNotice, NoteChanged, PortalNode, PortalProgress, TerminalEvent, TerminalOpened } from '../../packages/protocol'
 const api: DesktopApi = {
   loadNoteImage: url => ipcRenderer.invoke(NOTE_LOAD_IMAGE, url),
   openNoteLink: url => ipcRenderer.invoke(NOTE_OPEN_LINK, url),
@@ -28,19 +28,14 @@ const api: DesktopApi = {
   onCanvasCard: callback => { const listener = (_event: unknown, change: CanvasCardChanged) => callback(change); ipcRenderer.on('canvas:card', listener); return () => ipcRenderer.removeListener('canvas:card', listener) },
   snapshot: id => ipcRenderer.invoke('terminal:snapshot', id),
   input: (id, data) => ipcRenderer.invoke('terminal:input', id, data),
-  prefill: (id, text) => ipcRenderer.invoke('terminal:prefill', id, text),
   resize: (id, cols, rows) => ipcRenderer.invoke('terminal:resize', id, cols, rows),
   stop: id => ipcRenderer.invoke('terminal:stop', id),
-  reopen: (workspace, node, resume) => ipcRenderer.invoke('terminal:reopen', workspace, node, resume),
-  presets: () => ipcRenderer.invoke('presets:list'),
-  checkStartup: startup => ipcRenderer.invoke('presets:check', startup),
+  reopen: (workspace, node) => ipcRenderer.invoke('terminal:reopen', workspace, node),
+  onTerminalOpened: callback => { const listener = (_event: unknown, event: TerminalOpened) => callback(event); ipcRenderer.on('terminal:opened', listener); return () => ipcRenderer.removeListener('terminal:opened', listener) },
+  checkStartup: startup => ipcRenderer.invoke('terminal:check-startup', startup),
   configureCard: (workspace, node, options) => ipcRenderer.invoke('card:configure', workspace, node, options),
   renameCard: (workspace, node, title) => ipcRenderer.invoke('card:rename', workspace, node, title),
   createTerminal: (workspace, options, area) => ipcRenderer.invoke('terminal:create', workspace, options, area),
-  queue: (workspace, node) => ipcRenderer.invoke('queue:state', workspace, node),
-  pauseQueue: (card, expectedAgentId, paused) => ipcRenderer.invoke('queue:pause', card, expectedAgentId, paused),
-  cancelRequest: (card, expectedAgentId, requestId) => ipcRenderer.invoke('queue:cancel', card, expectedAgentId, requestId),
-  resolveDelivery: input => ipcRenderer.invoke('delivery:resolve', input),
   onFlush: callback => { const listener = () => { void Promise.resolve().then(callback).catch(() => {}).finally(() => ipcRenderer.send('app:flushed')) }; ipcRenderer.on('app:flush', listener); return () => ipcRenderer.removeListener('app:flush', listener) },
   onTerminal: callback => { const listener = (_event: unknown, event: TerminalEvent) => callback(event); ipcRenderer.on('terminal:event', listener); return () => ipcRenderer.removeListener('terminal:event', listener) },
   engineConnect: () => ipcRenderer.invoke('engine:connect'),
@@ -173,13 +168,7 @@ const api: DesktopApi = {
     const listener = (_event: unknown, activity: Parameters<typeof callback>[0]) => callback(activity)
     ipcRenderer.on('link:activity', listener)
     return () => ipcRenderer.removeListener('link:activity', listener)
-  },
-  captureAvailable: () => ipcRenderer.invoke('delivery:capture:available'),
-  captureDelivery: input => ipcRenderer.invoke('delivery:capture', input),
-  saveDeliveryCapture: input => ipcRenderer.invoke('delivery:capture:save', input),
-  autoResumeState: workspace => ipcRenderer.invoke('auto-resume:state', workspace),
-  cancelAutoResume: (workspace, node) => ipcRenderer.invoke('auto-resume:cancel', workspace, node),
-  onAutoResume: callback => { const listener = (_event: unknown, progress: AutoResumeProgress) => callback(progress); ipcRenderer.on('auto-resume:progress', listener); return () => ipcRenderer.removeListener('auto-resume:progress', listener) }
+  }
 }
 contextBridge.exposeInMainWorld('stcore', api)
 // A component's port (§6.4): main sends it here after the handshake; it goes only to the iframe of that instance

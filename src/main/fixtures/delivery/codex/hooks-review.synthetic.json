@@ -1,8 +1,0 @@
-{
-  "preset": "codex",
-  "source": "synthetic negative contract fixture; NOT a real TUI capture",
-  "validation": "not-ready-only",
-  "cols": 100,
-  "lines": ["OpenAI Codex", "Review hooks", "SessionStart, UserPromptSubmit, Stop", "1. Trust these hooks", "2. Cancel", "Enter to confirm · Esc to cancel"],
-  "cursor": { "x": 0, "y": 3 }
-}

@@ -8,7 +8,8 @@ import { ComponentReads, type ComponentReadActor, type ComponentReadCard, type C
 import { ComponentActions, COMPONENT_ACTION_TTL, actionPath, canonicalParams } from './actions'
 import { ComponentHttp } from './http'
 import { ComponentReadApi } from './api'
-import { appendToNote, appendedNote, dispatchTargets, linkedNotes } from './exposed-view'
+import { engineDispatchTargets } from '../engine-access'
+import { appendToNote, appendedNote, linkedNotes } from './exposed-view'
 
 // v2 V2 (§6.4 §21): declared actions, the write token's use and agents' proposals (recorded only, nothing sent).
 const origin = 'https://api.trello.com'
@@ -567,17 +568,15 @@ describe('component actions: approval and execution', () => {
       expect(t.actions.status(t.workspace, { kind: 'user', workspaceId: t.workspace }, b.nodeId, requestId).state, outcome).toBe(state)
     }
   })
-  it('v2 V5 dispatchTargets: only terminal cards linked to the node with a live agent, opaque ids bound to the instance', () => {
+  it('v2 V5 dispatch targets: only agent cards linked to the node with a session, opaque ids bound to the instance', () => {
     const node = randomUUID(), linked = randomUUID(), shell = randomUUID(), loose = randomUUID()
-    const layout = { nodes: [{ id: node, type: 'component', data: {} }, { id: linked, type: 'terminal', data: { title: 'Codex', sessionId: 's1' } }, { id: shell, type: 'terminal', data: { title: 'Shell', sessionId: 's2' } }, { id: loose, type: 'terminal', data: { title: 'Solto', sessionId: 's3' } }],
+    const layout = { nodes: [{ id: node, type: 'component', data: {} }, { id: linked, type: 'agent', data: { title: 'Codex' } }, { id: shell, type: 'terminal', data: { title: 'Shell', sessionId: 's2' } }, { id: loose, type: 'agent', data: { title: 'Solto' } }],
       edges: [{ source: node, target: linked }, { source: shell, target: node }] } as never
-    const status = (sessionId: string) => sessionId === 's1' ? { state: 'busy', agent: { id: 'agent-1' } } : { state: 'unknown', agent: null }
-    const a = dispatchTargets(layout, { instance: randomUUID(), nodeId: node }, status), again = dispatchTargets(layout, { instance: randomUUID(), nodeId: node }, status)
-    expect(a).toHaveLength(1)
-    expect(a[0]).toMatchObject({ nodeId: linked, label: 'Codex', agentId: 'agent-1', state: 'busy' })
-    expect(a[0].id).toMatch(/^[a-f0-9]{24}$/)
+    const session = (nodeId: string) => ({ id: `session-${nodeId}` })
+    const a = engineDispatchTargets(layout, { instance: randomUUID(), nodeId: node }, session), again = engineDispatchTargets(layout, { instance: randomUUID(), nodeId: node }, session)
+    expect(a).toEqual([{ id: expect.stringMatching(/^[a-f0-9]{24}$/), nodeId: linked, label: 'Codex', agentId: `session-${linked}`, state: 'unknown' }])
     expect(a[0].id).not.toBe(again[0].id)
-    expect(a[0].id).not.toContain('s1')
+    expect(engineDispatchTargets(layout, { instance: randomUUID(), nodeId: node }, () => undefined)).toEqual([])
   })
   it('v2 V6 notes: append after approval, single use, text limits; a removed edge or revoked grant appends nothing', async () => {
     const t = setup(), b = t.card(), requestId = randomUUID(), recipient = { nodeId: randomUUID(), label: 'Notas' }

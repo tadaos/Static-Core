@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { leaves, reconcile, sameGrid, settleGrid, type AutoResumeProgress, type CanvasNode, type Layout, type Preset, type Workspace } from '../../packages/protocol'
+import { leaves, reconcile, sameGrid, settleGrid, type CanvasNode, type Layout, type TerminalOpened, type Workspace } from '../../packages/protocol'
 import { startupMessage } from './startup-message'
 import { api } from './api'
-import { freeName, ipcMessage, normalizeTitle, renamedData, type CardMenuItem } from './card-title'
+import { freeName, ipcMessage, normalizeTitle, type CardMenuItem } from './card-title'
 import { connectCards, linkTargets, reopenCard, removeCard, switchCard, type Layouts } from './card-actions'
 import { forgetCard, keepCards, noteCardChange, pendingCards, type PendingCards } from './keep-files'
 import { cardsUsing } from './menus/component-switch'
@@ -61,24 +61,12 @@ function App() {
   // Workspaces as of the latest change, also between renders: async actions read and write through it (card-actions).
   const workspacesRef = useRef(workspaces); workspacesRef.current = workspaces
   const replaceWorkspaces = (change: (rows: Workspace[]) => Workspace[]) => { workspacesRef.current = change(workspacesRef.current); setWorkspaces(change) }
-  // The boot's auto-resume (§6.5 §5): each card's last state, by workspace and node, from the events (subscribed first)
-  // and each workspace's snapshot, merged by operation and seq. A card main reopened has a new session: the card takes
-  // it from main's layout (main owns it), never from a save of its own.
-  const [resumes, setResumes] = useState<Record<string, AutoResumeProgress>>({})
-  const merge = (progress: AutoResumeProgress) => setResumes(rows => {
-    const key = `${progress.workspaceId}/${progress.nodeId}`, known = rows[key]
-    return known && known.operationId === progress.operationId && known.seq >= progress.seq ? rows : { ...rows, [key]: progress }
-  })
-  const adopt = async ({ workspaceId, nodeId, cardId }: AutoResumeProgress) => {
-    const local = workspacesRef.current.find(w => w.id === workspaceId)?.layout.nodes.find(node => node.id === nodeId)
-    if (!cardId || !local || local.data.sessionId === cardId) return
-    const saved = (await api.workspaces()).find(w => w.id === workspaceId)?.layout.nodes.find(node => node.id === nodeId)
-    if (saved?.data.sessionId !== cardId) return
-    replaceWorkspaces(rows => rows.map(w => w.id !== workspaceId ? w : { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(node => node.id === nodeId ? { ...node, data: { ...node.data, program: saved.data.program, sessionId: cardId } } : node) } }))
+  // A card main opened again at boot (§6.5) has a new session, already in the saved layout.
+  const adopt = ({ workspaceId, nodeId, sessionId, startup }: TerminalOpened) => {
+    const title = workspacesRef.current.find(w => w.id === workspaceId)?.layout.nodes.find(node => node.id === nodeId)?.data.title, message = startupMessage(startup)
+    replaceWorkspaces(rows => rows.map(w => w.id !== workspaceId ? w : { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(node => node.id === nodeId ? { ...node, data: { ...node.data, sessionId } } : node) } }))
+    if (message) setError(`${title}: ${message}`)
   }
-  // Dev only: whether this run may collect a delivery fixture (the card's Dev menu).
-  const [capture, setCapture] = useState(false)
-  useEffect(() => { void api.captureAvailable().then(setCapture, () => {}) }, [])
   // Live terminals by workspace (A4): the sidebar marks the hidden projects still running something. Sent by main when a
   // terminal starts or ends; no polling.
   // A1 (acabamentos, decision 1): the component card indicators' summary, the active workspace's only: its snapshot
@@ -129,9 +117,8 @@ function App() {
   useEffect(() => api.onCardLoad(nodeIds => { for (const id of nodeIds) unloaded.load(id) }), [])
   const [live, setLive] = useState<Record<string, number>>({})
   useEffect(() => { const unsubscribe = api.onLiveTerminals(setLive); void api.liveTerminals().then(setLive, () => {}); return unsubscribe }, [])
-  // 5.62: a note an agent created (`stcore note create`, linked to its card) or deleted; a Terminal an agent created
-  // (`stcore terminal create`, plano-migracao T), its PTY already live: the card only attaches, as after Reabrir.
-  // Main saved it already.
+  // 5.62: a card main added or removed (a note an agent created, linked to its card; a File; a conversation opened in a
+  // new card). Main saved it already.
   const pending = useRef(new Map<string, PendingCards>())
   const pendingFor = (workspaceId: string) => pending.current.get(workspaceId) ?? pending.current.set(workspaceId, pendingCards()).get(workspaceId)!
   // A File card leaves this view only here (`removed`): a layout write never drops one (keepFiles, F3 close). A card
@@ -144,12 +131,10 @@ function App() {
     if (w.layout.nodes.some(node => node.id === change.added.node.id)) return w
     return { ...w, layout: { ...w.layout, nodes: [...w.layout.nodes, change.added.node], edges: [...w.layout.edges, ...change.added.edges] } }
   })) }), [])
-  const follow = (progress: AutoResumeProgress) => { merge(progress); void adopt(progress).catch(() => {}) }
   useEffect(() => {
-    const unsubscribe = api.onAutoResume(follow)
-    void conversations.load().then(() => api.workspaces()).then(async rows => {
+    const unsubscribe = api.onTerminalOpened(adopt)
+    void conversations.load().then(() => api.workspaces()).then(rows => {
       loaded.current = true; workspacesRef.current = rows; setWorkspaces(rows); setActive(lastWorkspace(rows))
-      for (const workspace of rows) if (!workspace.closed) for (const progress of (await api.autoResumeState(workspace.id)).items) follow(progress)
     }).catch(error => setError(String(error)))
     return unsubscribe
   }, [])
@@ -235,7 +220,7 @@ function App() {
       // The name is main's: the local title changes only after card:rename saved it (a refusal leaves it as it was).
       void layouts.settled().then(() => api.renameCard(workspaceId, nodeId, result.title)).then(({ title }) => {
         const current = layouts.get(workspaceId)
-        if (current) updateIn(workspaceId, { ...current, nodes: current.nodes.map(node => node.id === nodeId ? { ...node, data: renamedData(node.type, node.data, title) as CanvasNode['data'] } : node) })
+        if (current) updateIn(workspaceId, { ...current, nodes: current.nodes.map(node => node.id === nodeId ? { ...node, data: { ...node.data, title } } : node) })
       }, error => setError(ipcMessage(error)))
     }
     const links = (nodeId: string): CardMenuItem[] => {
@@ -299,8 +284,7 @@ function App() {
       markFreshComponent(node.id)
       updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
     }
-    // Duplicar (§6): a new card of the same kind beside it. A Terminal is created by main from the same options (its
-    // agent's conversation is not carried); a note takes the name, color and text; a Portal its name only (the URL is
+    // Duplicar (§6): a new card of the same kind beside it. A Terminal is created by main from the same options; a note takes the name, color and text; a Portal its name only (the URL is
     // main's, chosen again in its bar); a component its package.
     const duplicate = async (nodeId: string) => {
       const layout = layouts.get(workspaceId), node = layout?.nodes.find(item => item.id === nodeId)
@@ -314,7 +298,7 @@ function App() {
       if (node.type === 'terminal') {
         const data = node.data as Record<string, unknown>
         await layouts.settled()
-        const options = { title, preset: typeof data.preset === 'string' ? data.preset : 'shell', startup: typeof data.startup === 'string' ? data.startup : '', autoResume: data.autoResume === true, ...(typeof data.cwd === 'string' && data.cwd ? { cwd: data.cwd } : {}) }
+        const options = { title, startup: typeof data.startup === 'string' ? data.startup : '', autoRun: data.autoRun === true, ...(typeof data.cwd === 'string' && data.cwd ? { cwd: data.cwd } : {}) }
         const created = await api.createTerminal(workspaceId, { ...options, naming: 'auto' }, area)
         const current = layouts.get(workspaceId)
         if (current) layouts.set(workspaceId, { ...current, nodes: [...current.nodes, { id: created.nodeId, type: 'terminal', schemaVersion: 1, position: { x: area.x, y: area.y }, width, height, data: { ...options, title: created.title, program: 'pwsh', sessionId: created.sessionId } }] })
@@ -336,10 +320,10 @@ function App() {
       decideAction: (proposal, approve) => (approve ? api.componentActionApprove(workspaceId, proposal.id, proposal.digest) : api.componentActionDeny(workspaceId, proposal.id, proposal.digest))
         .catch(error => setError(`Ação ${proposal.action.label}: ${String(error).match(/\bcomponent_[a-z_]+/)?.[0] ?? 'falhou'}`)),
       duplicate: nodeId => duplicate(nodeId).catch(error => setError(String(error))),
-      workspace: workspaceId, visible: workspaceId === active, error: setError, rename, links, capture, settled: () => saveQueue.current,
+      workspace: workspaceId, visible: workspaceId === active, error: setError, rename, links, settled: () => saveQueue.current,
       grid: layouts.get(workspaceId)?.view?.mode === 'grid', connections,
-      async reopen(nodeId, resume) {
-        await reopenCard(api, layouts, workspaceId, nodeId, resume).then(message => { if (message) setError(message) }, error => setError(String(error)))
+      async reopen(nodeId) {
+        await reopenCard(api, layouts, workspaceId, nodeId).then(message => { if (message) setError(message) }, error => setError(String(error)))
         await saveQueue.current
       },
       // The person removed it here: a write without it is a removal now, even of a card main added (F4).
@@ -365,24 +349,10 @@ function App() {
           if (layout && name && node && AUTOMATIC_NAME.test(String(node.data.title))) rename(nodeId, freeName({ nodes: layout.nodes.filter(n => n !== node) }, name))
         }, error => setError(error.message))
       },
-      options: nodeId => setOptions({ workspaceId, nodeId }),
-      autoResume: nodeId => resumes[`${workspaceId}/${nodeId}`],
-      cancelAutoResume: nodeId => api.cancelAutoResume(workspaceId, nodeId).then(() => {}, error => setError(String(error)))
+      options: nodeId => setOptions({ workspaceId, nodeId })
     }
-    // A preset chosen in the canvas's right-click menu (like the Maestri's quick create): the Terminal is created at once
-    // with the preset's name (numbered " #N" by main, naming auto) and startup, without its options.
-    const addPreset = async (preset: Preset, area: Area) => {
-      const options = { title: preset.defaultName, preset: preset.id, startup: preset.startup, autoResume: preset.id !== 'shell' }
-      await layouts.settled()
-      const created = await api.createTerminal(workspaceId, { ...options, naming: 'auto' }, area)
-      const current = layouts.get(workspaceId)
-      if (current) layouts.set(workspaceId, { ...current, nodes: [...current.nodes, { id: created.nodeId, type: 'terminal', schemaVersion: 1, position: { x: area.x, y: area.y }, width: area.width, height: area.height, data: { ...options, title: created.title, program: 'pwsh', sessionId: created.sessionId } }] })
-      const message = startupMessage(created.startup)
-      if (message) setError(`${created.title}: ${message}`)
-    }
-    const create = (tool: string, area: Area, preset?: Preset) => {
+    const create = (tool: string, area: Area) => {
       if (tool.startsWith('component:')) return void addComponent(tool.slice('component:'.length), area)
-      if (tool === 'terminal' && preset) return void addPreset(preset, area).catch(error => setError(String(error)))
       if (tool === 'file') return void addFile(area).catch(error => setError(ipcMessage(error)))
       return tool === 'note' ? addNote(area) : tool === 'portal' ? addPortal(area) : setOptions({ workspaceId, area, ...(tool === 'agent' ? { agent: true } : {}) })
     }

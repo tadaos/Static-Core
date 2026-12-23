@@ -7,32 +7,17 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { runInNewContext } from 'node:vm'
 import { ComponentBinding, ComponentRequest, ComponentManifest } from '../../../packages/protocol/components'
-import { ComponentAgents } from './agents'
 import { ComponentReadApi, type ComponentDecision } from './api'
 import { ComponentRouter } from './router'
 import { ComponentGit } from './git'
 import { ComponentBridge, type ComponentPort } from './bridge'
 import { componentSdk } from './protocol'
-import type { ManagedSession } from '../session-registry'
 
 const execute = promisify(execFile)
 const binding = () => ComponentBinding.parse({ workspaceId: randomUUID(), nodeId: randomUUID(), componentId: 'demo', manifestHash: 'a'.repeat(64), instance: randomUUID(), generation: 1 })
 const manifest = ComponentManifest.parse({ schemaVersion: 1, id: 'demo', name: 'Demo', icon: 'agents', defaultSize: { width: 300, height: 200 }, requests: { usage: true, git: true } })
-function session(workspaceId: string, provider: 'pwsh' | 'claude' | 'codex' = 'pwsh'): ManagedSession {
-  return { id: randomUUID(), workspaceId, provider, generation: 1, token: 'NEVER_RETURN', providerId: null, version: null, active: true, paused: false }
-}
 function setup() {
   const target = binding()
-  const shell = session(target.workspaceId)
-  const agent = { ...session(target.workspaceId, 'claude'), shellId: shell.id, invocationState: 'running' as const }
-  const other = session(randomUUID(), 'codex')
-  const stopped = { ...session(target.workspaceId, 'codex'), active: false }
-  const sessions = [shell, agent, other, stopped]
-  const registry = {
-    list: vi.fn(() => sessions.map(({ token: _token, ...value }) => value)),
-    agentForCard: vi.fn((id: string) => id === shell.id ? agent : sessions.find(value => value.id === id && value.active))
-  }
-  const agents = new ComponentAgents({ registry, cards: () => [{ sessionId: shell.id, name: 'Agent card', preset: 'claude' }] })
   const grants = new Set<string>()
   const key = (decision: ComponentDecision) => `${decision.componentId}:${decision.manifestHash}:${decision.workspaceId}:${decision.capability}`
   const grant = (capability: ComponentDecision['capability']) => grants.add(key({ ...target, capability }))
@@ -48,7 +33,7 @@ function setup() {
     await router.receive(target.instance, { version: 1, kind: 'request', requestId: id, method, params })
     return messages.at(-1)?.result
   }
-  return { target, shell, agent, stopped, other, registry, agents, api, router, messages, send, call, grant, grants, decision, workspace, expire: () => { alive = false } }
+  return { target, api, router, messages, send, call, grant, grants, decision, workspace, expire: () => { alive = false } }
 }
 afterEach(() => vi.useRealTimers())
 describe('component readonly bridge', () => {
@@ -137,17 +122,6 @@ describe('component readonly bridge', () => {
     expect(await s.call('usage.get')).toEqual({ ok: false, code: 'component_permission_denied' })
     s.grants.add(`demo:${'b'.repeat(64)}:${s.target.workspaceId}:usage`)
     expect(await s.call('usage.get')).toEqual({ ok: false, code: 'component_permission_denied' })
-    s.router.close()
-  })
-  it('projects a card for the dispatch targets: no token, a foreign workspace is not found, one state enum', () => {
-    const s = setup()
-    const status = s.agents.status(s.target.workspaceId, s.shell.id)
-    expect(status).toEqual({ id: s.shell.id, name: 'Agent card', preset: 'claude', state: 'unknown', agent: { id: s.agent.id, generation: 1 } })
-    expect(JSON.stringify(status)).not.toContain('NEVER_RETURN')
-    expect(s.agents.status(s.target.workspaceId, s.stopped.id)).toEqual({ id: s.stopped.id, name: s.stopped.id, preset: 'codex', state: 'stopped', agent: null })
-    expect(() => s.agents.status(s.target.workspaceId, s.other.id)).toThrow('component_not_found')
-    s.registry.agentForCard.mockReturnValue(undefined)
-    expect(s.agents.status(s.target.workspaceId, s.shell.id)).toMatchObject({ agent: null, state: 'unknown' })
     s.router.close()
   })
   it('drops results after destruction and denies permission revoked during await', async () => {
@@ -270,7 +244,7 @@ describe('component readonly bridge', () => {
     vi.spyOn(s.api, 'snapshot').mockImplementation((binding, event, own) => event === 'usage' ? Promise.resolve({ stub: true }) : snapshot(binding, event, own))
     await s.call('on', { event: 'usage' })
     s.router.notify(s.target.workspaceId, 'usage')
-    s.router.notify(s.other.workspaceId, 'usage')
+    s.router.notify(randomUUID(), 'usage')
     s.router.notify(s.target.workspaceId, 'usage')
     await vi.advanceTimersByTimeAsync(100)
     expect(s.messages.filter(value => value.event === 'usage')).toHaveLength(1)

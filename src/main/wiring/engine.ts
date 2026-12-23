@@ -12,7 +12,7 @@ import type { Dispatcher } from '../dispatcher'
 import type { Push } from './notifications'
 
 // The agent engine (staticRelay, another repository): a local WebSocket server that runs the agents of the agent
-// cards. Main only starts it, on the first engine:connect (or a Terminal's ask or send to an agent card), and hands the
+// cards. Main only starts it, on the first engine:connect (or a File or component card's request to an agent card), and hands the
 // renderer its port and token; the renderer is its client, and main has one of its own (engine-client.ts). The token
 // goes to the engine on stdin (never on the command line or the disk), and the engine ends by itself when that stdin
 // closes: with this process, however it ends. Its state (conversations, history) is in <userData>/engine. The engine
@@ -33,7 +33,7 @@ export function wireEngine(core: Core, dispatcher: Dispatcher, push: Push) {
     const directory = join(app.getPath('userData'), 'engine')
     mkdirSync(directory, { recursive: true })
     const token = randomBytes(24).toString('hex')
-    // The agents the engine starts must not take this app's own environment for theirs (as a Terminal's do not).
+    // The agents the engine starts must not take this app's own environment for theirs.
     const child = spawn(node, ['--disable-warning=ExperimentalWarning', cli, 'serve', '--dir', directory, '--token-stdin'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: agentEnvironment(process.env) })
     const entry = { child, target: new Promise<Target>((ready, failed) => {
       let output = '', errors = ''
@@ -61,9 +61,8 @@ export function wireEngine(core: Core, dispatcher: Dispatcher, push: Push) {
   }
   // One engine for the app: a request while it starts waits for the same one, and one after it died starts another.
   const target = () => (running ??= start()).target
-  // Contrato 6.7, Terminais e cards de agente: main's own client, for a Terminal's ask, send, check and list of an
-  // agent card, and for a component's dispatch or a File card's request to one. It connects once the engine runs; only
-  // those requests start it from here (list and check never do).
+  // Contrato 6.7: main's own client, for a component's dispatch or a File card's request to an agent card, and for the agents
+  // an agent card starts. It connects once the engine runs; only those requests start it from here (list never does).
   const client = new EngineClient({ running: () => running?.target, start: target })
   dispatcher.useEngine(client, (workspaceId, nodeId) => core.store.workspace(workspaceId).layout.nodes.find(node => node.id === nodeId)?.data.title)
   // Contrato 6.10: the conversations of the agents. What the engine does of them (adding, updating and removing agents) is
@@ -94,7 +93,7 @@ export function wireEngine(core: Core, dispatcher: Dispatcher, push: Push) {
   })
   // Contrato 6.7, Servidor MCP stcore: per conversation, the `stcore` server the renderer gives its agent (engine-access.ts
   // says what the credential is worth). The server is this app's own CLI (`stcore mcp`), out/cli in dev and
-  // resources/cli in the package, run by the external Node as the hooks are.
+  // resources/cli in the package, run by the external Node.
   const access = new EngineAccess({
     registry: core.registry,
     secret: installationSecret(join(app.getPath('userData'), 'engine-access.key')),

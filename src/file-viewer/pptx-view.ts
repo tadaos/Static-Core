@@ -1,5 +1,5 @@
 // A PPTX in the File card's viewer (F3, E2): every slide drawn from pptx.ts's model, one under the other, with its
-// speaker notes below it. Units are slides (slide:N of `stcore file read`); a hit in the notes is labeled as such. All
+// speaker notes below it. Units are slides (slide:N of file_read); a hit in the notes is labeled as such. All
 // the text is in the page from the start, so search covers the whole deck; a slide's pictures are read from the
 // package only when it comes near the visible area. Nothing of the file runs or is fetched: text is text, pictures
 // are blobs of the package in <img>, colors and sizes go through the style API.

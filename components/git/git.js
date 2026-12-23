@@ -603,7 +603,7 @@ function redrawReview() { render(); if (S.phase === 'ok' && S.tab === 'review') 
 async function loadAgents() {
   try {
     S.agents = await window.staticcore.agents.targets()
-    S.agentsProblem = S.agents.length ? '' : 'Nenhum agente ligado. Ligue um terminal com agente ou um card de agente a este card no canvas.'
+    S.agentsProblem = S.agents.length ? '' : 'Nenhum agente ligado. Ligue um card de agente a este card no canvas.'
   } catch (error) {
     S.agentsProblem = M.code(error) === 'component_permission_denied' ? 'Permita “Entregar a agentes” em Permissões.' : 'Não deu para listar os agentes ligados.'
   }

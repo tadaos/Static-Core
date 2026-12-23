@@ -24,10 +24,10 @@ export function keepFiles(sent: Layout, current: Layout | undefined): Layout {
   return current ? keepMissing(sent, current, node => node.type === 'file') : sent
 }
 
-// F4 (risk left at the F3 close): a note or Terminal an agent created (canvas:card `added`) may be dropped the same way
+// F4 (risk left at the F3 close): a note an agent created, or a conversation's new card, (canvas:card `added`) may be dropped the same way
 // by a write built before it arrived, and a card main removed (canvas:card `removed`) may come back in one. Main already
 // keeps the saved layout right (forwardNoteCards.reconcile: pending until a save of the renderer agrees); this is the
-// same rule for what the view shows, so the screen matches what main saved. A note or Terminal, unlike a File card, is
+// same rule for what the view shows, so the screen matches what main saved. Such a card, unlike a File card, is
 // the renderer's to remove: once a write of this view has it, or the person removes it here (forgetCard), its absence
 // from a write is a removal again.
 export type PendingCards = { added: Set<string>; removed: Set<string> }

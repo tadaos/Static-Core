@@ -6,19 +6,14 @@ import { startupMessage } from './startup-message'
 // reads that workspace's latest layout and writes only to it, whatever workspace is on screen by then.
 export type Layouts = { get(workspaceId: string): Layout | undefined; set(workspaceId: string, layout: Layout): void; settled(): Promise<void> }
 
-// A new session for the same card (L1.3); main also saved it in the layout and ran the card's startup (Continuar:
-// with the resume) with Enter (§6.1 §4). Its connections stay in effect for the new session. Returns what to tell
-// the user when that did not run or the resume was left out.
-export async function reopenCard(api: Pick<DesktopApi, 'reopen'>, layouts: Layouts, workspaceId: string, nodeId: string, resume: boolean): Promise<string | null> {
+// A new session for the same card (L1.3); main also saved it in the layout and ran the card's startup with Enter (§6.1
+// §4). Its connections stay in effect for the new session. Returns what to tell the user when that did not run.
+export async function reopenCard(api: Pick<DesktopApi, 'reopen'>, layouts: Layouts, workspaceId: string, nodeId: string): Promise<string | null> {
   await layouts.settled()
-  const { session, program, startup, resume: resumed } = await api.reopen(workspaceId, nodeId, resume)
+  const { sessionId, startup } = await api.reopen(workspaceId, nodeId)
   const layout = layouts.get(workspaceId)
-  if (layout) layouts.set(workspaceId, { ...layout, nodes: layout.nodes.map(node => {
-    if (node.id !== nodeId) return node
-    const { role: _, ...data } = node.data
-    return { ...node, data: { ...data, program, sessionId: session.id, ...(session.role ? { role: session.role } : {}) } }
-  }) })
-  return startupMessage(startup, resumed)
+  if (layout) layouts.set(workspaceId, { ...layout, nodes: layout.nodes.map(node => node.id === nodeId ? { ...node, data: { ...node.data, sessionId } } : node) })
+  return startupMessage(startup)
 }
 
 // C1 (acabamentos, decision 4): main switches the card's component and saves the node; then the same change goes into

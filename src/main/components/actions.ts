@@ -281,7 +281,7 @@ export class ComponentActions {
     this.sweep()
     return [...this.entries.values()].some(({ proposal }) => proposal.target.workspaceId === workspaceId && proposal.target.nodeId === nodeId && (proposal.state === 'pending' || proposal.state === 'sending'))
   }
-  // Receipts by actor (an agent's own, stcore component act --status / actions) or by card (the component's own).
+  // Receipts by actor (an agent's own, component_act_status and component_actions) or by card (the component's own).
   status(workspaceId: string, actor: ComponentActionActor, nodeId: string, requestId: string) {
     this.sweep()
     const row = this.row(workspaceId, actorKey(actor, nodeId), requestId)

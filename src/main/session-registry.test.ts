@@ -1,21 +1,21 @@
-import { it, expect } from 'vitest'
-import { randomUUID } from 'node:crypto'
+import { expect, it } from 'vitest'
 import { SessionRegistry } from './session-registry'
-import { Dispatcher } from './dispatcher'
-import { Requests } from './requests'
-import { DatabaseSync } from 'node:sqlite'
-it.each(['claude','codex'] as const)('requires resumed %s SessionStart to confirm the pre-bound provider',async provider=>{
-  const db=new DatabaseSync(':memory:'),registry=new SessionRegistry('pipe'),requests=new Requests(db),dispatcher=new Dispatcher(registry,requests)
-  try {
-    const providerId=randomUUID(),s=registry.create('w',provider,{providerId})
-    expect(s.providerConfirmed).not.toBe(true)
-    expect(()=>dispatcher.hook(s,{event:'UserPromptSubmit',payload:{session_id:providerId,prompt:'hi',turn_id:'t'}})).not.toThrow()
-    dispatcher.hook(s,{event:'SessionStart',payload:{session_id:providerId,source:'resume'}})
-    expect(s.providerId).toBe(providerId)
-    expect(s.providerConfirmed).toBe(true)
-    const other=registry.create('w',provider,{providerId:randomUUID()})
-    expect(()=>dispatcher.hook(other,{event:'SessionStart',payload:{session_id:randomUUID(),source:'resume'}})).toThrow('mismatch')
-    expect(other).toMatchObject({providerChanged:true,deliveryReason:'provider_session_changed'})
-    expect(()=>registry.create('w',provider,{providerId:'invalid'})).toThrow()
-  }finally{await dispatcher.close();db.close()}
+import { testAgent } from './test-agent'
+
+it('gives a terminal no credential, and authenticates only a conversation of the engine', () => {
+  const registry = new SessionRegistry('pipe'), shell = registry.createTerminal('w'), agent = testAgent(registry)
+  expect(shell).toMatchObject({ provider: 'pwsh', active: true, token: '' })
+  expect(() => registry.credentials(shell.id)).toThrow('no credential')
+  for (const token of ['', '0'.repeat(64)]) expect(() => registry.authenticate({ sessionId: shell.id, generation: 1, token })).toThrow('Unauthorized')
+  const credentials = registry.credentials(agent.id)
+  expect(registry.authenticate(credentials)).toBe(agent)
+  expect(() => registry.authenticate({ ...credentials, token: '0'.repeat(64) })).toThrow('Unauthorized')
+  // The live count: terminals only.
+  expect(registry.list('w').map(session => session.id)).toEqual([shell.id])
+  const revoked: string[] = []
+  registry.onRevoke(id => revoked.push(id))
+  registry.revoke(agent.id); registry.revoke(agent.id); registry.revoke(shell.id)
+  expect(revoked).toEqual([agent.id, shell.id])
+  expect(() => registry.authenticate(credentials)).toThrow('Unauthorized')
+  expect(() => registry.createTerminal('w', shell.id)).toThrow('already used')
 })

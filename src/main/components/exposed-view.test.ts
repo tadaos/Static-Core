@@ -59,10 +59,10 @@ describe('exposed view (plan decision 8)', () => {
   it('the watched dialog follows Quem lê on layout saves (edge removed, added, renamed) with no new expose', () => {
     const store = new Store(':memory:')
     const workspace = store.create('P', 'C:\\'), other = store.create('Q', 'C:\\')
-    const component = randomUUID(), terminal = randomUUID(), loose = randomUUID()
+    const component = randomUUID(), agent = randomUUID(), loose = randomUUID()
     const node = (id: string, type: string, title: string) => ({ id, type, schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title } })
-    const layout = (edges: { id: string, source: string, target: string }[], name = 'Codex') => ({ nodes: [node(component, 'component', 'Olá'), node(terminal, 'terminal', name), node(loose, 'terminal', 'Solto')], edges })
-    const edge = { id: randomUUID(), source: terminal, target: component }
+    const layout = (edges: { id: string, source: string, target: string }[], name = 'Codex') => ({ nodes: [node(component, 'component', 'Olá'), node(agent, 'agent', name), node(loose, 'agent', 'Solto')], edges })
+    const edge = { id: randomUUID(), source: agent, target: component }
     store.saveLayout(workspace.id, layout([edge]))
     let now = 0
     const timers: (() => void)[] = []
@@ -79,7 +79,7 @@ describe('exposed view (plan decision 8)', () => {
     // Not watched: a save sends nothing.
     store.saveLayout(workspace.id, layout([edge]))
     expect(sent).toHaveLength(0)
-    expect(watch.get({ workspaceId: workspace.id, nodeId: component }).readers).toEqual([{ nodeId: terminal, title: 'Codex' }])
+    expect(watch.get({ workspaceId: workspace.id, nodeId: component }).readers).toEqual([{ nodeId: agent, title: 'Codex' }])
     // The edge removed by any writer: the next view says nobody reads, without the component publishing.
     store.saveLayout(workspace.id, layout([]))
     expect(sent.at(-1)!.readers).toEqual([])
@@ -90,7 +90,7 @@ describe('exposed view (plan decision 8)', () => {
     expect(sent).toHaveLength(1)
     now = 500; timers.shift()!()
     expect(sent).toHaveLength(2)
-    expect(sent.at(-1)!.readers).toEqual([{ nodeId: terminal, title: 'Codex 2' }])
+    expect(sent.at(-1)!.readers).toEqual([{ nodeId: agent, title: 'Codex 2' }])
     // Another workspace's save, another node's exposed change, a preview: nothing.
     now = 2000
     store.saveLayout(other.id, { nodes: [], edges: [] })
@@ -153,7 +153,7 @@ describe('card indicator summary (acabamentos A1)', () => {
     const component = randomUUID(), idle = randomUUID(), a = randomUUID(), b = randomUUID(), note = randomUUID()
     const node = (id: string, type: string, title: string) => ({ id, type, schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title } })
     store.saveLayout(workspace.id, {
-      nodes: [node(component, 'component', 'Olá'), node(idle, 'component', 'Parado'), node(a, 'terminal', 'Codex'), node(b, 'terminal', 'Claude'), node(note, 'note', 'Nota')],
+      nodes: [node(component, 'component', 'Olá'), node(idle, 'component', 'Parado'), node(a, 'agent', 'Codex'), node(b, 'agent', 'Claude'), node(note, 'note', 'Nota')],
       edges: [{ id: randomUUID(), source: a, target: component }, { id: randomUUID(), source: component, target: b }, { id: randomUUID(), source: note, target: idle }]
     })
     const exposed = new ComponentExposed({})
@@ -174,10 +174,10 @@ describe('card indicator summary (acabamentos A1)', () => {
   it('snapshots on activate, then broadcasts the active workspace only, throttled, recomputed on layout and instance changes', () => {
     const store = new Store(':memory:')
     const workspace = store.create('P', 'C:\\'), other = store.create('Q', 'C:\\')
-    const component = randomUUID(), terminal = randomUUID()
+    const component = randomUUID(), agent = randomUUID()
     const node = (id: string, type: string) => ({ id, type, schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title: 'x' } })
-    const edge = { id: randomUUID(), source: terminal, target: component }
-    const layout = (edges: typeof edge[]) => ({ nodes: [node(component, 'component'), node(terminal, 'terminal')], edges })
+    const edge = { id: randomUUID(), source: agent, target: component }
+    const layout = (edges: typeof edge[]) => ({ nodes: [node(component, 'component'), node(agent, 'agent')], edges })
     store.saveLayout(workspace.id, layout([edge]))
     const state = { keys: 1, listening: false, present: true }
     const clock = { now: 0 }, timers: (() => void)[] = []

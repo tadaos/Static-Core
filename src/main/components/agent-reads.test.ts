@@ -11,6 +11,7 @@ import { ComponentInbox, type ComponentMessageTarget } from './messages'
 import { Dispatcher } from '../dispatcher'
 import { Requests } from '../requests'
 import { SessionRegistry } from '../session-registry'
+import { testAgent } from '../test-agent'
 
 const hash = 'a'.repeat(64)
 const binding = (workspaceId: string, nodeId: string, generation = 1, componentId = 'contador') => ComponentBinding.parse({ workspaceId, nodeId, componentId, manifestHash: hash, instance: randomUUID(), generation })
@@ -292,8 +293,8 @@ describe('component send (v1.3, Mensagens decision 2)', () => {
 describe('dispatcher component.list/read', () => {
   it('serves the caller as actor and adds its connected components to stcore list', async () => {
     const db = new DatabaseSync(':memory:'), requests = new Requests(db), registry = new SessionRegistry('pipe')
-    const session = registry.create(randomUUID(), 'codex')
-    const dispatcher = new Dispatcher(registry, requests, undefined, () => [])
+    const session = testAgent(registry, randomUUID())
+    const dispatcher = new Dispatcher(registry, requests)
     try {
       expect(await dispatcher.rpc(session, 'component.list', {})).toEqual([])
       await expect(dispatcher.rpc(session, 'component.read', { nodeId: randomUUID(), instance: randomUUID(), generation: 1 })).rejects.toThrow('component_not_connected')
@@ -321,11 +322,11 @@ describe('dispatcher component.list/read', () => {
       expect(await dispatcher.rpc(session, 'component.read', { nodeId, instance: value.instance, generation: 1 })).toMatchObject({ untrusted: true, values: { contador: { value: 2 } } })
       expect(seen.at(-1)).toEqual({ workspaceId: session.workspaceId, agentId: session.id, generation: session.generation })
       expect((await dispatcher.rpc(session, 'list', {}) as { type: string }[]).filter(row => row.type === 'component')).toEqual([{ id: nodeId, nodeId, title: 'Contador', type: 'component', componentId: 'contador', state: 'connected', keys: 1, messages: false }])
-      // component.send: the actor and its labels from the authenticated session (its card's title, its provider).
+      // component.send: the actor and its labels from the authenticated session (its card's title; its CLI, unknown without the engine).
       seen.length = 0
       expect(await dispatcher.rpc(session, 'component.send', { nodeId, instance: value.instance, generation: 1, kind: 'text', data: 'oi' })).toEqual({ delivered: true, id: 'm1' })
       expect(seen.at(-1)).toEqual({ workspaceId: session.workspaceId, agentId: session.id, generation: session.generation })
-      expect(posted).toEqual([{ id: 'm1', from: { agentId: session.id, name: session.id, provider: 'codex' }, at: expect.any(Number), payload: 'oi' }])
+      expect(posted).toEqual([{ id: 'm1', from: { agentId: session.id, name: 'sem card', provider: 'engine' }, at: expect.any(Number), payload: 'oi' }])
       await expect(dispatcher.rpc(session, 'component.send', { nodeId, instance: value.instance, generation: 1, kind: 'text', data: 'oi', agentId: randomUUID() })).rejects.toThrow()
       expect(posted).toHaveLength(1)
     } finally {

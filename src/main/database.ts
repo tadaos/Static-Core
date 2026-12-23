@@ -1,5 +1,4 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { migrateDelivery } from './delivery/states'
 const fileCommentsSchema = `CREATE TABLE IF NOT EXISTS file_comments (
   workspace_id TEXT NOT NULL, node_id TEXT NOT NULL, id TEXT NOT NULL,
   author TEXT NOT NULL, revision TEXT NOT NULL, anchor TEXT NOT NULL, text TEXT NOT NULL,
@@ -166,6 +165,14 @@ export function migrate(db: DatabaseSync) {
         PRAGMA user_version=20; COMMIT;`)
     } catch (error) { db.exec('ROLLBACK'); throw error }
   }
+}
+// delivery_phase of a row saved by v4, which knew only delivery_state.
+export function migrateDelivery(state: string, outcome: string): string {
+  if (state === 'submitted' || state === 'confirmed') return 'confirmed'
+  if (state === 'injected_unconfirmed' || outcome === 'unknown') return 'unknown'
+  if (state === 'queued' && outcome === 'failed') return 'failed'
+  if (['queued', 'attempting', 'attempted', 'unknown', 'failed'].includes(state)) return state
+  throw new Error('unknown_delivery_state')
 }
 function migrateV5(db: DatabaseSync) {
   db.exec('BEGIN IMMEDIATE')

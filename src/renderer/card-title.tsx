@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react'
 
 import { cleanName, duplicateNameError, nameError, nameKey, uniqueName } from '../../packages/protocol/card-names'
 
-// The title is what agents type in `stcore ask <name>`: one line, at most 80 code points, never mistaken for an id,
+// The title is how agents name the card: one line, at most 80 code points, never mistaken for an id,
 // unique in the workspace by nameKey (plano-nomes-unicos; main refuses the same). `others`: the other cards' titles.
 export function normalizeTitle(input: string, others: string[]): { title: string } | { error: string } {
   const title = cleanName(input)
@@ -18,12 +18,6 @@ export const freeName = (layout: { nodes: { data: { title?: unknown } }[] }, bas
 
 // The IPC error prefix ("Error invoking remote method 'x': Error: ") says nothing to the user.
 export const ipcMessage = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
-// Terminal cards from before data.program carry the program only in their title: keep it before the title changes,
-// or the Fila button and Reabrir would follow the new name.
-export function renamedData(type: string, data: Record<string, unknown>, title: string): Record<string, unknown> {
-  const legacy = type === 'terminal' && data.program === undefined && ['pwsh', 'claude', 'codex'].includes(String(data.title))
-  return { ...data, ...(legacy ? { program: data.title } : {}), title }
-}
 
 // The pencil or Renomear in the card menu opens the field (editing is the card's state, so the menu can open it too);
 // Enter or leaving the field saves, Esc cancels. A double click on the name is the header's (maximizar), not a rename.

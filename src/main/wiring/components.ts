@@ -75,7 +75,7 @@ export function wireComponents(core: Core, launches: Launches, services: Service
     router: host.router
   })
   bridge.bindWindow(window.webContents)
-  // v1.2 §13: the agents connected to a component card read what it exposes (stcore component list|read). Only the
+  // v1.2 §13: the agents connected to a component card read what it exposes (component_list, component_read). Only the
   // component nodes of an open workspace's current layout, only the bridge's card instances, the Portal's live rule.
   const reads = new ComponentReads({
     nodes: workspaceId => {

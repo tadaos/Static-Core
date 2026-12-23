@@ -92,9 +92,9 @@ describe('workspace persistence', () => {
     expect(store.createNote(workspace.id, card, '', `${edge}b`).node.data.title).toBe(edge)
     expect(store.createNote(workspace.id, card, '', edge).node.data.title).toBe(`${'a'.repeat(77)} #2`)
   })
-  it('5.62: creates a note left of a card with its edge and text in one write, deletes it with its edges and text', () => {
-    const store = open(), workspace = store.create('A', 'C:/A'), card = randomUUID(), other = randomUUID()
-    store.saveLayout(workspace.id, { nodes: [{ id: card, type: 'terminal', schemaVersion: 1, position: { x: 400, y: 50 }, data: { title: 'Nota' } }, { id: other, type: 'terminal', schemaVersion: 1, position: { x: 0, y: 0 }, data: { title: 'Outro' } }], edges: [] })
+  it('5.62: creates a note left of a card with its edge and text in one write', () => {
+    const store = open(), workspace = store.create('A', 'C:/A'), card = randomUUID()
+    store.saveLayout(workspace.id, { nodes: [{ id: card, type: 'agent', schemaVersion: 1, position: { x: 400, y: 50 }, data: { title: 'Nota' } }], edges: [] })
     const changes: unknown[] = []
     store.onNoteCard(change => { changes.push(change) })
     store.onNoteCard(() => { throw new Error('view closed') })
@@ -109,16 +109,6 @@ describe('workspace persistence', () => {
     expect(edges).toEqual([{ id: expect.any(String), source: node.id, target: card }])
     expect(changes[0]).toEqual({ workspaceId: workspace.id, added: { node: { ...node }, edges } })
     expect(store.saveNote(workspace.id, node.id, 'novo', 0)).toEqual({ revision: 1 })
-    store.saveLayout(workspace.id, { ...saved, edges: [...saved.edges, { id: 'x', source: other, target: node.id }] })
-    store.deleteNote(workspace.id, node.id)
-    const after = store.workspace(workspace.id).layout
-    expect(after.nodes.some(each => each.id === node.id)).toBe(false)
-    expect(after.edges.some(edge => edge.source === node.id || edge.target === node.id)).toBe(false)
-    expect(after.edges).toHaveLength(2)
-    expect(store.db.prepare('SELECT 1 FROM notes WHERE id=?').get(node.id)).toBeUndefined()
-    expect(changes.at(-1)).toEqual({ workspaceId: workspace.id, removed: node.id })
-    expect(() => store.deleteNote(workspace.id, node.id)).toThrow('Note not in workspace')
-    expect(() => store.deleteNote(workspace.id, card)).toThrow('Note not in workspace')
     expect(() => store.createNote(workspace.id, randomUUID(), '')).toThrow('Card not in workspace')
   })
 })

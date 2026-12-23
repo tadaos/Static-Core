@@ -298,7 +298,7 @@ function AgentConversation({ id, data, active, config, card, linesOpen, setLines
   // what its agent asks while it is not gives a system notification (engine/client).
   const onScreen = useOnScreen(card, useVisible(id))
   useEffect(() => { if (!name) return; engine.watch(name, onScreen); return () => engine.watch(name, false) }, [name, onScreen])
-  // The topbar's and the sidebar's count of agents: a configured agent card is one, next to the Terminals with an agent.
+  // The topbar's and the sidebar's count of agents: a configured agent card is one.
   useEffect(() => { if (!name) return; reportAgent(context.workspace, id, true); return () => reportAgent(context.workspace, id, false) }, [context.workspace, id, name])
   // What the agent waits for is always brought into view: when it comes (wherever the person had scrolled to), and when
   // the card comes back on screen (a list that grew while its project was hidden could not follow its end).

@@ -2,21 +2,20 @@ import { dialog } from 'electron'
 import { basename, isAbsolute, resolve } from 'node:path'
 import { z } from 'zod'
 import { LayoutSchema, WorkspaceNameSchema } from '../../../packages/protocol'
-import { isDirectory } from '../presets'
+import { isDirectory } from '../terminal-options'
 import { keepComponentIdentity } from '../components/switch'
-import { settleTitles } from '../card-data'
+import { settleTitles, withMainData } from '../card-data'
 import { reconcileFileCards } from '../files/records'
-import type { AutoResume } from '../auto-resume'
+import type { BootTerminals } from '../boot-terminals'
 import type { Core } from './core'
 import type { Launches } from './launches'
 import type { Edges } from './portal'
-import type { CardSync } from './card-sync'
 import type { FileWiring } from './files'
 
 // Workspaces (A4) and the layout saves; the live terminals by workspace (the sidebar's indicator).
-export function wireWorkspaces(core: Core, launches: Launches, { interruptPortals }: Edges, cards: CardSync, autoResume: () => AutoResume, files?: FileWiring) {
+export function wireWorkspaces(core: Core, launches: Launches, { interruptPortals }: Edges, boot: () => BootTerminals, files?: FileWiring) {
   const { store, window, links, id, registry, terminals, handle } = core
-  const { closing, launching } = launches
+  const { closing } = launches
   // Every workspace, the closed ones too (the renderer's "Fechados" list).
   handle('workspace:list', () => store.list())
   // "Abrir projeto": a folder already a project (open, or closed: opened again) is that project, not a second one.
@@ -42,20 +41,18 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
     const result = await dialog.showOpenDialog(window, { title: 'Pasta do projeto', defaultPath: store.workspace(id.parse(workspace)).cwd, properties: ['openDirectory'] })
     return result.canceled ? null : result.filePaths[0]
   })
-  // Fechar: its boot items stop, its terminals end (with their agents), and it leaves the sidebar; nothing is deleted
+  // Fechar: its boot items stop, its terminals end, and it leaves the sidebar; nothing is deleted
   // (uncertain requests stay until Remover).
-  // The gate comes before the first await: a launch already preparing is refused before it spawns (or spawned and is
-  // stopped here). A stop only asks; the workspace closes once every terminal of it was seen ending (its exit revokes
-  // the session), else Fechar fails and the workspace stays open with what still runs.
+  // The gate comes before the first await: no launch of its starts from then on. A stop only asks; the workspace closes
+  // once every terminal of it was seen ending (its exit revokes the session), else Fechar fails and the workspace stays open with what still runs.
   handle('workspace:close', async workspace => {
     const workspaceId = id.parse(workspace), { layout } = store.workspace(workspaceId)
     if (closing.has(workspaceId)) throw new Error('Este projeto já está sendo fechado')
     closing.add(workspaceId)
     try {
       interruptPortals(workspaceId)
-      for (const node of layout.nodes) await autoResume().cancel(workspaceId, node.id)
-      await Promise.allSettled([...launching].filter(([, owner]) => owner === workspaceId).map(([started]) => started))
-      const running = () => registry.list(workspaceId).filter(session => session.active && !session.shellId)
+      for (const node of layout.nodes) await boot().cancel(workspaceId, node.id)
+      const running = () => registry.list(workspaceId).filter(session => session.active)
       await Promise.allSettled(running().map(session => terminals.stop(session.id)))
       for (const until = Date.now() + 5000; running().length && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100))
       const left = running().length
@@ -85,7 +82,7 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
   })
   // Live terminals by workspace (the sidebar's indicator), sent when a terminal starts or ends.
   handle('workspace:live', () => liveCounts())
-  function liveCounts() { return Object.fromEntries(store.list().map(workspace => [workspace.id, registry.list(workspace.id).filter(session => session.active && !session.shellId).length])) }
+  function liveCounts() { return Object.fromEntries(store.list().map(workspace => [workspace.id, registry.list(workspace.id).filter(session => session.active).length])) }
   function publishLive() {
     if (!window.isDestroyed()) window.webContents.send('workspace:live', liveCounts())
   }
@@ -105,7 +102,7 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
     const final = reconcileFileCards(saved, core.noteCards.reconcile(workspaceId, parsed))
     // The title is main's (plano-nomes-unicos): a saved node keeps its own, a new one is made unique.
     const titles = settleTitles(final, saved, sent)
-    const canonical = store.saveLayout(workspaceId, cards.withProviderIds(workspaceId, final))
+    const canonical = store.saveLayout(workspaceId, withMainData(final, saved))
     // The grid as saved (reconciled with main's cards) and whether the one sent was accepted: the renderer settles on it.
     return { titles, grid: canonical.grid, gridAccepted: canonical.gridAccepted }
   })

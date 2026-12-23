@@ -3,7 +3,7 @@ import type { AgentRecord, Command } from './protocol'
 
 vi.mock('../api', () => ({ api: { engineConnect: async () => ({ port: 1, token: 't' }), engineAccess: async () => ({}) } }))
 vi.mock('../card-title', () => ({ ipcMessage: String }))
-vi.mock('../agent-count', () => ({ reportRequests: () => {} }))
+vi.mock('../agent-count', () => ({ reportWaiting: () => {} }))
 afterEach(() => vi.unstubAllGlobals())
 
 // An engine as the card sees it: an update in the middle of a turn waits for its end (pendingUpdate).

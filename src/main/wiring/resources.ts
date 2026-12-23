@@ -74,7 +74,7 @@ export function wireResources(core: Core, { portals }: Edges, files: FileWiring,
   window.webContents.on('did-navigate', () => unloaded.set([]))
   const work = (workspaceId: string, nodeId: string): CardWork => {
     const { nodes, edges } = store.workspace(workspaceId).layout, type = nodes.find(node => node.id === nodeId)?.type
-    const users = new Set(nodes.filter(node => node.type === 'terminal' || node.type === 'agent').map(node => node.id))
+    const users = new Set(nodes.filter(node => node.type === 'agent').map(node => node.id))
     const linked = edges.some(edge => (edge.source === nodeId && users.has(edge.target)) || (edge.target === nodeId && users.has(edge.source)))
     if (type === 'component') { const instance = components.instance(workspaceId, nodeId); return { linked, typed: !!instance && typed.has(instance), ...components.work(workspaceId, nodeId) } }
     if (type !== 'portal') return { linked }

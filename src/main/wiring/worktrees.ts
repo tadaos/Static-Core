@@ -1,6 +1,6 @@
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
-import { effectiveCwd, isDirectory } from '../presets'
+import { effectiveCwd, isDirectory } from '../terminal-options'
 import { Worktrees } from '../worktrees'
 import { agentHolds, type EngineLink } from '../engine-client'
 import type { Core } from './core'

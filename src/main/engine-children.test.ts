@@ -51,7 +51,7 @@ async function setup() {
   const node = (id: string, title: string, engineAgent: string, adapter: string) => ({ id, type: 'agent', schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title, engineAgent, adapter } })
   store.saveLayout(W, { nodes: [node(ANA, 'Revisora', 'ana-1', 'claude'), node(BETO, 'Beto', 'beto-1', 'codex')], edges: [{ id: 'e', source: ANA, target: BETO }] })
   requests.connections = edgeConnections(store, registry).connected
-  const dispatcher = new Dispatcher(registry, requests, undefined, workspaceId => store.workspace(workspaceId).layout.nodes.map(each => ({ nodeId: each.id, title: each.data.title, type: 'agent', engineAgent: each.data.engineAgent }) as WorkspaceName))
+  const dispatcher = new Dispatcher(registry, requests, { names: workspaceId => store.workspace(workspaceId).layout.nodes.map(each => ({ nodeId: each.id, title: each.data.title, type: 'agent', engineAgent: each.data.engineAgent }) as WorkspaceName) })
   const conversations = registry.conversations = new Conversations(store)
   const access = new EngineAccess({ registry, secret: randomBytes(32), conversations: () => conversations.live(), server: () => ({ command: 'node', args: [] }) })
   access.grant()
@@ -102,7 +102,7 @@ it('lets an agent see and control only the agents it started itself', async () =
   t.client.mirror.agents.set('ana-1--sub-9', { name: 'ana-1--sub-9', adapter: 'claude', busy: false, parent: 'beto-1' })
   await expect(t.rpc(t.ANA, 'agent.status', { agent: 'ana-1--sub-9' })).rejects.toThrow('not an agent you started')
   // A Terminal has none of these methods, and the input cannot name another parent.
-  await expect(t.dispatcher.rpc(t.registry.create(t.W, 'codex'), 'agent.status', {})).rejects.toThrow('Unknown RPC method')
+  await expect(t.dispatcher.rpc(t.registry.createTerminal(t.W), 'agent.status', {})).rejects.toThrow('Unknown RPC method')
   await expect(t.rpc(t.BETO, 'agent.spawn', { provider: 'claude', task: 'x', parent: 'ana-1' })).rejects.toThrow()
   expect(await t.rpc(t.ANA, 'agent.status')).toMatchObject([{ agent, state: 'running' }])
   expect(await t.rpc(t.ANA, 'agent.cancel', { agent })).toMatchObject({ state: 'cancelled' })

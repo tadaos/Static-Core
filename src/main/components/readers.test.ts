@@ -5,12 +5,12 @@ import { ComponentReadApi } from './api'
 import { ComponentRouter } from './router'
 import { exposedReaders } from './exposed-view'
 
-// v2 V1 (§6.4 §20): readers.get and on('readers'), the count of terminal cards linked to the card, without a grant.
+// v2 V1 (§6.4 §20): readers.get and on('readers'), the count of agent cards linked to the card, without a grant.
 const manifest = ComponentManifest.parse({ schemaVersion: 1, id: 'demo', name: 'Demo', icon: 'component', defaultSize: { width: 200, height: 200 }, requests: {} })
 function setup(preview = new Set<string>()) {
   const workspaceId = randomUUID(), node = randomUUID(), other = randomUUID()
   const layout: { nodes: any[], edges: any[] } = { nodes: [{ id: node, type: 'component', data: {} }], edges: [] }
-  const terminal = (title = 't') => { const id = randomUUID(); layout.nodes.push({ id, type: 'terminal', data: { title } }); return id }
+  const agent = (title = 't') => { const id = randomUUID(); layout.nodes.push({ id, type: 'agent', data: { title } }); return id }
   const api = new ComponentReadApi({
     workspace: id => ({ id, name: 'Test', cwd: '.' }), decision: () => false, theme: () => ({}),
     readers: (_workspace, nodeId) => exposedReaders(layout, nodeId).length,
@@ -27,15 +27,15 @@ function setup(preview = new Set<string>()) {
     }
     return { binding, messages, call, events: () => messages.filter(each => each.kind === 'event' && each.event === 'readers').map(each => each.value) }
   }
-  return { workspaceId, node, other, layout, terminal, router, connect }
+  return { workspaceId, node, other, layout, agent, router, connect }
 }
 
 describe('component readers (v2 V1)', () => {
-  it('readers.get answers only a count of terminal cards linked by an edge, without a grant', async () => {
+  it('readers.get answers only a count of agent cards linked by an edge, without a grant', async () => {
     const s = setup()
     const card = s.connect()
     expect(await card.call('readers.get')).toEqual({ ok: true, value: { count: 0 } })
-    const a = s.terminal('Codex'), b = s.terminal('Claude'), loose = s.terminal()
+    const a = s.agent('Codex'), b = s.agent('Claude'), loose = s.agent()
     s.layout.edges.push({ source: s.node, target: a }, { source: b, target: s.node }, { source: loose, target: s.other })
     const answer = await card.call('readers.get')
     expect(answer).toEqual({ ok: true, value: { count: 2 } })
@@ -45,7 +45,7 @@ describe('component readers (v2 V1)', () => {
   })
   it('a studio preview has no node: always 0', async () => {
     const preview = new Set<string>(), s = setup(preview)
-    const t = s.terminal(); s.layout.edges.push({ source: s.node, target: t })
+    const t = s.agent(); s.layout.edges.push({ source: s.node, target: t })
     const card = s.connect()
     preview.add(card.binding.instance)
     expect(await card.call('readers.get')).toEqual({ ok: true, value: { count: 0 } })
@@ -73,7 +73,7 @@ describe('component readers (v2 V1)', () => {
       s.router.readersChanged(s.workspaceId)
       await vi.advanceTimersByTimeAsync(150)
       expect(card.events()).toHaveLength(1)
-      const t = s.terminal(); s.layout.edges.push({ source: t, target: s.node })
+      const t = s.agent(); s.layout.edges.push({ source: t, target: s.node })
       s.router.readersChanged(randomUUID())
       await vi.advanceTimersByTimeAsync(150)
       expect(card.events()).toHaveLength(1)

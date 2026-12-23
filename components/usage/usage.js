@@ -48,7 +48,7 @@ function buildRing() {
     svg.appendChild(circle)
   }
   const value = el('div', 'rv'), number = el('b', '', '0%'), label = el('i')
-  value.append(number, label)
+  value.append(number, el('i', '', 'restante'), label)
   box.append(svg, value)
   const sub = el('span', 'sb'), when = el('em')
   sub.append(when)
@@ -59,10 +59,10 @@ function buildRing() {
   return { wrap, box, progress, label, when, number: { node: number, value: 0, run: 0 }, target: null }
 }
 function updateRing(ref, provider, window) {
-  const label = F.ringLabel(window), p = window.usedPercent
+  const label = F.ringLabel(window), p = F.remaining(window.usedPercent)
   setClass(ref.wrap, 'rw' + (window.kind === 'extra' ? ' ex' : ''))
-  setClass(ref.box, ('rg ' + F.level(p)).trim())
-  ref.box.setAttribute('aria-label', label + ' ' + Math.round(p) + '%')
+  setClass(ref.box, ('rg ' + F.level(window.usedPercent)).trim())
+  ref.box.setAttribute('aria-label', label + ' ' + p + '% restante')
   ref.box.dataset.key = provider.id + '.' + window.id
   setText(ref.label, label)
   ref.when.dataset.reset = window.resetsAt || ''
@@ -70,8 +70,8 @@ function updateRing(ref, provider, window) {
   if (ref.target === p) return
   const first = ref.target === null
   ref.target = p
-  // A new ring fills from zero once it is on screen; one already there turns from where it is.
-  const move = () => { if (ref.target !== p) return; ref.progress.style.strokeDashoffset = offset(p); count(ref, Math.round(p)) }
+  // The ring empties as the window is used. A new one fills from zero once it is on screen; one already there turns from where it is.
+  const move = () => { if (ref.target !== p) return; ref.progress.style.strokeDashoffset = offset(p); count(ref, p) }
   if (first) later(move); else move()
 }
 function updateHead(ref, provider) {

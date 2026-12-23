@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import type { Layout, ProgramStatus } from '../../../packages/protocol'
+import type { Layout } from '../../../packages/protocol'
 import { engineFrame } from '../../main/engine-client'
 import { fromSnapshot } from '../engine/model'
 import type { Snapshot } from '../engine/protocol'
-import { addNotice, ago, destination, inboxCards, inboxItems, queueWaitAt, terminalSignal, type Signal } from './model'
+import { addNotice, ago, destination, inboxCards, inboxItems } from './model'
 
 const node = (id: string, type: string, data: Record<string, unknown>) => ({ id, type, schemaVersion: 1, position: { x: 0, y: 0 }, data: { title: id.toUpperCase(), ...data } })
 const layout = { nodes: [node('t', 'terminal', { sessionId: 's' }), node('a', 'agent', { engineAgent: 'ana' }), node('n', 'note', {})], edges: [] } as unknown as Layout
@@ -15,27 +15,11 @@ const cards = inboxCards([{ id: 'w', name: 'Projeto', closed: false, layout }, {
 const engineOf = (more: object) => fromSnapshot({ seq: 1, agents: [], messages: [], turns: [], requests: [], items: [], ...more } as unknown as Snapshot)
 const turn = (id: number, more: object = {}) => ({ id, agent: 'ana', messageId: id, status: 'completed', startedAt: 1, endedAt: id * 100, text: `fim ${id}`, ...more })
 const items = (more: Partial<Parameters<typeof inboxItems>[0]> = {}, saved: Partial<Parameters<typeof inboxItems>[1]> = {}) =>
-  inboxItems({ cards, engine: engineOf({}), signals: new Map(), waits: new Map(), notices: [], ...more }, { since: 0, cleared: {}, ...saved })
+  inboxItems({ cards, engine: engineOf({}), notices: [], ...more }, { since: 0, cleared: {}, ...saved })
 const says = (list: ReturnType<typeof items>) => list.map(item => `${item.title} ${item.reason} ${item.text}`)
 
-it('takes the terminals and agent cards of the open projects', () => {
-  expect(cards).toEqual([{ workspace: 'w', workspaceName: 'Projeto', node: 't', title: 'T', session: 's' }, { workspace: 'w', workspaceName: 'Projeto', node: 'a', title: 'A', agent: 'ana', conversation: { id: 'c1', title: null, shown: true } }])
-})
-
-describe('a terminal, by what its program reports', () => {
-  const after = (...states: (Partial<ProgramStatus> | null)[]) => states.reduce<Signal | undefined>((signal, state, at) => terminalSignal(signal, state && { state: 'idle', at: at + 1, ...state }), undefined)
-  it('is done only after a work, not when the agent just opened', () => {
-    expect(after({ state: 'idle' })).toBeUndefined()
-    expect(after({ state: 'working' }, { state: 'idle' })).toMatchObject({ reason: 'done', at: 2 })
-    expect(after({ state: 'working' }, { state: 'done' }, { state: 'idle' })).toMatchObject({ reason: 'done', at: 2 })
-  })
-  it('waits with its kind, and the same report again is not another wait', () => {
-    expect(after({ state: 'blocked', kind: 'permission', message: 'Bash' }, { state: 'blocked', kind: 'permission', message: 'Bash' })).toEqual({ reason: 'waiting', text: 'Pede permissão: Bash', at: 1 })
-  })
-  it('stops waiting when the program exits, and keeps what ended', () => {
-    expect(after({ state: 'blocked' }, null)).toBeUndefined()
-    expect(after({ state: 'error', message: 'x' }, null)).toEqual({ reason: 'failed', text: 'x', at: 1 })
-  })
+it('takes the agent cards of the open projects', () => {
+  expect(cards).toEqual([{ workspace: 'w', workspaceName: 'Projeto', node: 'a', title: 'A', agent: 'ana', conversation: { id: 'c1', title: null, shown: true } }])
 })
 
 describe('inbox items', () => {
@@ -61,8 +45,8 @@ describe('inbox items', () => {
   })
   it('puts who waits first, and drops the notices of a project that is not open', () => {
     const notice = (id: string, workspace: string, node: string | null) => ({ id, workspace, node, text: id, at: 5 })
-    expect(says(items({ engine: engineOf({ turns: [turn(1)] }), signals: new Map([['s', { reason: 'failed', text: 'x', at: 9 }]]), waits: new Map([['t', { text: 'fila', at: 50 }]]), notices: [notice('n1', 'w', 't'), notice('n2', 'x', 't2'), notice('n3', 'w', null)] })))
-      .toEqual(['T waiting fila', 'T failed x', 'T notice n1', 'Agente notice n3', 'A done fim 1'])
+    expect(says(items({ engine: engineOf({ turns: [turn(1)], requests: [{ id: 1, ts: 5, agent: 'ana', turn: 1, status: 'pending', kind: 'approval', tool: 'T' }] }), notices: [notice('n1', 'w', 'a'), notice('n2', 'x', 't2'), notice('n3', 'w', null)] })))
+      .toEqual(['A waiting Pede permissão para usar T.', 'A notice n1', 'Agente notice n3', 'A done fim 1'])
   })
   it('tells the conversations of a card apart, and shows one that is on none', () => {
     const cards = inboxCards([{ id: 'w', name: 'Projeto', closed: false, layout }], [...records, record('c2', 'a', 'bia', { title: 'Login', current: false }), record('c3', null, 'caio', { title: 'Loja' })])
@@ -74,21 +58,13 @@ describe('inbox items', () => {
   it('names the Trello card whose hand-off started the turn', () => {
     const scope = globalThis as unknown as { TrelloModel: { handoffText(card: object): string } }
     new Function(readFileSync(join(__dirname, '../../../components/trello/model.js'), 'utf8'))()
-    const text = engineFrame('send', 'Trello', scope.TrelloModel.handoffText({ id: '5f0000000000000000abcdef', name: 'Corrigir login: Safari' }), 'component')
+    const text = engineFrame('component', scope.TrelloModel.handoffText({ id: '5f0000000000000000abcdef', name: 'Corrigir login: Safari' }))
     const message = (body: string) => engineOf({ messages: [{ id: 1, from: 'user', to: 'ana', text: body }], turns: [turn(1)] })
     expect(items({ engine: message(text) })[0].trello).toBe('Corrigir login: Safari')
     expect(items({ engine: message('oi') })[0].trello).toBeUndefined()
   })
 })
 
-it('dates a queue wait by its request, so a cleared one stays cleared after a reload', () => {
-  const request = (createdAt: number, more: object = {}) => ({ deliveryState: 'queued', outcome: 'pending', resolution: null, createdAt, ...more }) as Parameters<typeof queueWaitAt>[0][number]
-  expect(queueWaitAt([request(1), request(3), request(9, { deliveryState: 'confirmed' })])).toBe(3)
-  expect(queueWaitAt([request(2, { deliveryState: 'unknown' }), request(3)])).toBe(2)
-  const waits = new Map([['t', { text: 'fila', at: 3 }]])
-  expect(items({ waits })).toHaveLength(1)
-  expect(items({ waits }, { cleared: { 't/waiting': 3 } })).toEqual([])
-})
 it('joins a card\'s repeated notice in one item', () => {
   const notice = (id: string, node: string, text: string, at: number) => ({ id, workspace: 'w', node, text, at })
   expect(addNotice([notice('1', 't', 'oi', 1), notice('2', 'a', 'oi', 2)], notice('3', 't', 'oi', 3)).map(each => each.id)).toEqual(['2', '3'])

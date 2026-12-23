@@ -96,10 +96,10 @@ export function requestLine(state: Pick<FileAgentRequestState, 'status' | 'reaso
     case 'replied': {
       const left = [state.observation && 'uma observação', state.proposal && 'uma proposta'].filter(Boolean).join(' e ')
       return left ? { text: `${agent} respondeu e deixou ${left} no card.`, tone: 'ok', done: true }
-        : { text: `${agent} respondeu, mas não deixou observação nem proposta no card. Veja a resposta no terminal dele.`, tone: 'warn', done: true }
+        : { text: `${agent} respondeu, mas não deixou observação nem proposta no card. Veja a resposta no card dele.`, tone: 'warn', done: true }
     }
     case 'failed': return { text: `O pedido não chegou a ${agent}${reason}`, tone: 'error', done: true }
-    case 'uncertain': return { text: `Não foi possível confirmar a entrega a ${agent}${reason} Confira o terminal dele.`, tone: 'warn', done: true }
+    case 'uncertain': return { text: `Não foi possível confirmar a entrega a ${agent}${reason} Confira o card dele.`, tone: 'warn', done: true }
     case 'cancelled': return { text: `Pedido a ${agent} cancelado${reason}`, tone: 'warn', done: true }
   }
 }

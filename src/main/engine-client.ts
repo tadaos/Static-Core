@@ -1,53 +1,35 @@
 import { randomUUID } from 'node:crypto'
 import { invokedParent, parentOf } from '../../packages/protocol/invoked'
-import type { AgentRecord, Command, ConversationRecord, EngineEvent, RequestRecord, ServerFrame, Snapshot, TaskRecord, TurnRecord } from 'staticrelay/protocol'
+import type { AgentRecord, Command, ConversationRecord, EngineEvent, RequestRecord, ServerFrame, Snapshot, TaskRecord } from 'staticrelay/protocol'
 
-// Contrato 6.7, Terminais e cards de agente: main's own client of the agent engine (staticRelay), so that a Terminal
-// (anything that goes through the dispatcher) reaches an agent card linked to it. The renderer keeps its own client
-// for the cards; this one only reads what the dispatcher needs (agents, tasks, pending requests, the last turn and the
-// last text blocks of each agent, capped) and sends task.start, task.cancel and message.send. No deltas.
-// It connects only to an engine that already runs (an ask or a send may start one: start()); it never adds agents
+// Contrato 6.7: main's own client of the agent engine (staticRelay), for what the dispatcher does with it: the requests of
+// File and component cards to an agent card, the agents an agent card starts, the state of each. The renderer keeps its
+// own client for the cards; this one only reads agents, tasks, pending requests, queued messages and schedules, and sends
+// commands. No deltas.
+// It connects only to an engine that already runs (a request may start one: start()); it never adds agents
 // (the renderer does, from the cards), so an agent card whose agent is not in the engine is an error for its sender; the
 // only ones main adds are those a card's own agent starts (engine-children.ts).
 export const ENGINE_PROTOCOL = 1
-const TEXTS_PER_AGENT = 6, TEXT_MAX = 4000, ENDED_TASKS_KEPT = 200
+const ENDED_TASKS_KEPT = 200
 const OPEN_TIMEOUT = 10_000, CALL_TIMEOUT = 15_000, CANCEL_TIMEOUT = 30_000
 
-export type AgentText = { id: number; turn: number; text: string }
 export type EngineMirror = {
   seq: number
   agents: Map<string, AgentRecord>
   tasks: Map<number, TaskRecord>
-  // The latest turn of each agent, and the last text blocks it wrote (any turn, newest last).
-  lastTurn: Map<string, TurnRecord>
-  texts: Map<string, AgentText[]>
   // Requests waiting for the person (approvals, questions, secrets), by id.
   pending: Map<number, RequestRecord>
   // Who has a message in the queue (held ones too), by message, and who has a schedule that is on, by schedule.
   queued: Map<number, string>
   scheduled: Map<number, string>
 }
-export const emptyMirror = (): EngineMirror => ({ seq: 0, agents: new Map(), tasks: new Map(), lastTurn: new Map(), texts: new Map(), pending: new Map(), queued: new Map(), scheduled: new Map() })
+export const emptyMirror = (): EngineMirror => ({ seq: 0, agents: new Map(), tasks: new Map(), pending: new Map(), queued: new Map(), scheduled: new Map() })
 
-function putTurn(m: EngineMirror, turn: TurnRecord) {
-  const last = m.lastTurn.get(turn.agent)
-  if (!last || last.id <= turn.id) m.lastTurn.set(turn.agent, turn)
-}
 function putRequest(m: EngineMirror, request: RequestRecord) {
   if (request.status === 'pending') m.pending.set(request.id, request); else m.pending.delete(request.id)
 }
 const putMessage = (m: EngineMirror, message: { id: number; to: string; status: string }) => { if (message.status === 'queued') m.queued.set(message.id, message.to); else m.queued.delete(message.id) }
 const putSchedule = (m: EngineMirror, schedule: { id: number; agent: string; enabled: boolean; removed?: boolean }) => { if (schedule.enabled && !schedule.removed) m.scheduled.set(schedule.id, schedule.agent); else m.scheduled.delete(schedule.id) }
-function putItem(m: EngineMirror, item: { id: number; agent: string; turn: number; event: { type: string; text?: unknown; parent?: string } }) {
-  // What a subagent of its CLI says is not the agent's.
-  if (item.event.parent) return
-  if (item.event.type !== 'text' || typeof item.event.text !== 'string' || !item.event.text.trim()) return
-  const list = m.texts.get(item.agent) ?? []
-  if (list.some(each => each.id === item.id)) return
-  list.push({ id: item.id, turn: item.turn, text: item.event.text.slice(0, TEXT_MAX) })
-  list.sort((a, b) => a.id - b.id)
-  m.texts.set(item.agent, list.slice(-TEXTS_PER_AGENT))
-}
 // Ended tasks are kept for a while (a watcher registered late still finds its outcome), then the oldest go. A watched
 // task is never pruned: an old task ending after 200 newer ones would otherwise vanish before its watcher sees it. Nor
 // is the last one of an invoked agent, which holds its answer (engine-children.ts).
@@ -64,9 +46,7 @@ export function mirrorSnapshot(snapshot: Snapshot, keep?: KeepTask): EngineMirro
   const m = emptyMirror()
   for (const agent of snapshot.agents) m.agents.set(agent.name, agent)
   for (const task of snapshot.tasks) m.tasks.set(task.id, task)
-  for (const turn of snapshot.turns) putTurn(m, turn)
   for (const request of snapshot.requests) putRequest(m, request)
-  for (const item of snapshot.items) putItem(m, item)
   for (const message of snapshot.messages ?? []) if (recordOk('message', message)) putMessage(m, message)
   for (const schedule of snapshot.schedules ?? []) if (recordOk('schedule', schedule)) putSchedule(m, schedule)
   pruneTasks(m, keep)
@@ -103,9 +83,7 @@ export function applyEngineEvent(m: EngineMirror, event: EngineEvent, keep?: Kee
   if (event.seq <= m.seq) return m
   if (event.type === 'agent') m.agents.set(event.record.name, event.record)
   else if (event.type === 'task') { m.tasks.set(event.record.id, event.record); pruneTasks(m, keep) }
-  else if (event.type === 'turn') putTurn(m, event.record)
   else if (event.type === 'request') putRequest(m, event.record)
-  else if (event.type === 'item') putItem(m, event.record)
   else if (event.type === 'message') putMessage(m, event.record)
   else if (event.type === 'schedule') putSchedule(m, event.record)
   m.seq = event.seq
@@ -136,45 +114,17 @@ export function agentState(m: EngineMirror, name: string | undefined): EngineAge
   return agent.busy ? 'working' : 'idle'
 }
 
-// What `stcore check` shows of an agent card, instead of a screen: its state, what it waits for, its last turn and
-// the text blocks of that turn. undefined mirror: the engine does not run.
-export function engineSummary(m: EngineMirror | undefined, name: string | undefined, title: string): string[] {
-  const card = `Agent card ${JSON.stringify(title)}`
-  if (!m) return [`${card}: the agent engine is not running (an ask or a send to it starts it).`]
-  const agent = name ? m.agents.get(name) : undefined
-  if (!name || !agent || agent.removed) return [`${card}: its agent is not in the agent engine (the card has not started it yet).`]
-  const model = agent.model ?? agent.status?.model
-  const lines = [`${card} (engine agent, ${agent.adapter}${model ? `, model ${model}` : ''}): ${agentState(m, name)}`]
-  const waiting = waitingFor(m, name)
-  if (waiting.length) lines.push(`Waiting for the user: ${waiting.map(request => request.kind === 'approval' ? `approval of ${request.tool}` : request.kind === 'question' ? 'a question' : 'a secret').join(', ')}; the user answers it in the card.`)
-  const tasks = [...m.tasks.values()].filter(task => task.to === name && task.status === 'running').length
-  if (tasks) lines.push(`Tasks queued or running for it: ${tasks}`)
-  const turn = m.lastTurn.get(name)
-  if (!turn) return [...lines, 'No turn yet.']
-  const why = turn.status === 'failed' || turn.status === 'interrupted' ? turn.text?.replace(/\s+/g, ' ').slice(0, 300) : undefined
-  lines.push(`Last turn: ${turn.status}${why ? ` (${why})` : ''}`)
-  const texts = (m.texts.get(name) ?? []).filter(each => each.turn === turn.id)
-  lines.push('', texts.length ? 'Its text in that turn, latest last:' : 'No text yet in that turn.')
-  for (const each of texts) lines.push('', ...each.text.split(/\r?\n/))
-  return lines
-}
-
 // What an agent card receives from another card. Whom it is from is the engine's to say: the message goes with `origin`
 // (engineOrigin) and the agent reads "[relay from=external origin="<title>" kind=...]", without the user's authority, and
 // the text never runs as a command. This line adds only what the engine cannot know: how the answer goes back, and
 // what the person did ask for or approve.
 // file: a request the person made in a File card (an engine task; its observations go back with file_comment_add).
 // component: an approved message of a component card (a send; nobody waits).
-export function engineFrame(kind: 'ask' | 'send', from: string, body: string, origin: 'terminal' | 'file' | 'component' = 'terminal') {
-  if (origin === 'file') return '[stcore kind=file] The user made this request in that staticCore File card. ' +
-    'Work on it with the file tools of your stcore MCP server (file_info, file_read, file_comment_add), not the stcore CLI, and record each observation with file_comment_add and the request_id below. Your final message of this turn is kept as the answer to the request.\n' + body
-  if (origin === 'component') return '[stcore kind=component] The user approved this message of that staticCore component card. ' +
-    'Nobody waits for an answer; to read or act on the component use the component tools of your stcore MCP server (component_read, component_send), not the stcore CLI.\n' + body
-  const how = kind === 'ask'
-    ? 'That staticCore Terminal card is waiting for your answer: your final message of this turn goes back to it as the answer, so make it complete; do not reply through stcore.'
-    : `Nobody waits for an answer; if one is needed, send it with the send tool of your stcore server to ${JSON.stringify(from)}.`
-  return `[stcore kind=${kind}] ${how}\n${body}`
-}
+export const engineFrame = (origin: 'file' | 'component', body: string) => (origin === 'file'
+  ? '[stcore kind=file] The user made this request in that staticCore File card. ' +
+    'Work on it with the file tools of your stcore MCP server (file_info, file_read, file_comment_add), not the stcore CLI, and record each observation with file_comment_add and the request_id below. Your final message of this turn is kept as the answer to the request.\n'
+  : '[stcore kind=component] The user approved this message of that staticCore component card. ' +
+    'Nobody waits for an answer; to read or act on the component use the component tools of your stcore MCP server (component_read, component_send), not the stcore CLI.\n') + body
 // A card's title as the engine takes it: one line, up to 100 characters.
 export const engineOrigin = (title: string) => title.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, 100) || 'staticCore'
 

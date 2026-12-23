@@ -139,19 +139,7 @@ export class Store {
     this.announce({ workspaceId, added })
     return added
   }
-  // `note delete`: the card, its edges and its text.
-  deleteNote(workspaceId: string, nodeId: string) {
-    const layout = this.workspace(workspaceId).layout
-    if (!layout.nodes.some(node => node.id === nodeId && node.type === 'note')) throw new Error('Note not in workspace')
-    this.db.exec('BEGIN IMMEDIATE')
-    try {
-      this.saveLayout(workspaceId, { ...layout, nodes: layout.nodes.filter(node => node.id !== nodeId), edges: layout.edges.filter(edge => edge.source !== nodeId && edge.target !== nodeId) })
-      this.db.prepare('DELETE FROM notes WHERE workspace_id=? AND id=?').run(workspaceId, nodeId)
-      this.db.exec('COMMIT')
-    } catch (error) { this.db.exec('ROLLBACK'); throw error }
-    this.announce({ workspaceId, removed: nodeId })
-  }
-  // A card main saved outside the renderer (plano-migracao T: an agent's Terminal), told as a note's is.
+  // A card main saved outside the renderer (a File's, a conversation's in a new card), told as a note's is.
   announceCard(change: NoteCardChanged) { this.announce(change) }
   private announce(change: NoteCardChanged) {
     for (const listener of this.cardListeners) {

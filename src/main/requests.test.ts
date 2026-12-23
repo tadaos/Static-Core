@@ -1,157 +1,56 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { randomUUID } from 'node:crypto'
 import { Store } from './store'
-import { Requests, renderEnvelope, digest } from './requests'
+import { Requests } from './requests'
+
 const stores: Store[] = []
-function open() { const store = new Store(':memory:'); stores.push(store); const requests = new Requests(store.db); return requests }
+function open() { const store = new Store(':memory:'); stores.push(store); return { db: store.db, requests: new Requests(store.db) } }
 afterEach(() => stores.splice(0).forEach(store => store.close()))
-describe('request contract', () => {
-  it('enforces the 32 KB body limit in UTF-8 bytes',()=>{
-    const requests=open()
-    expect(requests.send('A','B','é'.repeat(16384)).body).toHaveLength(16384)
-    expect(()=>requests.send('A','B','é'.repeat(16385))).toThrow('32 KB')
+describe('requests to agent cards', () => {
+  it('keeps one request per id, bounded in UTF-8 bytes, only between connected cards', () => {
+    const { requests } = open()
+    expect(requests.send('A', 'B', 'é'.repeat(16384)).body).toHaveLength(16384)
+    expect(() => requests.send('A', 'B', 'é'.repeat(16385))).toThrow('32 KB')
+    const row = requests.send('A', 'B', 'body', 'request-1')
+    expect(requests.send('A', 'B', 'body', 'request-1')).toEqual(row)
+    expect(() => requests.send('A', 'B', 'other', 'request-1')).toThrow('Conflito')
+    expect(() => requests.send('A', 'C', 'body', 'request-1')).toThrow('Conflito')
+    requests.connections = () => false
+    expect(() => requests.send('A', 'B', 'x')).toThrow('não conectados')
   })
-  it('bounds screen replies in UTF-8, preserves confirmation and rejects conflicting late replies', () => {
-    const requests=open(),row=requests.send('A','B','body\nsecond line')
-    requests.attempted(row.id)
-    expect(requests.submit('B','claude',renderEnvelope(row),'turn')).toBe(true)
-    const confirmation=requests.get(row.id).confirmation
-    const replied=requests.screenReply(row.id,'🙂'.repeat(40000))
-    expect(replied.confirmation).toBe(confirmation)
-    expect(replied.result).toContain('[stcore: viewport truncated]')
+  it('follows an engine task to its answer, whole characters within 128 KiB', () => {
+    const { requests } = open(), row = requests.send('A', 'B', 'question')
+    requests.linkActivity = vi.fn()
+    expect(requests.engineStarted(row.id, 'engine-task:1')).toMatchObject({ outcome: 'pending', delivery_phase: 'confirmed', turn: 'engine-task:1' })
+    // Handed over: neither a failure to send nor an uncertainty can follow.
+    expect(requests.uncertain(row.id, 'x').outcome).toBe('pending')
+    expect(requests.failDelivery(row.id, 'x').outcome).toBe('pending')
+    const replied = requests.engineReply(row.id, '🙂'.repeat(40000))
+    expect(replied).toMatchObject({ outcome: 'replied', reason: null })
+    expect(replied.result).toContain('[stcore: answer truncated]')
     expect(replied.result).not.toContain('\ufffd')
     expect(Buffer.byteLength(replied.result!)).toBeLessThanOrEqual(131072)
-    expect(requests.reply('B',row.id,'full')).toMatchObject({late_result:'full'})
-    expect(requests.reply('B',row.id,'full')).toMatchObject({late_result:'full'})
-    expect(()=>requests.reply('B',row.id,'different')).toThrow('tardia conflitante')
+    expect(requests.engineReply(row.id, 'again').result).toBe(replied.result)
+    expect(requests.linkActivity).toHaveBeenCalledExactlyOnceWith('B', 'A')
   })
-  it('allows the maximum CLI wait after confirmation and preserves original proof', () => {
-    const requests=open(),row=requests.send('A','B','body')
-    requests.attempted(row.id); requests.submit('B','codex',renderEnvelope(row),'turn')
-    const confirmation=requests.get(row.id).confirmation!,at=JSON.parse(confirmation).at
-    expect(requests.expire(row.id)).toMatchObject({outcome:'pending',delivery_phase:'confirmed',reason:'client_deadline',confirmation})
-    requests.expireScreenReplies(at+3599999)
-    expect(requests.get(row.id).outcome).toBe('pending')
-    requests.expireScreenReplies(at+3600000)
-    expect(requests.get(row.id)).toMatchObject({outcome:'unknown',reason:'screen_reply_timeout',confirmation,delivery_phase:'confirmed'})
-    expect(requests.screenReply(row.id,'late screen').result).toBeNull()
+  it('says a request never sent, one that may have been, and one that failed apart', () => {
+    const { requests } = open()
+    const [never, maybe, failed] = ['one', 'two', 'three'].map(body => requests.send('A', 'B', body))
+    expect(requests.failDelivery(never.id, 'engine_refused')).toMatchObject({ outcome: 'failed', delivery_phase: 'failed', reason: 'engine_refused' })
+    expect(requests.uncertain(maybe.id, 'engine_unconfirmed')).toMatchObject({ outcome: 'unknown', delivery_phase: 'unknown', reason: 'engine_unconfirmed' })
+    // Its answer may still come.
+    expect(requests.engineReply(maybe.id, 'late')).toMatchObject({ outcome: 'replied', reason: 'late_reply', result: 'late' })
+    requests.engineStarted(failed.id, 'engine-task:2')
+    expect(requests.engineFailed(failed.id, 'engine_task_failed', 'why')).toMatchObject({ outcome: 'failed', reason: 'engine_task_failed', result: 'why' })
   })
-  it.each(['screen','ask back'])('accepts a %s after fifteen minutes and a client deadline', kind => {
-    const requests=open(),row=requests.send('A','B','long task')
-    requests.attempted(row.id);requests.submit('B','codex',row.body,'turn')
-    requests.expire(row.id)
-    requests.expireScreenReplies(JSON.parse(requests.get(row.id).confirmation!).at+1800000)
-    if(kind==='screen') requests.screenReply(row.id,'long result')
-    else requests.send('B','A','long result','long-back',true)
-    expect(requests.get(row.id)).toMatchObject({outcome:'replied',result:'long result'})
-  })
-  it('never downgrades an exact persisted confirmation on later uncertainty', () => {
-    const requests = open()
-    const row = requests.send('A', 'B', 'body')
-    requests.attempted(row.id)
-    expect(requests.submit('B', 'codex', renderEnvelope(row), 'turn')).toBe(true)
-    const confirmed = requests.get(row.id)
-    requests.uncertain(row.id, 'permission_revoked')
-    expect(requests.get(row.id)).toEqual(confirmed)
-    expect(confirmed).toMatchObject({ delivery_phase: 'confirmed', outcome: 'pending' })
-  })
-  it('renders only the literal body, with exact multiline confirmation and unchanged body hash', () => {
-    const requests=open(), body='ação\n17*23', row=requests.send('A','B',body), text=renderEnvelope(row,'Revisor "A"\nx')
-    expect(text).toBe(body)
-    expect(requests.submit('B','codex',text+'\nResponda executando: stcore reply','old-envelope')).toBe(false)
-    expect(renderEnvelope(row)).toBe(body)
-    expect(renderEnvelope({...row,body:'oi'})).toBe('oi')
-    expect(text).not.toContain('<requestId>')
-    // Renaming a card cannot change the literal prompt or its confirmation.
-    expect(requests.submit('B','codex',text,'turn-shell')).toBe(true)
-    expect(requests.get(row.id)).toMatchObject({body_hash:digest(body),delivery_state:'submitted',outcome:'pending'})
-  })
-  it.each([false,true])('ask back resolves a confirmed request or preserves a prior screen reply (screen first=%s)', screenFirst=>{
-    const requests=open(),row=requests.send('A','B','question')
-    requests.attempted(row.id);requests.submit('B','codex',row.body,'turn')
-    const proof=requests.get(row.id).confirmation
-    if(screenFirst) requests.screenReply(row.id,'screen')
-    const back=requests.send('B','A','full result','ask-back-id',true)
-    expect(back).toMatchObject({body:'full result',origin:'B',target:'A',outcome:'pending',delivery_phase:'queued'})
-    expect(requests.get(row.id)).toMatchObject(screenFirst?{reason:'screen_reply',result:'screen',late_result:'full result',confirmation:proof}:{reason:'ask_back',result:'full result',confirmation:proof})
-    requests.screenReply(row.id,'later screen')
-    expect(requests.get(row.id).result).toBe(screenFirst?'screen':'full result')
-    const newer=requests.send('A','B','another question')
-    requests.attempted(newer.id);requests.submit('B','codex',newer.body,'another-turn')
-    requests.send('B','A','full result',back.id,true)
-    expect(requests.get(newer.id).outcome).toBe('pending')
-  })
-  it('does not resolve reverse requests for send, queued requests, revoked grants or ambiguous hook bodies',()=>{
-    const requests=open(),row=requests.send('A','B','question')
-    requests.send('B','A','before confirmed','queued-back',true)
-    expect(requests.get(row.id).outcome).toBe('pending')
-    requests.attempted(row.id);requests.submit('B','codex',row.body,'turn')
-    requests.send('B','A','plain send','plain-send')
-    expect(requests.get(row.id).outcome).toBe('pending')
-    requests.connections=(origin,target)=>!(origin==='B'&&target==='A')
-    expect(()=>requests.send('B','A','forbidden','denied-back',true)).toThrow('conectados')
-    expect(requests.get(row.id).outcome).toBe('pending')
-    requests.send('A','B','duplicate');requests.send('A','B','duplicate')
-    expect(requests.submit('B','codex','duplicate','ambiguous')).toBe(false)
-  })
-  it('keeps the first late answer and accepts a subsequent ordinary ask back',()=>{
-    const requests=open(),row=requests.send('A','B','question')
-    requests.attempted(row.id);requests.submit('B','codex',row.body,'turn')
-    requests.screenReply(row.id,'screen')
-    requests.send('B','A','first answer','first-back',true)
-    expect(requests.send('B','A','conflicting answer','conflict-back',true)).toMatchObject({id:'conflict-back',outcome:'pending'})
-    expect(requests.get(row.id)).toMatchObject({result:'screen',late_result:'first answer'})
-  })
-  it('resolves confirmed pending asks FIFO and records a late result only when none remain',()=>{
-    const requests=open(),first=requests.send('A','B','first'),second=requests.send('A','B','second')
-    for(const row of [first,second]) { requests.attempted(row.id); requests.submit('B','codex',row.body,row.id) }
-    requests.send('B','A','answer first','back-first',true)
-    expect(requests.get(first.id)).toMatchObject({outcome:'replied',reason:'ask_back',result:'answer first'})
-    expect(requests.get(second.id).outcome).toBe('pending')
-    requests.screenReply(second.id,'screen')
-    requests.send('B','A','late second','back-second',true)
-    requests.send('B','A','new question','back-third',true)
-    expect(requests.get(second.id)).toMatchObject({result:'screen',late_result:'late second'})
-    expect(requests.get('back-third').outcome).toBe('pending')
-  })
-  it('a client deadline while queued keeps the request deliverable and records a late reply',()=>{
-    const requests=open(),row=requests.send('A','B','queued')
-    expect(requests.expire(row.id)).toMatchObject({delivery_state:'queued',outcome:'pending',reason:'client_deadline'})
-    expect(requests.pendingTarget('B').map(r=>r.id)).toContain(row.id)
-    requests.attempted(row.id)
-    expect(requests.reply('B',row.id,'eventually')).toMatchObject({outcome:'replied',reason:'late_reply'})
-  })
-  it('keeps timeout uncertain and accepts a late reply without resending', () => {
-    const requests = open(), row = requests.send('A', 'B', 'ação')
-    requests.attempted(row.id); requests.expire(row.id)
-    expect(requests.get(row.id).outcome).toBe('unknown')
-    expect(requests.send('A', 'B', 'ação', row.id).delivery_state).toBe('injected_unconfirmed')
-    expect(requests.reply('B', row.id, 'resposta')).toMatchObject({ outcome: 'replied', reason: 'late_reply' })
-  })
-  it('distinguishes a target dying before delivery and after injection', () => {
-    const requests = open(), queued = requests.send('A', 'B', 'one'), attempted = requests.send('A', 'B', 'two')
-    requests.attempted(attempted.id); requests.targetExited('B')
-    expect(requests.get(queued.id)).toMatchObject({ outcome: 'failed', reason: 'target_exited' })
-    expect(requests.get(attempted.id)).toMatchObject({ outcome: 'unknown', reason: 'target_exited' })
-  })
-  it('accepts only the exact envelope and correlated turn, never Stop as success', () => {
-    const requests = open(), row = requests.send('A', 'B', 'question'), text = renderEnvelope(row)
-    expect(requests.submit('B', 'codex', 'citing ' + text, 'turn1')).toBe(false)
-    expect(requests.submit('B', 'codex', text.replace('question', 'changed'), 'turn1')).toBe(false)
-    expect(requests.submit('B', 'claude', `<pasted_content id="p1">\n${text}\n</pasted_content id="p1">`, 'prompt:1')).toBe(true)
-    requests.stop('B', 'prompt:other', 'wrong'); expect(requests.get(row.id).candidate).toBe(null)
-    requests.stop('B', 'prompt:1', 'candidate'); expect(requests.get(row.id)).toMatchObject({ outcome: 'pending', candidate: 'candidate' })
-  })
-  it('does not regress early replies and rejects conflicting replies or IDs', () => {
-    const requests = open(), row = requests.send('A', 'B', 'body')
-    requests.reply('B', row.id, 'OK'); requests.submit('B', 'codex', renderEnvelope(row), 'turn')
-    expect(requests.get(row.id)).toMatchObject({ outcome: 'replied', delivery_state: 'submitted' })
-    expect(() => requests.reply('B', row.id, 'different')).toThrow('conflitante')
-    expect(() => requests.send('A', 'B', 'different', row.id)).toThrow('Conflito')
-    expect(() => requests.reply('A', row.id, 'OK')).toThrow('Somente')
-  })
-  it('records late replies after cancellation without claiming success', () => {
-    const requests = open(), row = requests.send('A', 'B', 'body')
-    requests.cancel('A', row.id); requests.reply('B', row.id, 'late')
-    expect(requests.get(row.id)).toMatchObject({ outcome: 'cancelled', result: null, late_result: 'late' })
+  it('closes at boot what an earlier version left open for agents in terminals, held requests included', () => {
+    const { db } = open(), hold = JSON.stringify({ provider: 'claude', providerId: randomUUID(), originNode: null })
+    const add = (id: string, state: string, phase: string, held: string | null = null) =>
+      db.prepare("INSERT INTO agent_requests(id,origin,target,body,body_hash,delivery_state,delivery_phase,outcome,created_at,restart_hold) VALUES(?,'a','b','x','x',?,?,'pending',1,?)").run(id, state, phase, held)
+    add('queued-one', 'queued', 'queued'); add('held-one', 'queued', 'queued', hold); add('typing-one', 'queued', 'attempting'); add('sent-one', 'submitted', 'confirmed'); add('v4-one', 'injected_unconfirmed', 'queued')
+    const requests = new Requests(db)
+    expect(['queued-one', 'held-one', 'typing-one', 'sent-one', 'v4-one'].map(id => { const row = requests.get(id); return [row.outcome, row.delivery_phase, row.reason] })).toEqual([
+      ['failed', 'failed', 'target_exited'], ['failed', 'failed', 'target_exited'], ['unknown', 'unknown', 'app_restarted'], ['unknown', 'confirmed', 'app_restarted'], ['unknown', 'unknown', 'app_restarted']])
+    expect(db.prepare('SELECT count(*) AS n FROM agent_requests WHERE restart_hold IS NOT NULL').get()).toEqual({ n: 0 })
   })
 })

@@ -7,12 +7,13 @@ import { SessionRegistry } from './session-registry'
 import { instancePipe, startPipe } from './pipe'
 import { rpcCall, type Credentials } from '../cli/client'
 import { windowsExchange } from '../cli/windows-client'
-import { runHook } from '../hooks/run'
-import type { RpcCall } from '../hooks/dispatch'
-it('measures neutral hook RPC with direct and narrow helper transports (no agent)',async()=>{
-  const pipe=instancePipe('latency'),registry=new SessionRegistry(pipe),session=registry.create('w','codex')
+import { testAgent } from './test-agent'
+import { transportEnvironment } from './transport'
+import type { RpcCall } from '../cli/client'
+it('measures an RPC with the direct and the narrow helper transports, and through the built CLI',async()=>{
+  const pipe=instancePipe('latency'),registry=new SessionRegistry(pipe),session=testAgent(registry)
   let calls=0
-  const server=await startPipe({pipe,registry,applyAcl:async()=>{},handler:()=>{calls++;return{accepted:true}}})
+  const server=await startPipe({pipe,registry,applyAcl:async()=>{},handler:()=>{calls++;return[]}})
   const direct:number[]=[],helper:number[]=[],compiledCliDirect:number[]=[]
   const forced:RpcCall=async<T>(credentials:Credentials,method:string,params:unknown,options?:{timeoutMs?:number;signal?:AbortSignal})=>{
     const id=randomUUID(),raw=await windowsExchange(credentials.pipe,JSON.stringify({jsonrpc:'2.0',v:1,id,auth:credentials,method,params})+'\n',options?.timeoutMs??5000,options?.signal)
@@ -21,23 +22,20 @@ it('measures neutral hook RPC with direct and narrow helper transports (no agent
   try {
     for(const [transport,samples] of [[rpcCall,direct],[forced,helper]] as const) for(let i=0;i<5;i++){
       const start=performance.now()
-      // Missing stdin is tested elsewhere; here benchmark the complete dispatcher + RPC path, including helper startup.
-      const {Readable}=await import('node:stream');let stdout='',stderr=''
-      await runHook('Stop',transport,{env:registry.environment(session.id),stdin:Readable.from(['{"hook_event_name":"Stop"}']),stdout:{write:text=>{stdout+=text}},stderr:{write:text=>{stderr+=text}},deadlineMs:6000})
-      expect(stdout).toBe('{}\n');expect(stderr).toBe('');samples.push(Math.round(performance.now()-start))
+      expect(await transport(registry.credentials(session.id),'list',{})).toEqual([]);samples.push(Math.round(performance.now()-start))
     }
     if(existsSync(resolve('out/cli/index.cjs'))) for(let i=0;i<5;i++){
       const start=performance.now()
       await new Promise<void>((resolvePromise,reject)=>{
-        const child=spawn(process.execPath,[resolve('out/cli/index.cjs'),'hook','Stop'],{env:{...process.env,...registry.environment(session.id)},windowsHide:true,stdio:['pipe','pipe','pipe']});let out='',err=''
+        const child=spawn(process.execPath,[resolve('out/cli/index.cjs'),'list','--json'],{env:{...process.env,...transportEnvironment(registry.credentials(session.id))},windowsHide:true,stdio:['pipe','pipe','pipe']});let out='',err=''
         child.stdout.on('data',chunk=>{out+=chunk});child.stderr.on('data',chunk=>{err+=chunk});child.on('error',reject)
-        child.on('close',code=>{try{expect(code).toBe(0);expect(out).toBe('{}\n');expect(err).toBe('');resolvePromise()}catch(error){reject(error)}})
-        child.stdin.end('{"hook_event_name":"Stop"}')
+        child.on('close',code=>{try{expect(code).toBe(0);expect(out).toBe('[]\n');expect(err).toBe('');resolvePromise()}catch(error){reject(error)}})
+        child.stdin.end()
       })
       compiledCliDirect.push(Math.round(performance.now()-start))
     }
     const evidence={samples:5,direct,helper,compiledCliDirect,helperMax:Math.max(...helper),scope:'same-user disposable server; helper child inside current sandbox, ACL cross-boundary still pending; direct/helper exclude Node startup, compiledCliDirect includes it'}
-    mkdirSync(resolve('.cache'),{recursive:true});writeFileSync(resolve('.cache/pipe-hook-latency.json'),JSON.stringify(evidence,null,2))
+    mkdirSync(resolve('.cache'),{recursive:true});writeFileSync(resolve('.cache/pipe-latency.json'),JSON.stringify(evidence,null,2))
     expect(calls).toBe(10+compiledCliDirect.length)
     const acl=readFileSync(resolve('src/main/pipe-acl.ps1'),'utf8')
     expect(acl.match(/\$allow\s*=([^\r\n]+)/)?.[1]).not.toContain('CreateNewInstance')

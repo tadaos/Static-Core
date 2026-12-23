@@ -14,7 +14,7 @@ export function forwardNoteChanges(store: Pick<Store, 'onNoteChanged'>, window: 
   return stop
 }
 
-// 5.62: a card main added or removed (`stcore note create/delete`, `stcore terminal create`) reaches the renderer at
+// 5.62: a card main added or removed (a note an agent created, a conversation opened in a new card) reaches the renderer at
 // once (canvas:card). A layout save the renderer sent before it learned of one keeps the card created (and its edges)
 // and drops the note deleted (and its edges), until a save of its own agrees.
 export function forwardNoteCards(store: Pick<Store, 'onNoteCard'>, window: View) {

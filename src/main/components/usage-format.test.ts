@@ -5,7 +5,7 @@ import { ComponentManifest } from '../../../packages/protocol/components'
 
 // The factory component's pure rules (components/usage/format.js, a classic script that sets globalThis.UsageFormat).
 type Format = {
-  level(p: number): string; near(p: unknown): boolean; ringLabel(w: unknown): string
+  level(p: number): string; remaining(p: number): number; near(p: unknown): boolean; ringLabel(w: unknown): string
   reset(at: string | null, now: number): string; ago(at: string | null, now: number): string
   notice(p: unknown): { tone: string; text: string } | null; latest(ps: unknown[]): string | null
   sparkPaths(points: unknown[]): string[]; bars(items: unknown[]): { absent: boolean; partial: boolean; height: number }[]
@@ -36,6 +36,9 @@ describe('components/usage', () => {
     const hot = [{ id: 'w', kind: 'session', usedPercent: 90, resetsAt: null, durationSeconds: null }]
     expect(F.near(provider({ windows: hot }))).toBe(true)
     expect(F.near(provider({ windows: hot, limitsApply: false }))).toBe(false)
+  })
+  it('the ring shows what is left, never below zero', () => {
+    expect([0, 20, 99.6, 100, 130].map(F.remaining)).toEqual([100, 80, 0, 0, 0])
   })
   it('ring labels come from the kind, an extra one from the source', () => {
     expect([F.ringLabel({ kind: 'session' }), F.ringLabel({ kind: 'weekly' }), F.ringLabel({ kind: 'extra', label: 'Fable' })]).toEqual(['sessão', 'semana', 'Fable'])

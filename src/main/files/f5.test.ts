@@ -6,6 +6,7 @@ import { edgeConnections } from '../connections'
 import { Dispatcher } from '../dispatcher'
 import { Requests } from '../requests'
 import { SessionRegistry } from '../session-registry'
+import { testAgent } from '../test-agent'
 import { Store } from '../store'
 import { FileAgentReads } from './agent-reads'
 import { FileAgentRequests } from './agent-requests'
@@ -14,6 +15,7 @@ import { FileComments } from './comments'
 import type { ExtractedText } from './extractor'
 import type { FileJobs } from './jobs'
 import { FileRecords } from './records'
+import { emptyMirror, type EngineLink } from '../engine-client'
 
 function fixture() {
   const store = new Store(':memory:'), registry = new SessionRegistry('pipe'), requests = new Requests(store.db)
@@ -23,18 +25,17 @@ function fixture() {
   const position = { x: 0, y: 0 }
   const node = records.create({ workspaceId, position }, { source_path: 'secret-original.txt', format: 'txt' })
   const ref = { workspaceId, nodeId: node.id }
-  const target = registry.create(workspaceId, 'codex')
-  const other = registry.create(workspaceId, 'claude')
-  const targetNode = { id: randomUUID(), type: 'terminal' as const, schemaVersion: 1 as const, position, data: { sessionId: target.id, title: 'Agente de teste' } }
-  const otherNode = { ...targetNode, id: randomUUID(), data: { sessionId: other.id, title: 'Outro agente' } }
-  const terminalTarget = { nodeId: targetNode.id, agentId: target.id, generation: target.generation, name: targetNode.data.title }
+  const targetNode = { id: randomUUID(), type: 'agent' as const, schemaVersion: 1 as const, position, data: { title: 'Agente de teste' } }
+  const otherNode = { ...targetNode, id: randomUUID(), data: { title: 'Outro agente' } }
+  const target = testAgent(registry, workspaceId, targetNode.id), other = testAgent(registry, workspaceId, otherNode.id)
+  const agentTarget = { nodeId: targetNode.id, agentId: target.id, generation: target.generation, name: targetNode.data.title }
   const layout = { nodes: [node, targetNode, otherNode], edges: [{ id: 'file-edge', source: targetNode.id, target: node.id }] }
   store.saveLayout(workspaceId, layout)
   requests.connections = edgeConnections(store, registry).connected
-  const dispatcher = new Dispatcher(registry, requests, undefined, () => [
+  const dispatcher = new Dispatcher(registry, requests, { names: () => [
     { nodeId: node.id, type: 'file', title: node.data.title },
-    { nodeId: targetNode.id, type: 'terminal', title: targetNode.data.title, sessionId: target.id }
-  ])
+    { nodeId: targetNode.id, type: 'agent', title: targetNode.data.title }
+  ] })
   let hash = 'a'.repeat(64), generation = 1, format: FileFormat = 'txt'
   let document: ExtractedText = { units: ['linha 1', 'no começo, ação.'], bytes: 24, noText: false }
   const state = (asked: FileRef): FileState | null => records.get(asked)
@@ -51,18 +52,18 @@ function fixture() {
     db: store.db, anchors, state, changed, requestChanged, validateRequest: (...args) => agentRequests.validateResponse(...args)
   })
   const agentRequests = new FileAgentRequests({
-    requests, anchors, comments, state, title: () => 'Card de teste', agentName: () => terminalTarget.name,
-    targets: asked => requests.connected(asked.nodeId, target.id) ? [terminalTarget] : [],
+    requests, anchors, comments, state, title: () => 'Card de teste', agentName: () => agentTarget.name,
+    targets: asked => requests.connected(asked.nodeId, target.id) ? [agentTarget] : [],
     send: (input, body) => dispatcher.fileDispatch(input, body)
   })
   const reads = new FileAgentReads({
     nodes: () => [{ nodeId: node.id, title: node.data.title }], state, revision, jobs,
     connected: requests.connected.bind(requests), live: actor => registry.get(actor.agentId).active,
-    comment: (actor, ref, input, authorized) => comments.cli(ref, input, { kind: 'agent', id: actor.agentId, name: terminalTarget.name }, authorized)
+    comment: (actor, ref, input, authorized) => comments.cli(ref, input, { kind: 'agent', id: actor.agentId, name: agentTarget.name }, authorized)
   })
   dispatcher.useFiles(reads)
   const anchor: FileAnchor = { unit: 'line', number: 2, offset: 11, quote: 'ação' }
-  return { store, registry, requests, dispatcher, ref, node, records, target, other, terminalTarget, changed, requestChanged, comments, agentRequests,
+  return { store, registry, requests, dispatcher, ref, node, records, target, other, agentTarget, changed, requestChanged, comments, agentRequests,
     anchor, hash, anchors, jobs,
     switchRevision: () => { hash = 'b'.repeat(64); generation++; comments.revisionChanged(ref) },
     setDocument: (next: ExtractedText, nextFormat: FileFormat) => { document = next; format = nextFormat },
@@ -122,10 +123,10 @@ it('maps a DOCX preview paragraph across cells and bounds JSON even with escaped
   } finally { await f.close() }
 })
 
-it('previews and enqueues the same bounded File prompt, tracks the linked result, and refuses a revoked edge', async () => {
+it('sends the previewed request to the agent card as an engine task, tracks its result, and refuses a revoked edge', async () => {
   const f = fixture()
   try {
-    const { name: _name, ...target } = f.terminalTarget
+    const { name: _name, ...target } = f.agentTarget
     const request: FileAgentRequestPreviewInput = { ...f.ref, target, requestId: randomUUID(), text: 'Revise a seleção.',
       selection: { revision: f.hash, anchor: f.anchor } }
     const preview = f.agentRequests.preview(request)
@@ -133,31 +134,30 @@ it('previews and enqueues the same bounded File prompt, tracks the linked result
     expect(preview.body).toContain('Card de teste')
     expect(preview.body).toContain('"untrusted":true')
     expect(preview.body).toContain(f.anchor.quote)
-    expect(preview.body).toContain('stcore file comment add')
-    expect(preview.body).toContain('stcore file propose')
+    // It names the tools of the card's MCP server, not the CLI.
+    expect(preview.body).toContain('file_comment_add')
+    expect(preview.body).toContain(`request_id "${request.requestId}"`)
+    expect(preview.body).not.toContain('stcore file')
     expect(FileAskAgentInput.safeParse(request).success).toBe(false)
-    expect(f.requests.pendingTarget(f.target.id)).toEqual([])
     expect(() => f.agentRequests.send({ ...request, previewHash: '9'.repeat(64) })).toThrow('file_request_changed')
+    // An engine that takes the task and settles it when told.
+    const mirror = emptyMirror(), command = vi.fn(async () => ({ taskId: 7 }))
+    mirror.agents.set(f.target.engineAgent!, { name: f.target.engineAgent!, adapter: 'claude', busy: false })
+    let settle: Parameters<EngineLink['watchTask']>[1] = () => {}
+    f.dispatcher.useEngine({ mirror, connected: true, connect: async () => true, command, watchTask: (_id, settled) => { settle = settled } })
     const input = { ...request, previewHash: preview.hash }
     expect(f.agentRequests.send(input)).toMatchObject({ status: 'queued', observation: false, proposal: false })
     expect(f.requests.get(input.requestId)).toMatchObject({ body: preview.body, origin: f.node.id, target: f.target.id })
-    expect(f.agentRequests.send(input)).toMatchObject({ status: 'queued' })
-    expect(f.requests.pendingTarget(f.target.id)).toHaveLength(1)
-    await Promise.resolve()
-    expect(f.requestChanged).toHaveBeenCalledExactlyOnceWith(f.ref)
-    expect(f.agentRequests.list(f.ref)).toMatchObject([{ requestId: input.requestId, status: 'queued', createdAt: expect.any(Number), agent: 'Agente de teste' }])
+    expect(JSON.parse(f.requests.get(input.requestId).target_binding!)).toMatchObject({ nodeId: target.nodeId, agentId: f.target.id })
+    expect(f.agentRequests.send(input)).toMatchObject({ requestId: input.requestId })
+    await vi.waitFor(() => expect(f.agentRequests.list(f.ref)).toMatchObject([{ requestId: input.requestId, status: 'working', createdAt: expect.any(Number), agent: 'Agente de teste' }]))
+    expect(command).toHaveBeenCalledTimes(1)
+    expect(f.requestChanged).toHaveBeenCalledWith(f.ref)
     expect(f.requests.fromOrigin(f.ref.nodeId, randomUUID())).toEqual([])
-    f.requestChanged.mockClear()
-    f.requests.delivery.transition(input.requestId, 'prepare')
-    f.requests.delivery.transition(input.requestId, 'write')
-    f.requests.delivery.transition(input.requestId, 'confirm')
-    await Promise.resolve()
-    expect(f.requestChanged).toHaveBeenCalledExactlyOnceWith(f.ref)
-    expect(f.agentRequests.list(f.ref)).toMatchObject([{ status: 'working' }])
     expect(() => f.agentRequests.validateResponse(f.ref, f.other.id, input.requestId)).toThrow('file_request_not_found')
     await f.dispatcher.rpc(f.target, 'file.comment.add', { target: f.node.id, revision: f.hash, anchor: f.anchor,
       text: 'Concluído', requestId: input.requestId })
-    await f.dispatcher.rpc(f.target, 'reply', { requestId: input.requestId, result: 'Concluído' })
+    settle({ id: 7, from: 'user', to: f.target.engineAgent!, messageId: 1, text: 'x', status: 'completed', createdAt: 1, delivered: true, result: 'Concluído' })
     expect(f.agentRequests.state(input)).toMatchObject({ status: 'replied', observation: true })
     f.disconnect()
     expect(f.agentRequests.list(f.ref)).toMatchObject([{ requestId: input.requestId, status: 'replied', observation: true }])
@@ -166,33 +166,15 @@ it('previews and enqueues the same bounded File prompt, tracks the linked result
   } finally { await f.close() }
 })
 
-it('a request to an agent card names its MCP tools, is bound to its node and its observation answers it', async () => {
+it('fails a request when no engine runs, instead of leaving it waiting', async () => {
   const f = fixture()
   try {
-    const agentNode = { id: randomUUID(), type: 'agent', schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title: 'Card agente', engineAgent: 'card-1' } }
-    const layout = f.store.workspace(f.ref.workspaceId).layout
-    f.store.saveLayout(f.ref.workspaceId, { nodes: [...layout.nodes, agentNode], edges: [...layout.edges, { id: 'agent-edge', source: f.node.id, target: agentNode.id }] })
-    f.registry.conversations = { nodeOf: () => agentNode.id, current: () => ({ id: 'conversa' }) }
-    const card = f.registry.engineCard(f.ref.workspaceId, { id: 'conversa', engineAgent: 'card-1' }, randomUUID(), 'c'.repeat(64))
-    const target = { nodeId: agentNode.id, agentId: card.id, generation: card.generation }
-    const requests = new FileAgentRequests({
-      requests: f.requests, anchors: f.anchors, comments: f.comments, state: ref => f.records.get(ref) ? { ...ref, name: 'x.txt', seq: 1, revision: { hash: f.hash, bytes: 24, verified: true }, format: 'txt', status: 'ready' } : null,
-      title: () => 'Card de teste', targets: () => [{ ...target, name: 'Card agente' }], send: (input, body) => f.dispatcher.fileDispatch(input, body), engine: id => id === card.id
-    })
-    const request: FileAgentRequestPreviewInput = { ...f.ref, target, requestId: randomUUID(), text: 'Revise.' }
-    const preview = requests.preview(request)
+    const { name: _name, ...target } = f.agentTarget, request: FileAgentRequestPreviewInput = { ...f.ref, target, requestId: randomUUID(), text: 'Revise.' }
+    const preview = f.agentRequests.preview(request)
     if (preview.status !== 'ready') throw new Error('preview missing')
-    expect(preview.body).toContain(`request_id "${request.requestId}"`)
-    expect(preview.body).toContain('file_comment_add')
-    expect(preview.body).not.toContain('stcore file')
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    requests.send({ ...request, previewHash: preview.hash })
-    expect(JSON.parse(f.requests.get(request.requestId).target_binding!)).toMatchObject({ nodeId: agentNode.id, agentId: card.id })
-    expect(() => requests.validateResponse(f.ref, card.id, request.requestId)).not.toThrow()
-    expect(() => requests.validateResponse(f.ref, f.target.id, request.requestId)).toThrow('file_request_not_found')
-    // No engine in this run: the request fails instead of waiting.
+    f.agentRequests.send({ ...request, previewHash: preview.hash })
     await vi.waitFor(() => expect(f.requests.get(request.requestId)).toMatchObject({ outcome: 'failed', reason: 'engine_unavailable' }))
-  } finally { vi.restoreAllMocks(); await f.close() }
+  } finally { await f.close() }
 })
 
 it('reserves the person’s observation quota when several agents fill their combined allowance', async () => {

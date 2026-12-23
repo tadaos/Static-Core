@@ -3,7 +3,7 @@ import { PassThrough } from 'node:stream'
 import { createInterface } from 'node:readline'
 import { serveMcp } from './mcp'
 import { RpcApplicationError } from './errors'
-import type { RpcCall } from '../hooks/dispatch'
+import type { RpcCall } from './client'
 
 const credentials = { pipe: '\\\\.\\pipe\\stcore-test', sessionId: '00000000-0000-4000-8000-000000000000', generation: 1, token: 'a'.repeat(64) }
 // A fake app behind the pipe, and an MCP client on the server's stdio.
@@ -34,29 +34,39 @@ it('answers the MCP handshake and refuses unknown methods, tools and bad argumen
   await c.close()
 })
 
-it('asks a terminal and waits for its reply, keeping an unanswered request open', async () => {
-  let polls = 0
+it('runs a command in a terminal and returns the screen once the shell is back at its prompt', async () => {
+  let reads = 0, atPrompt = true
   const c = client((method, params) => {
-    if (method === 'send') return { id: params.requestId, outcome: 'pending', delivery_state: 'queued' }
-    if (method === 'status') return ++polls < 3 ? { id: params.requestId, outcome: 'pending' } : { id: params.requestId, outcome: 'replied', result: 'resposta' }
+    if (method === 'send') return { atPrompt, promptRevision: 4 }
+    if (method === 'check') return { lines: [`leitura ${++reads}`, ''], exited: false, promptRevision: reads < 3 ? 4 : 5 }
     throw new Error('unexpected')
   })
   await c.ready
-  expect(await c.tool('ask', { target: 'Codex', text: 'Agente aqui:\r\npergunta' })).toEqual({ content: [{ type: 'text', text: 'resposta' }] })
-  expect(c.calls[0]).toEqual(['send', expect.objectContaining({ target: 'Codex', body: 'Agente aqui:\npergunta', askBack: true })])
-  // Never expired by the tool: the agent waits again with status.
-  polls = -1000
-  const open = await c.tool('ask', { target: 'Codex', text: 'outra', wait_seconds: 2 })
+  expect(await c.tool('ask', { target: 'Servidor', text: 'npm test\r\n' })).toEqual({ content: [{ type: 'text', text: 'leitura 3' }] })
+  expect(c.calls[0]).toEqual(['send', { target: 'Servidor', text: 'npm test' }])
+  // Still running when the wait ends: the command goes on, sent once.
+  reads = -1000
+  const open = await c.tool('ask', { target: 'Servidor', text: 'npm run dev', wait_seconds: 2 })
   expect(open.isError).toBeUndefined()
-  expect(open.content[0].text).toMatch(/^No reply yet after 2 s; request [0-9a-f-]{36} stays open/)
-  expect(c.calls.some(([method]) => method === 'expire')).toBe(false)
+  expect(open.content[0].text).toMatch(/^Still running after 2 s; .*Do not send it again: call check[^\n]*\nleitura -/)
+  expect(c.calls.filter(([method]) => method === 'send')).toHaveLength(2)
+  // A program was running there: nothing says when it is done.
+  atPrompt = false
+  expect((await c.tool('ask', { target: 'Servidor', text: 'q' })).content[0].text).toContain('A program is running in that terminal and got the text')
+  expect((await c.tool('send', { target: 'Servidor', text: '' })).content[0].text).toContain('typed into the program')
+  expect(c.calls.at(-1)).toEqual(['send', { target: 'Servidor', text: '' }])
+  expect((await c.tool('status', { request_id: 'request-0001' }))).toBeUndefined()
   await c.close()
 })
 
-it('caps the wait under Codex, whose MCP tools time out at 60 s', async () => {
-  const c = client((method, params) => ({ id: params.requestId, outcome: 'pending' }), 'codex-mcp-client')
+it('caps the wait under Codex, whose MCP tools time out at 60 s, and never types a command twice when a read fails', async () => {
+  let fails = false
+  const c = client(method => { if (method === 'send') return { atPrompt: true, promptRevision: 1 }; if (fails) throw new Error('caiu'); return { lines: ['x'], promptRevision: 1 } }, 'codex-mcp-client')
   await c.ready
-  expect((await c.tool('status', { request_id: 'request-0001', wait_seconds: 600 })).content[0].text).toContain('after 55 s')
+  expect((await c.tool('ask', { target: 'S', text: 'x', wait_seconds: 600 })).content[0].text).toContain('after 55 s')
+  fails = true
+  const failed = await c.tool('ask', { target: 'S', text: 'x' })
+  expect(failed.isError).toBe(true); expect(failed.content[0].text).toContain('The command was entered, but the screen could not be read (caiu)')
   await c.close()
 })
 

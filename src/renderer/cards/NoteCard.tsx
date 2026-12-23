@@ -47,7 +47,7 @@ export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBod
   }) }
   const edit = (value: string) => { setText(value); clearTimeout(timer.current); timer.current = setTimeout(save, 500) }
   useEffect(() => () => { clearTimeout(timer.current); if (textRef.current !== savedText.current) save() }, [])
-  // A write from outside (stcore note write, D22) replaces the text when nothing here is waiting to be saved. The main
+  // A write from outside (the note_write tool, D22) replaces the text when nothing here is waiting to be saved. The main
   // process announces it on note:changed (onNoteChanged); a newer revision in the card's data is taken the same way.
   const scroll = useRef<{ top: number; atEnd: boolean } | null>(null)
   useLayoutEffect(() => {

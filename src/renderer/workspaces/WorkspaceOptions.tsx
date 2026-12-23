@@ -24,7 +24,7 @@ export function WorkspaceOptions({ workspace, live, onSaved, onClosed, onWorktre
     <p className="modal-note">Terminais novos começam nesta pasta (a pasta própria de um card vence); os que estão rodando continuam onde estão.</p>
     <div className="modal-actions"><button type="button" title="Pastas deste repositório com branch própria, para mais de uma feature ao mesmo tempo" onClick={onWorktrees}>Cópias separadas (worktrees)…</button><button type="button" disabled={busy} onClick={() => void pick()}>Escolher pasta…</button></div>
     {closing
-      ? <div role="group" aria-label="Confirmar fechamento do projeto" className="modal-warning"><p>Fechar encerra {live === 1 ? 'o terminal' : `os ${live} terminais`} deste projeto e os agentes neles; nada é apagado. Ele fica em Fechados.</p>
+      ? <div role="group" aria-label="Confirmar fechamento do projeto" className="modal-warning"><p>Fechar encerra {live === 1 ? 'o terminal' : `os ${live} terminais`} deste projeto e o que roda neles; nada é apagado. Ele fica em Fechados.</p>
           <div className="modal-actions"><button type="button" onClick={() => setClosing(false)}>Manter aberto</button><button type="button" disabled={busy} onClick={() => void close()}>Confirmar: fechar projeto</button></div></div>
       : null}
     {error && <p className="modal-error" role="alert">{error}</p>}

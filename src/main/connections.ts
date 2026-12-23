@@ -17,13 +17,13 @@ export function edgeConnections(store: Store, registry: SessionRegistry) {
     layouts.set(workspaceId, { serialized: row.layout, layout })
     return layout
   }
-  // A session (a shell, or an agent's invocation in it) belongs to its Terminal card.
-  // A conversation of the engine (engine-access.ts) belongs to the agent card it is on now; on none, it is connected to nothing.
-  const cardOf = (id: string) => { try { const session = registry.get(id); return { workspaceId: session.workspaceId, cardId: session.shellId ?? session.id, engine: !!session.engineConversation, agentNode: session.engineNode } } catch { return undefined } }
+  // A Terminal's shell belongs to its card. A conversation of the engine (engine-access.ts) belongs to the agent card it is
+  // on now; on none, it is connected to nothing.
+  const cardOf = (id: string) => { try { const session = registry.get(id); return { workspaceId: session.workspaceId, cardId: session.id, engine: !!session.engineConversation, agentNode: session.engineNode } } catch { return undefined } }
   const cardNode = (layout: Layout, card: { cardId: string; engine: boolean; agentNode?: string }) => card.engine
     ? layout.nodes.find(node => node.type === 'agent' && node.id === card.agentNode)?.id
     : layout.nodes.find(node => node.type === 'terminal' && node.data.sessionId === card.cardId)?.id
-  // origin: a session id. target: a session id (a terminal) or a node id (a note, a Portal, a component).
+  // origin: a session id. target: a session id or a node id.
   function resolve(origin: string, target: string): LinkActivity | undefined {
     if (origin === target) return
     const from = cardOf(origin)

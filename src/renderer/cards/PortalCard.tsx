@@ -21,12 +21,12 @@ const ERRORS: Partial<Record<PortalErrorCode, string>> = {
   portal_transport_failed: 'A página não carregou.',
   portal_not_ready: 'O Portal ainda está abrindo.',
   portal_shutdown: 'O app está encerrando.',
-  portal_forbidden: 'Comando de agente recusado: o terminal não está conectado a este Portal.',
+  portal_forbidden: 'Comando de agente recusado: o card dele não está conectado a este Portal.',
   portal_cancelled: 'Automação interrompida.',
   portal_generation_changed: 'A página mudou durante o comando do agente; ele foi cancelado.',
   portal_timeout: 'O comando do agente excedeu o tempo e foi cancelado.',
   portal_busy: 'Comandos demais na fila do Portal.',
-  portal_dialog_open: 'A página abriu um diálogo: responda-o, ou o agente responde com stcore portal dialog.',
+  portal_dialog_open: 'A página abriu um diálogo: responda-o, ou o agente responde com a ferramenta portal_dialog.',
   portal_debugger_detached: 'As ferramentas de desenvolvedor tomaram a página: feche-as e clique em Retomar automação.'
 }
 // What the URL bar takes: a full http(s) address, or a host (localhost and loopback over http, others over https).

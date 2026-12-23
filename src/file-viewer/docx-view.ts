@@ -4,7 +4,7 @@
 // and comments are not drawn; links are inert, their destination in the tooltip; images linked from outside the file
 // are not fetched (main and the CSP deny the network anyway). What docx-preview would drop silently is rewritten first
 // (docx-xml.ts), and the page says what is still left out.
-// Units are the body's paragraphs in the extractor's order (p:N of `stcore file read`); a table is searched as part of
+// Units are the body's paragraphs in the extractor's order (p:N of file_read); a table is searched as part of
 // the flow and described as "Tabela N" (table:N in the CLI). Headers and footers are drawn but not units nor searched.
 import { parseAsync, renderDocument, type Options } from 'docx-preview'
 import { OfficeZip } from '../file-extractor/zip'

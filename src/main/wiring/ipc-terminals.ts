@@ -1,20 +1,17 @@
-import { app } from 'electron'
 import { z } from 'zod'
-import { CardAreaSchema, TerminalOptionsSchema, type ReopenResult } from '../../../packages/protocol'
-import { configureTerminal, renameCard } from '../card-data'
-import { checkStartup, isDirectory, loadPresets, secretWarning } from '../presets'
+import { CardAreaSchema, TerminalOptionsSchema } from '../../../packages/protocol'
+import { configureTerminal, renameCard, withMainData } from '../card-data'
+import { checkStartup, isDirectory, secretWarning } from '../terminal-options'
 import { terminalCreator } from './terminal-create'
 import { cardReopener } from '../reopen'
-import type { AutoResume } from '../auto-resume'
-import { claudeConversationSaved } from '../resume/session-files'
+import type { BootTerminals } from '../boot-terminals'
 import type { Core } from './core'
 import type { Launches } from './launches'
-import type { CardSync } from './card-sync'
 
 const TerminalCreateSchema = TerminalOptionsSchema.extend({ naming: z.enum(['auto', 'exact']).optional() })
-// Terminal cards: create, options, Reabrir/Continuar, and the PTY's own channel (snapshot, input, resize, stop).
-export function wireTerminals(core: Core, launches: Launches, cards: CardSync, creating: Map<string, Set<string>>, autoResume: () => AutoResume) {
-  const { store, id, registry, terminals, roleList, handle } = core
+// Terminal cards: create, options, Reabrir, and the PTY's own channel (snapshot, input, resize, stop).
+export function wireTerminals(core: Core, launches: Launches, creating: Map<string, Set<string>>, boot: () => BootTerminals) {
+  const { store, id, registry, terminals, handle } = core
   const { launch, launchStartup } = launches
   // A drawn Terminal (A1c, §6.1 §8): created by main (terminalCreator), the renderer adds the node it returns.
   const createTerminal = terminalCreator(core, launches, creating)
@@ -29,38 +26,32 @@ export function wireTerminals(core: Core, launches: Launches, cards: CardSync, c
     store.saveLayout(workspaceId, layout)
     return { title }
   })
-  handle('presets:list', () => loadPresets(app.getPath('userData')))
-  handle('presets:check', startup => checkStartup(startup))
+  handle('terminal:check-startup', startup => checkStartup(startup))
   handle('card:configure', (workspace, node, options) => {
     const workspaceId = id.parse(workspace), parsed = TerminalOptionsSchema.parse(options)
-    store.saveLayout(workspaceId, configureTerminal(store.workspace(workspaceId).layout, id.parse(node), parsed, loadPresets(app.getPath('userData')).presets, isDirectory))
+    store.saveLayout(workspaceId, configureTerminal(store.workspace(workspaceId).layout, id.parse(node), parsed, isDirectory))
     return { warning: secretWarning(parsed.startup) }
   })
   handle('note:save',(workspace, note, content, revision) => store.saveNote(id.parse(workspace), id.parse(note), z.string().max(65536).parse(content), z.number().int().nonnegative().parse(revision)))
   const reopen = cardReopener({
     layout: workspaceId => store.workspace(workspaceId).layout,
     // Reopen sets the card's new session: main's own write.
-    save: (workspaceId, layout) => { store.saveLayout(workspaceId, cards.withProviderIds(workspaceId, layout, 'layout')) },
-    sessions: workspaceId => registry.list(workspaceId),
-    launch: (workspaceId, program, roleName, cwd) => launch(workspaceId, program, roleName, undefined, cwd),
-    stop: sessionId => terminals.stop(sessionId),
+    save: (workspaceId, layout) => { store.saveLayout(workspaceId, withMainData(layout, store.workspace(workspaceId).layout, 'layout')) },
+    active: sessionId => { try { return registry.get(sessionId).active } catch { return false } },
+    launch,
+    stop: sessionId => { void terminals.stop(sessionId).catch(() => {}) },
     workspaceCwd: workspaceId => store.workspace(workspaceId).cwd,
-    presets: () => loadPresets(app.getPath('userData')).presets,
-    launchStartup,
-    conversationSaved: (provider, providerId, cwd) => provider !== 'claude' || claudeConversationSaved(cwd, providerId)
+    launchStartup
   })
-  // Reabrir/Continuar cancel the card's boot item and wait for it first (§6.5 §3); never a second Enter beside it.
-  handle('terminal:reopen', async (workspace, node, resume): Promise<ReopenResult> => {
-    const workspaceId = id.parse(workspace), nodeId = id.parse(node), options = { resume: z.boolean().parse(resume) }
-    await autoResume().cancel(workspaceId, nodeId)
-    return reopen(workspaceId, nodeId, options)
+  // Reabrir takes the card out of the boot's queue and waits for it first; never a second shell beside it.
+  handle('terminal:reopen', async (workspace, node) => {
+    const workspaceId = id.parse(workspace), nodeId = id.parse(node)
+    await boot().cancel(workspaceId, nodeId)
+    return reopen(workspaceId, nodeId)
   })
   handle('terminal:snapshot', session => terminals.snapshot(id.parse(session)))
   handle('terminal:input', (session, data) => terminals.input(id.parse(session), z.string().max(65536).parse(data)))
-  // Pre-typed agent command (L4.4): written at the shell's idle prompt, never with Enter; false when it gave up.
-  // The renderer only needs whether the text was typed; the ticket is for submit, in main (launchStartup, A1c).
-  handle('terminal:prefill', async (session, text) => (await terminals.prefill(id.parse(session), z.string().max(512).parse(text))).ok)
   handle('terminal:resize', (session, cols, rows) => terminals.resize(id.parse(session), z.number().int().min(10).max(400).parse(cols), z.number().int().min(3).max(200).parse(rows)))
   handle('terminal:stop', session => terminals.stop(id.parse(session)))
-  return { reopen, createTerminal }
+  return { reopen }
 }

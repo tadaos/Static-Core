@@ -15,23 +15,22 @@ import { Dispatcher, type WorkspaceName } from './dispatcher'
 import { Conversations } from './conversations'
 import { EngineAccess, engineCredential, installationSecret } from './engine-access'
 import { instancePipe, startPipe } from './pipe'
-import { rpcCall } from '../cli/client'
-import { hookCredentials } from '../hooks/dispatch'
+import { envCredentials, rpcCall } from '../cli/client'
 import { serveMcp } from '../cli/mcp'
 
 const node = (id: string, type: string, title: string, data: Record<string, unknown> = {}) => ({ id, type, schemaVersion: 1 as const, position: { x: 400, y: 0 }, data: { title, ...data } })
 const cleanup: (() => unknown)[] = []
 afterEach(async () => { for (const each of cleanup.splice(0).reverse()) await each() })
 
-// Workspace W: agent card AGENT linked to the note "Ligada", to the terminal "Codex" and to the agent card "Outro";
+// Workspace W: agent card AGENT linked to the note "Ligada", to the terminal "Servidor" and to the agent card "Outro";
 // the note "Solta" is not linked. Workspace X has the note "Alheia", linked to nothing of W.
 function setup(pipe = instancePipe('engine-test')) {
   const store = new Store(':memory:'), requests = new Requests(store.db), registry = new SessionRegistry(pipe)
   const W = store.create('w', process.cwd()).id, X = store.create('x', process.cwd()).id
   const AGENT = randomUUID(), OTHER = randomUUID(), TERM = randomUUID(), LINKED = randomUUID(), LOOSE = randomUUID(), FOREIGN = randomUUID()
-  const codex = registry.create(W, 'codex')
+  const shell = registry.createTerminal(W)
   const layout = {
-    nodes: [node(AGENT, 'agent', 'Agente', { engineAgent: 'agente-1' }), node(OTHER, 'agent', 'Outro', { engineAgent: 'outro' }), node(TERM, 'terminal', 'Codex', { sessionId: codex.id }), node(LINKED, 'note', 'Ligada'), node(LOOSE, 'note', 'Solta')],
+    nodes: [node(AGENT, 'agent', 'Agente', { engineAgent: 'agente-1' }), node(OTHER, 'agent', 'Outro', { engineAgent: 'outro' }), node(TERM, 'terminal', 'Servidor', { sessionId: shell.id }), node(LINKED, 'note', 'Ligada'), node(LOOSE, 'note', 'Solta')],
     edges: [{ id: 'n', source: LINKED, target: AGENT }, { id: 't', source: AGENT, target: TERM }, { id: 'o', source: OTHER, target: AGENT }]
   }
   store.saveLayout(W, layout)
@@ -41,15 +40,15 @@ function setup(pipe = instancePipe('engine-test')) {
   requests.connections = edgeConnections(store, registry).connected
   const names = (workspaceId: string): WorkspaceName[] => store.workspace(workspaceId).layout.nodes.flatMap(each =>
     each.type === 'terminal' || each.type === 'note' || each.type === 'agent' ? [{ nodeId: each.id, title: each.data.title, type: each.type, ...(each.data.sessionId ? { sessionId: each.data.sessionId } : {}) }] : [])
-  const notices: InboxNotice[] = []
-  const dispatcher = new Dispatcher(registry, requests, sessionServices(store, requests, () => [], undefined, notice => { notices.push(notice); return false }), names)
+  const notices: InboxNotice[] = [], typed: string[] = []
+  const dispatcher = new Dispatcher(registry, requests, { services: sessionServices(store, requests, notice => { notices.push(notice); return false }), names, terminals: { guard: () => ({ exited: false, prefilling: false, lastTypedAt: null, atPrompt: false, promptRevision: 1 }), write: (_id: string, text: string) => { typed.push(text) } } as never })
   const secret = randomBytes(32)
   const access = (reg = registry, server: () => { command: string; args: string[] } | undefined = () => ({ command: 'node', args: ['cli.cjs', 'mcp'] })) =>
     new EngineAccess({ registry: reg, secret, conversations: () => conversations.live(), server })
   cleanup.push(() => { void dispatcher.close(); registry.close(); store.close() })
-  return { store, conversations, notices, requests, registry, dispatcher, access, layout, secret, W, X, AGENT, OTHER, TERM, LINKED, LOOSE, codex }
+  return { store, conversations, notices, typed, requests, registry, dispatcher, access, layout, secret, W, X, AGENT, OTHER, TERM, LINKED, LOOSE, shell }
 }
-const credentialsOf = (env: Record<string, string> | undefined) => hookCredentials(env as NodeJS.ProcessEnv)!
+const credentialsOf = (env: Record<string, string> | undefined) => envCredentials(env as NodeJS.ProcessEnv)!
 
 it('issues one stable credential per conversation, the same after a restart, and revokes what may not act', () => {
   const t = setup()
@@ -82,8 +81,8 @@ it('issues one stable credential per conversation, the same after a restart, and
   expect(access.grant()).not.toHaveProperty('agente-1')
   expect(() => t.registry.authenticate(a)).toThrow('Unauthorized')
   expect(t.registry.authenticate(b).engineNode).toBe(t.OTHER)
-  // Never listed with the Terminals (live count, delivery pump, component agents).
-  expect(t.registry.list(t.W).map(session => session.id)).toEqual([t.codex.id])
+  // Never listed with the Terminals (live count).
+  expect(t.registry.list(t.W).map(session => session.id)).toEqual([t.shell.id])
   // Without the external Node or the CLI: no server, and nothing stays valid.
   expect(t.access(t.registry, () => undefined).grant()).toEqual({})
   access.close()
@@ -109,11 +108,11 @@ it('acts as the card the conversation is on at each call, and as none while it i
   await expect(read('Solta')).resolves.toBeTruthy()
   // On none: whatever needs edges says so; also what it had asked before cannot be read.
   t.conversations.move(mine.id, null)
-  for (const [method, input] of [['list', {}], ['note.read', { noteId: 'Solta' }], ['note.create', {}], ['send', { target: 'Codex', body: 'x', requestId: 'cardless-1' }], ['check', { target: 'Codex' }], ['status', { requestId: 'x' }], ['component.list', {}], ['file.list', {}], ['portal.list', {}]] as const)
+  for (const [method, input] of [['list', {}], ['note.read', { noteId: 'Solta' }], ['note.create', {}], ['send', { target: 'Servidor', text: 'x' }], ['check', { target: 'Servidor' }], ['component.list', {}], ['file.list', {}], ['portal.list', {}]] as const)
     await expect(t.dispatcher.rpc(session, method, input)).rejects.toThrow('in no card')
   await expect(t.dispatcher.rpc(session, 'raw', {})).rejects.toThrow('Unknown RPC method')
   expect(t.requests.connected(session.id, t.LOOSE)).toBe(false)
-  expect(t.requests.connected(t.codex.id, session.id)).toBe(false)
+  expect(t.requests.connected(t.shell.id, session.id)).toBe(false)
   await expect(t.dispatcher.rpc(session, 'notify', { message: 'terminei' })).resolves.toMatchObject({ ok: true })
   expect(t.notices).toEqual([expect.objectContaining({ workspace: t.W, node: null, conversation: mine.id, text: 'terminei' })])
 })
@@ -138,12 +137,11 @@ it('lets an agent card reach only what its edges reach, through the dispatcher',
   await expect(t.dispatcher.rpc(session, 'note.edit', { noteId: 'Ligada', old: 'um', new: '1' })).resolves.toBeTruthy()
   // list: itself, the linked Terminal, agent card and note; never the loose note.
   const rows = await t.dispatcher.rpc(session, 'list', {}) as { title: string; type: string; self?: boolean }[]
-  expect(rows.map(row => [row.title, row.type, row.self ?? false])).toEqual([['Agente', 'agent', true], ['Codex', 'terminal', false], ['Outro', 'agent', false], ['Ligada', 'note', false]])
-  // A send to the linked Terminal is a request from this card; to another agent card, the relay is the way.
-  const sent = await t.dispatcher.rpc(session, 'send', { target: 'Codex', body: 'Agente aqui: oi', requestId: 'engine-send-1' }) as { origin: string; target: string; outcome: string }
-  expect(sent).toMatchObject({ origin: session.id, target: t.codex.id, outcome: 'pending' })
-  await expect(t.dispatcher.rpc(session, 'status', { requestId: 'engine-send-1' })).resolves.toMatchObject({ outcome: 'pending' })
-  await expect(t.dispatcher.rpc(session, 'send', { target: 'Outro', body: 'oi', requestId: 'engine-send-2' })).rejects.toThrow('relay server')
+  expect(rows.map(row => [row.title, row.type, row.self ?? false])).toEqual([['Agente', 'agent', true], ['Servidor', 'terminal', false], ['Outro', 'agent', false], ['Ligada', 'note', false]])
+  // A send to the linked terminal types there; to another agent card, the relay is the way.
+  await expect(t.dispatcher.rpc(session, 'send', { target: 'Servidor', text: 'q' })).resolves.toMatchObject({ atPrompt: false })
+  expect(t.typed).toEqual(['q\r'])
+  await expect(t.dispatcher.rpc(session, 'send', { target: 'Outro', text: 'oi' })).rejects.toThrow('relay server')
   // note.create puts the note next to this card, linked to it.
   await expect(t.dispatcher.rpc(session, 'note.create', { name: 'Nova', content: 'x' })).resolves.toMatchObject({ name: 'Nova' })
   const created = t.store.workspace(t.W).layout.nodes.find(each => each.data.title === 'Nova')!
@@ -159,9 +157,7 @@ it('lets an agent card reach only what its edges reach, through the dispatcher',
 it('serves the stcore MCP tools end to end over the pipe, refusing what the card may not reach', async () => {
   const pipe = instancePipe(`ea-${randomBytes(6).toString('hex')}`)
   const t = setup(pipe)
-  // The invocation lifecycle answers anyone it reaches: the pipe must keep an agent card from it.
-  const invocations = { connection: () => ({ rpc: async () => ({ reserved: true }), close() {} }) } as never
-  const server = await startPipe({ pipe, registry: t.registry, invocations, applyAcl: async () => {}, handler: (session, method, params) => t.dispatcher.rpc(session, method, params) })
+  const server = await startPipe({ pipe, registry: t.registry, applyAcl: async () => {}, handler: (session, method, params) => t.dispatcher.rpc(session, method, params) })
   cleanup.push(() => server.close())
   const access = t.access()
   const env = (access.grant()['agente-1'] as { env?: Record<string, string> }).env

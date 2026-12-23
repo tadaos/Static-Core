@@ -10,7 +10,6 @@ import { Store } from '../store'
 import { forwardNoteCards } from './note-events'
 import { wireTerminals } from './ipc-terminals'
 import { wireWorkspaces } from './ipc-workspaces'
-import type { Layout } from '../../../packages/protocol'
 
 // plano-nomes-unicos N1: the title is main's (terminal:create, card:rename, card:configure, layout:save, note create).
 const stores: Store[] = []
@@ -23,13 +22,12 @@ function setup() {
   const noteCards = forwardNoteCards(store, window as never)
   const stopped: string[] = []
   let gate: Promise<void> | undefined, open: () => void = () => {}
-  const core = { store, id: z.string().uuid(), registry: { list: () => [] }, terminals: { stop: async (id: string) => { stopped.push(id) } }, roleList: () => [], links: {}, noteCards,
+  const core = { store, id: z.string().uuid(), registry: { list: () => [] }, terminals: { stop: async (id: string) => { stopped.push(id) } }, links: {}, noteCards,
     handle: (name: string, handler: (...args: any[]) => any) => handlers.set(name, handler) }
-  const launches = { closing: new Set(), launching: new Map(), launchStartup: async () => ({ prefilled: false, submitted: false }),
+  const launches = { closing: new Set(), launchStartup: async () => ({ prefilled: false, submitted: false }),
     launch: async () => { await gate; return { id: randomUUID() } } }
-  const cards = { withProviderIds: (_: string, layout: Layout) => layout }
-  const { creating } = wireWorkspaces(core as never, launches as never, { interruptPortals() {} } as never, cards as never, (() => ({})) as never)
-  wireTerminals(core as never, launches as never, cards as never, creating, (() => ({})) as never)
+  const { creating } = wireWorkspaces(core as never, launches as never, { interruptPortals() {} } as never, (() => ({})) as never)
+  wireTerminals(core as never, launches as never, creating, (() => ({})) as never)
   const call = (name: string, ...args: unknown[]) => Promise.resolve().then(() => handlers.get(name)!(...args))
   const titles = () => store.workspace(workspace.id).layout.nodes.map(node => node.data.title)
   const hold = () => { gate = new Promise<void>(resolve => { open = resolve }) }
@@ -37,7 +35,7 @@ function setup() {
   return { store, workspace, call, titles, stopped, hold, go }
 }
 const area = { x: 0, y: 0, width: 300, height: 200 }
-const shell = (title: string, naming?: 'auto' | 'exact') => ({ title, preset: 'shell', startup: '', autoResume: false, ...(naming ? { naming } : {}) })
+const shell = (title: string, naming?: 'auto' | 'exact') => ({ title, startup: '', autoRun: false, ...(naming ? { naming } : {}) })
 const note = (title: string, id = randomUUID()) => ({ id, type: 'note', schemaVersion: 1 as const, position: { x: 0, y: 0 }, data: { title } })
 
 describe('card names in main', () => {

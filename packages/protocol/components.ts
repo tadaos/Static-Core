@@ -217,7 +217,7 @@ export type ComponentMessageEnvelope = { id: string, from: ComponentMessageSende
 export const COMPONENT_PREVIEW_SENDER: ComponentMessageSender = Object.freeze({ agentId: 'preview', name: 'Teste', provider: 'preview' })
 // What an instance says about messages (component list, M2): declared, listening now, the manifest's description.
 export type ComponentMessagesStatus = { accepted: boolean, listening: boolean, description?: string }
-// v1.2 §13: what the agents connected to a component card read (stcore component list|read, through the pipe). The
+// v1.2 §13: what the agents connected to a component card read (component_list, component_read, through the pipe). The
 // read's result is at most COMPONENT_READ_RESPONSE_BYTES with its envelope; the pipe frame adds the JSON-RPC wrapper.
 export const COMPONENT_READ_RESPONSE_BYTES = 524288
 export const COMPONENT_READ_FRAME_LIMIT = COMPONENT_READ_RESPONSE_BYTES + 4096
@@ -231,7 +231,7 @@ export type ComponentReadInput = z.infer<typeof ComponentReadInput>
 export type ComponentListedKey = { key: string, label: string | null, description: string | null, declared: boolean, bytes: number | null, updatedAt: number | null }
 // messages: per live instance (null when disconnected), v1.3.
 export type ComponentListed = { nodeId: string, name: string, componentId: string, instance: string | null, generation: number | null, state: 'connected' | 'disconnected', keys: ComponentListedKey[], messages: ComponentMessagesStatus | null }
-// v1.3 (plan decisions 2, 3 and 6): stcore component send, through the pipe (component.send). The exact binding, never
+// v1.3 (plan decisions 2, 3 and 6): component_send, through the pipe (component.send). The exact binding, never
 // an actor: the dispatcher derives it from the authenticated session. data is the payload's text (kind text: the
 // string itself; json: JSON text); its caps are the host's, checked only after authorization (the generic refusal
 // comes first), so the schema bounds only its type here.
@@ -243,7 +243,7 @@ export const ComponentSendInput = z.object({
   data: z.string()
 }).strict()
 export type ComponentSendInput = z.infer<typeof ComponentSendInput>
-// v2 V2 (§6.4 §21): an agent's proposal of a declared action (stcore component act). Values are typed by the host
+// v2 V2 (§6.4 §21): an agent's proposal of a declared action (component_act). Values are typed by the host
 // against the live manifest's declaration; the CLI passes strings (bool as true/false).
 export const ComponentActInput = z.object({
   nodeId: z.string().uuid(),
@@ -299,7 +299,7 @@ export type ComponentReadResult = {
 }
 // v1.2 §13, the user's view (plan decision 8): what an instance exposes, for the card's dialog (Exposto) and the studio's
 // preview panel. Each value is its pretty JSON text cut at COMPONENT_EXPOSED_VIEW_BYTES (UTF-8); the renderer shows it
-// as text, never as HTML. Readers: the terminal cards linked to the component card by an edge.
+// as text, never as HTML. Readers: the agent cards linked to the component card by an edge.
 export const COMPONENT_EXPOSED_VIEW_BYTES = 4096
 export const ComponentExposedTarget = z.object({ workspaceId: z.string().uuid(), nodeId: z.string().uuid() }).strict()
 export type ComponentExposedKey = ComponentListedKey & { value: string | null, truncated: boolean }
@@ -315,7 +315,7 @@ export type ComponentExposedView = {
 }
 // A1 (acabamentos, decision 1): the canvas card indicator's summary for the active workspace's component cards, the
 // whole map each time (no diffs). Counts and a boolean only: never key names, readers or values. keyCount: values the
-// live card instance publishes; readerCount: terminal cards linked to it by an edge; listening: its on('message').
+// live card instance publishes; readerCount: agent cards linked to it by an edge; listening: its on('message').
 export const ComponentCardSummaryTarget = z.object({ workspaceId: z.string().uuid().nullable() }).strict()
 export type ComponentCardNodeSummary = { keyCount: number, readerCount: number, listening: boolean }
 export type ComponentCardSummary = { workspaceId: string, nodes: Record<string, ComponentCardNodeSummary> }
@@ -522,21 +522,12 @@ export const ComponentChanged = z.object({
 }).strict()
 export const ComponentEscape = z.object({ version: z.literal(1), kind: z.literal('host.escape') }).strict()
 
-export const ComponentAgentState = z.enum(['idle', 'busy', 'unknown', 'stopped'])
-export const ComponentAgent = z.object({
-  id: z.string().uuid(),
-  name: z.string().max(128),
-  preset: z.enum(['shell', 'claude', 'codex', 'opencode', 'antigravity']),
-  state: ComponentAgentState,
-  agent: z.object({ id: z.string().uuid(), generation: z.number().int().positive() }).strict().nullable()
-}).strict()
-export type ComponentAgent = z.infer<typeof ComponentAgent>
 export const ComponentWorkspaceInfo = z.object({
   id: z.string().uuid(), name: z.string().max(128), cwd: z.string().optional()
 }).strict()
 // GT2 (§25.11): 'git' needs the git grant; its value is ComponentGitWatchState.
 export const ComponentEventName = z.enum(['theme', 'workspace', 'settings', 'usage', 'readers', 'actions', 'git'])
-// v2 V1 (Trello, §6.4 §20): basic, no grant. How many terminal cards are linked to this card by an edge of the
+// v2 V1 (Trello, §6.4 §20): basic, no grant. How many agent cards are linked to this card by an edge of the
 // layout (who can read what it exposes): only the count, never ids, names or agents. A preview has no node: 0.
 export const ComponentReaders = z.object({ count: z.number().int().min(0) }).strict()
 export type ComponentReaders = z.infer<typeof ComponentReaders>

@@ -1,23 +1,22 @@
 import { createContext, useContext, type ReactNode } from 'react'
 import { Handle, Position, useConnection } from '@xyflow/react'
-import type { AutoResumeProgress, LinkTag } from '../../../packages/protocol'
+import type { LinkTag } from '../../../packages/protocol'
 import type { ComponentActionProposal, ComponentCardNodeSummary } from '../../../packages/protocol/components'
 import type { ConversationPatch } from '../../../packages/protocol/conversations'
 import type { CardMenuItem } from '../card-title'
 import { ignoresDoubleClick } from '../canvas/maximize'
 
 // links: the cards this one can be connected to (L4.3, Conectar); options: opens the card's options modal (A1b);
-// autoResume: the card's item in the boot's auto-resume (§6.5), and its cancel; capture: this run may collect a
-// delivery fixture (dev only); visible: its workspace is the one on screen (A4: a hidden one is not polled); settled:
-// the layout saves sent so far have landed (main knows a card just drawn). grid: the workspace shows the grid (B1),
+// visible: its workspace is the one on screen (A4); settled: the layout saves sent so far have landed (main knows a card
+// just drawn). grid: the workspace shows the grid (B1),
 // where the edges are drawn by its own layer (G5). connections: the card's connections for its menu, in both views (edges carry no
 // label).
 // configureAgent: how the conversation an agent card shows runs (contrato 6.10). remove: an agent
 // card with a conversation working or waiting asks the person first (CloseAgentCard); with options it does not ask:
 // interrupt true stops those first, false lets them go on without a card.
 // switchComponent (C1): a component card to its factory original or a copy of it (rejects with main's code).
-export type CardContext = { actionFor?: (id: string) => ComponentActionProposal | undefined; decideAction?: (proposal: ComponentActionProposal, approve: boolean) => Promise<unknown>; switchComponent?: (id: string, componentId: string) => Promise<void>; cardSummary?: (id: string) => ComponentCardNodeSummary | undefined; duplicate?: (id: string) => Promise<void>; capture?: boolean; visible?: boolean; settled?: () => Promise<void>; grid?: boolean; connections?: (id: string) => CardMenuItem[]; workspace: string; noteSaved: (id: string, text: string, revision: number) => void; setNoteMode?: (id: string, mode: 'read' | 'edit') => void; configureAgent?: (id: string, patch: ConversationPatch) => void; rename: (id: string, title: string) => void; reopen: (id: string, resume: boolean) => Promise<void>; remove: (id: string, options?: { interrupt?: boolean }) => Promise<void>; error: (message: string) => void; links: (id: string) => CardMenuItem[]; options: (id: string) => void; autoResume: (id: string) => AutoResumeProgress | undefined; cancelAutoResume: (id: string) => Promise<void> }
-export const Context = createContext<CardContext>({ workspace: '', noteSaved() {}, rename() {}, async reopen() {}, async remove() {}, error() {}, links: () => [], options() {}, autoResume: () => undefined, async cancelAutoResume() {} })
+export type CardContext = { actionFor?: (id: string) => ComponentActionProposal | undefined; decideAction?: (proposal: ComponentActionProposal, approve: boolean) => Promise<unknown>; switchComponent?: (id: string, componentId: string) => Promise<void>; cardSummary?: (id: string) => ComponentCardNodeSummary | undefined; duplicate?: (id: string) => Promise<void>; visible?: boolean; settled?: () => Promise<void>; grid?: boolean; connections?: (id: string) => CardMenuItem[]; workspace: string; noteSaved: (id: string, text: string, revision: number) => void; setNoteMode?: (id: string, mode: 'read' | 'edit') => void; configureAgent?: (id: string, patch: ConversationPatch) => void; rename: (id: string, title: string) => void; reopen: (id: string) => Promise<void>; remove: (id: string, options?: { interrupt?: boolean }) => Promise<void>; error: (message: string) => void; links: (id: string) => CardMenuItem[]; options: (id: string) => void }
+export const Context = createContext<CardContext>({ workspace: '', noteSaved() {}, rename() {}, async reopen() {}, async remove() {}, error() {}, links: () => [], options() {} })
 // An inactive card's body is covered (A2a): the first click activates the card instead of reaching the terminal or the
 // note, and the wheel over it moves the canvas.
 // The cards the grid keeps off it (B1): mounted but not on screen, so they are neither visible nor active.

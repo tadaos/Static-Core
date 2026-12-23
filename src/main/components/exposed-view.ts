@@ -40,29 +40,13 @@ function linkedCards(layout: Pick<Layout, 'nodes' | 'edges'>, nodeId: string, ty
   const linked = new Set(layout.edges.flatMap(edge => edge.source === nodeId ? [edge.target] : edge.target === nodeId ? [edge.source] : []))
   return layout.nodes.filter(each => types.includes(each.type) && linked.has(each.id)).map(each => ({ nodeId: each.id, title: typeof each.data.title === 'string' ? each.data.title : '' }))
 }
-// Quem lê: the terminal and agent cards linked to the component's node (the agents in them read it, decision 5;
-// contrato 6.7 for the agent cards).
-export function exposedReaders(layout: Pick<Layout, 'nodes' | 'edges'>, nodeId: string) { return linkedCards(layout, nodeId, ['terminal', 'agent']) }
-const linkedTerminals = (layout: Pick<Layout, 'nodes' | 'edges'>, nodeId: string) => linkedCards(layout, nodeId, ['terminal'])
-// v2 V5 (§6.4 §23): the dispatch targets of a card instance: terminal cards linked to its node with a live agent
-// (status answers that card's agent or throws), each with an id opaque to the component (bound to the instance).
-export function dispatchTargets(layout: Pick<Layout, 'nodes' | 'edges'>, binding: Pick<ComponentBinding, 'instance' | 'nodeId'>, status: (sessionId: string) => { state: string, agent: { id: string } | null }) {
-  return linkedTerminals(layout, binding.nodeId).flatMap(reader => {
-    const sessionId = layout.nodes.find(node => node.id === reader.nodeId)?.data.sessionId
-    if (typeof sessionId !== 'string') return []
-    let current: ReturnType<typeof status>
-    try { current = status(sessionId) } catch { return [] }
-    if (!current.agent) return []
-    const id = createHash('sha256').update(`${binding.instance}:${reader.nodeId}`).digest('hex').slice(0, 24)
-    const state: 'idle' | 'busy' | 'unknown' = current.state === 'idle' || current.state === 'busy' ? current.state : 'unknown'
-    return [{ id, nodeId: reader.nodeId, label: (reader.title || 'Terminal').slice(0, 80), agentId: current.agent.id, state }]
-  })
-}
-// GT2 (§6.4 §25.12): the terminal cards linked to the node by an edge (any terminal, with or without an agent) and the
-// agent cards (their worktree, contrato 6.8), and the cwd each one starts in: effective(data.cwd, workspace cwd) is presets.effectiveCwd (the card's main-owned
+// Quem lê: the agent cards linked to the component's node (their agents read it, decision 5; contrato 6.7).
+export function exposedReaders(layout: Pick<Layout, 'nodes' | 'edges'>, nodeId: string) { return linkedCards(layout, nodeId, ['agent']) }
+// GT2 (§6.4 §25.12): the terminal cards linked to the node by an edge and the
+// agent cards (their worktree, contrato 6.8), and the cwd each one starts in: effective(data.cwd, workspace cwd) is terminal-options.effectiveCwd (the card's main-owned
 // cwd when it is an existing absolute folder, else the workspace's). Never the shell's later `cd`.
 export function gitTerminals(layout: Pick<Layout, 'nodes' | 'edges'>, nodeId: string, workspaceCwd: string, effective: (cwd: unknown, workspaceCwd: string) => string) {
-  return exposedReaders(layout, nodeId).map(reader => {
+  return linkedCards(layout, nodeId, ['terminal', 'agent']).map(reader => {
     const node = layout.nodes.find(each => each.id === reader.nodeId)
     return { nodeId: reader.nodeId, label: (reader.title || 'Terminal').slice(0, 80), cwd: effective(node?.data.cwd, workspaceCwd) }
   })
@@ -98,7 +82,7 @@ type Target = { workspaceId: string, nodeId: string }
 type Timers = Parameters<typeof throttled>[2]
 // The card dialog's Exposto (decision 8): one watched node at a time (the open dialog's), set by get and cleared by
 // unwatch. Its new view is sent at most twice a second when its instance's exposed state changes or when its
-// workspace's layout is saved (an edge added or removed, a terminal renamed: Quem lê), never for another node and
+// workspace's layout is saved (an edge added or removed, a card renamed: Quem lê), never for another node and
 // never while nothing is watched. No polling: the view is rebuilt only when it is sent.
 export class ExposedCardWatch {
   private watching?: Target

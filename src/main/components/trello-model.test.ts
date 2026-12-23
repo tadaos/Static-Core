@@ -109,7 +109,7 @@ describe('trello component', () => {
     expect(model.receiptText({ state: 'rejected', status: 404 })).toBe('erro 404 do Trello')
     // v2 V5: the hand-off text: short id, sanitized and cut title, how to read; never the description.
     const handoff = (M as unknown as { handoffText(card: unknown): string }).handoffText({ id: 'abcdef123456', name: 'Revisar‮ o\nplano ' + 'x'.repeat(100), desc: 'SEGREDO da descrição' })
-    expect(handoff).toMatch(/^Tarefa Trello 123456 Revisar o plano x+…: leia a chave task\.abcdef123456 do card do Trello \(ferramenta component_read, ou stcore component read <card do Trello> --key task\.abcdef123456/)
+    expect(handoff).toMatch(/^Tarefa Trello 123456 Revisar o plano x+…: leia a chave task\.abcdef123456 do card do Trello \(ferramenta component_read; /)
     expect(handoff).not.toMatch(/SEGREDO|‮|\n/)
     expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(1024)
     // Codex P2: no dispatch when the pin failed, the board changed, the task left or its detail is not exposed yet.

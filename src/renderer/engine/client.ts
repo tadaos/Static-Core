@@ -1,6 +1,6 @@
 import { api } from '../api'
 import { ipcMessage } from '../card-title'
-import { reportRequests } from '../agent-count'
+import { reportWaiting } from '../agent-count'
 import { applyEvent, asideFork, asideOf, asideParent, cardAgent, childLabel, concerned, emptyState, fromSnapshot, pendingRequests, requestSummary, syncCommands, withAccess, type Desired, type EngineState } from './model'
 import { PROTOCOL, type Command, type McpServer, type RequestRecord, type ServerFrame } from './protocol'
 
@@ -32,8 +32,7 @@ let desired: Desired[] = []
 let titles = new Map<string, string>()
 
 // What an agent waits for the person to answer must reach them wherever they are: an agent nobody answers stays
-// stopped. Besides the card itself, each pending request marks its project in the sidebar (the Terminals' own
-// attention mark) and counts in the topbar; and one whose card is not in front of the person when it comes (another
+// stopped. Besides the card itself, each pending request marks its project in the sidebar and counts in the topbar; and one whose card is not in front of the person when it comes (another
 // project, off the canvas's view, the window hidden or without focus) gives a system notification, once. A request of
 // an agent without a card (a child an agent created with `delegate`) belongs to the card of its nearest ancestor.
 const watched = new Set<string>(), notified = new Set<number>(), marked = new Map<string, string>()
@@ -57,10 +56,10 @@ function attend() {
   // By card, whichever of its conversations asks; one without a card stands for itself.
   const place = (agent: Desired) => agent.node ?? agent.conversation, nodes = new Map(desired.map(agent => [place(agent), agent.canvas]))
   for (const [node, workspace] of nodes) {
-    reportRequests(workspace, node, owned.filter(({ card }) => place(card) === node).map(({ request }) => ({ id: String(request.id), outcome: 'waiting' })))
+    reportWaiting(workspace, node, owned.some(({ card }) => place(card) === node))
     marked.set(node, workspace)
   }
-  for (const [node, workspace] of marked) if (!nodes.has(node)) { reportRequests(workspace, node, null); marked.delete(node) }
+  for (const [node, workspace] of marked) if (!nodes.has(node)) { reportWaiting(workspace, node, false); marked.delete(node) }
   const next = owned.map(({ card }) => ({ agent: card.name, workspace: card.canvas, node: card.node }))
   const changed = JSON.stringify(next) !== JSON.stringify(asking)
   if (changed) asking = next

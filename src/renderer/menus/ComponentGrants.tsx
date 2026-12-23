@@ -313,8 +313,8 @@ function AgentsTab({ workspaceId, nodeId, seen }: { workspaceId: string; nodeId:
       <h4>Conectados</h4>
       <p className="modal-note">{CONNECTED_NOTE}</p>
       <div className="component-exposed-readers">
-        {view.readers.length ? <ul aria-label="Agentes conectados">{view.readers.map(reader => <li key={reader.nodeId}>{reader.title || 'Terminal sem nome'}</li>)}</ul>
-          : <small>Nenhum agente ligado a este card. Ligue um terminal ou um card de agente por aresta para o agente ler e enviar mensagens.</small>}
+        {view.readers.length ? <ul aria-label="Agentes conectados">{view.readers.map(reader => <li key={reader.nodeId}>{reader.title || 'Agente sem nome'}</li>)}</ul>
+          : <small>Nenhum agente ligado a este card. Ligue um card de agente por aresta para ele ler e enviar mensagens.</small>}
         <small role="status">{messagesLabel(view.messages)}{view.messages?.description ? ` · ${view.messages.description}` : ''}</small>
       </div>
     </section>

@@ -3,7 +3,7 @@ import path from 'node:path'
 import { featureSlug, type WorktreeCreated, type WorktreeEntry, type WorktreeInfo } from '../../packages/protocol/worktrees'
 import { ComponentGit, type Repo } from './components/git'
 import { GitExecutor, GitFailure, gitEnvironment, within } from './components/git-exec'
-import { isDirectory } from './presets'
+import { isDirectory } from './terminal-options'
 
 // Worktrees (contrato 6.8), the one place where the app writes to a repository. The repository is recognised, and its
 // own config checked, by the Git component's isolated binding (a repository with filters of its own is refused there)

@@ -3,13 +3,12 @@ import { appendFileSync } from 'node:fs'
 import { FakeUsage } from '../usage/fake'
 import { Readable } from 'node:stream'
 import { componentSecretHeaderValue, type ComponentBinding, type ComponentManifest, type ComponentPresetResult } from '../../../packages/protocol/components'
-import { ComponentAgents } from '../components/agents'
 import { ComponentReadApi } from '../components/api'
 import type { ComponentInstance, ComponentInstanceKind } from '../components/bridge'
 import { ComponentExposed } from '../components/exposed'
 import { ComponentActions } from '../components/actions'
-import { dispatchTargets as dispatchTargetsOf, exposedReaders, gitTerminals, linkedNotes } from '../components/exposed-view'
-import { effectiveCwd } from '../presets'
+import { exposedReaders, gitTerminals, linkedNotes } from '../components/exposed-view'
+import { effectiveCwd } from '../terminal-options'
 import { engineDispatchTargets } from '../engine-access'
 import { ComponentDecisions } from '../components/decisions'
 import { ComponentHttp, type ComponentFetch } from '../components/http'
@@ -80,12 +79,6 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
       value: (binding, key) => secrets.value(binding.componentId, binding.workspaceId, key)
     }
   })
-  // The agent in a terminal card and its idle/busy state, only for the dispatch targets below (§6.4 §23).
-  const agents = new ComponentAgents({
-    registry,
-    cards: workspaceId => store.workspace(workspaceId).layout.nodes.filter(node => node.type === 'terminal' && typeof node.data.sessionId === 'string')
-      .map(node => ({ sessionId: node.data.sessionId!, name: String(node.data.title), preset: typeof node.data.preset === 'string' ? node.data.preset : undefined }))
-  })
   const storage = new ComponentStorage(store.db)
   const settings = new ComponentSettings(store.db)
   // v2 V3 (§6.4 §22): what a pending proposal was made against, per (component, workspace): one counter bumped by any
@@ -114,13 +107,11 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
     store.db.prepare('DELETE FROM component_action_grants WHERE component_id=? AND workspace_id=?').run(change.componentId, change.workspaceId)
     bump(change.componentId, change.workspaceId)
   })
-  // v2 V5 (§6.4 §23): the dispatch targets of a card instance: the terminal cards linked to its node by an edge with a
-  // live agent now, each with an opaque id (per instance, never a session id), its label and idle/busy when known.
   // v2 V6 (§6.4 §24): the notes linked to the instance's node (opaque ids, labels), nothing else of the workspace.
   const noteTargets = (binding: ComponentBinding) => linkedNotes(store.workspace(binding.workspaceId).layout, binding)
-  // Contrato 6.7: the linked agent cards too (Dispatcher.componentDispatch hands their dispatch to the engine).
-  const dispatchTargets = (binding: ComponentBinding) => { const layout = store.workspace(binding.workspaceId).layout
-    return [...dispatchTargetsOf(layout, binding, sessionId => agents.status(binding.workspaceId, sessionId)), ...engineDispatchTargets(layout, binding, node => registry.engineSession(binding.workspaceId, node))] }
+  // v2 V5 (§6.4 §23): the dispatch targets of a card instance: the agent cards linked to its node, each with an opaque id
+  // (per instance, never a session id) and its label (Dispatcher.componentDispatch hands the dispatch to the engine).
+  const dispatchTargets = (binding: ComponentBinding) => engineDispatchTargets(store.workspace(binding.workspaceId).layout, binding, node => registry.engineSession(binding.workspaceId, node))
   // Uso das IAs (U3): one service per app, its cache, locks and preferences shared by every instance on this account.
   // It reads only while a visible, granted card holds a retain (router.cardVisible); the preview never does.
   const usageDir = sharedUsageDir()
@@ -159,7 +150,7 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
     },
     // GT2 (§25.12): the terminal cards linked by an edge and the cwd each shell starts in, from the saved layout.
     gitTerminals: binding => { const saved = store.workspace(binding.workspaceId); return gitTerminals({ ...saved.layout, nodes: saved.layout.nodes.map(node => node.type === 'agent' ? { ...node, data: { ...node.data, cwd: core.conversations.current(saved.id, node.id)?.cwd } } : node) }, binding.nodeId, saved.cwd, (cwd, workspaceCwd) => effectiveCwd(cwd, workspaceCwd)) },
-    // v2 V1 (§20): only the count of terminal cards linked by an edge, from the saved layout.
+    // v2 V1 (§20): only the count of agent cards linked by an edge, from the saved layout.
     readers: (workspaceId, nodeId) => exposedReaders(store.workspace(workspaceId).layout, nodeId).length,
     // snapshot: without a retain it is detection and the shared cache only (no CLI run); refresh is the button.
     usage: { get: () => usage.snapshot(), refresh: () => usage.refresh() },
@@ -198,16 +189,8 @@ export function createComponentHost(core: Core, lookup: (instance: string) => Co
       actions.recheck(key.workspaceId)
     }),
     // §6.4 §10: revoking secret:<key>, or changing/removing the key, ends the calls in flight carrying it.
-    ...cancelOnSecretChange(decisions, secrets, http),
-    // An agent or a shell revoked (it ended, the shell may stay open): its activity is forgotten.
-    registry.onRevoke(id => agents.forget(id))
+    ...cancelOnSecretChange(decisions, secrets, http)
   ]
-  // An agent's activity (idle or busy, shown in a dispatch target) comes only from a hook the dispatcher accepted
-  // (never delivery readiness); a new conversation forgets it, and so does a revocation.
-  core.links.componentHook = (session, event, payload) => {
-    if (event === 'SessionStart') agents.forget(session.id)
-    else agents.hook(session, event, payload)
-  }
   const onExposedChanged = (listener: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) => { exposedListeners.add(listener); return () => { exposedListeners.delete(listener) } }
   const onListeningChanged = (listener: (binding: ComponentBinding, kind: ComponentInstanceKind) => void) => { listeningListeners.add(listener); return () => { listeningListeners.delete(listener) } }
   return { api, actions, applyPreset, bump, live, permits, dispatchTargets, noteTargets, decisions, settings, secrets, router, http, usage, usagePreferences, onExposedChanged, onListeningChanged, close() { for (const each of unsubscribe) each(); router.close(); fakeUsage?.close() } }

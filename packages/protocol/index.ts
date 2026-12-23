@@ -1,20 +1,12 @@
 import { z } from 'zod'
-import type { AutoResumeCancelResult, AutoResumeDetailCode, AutoResumeProgress, AutoResumeReason, AutoResumeSnapshot } from './auto-resume'
-import type { DeliveryCaptureInput, DeliveryCaptureResult, DeliveryCaptureSaveInput, DeliveryCaptureSaveResult } from './delivery-capture'
-import type { DeliveryQueueSnapshot, ResolveDelivery, ResolveDeliveryResult } from './delivery'
 import type { PortalAttachResult, PortalBounds, PortalHistoryInput, PortalNavigateInput, PortalNode, PortalProgress } from './portal'
 import type { ActionGrantEdit, ActionGrantView, ComponentPresetResult, ComponentActionsView, ComponentActResult, ComponentBinding, ComponentCardSummary, ComponentSwitchResult,ComponentChanged, ComponentExposedView, ComponentHandshake, ComponentMessagesSeen, ComponentMissing, ComponentConfigChanged, ComponentSecretsState, StudioPreviewExposed, ComponentSettingValues, ComponentSettingsState, ComponentThemeInput, StudioEncoding, StudioFileContent, StudioFileInfo, StudioImportPreview, StudioPreviewDraftResult, StudioPreviewLogEvent } from './components'
-import type { HookDiagnostics } from './hook-diagnostics'
 import type { FileDropInput, FileOpenInput, FileProposal, FileProposalInput, FileRef, FileReserveViewInput, FileSavedCopyInput, FileState, FileViewBinding, FileViewCommandInput, FileViewNotification, FileViewReservation } from './file'
-import type { FileAgentRequestEntry, FileAgentRequestPreview, FileAgentRequestPreviewInput, FileAgentRequestRef, FileAgentRequestState, FileAgentTarget, FileAskAgentInput, FileComment,
+import type { FileAgentRequestEntry, FileAgentRequestPreview, FileAgentRequestPreviewInput, FileAgentRequestState, FileAgentTarget, FileAskAgentInput, FileComment,
   FileCommentCreateInput, FileCommentDeleteInput, FileCommentsSnapshot, FileProcessing } from './file'
 import { FileNodeData } from './file'
 import type { Conversation, ConversationPatch, ConversationsChanged } from './conversations'
-export * from './invocations'
 export * from './delivery'
-export * from './auto-resume'
-export * from './delivery-capture'
-export * from './hook-diagnostics'
 export * from './card-names'
 export * from './portal'
 export * from './file'
@@ -25,8 +17,7 @@ export const NoteChanged = z.object({
   workspaceId: z.string().uuid(), nodeId: z.string().uuid(), content: z.string().max(65536), revision: z.number().int().positive()
 }).strict()
 export type NoteChanged = z.infer<typeof NoteChanged>
-// 5.62: a note card main added (`stcore note create`, with its edge to the caller) or removed (`stcore note delete`).
-// A card main added or removed (a note `stcore note create/delete`, a Terminal `stcore terminal create`), with its edges.
+// A card main added or removed (a note an agent created, a File, a conversation opened in a new card), with its edges.
 export type CanvasCardChanged = { workspaceId: string } & ({ added: { node: CanvasNode; edges: Layout['edges'] } } | { removed: string })
 // The type's name before plano-migracao T (main's store still uses it).
 export type NoteCardChanged = CanvasCardChanged
@@ -55,72 +46,36 @@ export type CardGroup = z.infer<typeof CardGroupSchema>
 export const LayoutSchema = z.object({ nodes: z.array(NodeSchema).max(100), edges: z.array(z.object({ id: z.string().max(200), source: z.string().uuid(), target: z.string().uuid(), data: z.record(z.string(), z.unknown()).optional() })).max(500), view: LayoutViewSchema.optional(), grid: GridSchema.optional(), groups: z.array(CardGroupSchema).max(100).optional() })
 export type GridSplit = z.infer<typeof GridSplitSchema>
 export type LayoutView = z.infer<typeof LayoutViewSchema>
-// Terminal card options and presets (contract §6.1 §1-2). preset/startup/cwd/autoResume belong to main: only
-// card:configure changes them, a layout save never does.
-export const PresetIdSchema = z.string().regex(/^[a-z0-9-]{1,32}$/)
+// Terminal card options (contract §6.1 §1). startup/cwd/autoRun belong to main: only card:configure changes them, a layout
+// save never does. autoRun: the startup command runs by itself when the app opens (else it is typed, without Enter).
 export const StartupSchema = z.string().max(512).regex(/^[^\p{Cc}\p{Cf}]*$/u)
-export const ConversationIdSchema = z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/)
-export const CardAgentSchema = z.object({ provider: PresetIdSchema, providerId: ConversationIdSchema, cwd: z.string().min(1).max(1024) })
 export const TerminalOptionsSchema = z.object({
   // 80 code points, as card-names counts (an emoji is one); the UTF-16 bound only guards the parse.
   title: z.string().min(1).max(320).refine(title => [...title].length <= 80, 'Use até 80 caracteres no nome.'),
-  preset: PresetIdSchema,
   startup: StartupSchema,
   cwd: z.string().max(1024).optional(),
-  autoResume: z.boolean()
+  autoRun: z.boolean()
 })
-export const TerminalDataSchema = TerminalOptionsSchema.extend({
-  program: z.literal('pwsh'),
-  sessionId: z.string().uuid().optional(),
-  agent: CardAgentSchema.optional(),
-  grid: GridDataSchema.optional()
-}).passthrough()
 export type TerminalOptions = z.infer<typeof TerminalOptionsSchema>
-export type TerminalData = z.infer<typeof TerminalDataSchema>
-export const PresetSchema = z.object({
-  id: PresetIdSchema,
-  label: z.string().min(1).max(40),
-  defaultName: z.string().min(1).max(80),
-  startup: StartupSchema,
-  binary: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/).nullable(),
-  delivery: z.enum(['tui', 'none']),
-  resume: z.object({ kind: z.enum(['flag', 'subcommand', 'none']), template: z.string().max(64).nullable(), last: z.string().max(64).nullable() }),
-  hooks: z.boolean(),
-  detector: z.enum(['claude', 'codex', 'opencode', 'antigravity']).nullable()
-})
-export const PresetsFileSchema = z.object({ version: z.literal(1), presets: z.array(z.unknown()).max(32) })
-export type Preset = z.infer<typeof PresetSchema>
 export type CanvasNode = z.infer<typeof NodeSchema>
 export type Layout = z.infer<typeof LayoutSchema>
 // closed (A4): kept with its data, off the sidebar (the "Fechados" list) and the boot; its terminals ended.
 export type Workspace = { id: string; name: string; cwd: string; closed: boolean; layout: Layout }
 export const WorkspaceNameSchema = z.string().trim().min(1).max(80).regex(/^[^\p{Cc}\p{Cf}]*$/u)
-export type RoleInfo = { name: string; source: 'global' | 'project'; path: string; hash: string }
-// What the program in a terminal declares about itself by OSC 7501 (D73, 5.69): Claude Code and Codex report it in band.
-// Known only; the delivery still decides by the screen. at: epoch ms of the report; message: its decoded msg, if any.
-export type ProgramStatus = { state: 'idle' | 'working' | 'blocked' | 'done' | 'error'; kind?: 'permission' | 'question' | 'auth'; app?: string; message?: string; at: number }
-export type Snapshot = { sessionId: string; data: string; seq: number; cols: number; rows: number; exited: boolean; reported?: ProgramStatus | null }
-export type QueueRequest = { id: string; origin: string; target: string; deliveryState: 'queued' | 'injected_unconfirmed' | 'submitted'; outcome: 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'; reason: string | null; createdAt: number; result: string | null; lateResult: string | null; candidate: string | null; operatorResolvedAt?: number | null }
-// The card's current agent (L4.4 F3): the invocation typed in its shell, or a legacy agent card itself (invocationId =
-// its session id). starting until the agent started and its SessionStart confirmed it; active does not mean delivery.
-// An agent that ended is no longer the card's: the snapshot then has agent null.
-export type QueueAgent = { invocationId: string; generation: number; provider: 'claude' | 'codex'; state: 'starting' | 'active'; version: string | null }
-// agent null: no agent in the card (an idle shell, its normal state), with no requests and delivery off.
-export type QueueSnapshot = { agent: QueueAgent | null; paused: boolean; requests: QueueRequest[]; delivery: { enabled: boolean; reason: string | null; hooks?: HookDiagnostics; awaitingChoice?: boolean } }
+export type Snapshot = { sessionId: string; data: string; seq: number; cols: number; rows: number; exited: boolean }
 // The card's startup command typed with Enter (§6.1 §4); submitted false/unknown carries why, shown on the card.
 // no_autorun: STCORE_NO_AUTORUN=1, the command was typed without Enter. opt_out: typed without Enter on purpose (a card
-// with autoResume off, restored at boot, §6.5 §3). cancelled: the boot item was cancelled or ran out of time;
-// config_changed: the card's options changed (card:configure) while it was being launched; neither writes after it.
+// with autoRun off, opened at boot, §6.5). cancelled: the boot item was cancelled; config_changed: the card's options
+// changed (card:configure) while it was being opened; neither writes after it.
 export type StartupResult =
   | { prefilled: true; submitted: true; seq: number }
   | { prefilled: true; submitted: false; reason: 'no_autorun' | 'opt_out' | 'human_typed' | 'changed' | 'prompt_changed' | 'generation_changed' | 'exited' | 'reserve_failed' | 'cancelled' | 'config_changed' }
   | { prefilled: true; submitted: 'unknown'; reason: 'write_failed' }
   | { prefilled: false; submitted: false; reason: 'empty' | 'busy' | 'timeout' | 'exited' | 'rejected' | 'human_typed' | 'cancelled' | 'config_changed' }
-// How Continuar composed its line (§6.1 §3); indeterminate ran the startup alone, for `reason` (closed codes, §6.5 §5).
-export type ResumeInfo = { resume: 'exact' | 'none' | 'indeterminate'; reason?: AutoResumeReason; detailCode?: AutoResumeDetailCode }
-// Result of "Reabrir"/"Continuar conversa": the new session and the card's startup (Continuar: with the resume) run
-// in it. The card keeps its edges, which stay in effect for whoever runs in it.
-export type ReopenResult = { session: { id: string; generation: number; version?: string | null; role?: RoleInfo }; program: 'pwsh' | 'claude' | 'codex'; startup: StartupResult; resume?: ResumeInfo }
+// "Reabrir": the card's new session and its startup run in it. The card keeps its edges.
+export type ReopenResult = { sessionId: string; startup: StartupResult }
+// A Terminal card main opened again at boot (§6.5): its new session is already in the saved layout.
+export type TerminalOpened = { workspaceId: string; nodeId: string } & ReopenResult
 export type CardArea = { x: number; y: number; width: number; height: number }
 // An installed component for the menu (§6.4): error when its package was refused (invalid manifest, duplicate id).
 // origin (C1): a user copy's factory id (manifest v1.4), never on a factory package.
@@ -136,10 +91,10 @@ export type StudioPreviewStatus = { instance: string; workspaceId: string; compo
 export type UsageProviderSetting = { id: string; name: string; enabled: boolean }
 export type ComponentStatus = { proof: ComponentProof; name: string; grants: ComponentGrant[] }
 export const CardAreaSchema = z.object({ x: z.number().finite(), y: z.number().finite(), width: z.number().finite().min(1).max(20000), height: z.number().finite().min(1).max(20000) })
-export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number } | { sessionId: string; reported: ProgramStatus | null }
+export type TerminalEvent = { sessionId: string; seq: number; data: string } | { sessionId: string; exited: true; exitCode: number }
 export * from './note-link'
 export * from './note-image'
-// A notice an agent sent the user (`stcore notify`), for the inbox; node: the agent's card, null when it has none;
+// A notice an agent sent the user (the notify tool), for the inbox; node: the agent's card, null when it has none;
 // conversation: the one that sent it, from an agent of the engine (contrato 6.10).
 export type InboxNotice = { workspace: string; node: string | null; conversation?: string; text: string; at: number }
 export type LinkActivity = { workspace: string; from: string; to: string }
@@ -180,36 +135,20 @@ export interface DesktopApi {
   onCanvasCard(callback: (change: CanvasCardChanged) => void): () => void
   snapshot(id: string): Promise<Snapshot>
   input(id: string, data: string): Promise<void>
-  // Types `text` at the shell's idle prompt without Enter (L4.4); false when the shell was busy, the user typed or it ended.
-  prefill(id: string, text: string): Promise<boolean>
   resize(id: string, cols: number, rows: number): Promise<void>
   stop(id: string): Promise<void>
-  reopen(workspace: string, node: string, resume: boolean): Promise<ReopenResult>
-  // Presets resolved by main from <userData>/presets.json (§6.1 §2); warning when the file or an entry was discarded.
-  presets(): Promise<{ presets: Preset[]; warning?: string }>
+  reopen(workspace: string, node: string): Promise<ReopenResult>
+  onTerminalOpened(callback: (event: TerminalOpened) => void): () => void
   // While the user types a startup command: the secret warning (never blocks), or why the command is refused.
   checkStartup(startup: string): Promise<{ warning: string | null; error?: string }>
-  // The only way to change a Terminal card's preset, startup, cwd and autoResume (and its title from the modal).
+  // The only way to change a Terminal card's startup, cwd and autoRun (and its title from the modal).
   configureCard(workspace: string, node: string, options: TerminalOptions): Promise<{ warning: string | null }>
   // Any card's name (plano-nomes-unicos): main cleans it and refuses one another card has; returns the saved name.
   renameCard(workspace: string, node: string, title: string): Promise<{ title: string }>
   // A drawn Terminal (A1c): main launches the shell in the card's cwd, saves the node and runs its startup.
   // naming: 'exact' (default) refuses a name another card has; 'auto' numbers it. title: the name main saved.
   createTerminal(workspace: string, options: TerminalOptions & { naming?: 'auto' | 'exact' }, area: CardArea): Promise<{ nodeId: string; sessionId: string; title: string; startup: StartupResult }>
-  // The card's Fila by its stable node (6.2 §5), with no agent too while an uncertain request blocks it. Pause, cancel
-  // (queued only) and trust go by card (its PTY's session id) and name the agent the user saw (agent.binding.agentId);
-  // another one in the card by then refuses them with agent_changed.
-  queue(workspace: string, node: string): Promise<DeliveryQueueSnapshot>
-  pauseQueue(card: string, expectedAgentId: string, paused: boolean): Promise<void>
-  cancelRequest(card: string, expectedAgentId: string, requestId: string): Promise<void>
-  // The three actions on an unknown request (6.2 §6): mark_delivered, resend (to the agent the user confirmed), cancel.
-  resolveDelivery(input: ResolveDelivery): Promise<ResolveDeliveryResult>
   onTerminal(callback: (event: TerminalEvent) => void): () => void
-  // The boot's auto-resume (§6.5 §5): the last state of each card of the workspace, its events (subscribe first, then
-  // read the snapshot) and the cancel of a card's item (it waits for the item; a launched process stays).
-  autoResumeState(workspace: string): Promise<z.infer<typeof AutoResumeSnapshot>>
-  cancelAutoResume(workspace: string, node: string): Promise<z.infer<typeof AutoResumeCancelResult>>
-  onAutoResume(callback: (progress: AutoResumeProgress) => void): () => void
   // A Portal card (§6.3, B3.3a). create: the reservation its <webview> attaches with (src, partition, single-use token;
   // mount one at a time, the next after progress attached or destroyed); bounds: where it is and whether it is on
   // screen/active (revision grows per instance); navigate/history: the human's own navigation, under the same policy as
@@ -228,7 +167,7 @@ export interface DesktopApi {
   onEngineReveal(callback: (agent: string) => void): () => void
   // engineAccess: per agent name in the engine, for every conversation of the open projects, the MCP server named
   // `stcore` to give that agent (mcpServers.stcore): its way to this app's notes, Portals, files, components and other
-  // agents, limited by the edges of the card the conversation is on at each call, as a Terminal's stcore CLI is. The same
+  // agents, limited by the edges of the card the conversation is on at each call. The same
   // conversation gets the same definition on every call; an agent absent from the answer gets no server.
   engineAccess(): Promise<Record<string, EngineMcpServer>>
   // Conversations (contrato 6.10). conversations: of every project, closed ones too. Every other call answers with the
@@ -415,11 +354,6 @@ export interface DesktopApi {
   onPortalProgress(callback: (progress: PortalProgress) => void): () => void
   onPortalDeactivate(callback: (node: PortalNode) => void): () => void
   onLinkActivity(listener: (event: LinkActivity) => void): () => void
-  // Dev only (6.2): whether this run may collect a real delivery fixture (an unpackaged run with a writable checkout),
-  // the sanitized capture of a card's agent screen, and its save once the user confirmed that preview.
-  captureAvailable(): Promise<boolean>
-  captureDelivery(input: z.infer<typeof DeliveryCaptureInput>): Promise<z.infer<typeof DeliveryCaptureResult>>
-  saveDeliveryCapture(input: z.infer<typeof DeliveryCaptureSaveInput>): Promise<z.infer<typeof DeliveryCaptureSaveResult>>
   // Shutdown (L3.1): main waits for the returned promise (bounded) before closing the db.
   onFlush(callback: () => Promise<unknown>): () => void
 }

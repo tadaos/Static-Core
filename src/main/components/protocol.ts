@@ -206,7 +206,7 @@ addEventListener('message', e => {
     http: Object.freeze({request: options => call('http.request', options)}),
     settings: Object.freeze({get: () => call('settings.get'), status: () => call('settings.status')}),
     theme: Object.freeze({get: () => call('theme.get')}),
-    // v2 V1: {count} of terminal cards linked to this card (no grant; never who); on('readers') when it changes.
+    // v2 V1: {count} of agent cards linked to this card (no grant; never who); on('readers') when it changes.
     readers: Object.freeze({get: () => call('readers.get')}),
     // v2 V3: propose a declared action as the user (only inside a click or key in this page); the host shows its band
     // and the user approves there. Resolves with the receipt (pending first); on('actions') brings this card's receipts.

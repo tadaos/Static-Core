@@ -76,7 +76,7 @@ export class ComponentReads {
       return { accepted: !!card.messages, listening: false, ...(card.messages?.description ? { description: card.messages.description } : {}) }
     }
   }
-  // The rows `stcore list` shows: one per connected node, its newest instance.
+  // The rows the list tool shows: one per connected node, its newest instance.
   summary(actor: ComponentReadActor) {
     return this.visible(actor).map(({ node, instances }) => ({ id: node.nodeId, nodeId: node.nodeId, title: node.title, type: 'component' as const, componentId: node.componentId,
       state: instances.length ? 'connected' as const : 'disconnected' as const, keys: instances.length ? Object.keys(instances[0].snapshot.values).length : 0,
@@ -103,7 +103,7 @@ export class ComponentReads {
     this.deps.linkActivity?.(actor.agentId, card.binding.nodeId)
     return result
   }
-  // v2 V2 (§6.4 §21): stcore component act. The read's authorization first (live actor and generation, edge, node,
+  // v2 V2 (§6.4 §21): component_act. The read's authorization first (live actor and generation, edge, node,
   // exact instance and generation, kind card: a studio preview is never a target), then the live manifest's
   // declaration, the user's decision action:<key> for this hash, and the typed params. Records a pending proposal;
   // nothing is sent.
@@ -118,7 +118,7 @@ export class ComponentReads {
     this.deps.linkActivity?.(actor.agentId, card.binding.nodeId)
     return result
   }
-  // v2 V3: the receipt of the actor's own requestId (stcore component act --status), any state.
+  // v2 V3: the receipt of the actor's own requestId (component_act_status), any state.
   actStatus(actor: ComponentReadActor, input: unknown): ComponentActResult {
     const parsed = z.object({ requestId: z.string().uuid() }).strict().parse(input)
     if (!this.deps.live(actor) || !this.deps.actions) throw new Error('component_action_unknown')

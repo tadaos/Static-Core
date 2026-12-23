@@ -1,19 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import type { ProgramStatus, Snapshot, TerminalEvent } from '../../../packages/protocol'
+import type { Snapshot, TerminalEvent } from '../../../packages/protocol'
 import { api } from '../api'
 import { forwardHumanInput } from '../human-input'
 
 // The card's xterm, attached to its session: the snapshot first, then the live events in order (a gap re-attaches).
-// Exited in this run or from an earlier run sets ended; the card then offers Reabrir / Continuar conversa / Remover.
-// onEnter runs when the human types an Enter (the card reads its agent soon after). active (A2a): only the active
+// Exited in this run or from an earlier run sets ended; the card then offers Reabrir / Remover.
+// active (A2a): only the active
 // card's keys reach its PTY, and it takes the focus when activated (unless the click went to a control of the card,
 // such as its name field); focus reports still pass (the TUI learns it lost the focus).
 export function useTerminalView(sessionId: string, onError: (message: string) => void, active = true) {
   const container = useRef<HTMLDivElement>(null)
   const xterm = useRef<Terminal | null>(null)
-  const onEnter = useRef(() => {})
   // The card's right-click menu, with the selection the right press found; and the clipboard actions its entries run.
   const onMenu = useRef<(event: MouseEvent, selection: string | null) => void>(() => {})
   const clipboard = useRef<{ paste(): void; copy(text: string): void } | null>(null)
@@ -24,10 +23,8 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
   }, [active])
   const [state, setState] = useState('Conectando…')
   const [ended, setEnded] = useState(false)
-  // D73: what the card's program declares by OSC 7501 (main keeps it; snapshot and events carry it).
-  const [reported, setReported] = useState<ProgramStatus | null>(null)
   useEffect(() => {
-    setState('Conectando…'); setEnded(false); setReported(null)
+    setState('Conectando…'); setEnded(false)
     // ConPTY repaints the screen itself after a resize; xterm must not reflow it again (duplicated, broken lines).
     const terminal = new Terminal({ fontSize: 13, scrollback: 2000, windowsPty: { backend: 'conpty' }, theme: { background: '#06080b', foreground: '#e6f9f7', cursor: '#e6d94c', selectionBackground: '#4fd1c555' } }) // xterm takes resolved colors: --sc-sunken, --sc-text, --sc-accent, --sc-accent2
     xterm.current = terminal
@@ -71,8 +68,7 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
     let work = Promise.resolve()
     const write = (text: string) => new Promise<void>(resolve => terminal.write(text, resolve))
     const consume = (event: TerminalEvent) => {
-      if ('reported' in event) { setReported(event.reported); return }
-      if ('exited' in event) { setState(`Encerrado (${event.exitCode})`); setEnded(true); setReported(null); return }
+      if ('exited' in event) { setState(`Encerrado (${event.exitCode})`); setEnded(true); return }
       if (event.seq <= seq) return
       if (event.seq !== seq + 1) { buffer.push(event); void attach(); return }
       seq = event.seq; work = work.then(() => { if (!disposed) return write(event.data) })
@@ -88,7 +84,7 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
         terminal.reset(); terminal.resize(snapshot.cols, snapshot.rows); await write(snapshot.data)
         if (disposed) return
         seq = snapshot.seq
-        attached = true; setState(snapshot.exited ? 'Encerrado' : 'Ativo'); setEnded(snapshot.exited); setReported(snapshot.exited ? null : snapshot.reported ?? null)
+        attached = true; setState(snapshot.exited ? 'Encerrado' : 'Ativo'); setEnded(snapshot.exited)
         const pending = buffer; buffer = []; syncing = false
         for (const event of pending) consume(event)
         resize()
@@ -116,12 +112,12 @@ export function useTerminalView(sessionId: string, onError: (message: string) =>
         if (!activeRef.current && text !== '\x1b[I' && text !== '\x1b[O') return
         // A focus report that fails (the terminal gone while the card closes) is nothing to tell the user (D66).
         const report = text === '\x1b[I' || text === '\x1b[O'
-        void api.input(sessionId, text).catch(error => { if (!report) onError(String(error)) }); if (text.includes('\r')) onEnter.current()
+        void api.input(sessionId, text).catch(error => { if (!report) onError(String(error)) })
       })
     }
     catch (error) { onError(String(error)) }
     void attach()
     return () => { disposed = true; xterm.current = null; clearTimeout(resizeTimer); observer.disconnect(); input.dispose(); unsubscribe(); element.removeEventListener('mousemove', hover, true); element.removeEventListener('mousedown', press, true); element.removeEventListener('contextmenu', menu, true); terminal.dispose() }
   }, [sessionId])
-  return { container, xterm, state, ended, reported, onEnter, onMenu, clipboard }
+  return { container, xterm, state, ended, onMenu, clipboard }
 }

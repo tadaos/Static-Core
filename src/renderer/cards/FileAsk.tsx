@@ -16,7 +16,7 @@ type Props = {
 }
 
 // "Pedir ao <agente>…" (F5; plano-arquivos, Desenho 6): pick a linked agent, write the request, choose whether the
-// selected point goes with it, see main's exact message, then send it through the normal queue. Any change after the
+// selected point goes with it, see main's exact message, then send it. Any change after the
 // preview needs a new one (main also refuses a send whose preview hash differs).
 export function FileAsk({ targets, selection, unitOnly, preview, send, onSent, close, message }: Props) {
   const [agents, setAgents] = useState<FileAgentTarget[] | null>(null)
@@ -63,7 +63,7 @@ export function FileAsk({ targets, selection, unitOnly, preview, send, onSent, c
     onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); close() } }}>
     <header><span>Pedir ao agente</span><button type="button" aria-label="Fechar pedido" onClick={close}>✕</button></header>
     {agents === null ? <p className="file-ask-note">Procurando agentes ligados…</p>
-      : !agents.length ? <p className="file-ask-note">Nenhum agente ativo ligado a este card. Conecte um Terminal com Claude ou Codex, ou um card de agente, e tente de novo.</p>
+      : !agents.length ? <p className="file-ask-note">Nenhum agente ativo ligado a este card. Conecte um card de agente e tente de novo.</p>
       : <>
         <label className="file-ask-row">Agente<select value={chosen} onChange={event => setChosen(event.target.value)}>
           {agents.map(item => <option key={key(item)} value={key(item)}>{item.name}</option>)}</select></label>
