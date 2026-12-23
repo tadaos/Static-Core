@@ -1,3 +1,4 @@
+import type { ComponentGrant } from '../../../packages/protocol'
 import type { ActionGrantEdit, ActionGrantView, ComponentPresetResult } from '../../../packages/protocol/components'
 
 // v3 W2 (plano-trello-v3, decisions 1 to 3): the pure rules of Permissões → Agir sem perguntar.
@@ -47,4 +48,16 @@ export function presetFailure(message: string) {
   if (/component_document_changed|component_not_connected/.test(message)) return 'O card recarregou desde que o diálogo abriu; feche e abra de novo.'
   return 'A operação falhou; nada mudou.'
 }
+// Permitir tudo: every capability asked for, the actions apart with the label and method their manifest declares.
+export function grantRows(grants: readonly ComponentGrant[], actions: ActionGrantView['actions']) {
+  return {
+    capabilities: grants.filter(grant => !grant.capability.startsWith('action:')),
+    actions: grants.filter(grant => grant.capability.startsWith('action:')).map(grant => {
+      const key = grant.capability.slice(7), action = actions.find(each => each.key === key)
+      return { grant, label: action?.label ?? key, method: action?.method }
+    })
+  }
+}
+// Each one is saved on its own, so a failure midway keeps the ones before it.
+export const allowAllFailure = (done: number, total: number, reason: string) => done ? `Só ${done} de ${total} permissões foram concedidas; confira a lista. ${reason.replace(/ nada mudou\.$/, ' o resto não mudou.')}` : reason
 export const helpOpenFailure = (reason: string) => reason === 'url' ? 'O link de ajuda não é um endereço https válido.' : 'Não deu para abrir o link no navegador.'

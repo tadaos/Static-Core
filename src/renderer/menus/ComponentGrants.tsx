@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
 import type { ComponentGrant, ComponentStatus } from '../../../packages/protocol'
-import { COMPONENT_MESSAGE_SEEN_LIMIT, componentSecretHelpUrl, type ComponentExposedView, type ComponentMessageSeen, type ComponentSecretsState, type ComponentSettingsState } from '../../../packages/protocol/components'
+import { COMPONENT_MESSAGE_SEEN_LIMIT, componentSecretHelpUrl, type ActionGrantView, type ComponentExposedView, type ComponentMessageSeen, type ComponentSecretsState, type ComponentSettingsState } from '../../../packages/protocol/components'
 import { api } from '../api'
 import { lineTime } from '../studio/preview'
 import { CONNECTED_NOTE, NOT_LIVE, addSeen, messageStatusLabel, messagesLabel } from './component-exposed'
@@ -8,7 +9,7 @@ import { ExposedTable } from './ExposedTable'
 import { settingDefaultLabel, settingDraft, settingsValues, type SettingDraft } from './component-settings'
 import { Modal } from './Modal'
 import { ActionGrantsSection } from './ActionGrants'
-import { PRESET_NOTE, helpOpenFailure, presetDone, presetFailure } from './action-grants-view'
+import { PRESET_NOTE, allowAllFailure, grantRows, helpOpenFailure, presetDone, presetFailure } from './action-grants-view'
 
 const clean = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 const failure = (error: unknown) => {
@@ -126,6 +127,27 @@ function GrantsTab({ workspaceId, nodeId, initial, labels }: { workspaceId: stri
       return await api.componentStatus(workspaceId, nodeId, proof.instance)
     } catch (error) { setPreset(presetFailure(clean(error))) }
   })
+  // Permitir tudo: the confirmation lists every capability asked for; only on its button is each one still not allowed
+  // decided, one by one with the same frozen proof. It never touches Agir sem perguntar: a write still asks on the band.
+  const [confirming, setConfirming] = useState(false)
+  const [actions, setActions] = useState<ActionGrantView['actions']>([])
+  const pending = status.grants.filter(grant => grant.decision !== 'allowed')
+  const askAll = () => {
+    setConfirming(true)
+    // The actions' labels and methods; without them the list shows the keys.
+    if (status.grants.some(grant => grant.capability.startsWith('action:'))) void api.componentActionGrants(workspaceId, nodeId, proof).then(view => setActions(view.actions), () => {})
+  }
+  const allowAll = async () => {
+    setBusy(true); setProblem('')
+    let done = 0
+    try {
+      for (const grant of pending) { setStatus(await api.componentAuthorize(workspaceId, nodeId, proof, grant.capability, true)); done++ }
+    } catch (error) {
+      const old = clean(error).includes('component_document_changed')
+      setProblem(allowAllFailure(done, pending.length, failure(error))); if (old) setStale(true)
+    } finally { setBusy(false); setConfirming(false) }
+  }
+  const rows = grantRows(status.grants, actions)
   return <>
     {factory && <div className="component-preset">
       <button type="button" disabled={busy || stale} onClick={() => void applyPreset()}>Permitir o que o {status.name} precisa</button>
@@ -134,6 +156,7 @@ function GrantsTab({ workspaceId, nodeId, initial, labels }: { workspaceId: stri
     </div>}
     <p className="modal-note">Vale para esta versão do componente neste projeto; um manifesto novo pede de novo. Negar ou revogar corta na hora o que estiver em andamento.</p>
     {!status.grants.length && <p className="modal-note">Este componente não pede nenhuma capacidade.</p>}
+    {status.grants.length > 1 && <div className="settings-row"><button type="button" disabled={busy || stale || !pending.length} onClick={askAll}>Permitir tudo…</button></div>}
     <ul className="component-grants" aria-label="Capacidades pedidas">
       {status.grants.map(grant => <li key={grant.capability} data-decision={grant.decision}>
         <div><strong>{capabilityLabel(grant.capability, labels)}</strong><small>{describe(grant.capability)}</small></div>
@@ -145,6 +168,24 @@ function GrantsTab({ workspaceId, nodeId, initial, labels }: { workspaceId: stri
     </ul>
     <ActionGrantsSection key={grantsKey} workspaceId={workspaceId} nodeId={nodeId} proof={proof} disabled={stale}/>
     {problem && <p className="modal-error" role="alert">{problem}</p>}
+    {/* Over the component's dialog: its keys and its submit (React bubbles both through the portal) stay in it. */}
+    {confirming && createPortal(<div className="nokey nodrag nowheel" onKeyDown={event => event.stopPropagation()} onSubmit={event => event.stopPropagation()}>
+      <Modal label={`Permitir tudo para ${status.name}?`} onClose={() => { if (!busy) setConfirming(false) }} onSubmit={() => { if (!busy) void allowAll() }}>
+        <p className="modal-note">O componente passa a ter todas as permissões abaixo ({status.grants.length}), nesta versão e neste projeto. Você pode revogar cada uma depois.</p>
+        <ul className="component-grants" aria-label="Permissões a conceder" tabIndex={0}>
+          {rows.capabilities.map(grant => <li key={grant.capability}>
+            <div><strong>{capabilityLabel(grant.capability, labels)}</strong><small>{describe(grant.capability)}</small></div>
+            {grant.decision !== 'undecided' && <small>{grant.decision === 'allowed' ? 'já permitida' : 'negada hoje'}</small>}
+          </li>)}
+          {rows.actions.map(({ grant, label, method }) => <li key={grant.capability}>
+            <div><strong>Ação: {label}{method && <> <code className="action-grants-method" data-method={method}>{method}</code></>}</strong></div>
+            {grant.decision !== 'undecided' && <small>{grant.decision === 'allowed' ? 'já permitida' : 'negada hoje'}</small>}
+          </li>)}
+        </ul>
+        {rows.actions.length > 0 && <p className="modal-note">Permitir uma ação deixa o componente e os agentes ligados a proporem. Isto não liga “Agir sem perguntar”: o que hoje pede a sua aprovação na faixa continua pedindo.</p>}
+        <div className="modal-actions"><button type="button" disabled={busy} onClick={() => setConfirming(false)}>Cancelar</button><button type="submit" disabled={busy}>Permitir tudo</button></div>
+      </Modal>
+    </div>, document.body)}
   </>
 }
 

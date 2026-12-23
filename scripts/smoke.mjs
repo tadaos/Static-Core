@@ -2463,11 +2463,29 @@ try {
   await until('Falta configurar some depois da chave', async () => await trelloCard.locator('.card-hint', { hasText: 'Falta configurar' }).count() === 0, 10000)
   await trelloCard.locator('.card-hint', { hasText: 'pede acesso a' }).getByRole('button', { name: 'Revisar', exact: true }).click()
   const trelloGrants = page.getByRole('dialog', { name: 'Componente: Trello Smoke' })
-  for (const capability of [`Rede: ${fixtureOrigin}`, 'Abrir links: https://trello.com', 'Chave: Trello', 'Ação: move', 'Entregar a agentes', 'Anexar a notas', 'Armazenamento']) {
+  // Permitir tudo: Esc on the confirmation closes only it and grants nothing; confirming grants every capability left and
+  // keeps the component's dialog open. One goes by hand first.
+  const allowAll = trelloGrants.getByRole('button', { name: 'Permitir tudo…', exact: true })
+  const allowAllDialog = page.getByRole('dialog', { name: 'Permitir tudo para Trello Smoke?' })
+  const pressedGrants = trelloGrants.locator('.component-grants button[aria-pressed=true]')
+  for (const capability of [`Rede: ${fixtureOrigin}`]) {
     // v3 W5: the panel scrolls inside the dialog (min-height:0 on the grid row); a real click, as a user would.
     await trelloGrants.getByRole('group', { name: capability, exact: true }).getByRole('button', { name: 'Permitir', exact: true }).click()
     await trelloGrants.getByRole('group', { name: capability, exact: true }).getByRole('button', { name: 'Permitir', exact: true, pressed: true }).waitFor()
   }
+  await allowAll.click()
+  await allowAllDialog.getByText('Ação: Criar cartão').waitFor()
+  await page.keyboard.press('Escape')
+  await allowAllDialog.waitFor({ state: 'detached' })
+  if (await pressedGrants.count() !== 1) throw new Error('Cancelar Permitir tudo mudou as permissões')
+  await allowAll.click()
+  const askedCount = await trelloGrants.locator('.component-grants > li').count()
+  if (await allowAllDialog.locator('.component-grants > li').count() !== askedCount) throw new Error('A confirmação de Permitir tudo não lista todas as permissões')
+  if (process.env.STCORE_SMOKE_SHOT) await page.screenshot({ path: process.env.STCORE_SMOKE_SHOT })
+  await allowAllDialog.getByRole('button', { name: 'Permitir tudo', exact: true }).click()
+  await allowAllDialog.waitFor({ state: 'detached' })
+  await until('Permitir tudo concedeu todas', async () => await trelloGrants.locator('.component-grants > li[data-decision=allowed]').count() === askedCount, 10000)
+  if (!await allowAll.isDisabled()) throw new Error('Permitir tudo continua ligado com tudo permitido')
   await trelloGrants.getByRole('button', { name: 'Concluir', exact: true }).click()
   await trelloGrants.waitFor({ state: 'detached' })
   const trelloInstance = await trelloCard.locator('iframe.component-view').getAttribute('data-component-instance')
