@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import type { Session, WebContents, WebPreferences } from 'electron'
 
-type Kind = 'portal' | 'file'
+type Kind = 'portal' | 'file' | 'showcase'
 type Host = Pick<WebContents, 'on' | 'removeListener'>
 type Grant = {
   partition: string
@@ -46,7 +46,7 @@ export class WebviewAttach {
   }
 
   private willAttach = (event: { preventDefault(): void }, preferences: WebPreferences, params: Record<string, string>): void => {
-    const match = /^about:blank#stcore-(portal|file)-([a-f0-9]{64})$/.exec(params.src ?? '')
+    const match = /^about:blank#stcore-(portal|file|showcase)-([a-f0-9]{64})$/.exec(params.src ?? '')
     const candidate = match ? this.tickets.get(match[2]) : undefined
     const ticket = match && candidate?.kind === match[1] ? this.take(match[2]) : undefined
     if (!ticket || ticket.expires <= this.now() || !ticket.grant.current() || this.pending) {
@@ -74,10 +74,12 @@ export class WebviewAttach {
       allowRunningInsecureContent: false, webviewTag: false, devTools: false, navigateOnDragDrop: false,
       backgroundThrottling: false
     })
-    if (kind === 'file') {
+    if (kind !== 'portal') {
       delete preferences.enableBlinkFeatures
       delete preferences.disableBlinkFeatures
-      Object.assign(preferences, { plugins: false, experimentalFeatures: false, webgl: false })
+      // A showcase page is an agent's own script: its alerts must not take the app's window. It keeps WebGL, which a
+      // page design may draw with.
+      Object.assign(preferences, { plugins: false, experimentalFeatures: false, ...(kind === 'showcase' ? { disableDialogs: true } : { webgl: false }) })
     }
     this.pending = { grant, session }
   }

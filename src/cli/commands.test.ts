@@ -65,6 +65,16 @@ it('validates list flags locally and leaves the list RPC unchanged for scripts',
   expect(commandHelp(['help','list'])).toContain('--json')
   expect(commandOutput('list',[])).toBe('You: ""\n\nConnected terminals:\n  (none)\n\nConnected notes:\n  (none)\n\nConnected portals:\n  (none)\n\nConnected components:\n  (none)\n')
 })
+it('show takes paths, or the whole request as JSON on stdin', async () => {
+  const calls:unknown[]=[]
+  const call:RpcCall=async<T>(_c:unknown,m:string,p:unknown)=>{calls.push([m,p]);return {name:'V',created:false,total:2,items:[]} as T}
+  const run=(...argv:string[])=>runCommand(argv,credentials,call,{readStdin:async()=>'{"items":[{"path":"c"}]}'})
+  expect(commandOutput('show',await run('show','--name','V','a.html','b c.png','--append'))).toBe('Updated showcase "V", now with 2 items. Use this exact name to update it.\n')
+  await run('show','-')
+  expect(calls).toEqual([['showcase.show',{name:'V',items:[{path:'a.html'},{path:'b c.png'}],mode:'append'}],['showcase.show',{items:[{path:'c'}]}]])
+  for (const args of [[],['--name'],['--x','a'],['--append','-']]) await expect(run('show',...args)).rejects.toThrow()
+  expect(calls).toHaveLength(2)
+})
 it('note verbs as the Maestri\'s (5.62): create, read with line numbers and range, write, edit, notify', async () => {
   const calls:{m:string;p:unknown}[]=[]
   const answers:Record<string,unknown>={'note.create':{name:'Plano 2',noteId:'n'},'note.read':{content:'one\ntwo\nthree',revision:4}}

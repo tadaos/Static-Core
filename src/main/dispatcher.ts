@@ -13,13 +13,15 @@ import type { FileAgentReads } from './files/agent-reads'
 import { fileCliError, type FileAskAgentInput, type FileCliMethod } from '../../packages/protocol/file'
 import { ENGINE_METHODS } from './engine-access'
 import { EngineChildren } from './engine-children'
-import { EngineRefusal, agentState, engineFrame, engineOrigin, type EngineLink } from './engine-client'
+import { EngineRefusal, agentState, engineFrame, engineOrigin, type CardOrigin, type EngineLink } from './engine-client'
+import type { Showcases } from './showcase/service'
 import type { TaskRecord } from 'staticrelay/protocol'
 
 // engineAgent: the name in the engine of the agent of the conversation an agent card shows (contrato 6.10).
 export type WorkspaceName = { nodeId: string; title: string; type: 'terminal'|'note'|'portal'|'file'|'agent'; sessionId?: string; engineAgent?: string }
 // What the agent cards do through the pipe (rpc: the stcore MCP server of each conversation, contrato 6.7), and what
-// component and File cards ask of agent cards (componentDispatch, fileDispatch: handed to the agent engine).
+// component, File and Vitrine cards ask of agent cards (componentDispatch, fileDispatch, showcaseDispatch: handed to the
+// agent engine).
 export class Dispatcher {
   private portal?: { broker: PortalBroker; lifecycle: PortalLifecycle }
   usePortal(service: { broker: PortalBroker; lifecycle: PortalLifecycle }): void {
@@ -39,6 +41,9 @@ export class Dispatcher {
   useFiles(reads: FileAgentReads): void {
     this.files = reads
   }
+  // Contrato 6.11: the Vitrine cards an agent fills.
+  private showcases?: Pick<Showcases, 'show' | 'summary'>
+  useShowcases(showcases: Pick<Showcases, 'show' | 'summary'>): void { this.showcases = showcases }
   // Contrato 6.7: main's client of the agent engine; wired with the engine.
   private engine?: EngineLink
   private engineStarting = new Set<string>()
@@ -85,7 +90,7 @@ export class Dispatcher {
     const card = this.engineSession(workspaceId, targetAgent)
     if (!card || !this.requests.connected(originNode, card.id)) throw new Error('component_not_connected')
     const row = this.requests.send(originNode, card.id, body, requestId)
-    this.engineFromCard(row, card, 'component')
+    void this.engineFromCard(row, card, 'component')
     return row.id
   }
   // Where that delivery is: confirmed (the engine has it), failed (it never got it) or still on its way / unknown.
@@ -104,7 +109,15 @@ export class Dispatcher {
     if (!card || !node || node !== target.nodeId || card.generation !== target.generation) throw new Error('file_agent_changed')
     if (!this.names(workspaceId).some(each => each.nodeId === nodeId && each.type === 'file') || !this.requests.connected(nodeId, card.id)) throw new Error('file_not_connected')
     const row = this.requests.send(nodeId, card.id, body, requestId, { workspaceId, nodeId: node, cardId: card.id, agentId: card.id, generation: card.generation })
-    this.engineFromCard(row, card, 'file')
+    void this.engineFromCard(row, card, 'file')
+  }
+  // The person's answer in a Vitrine card, to a conversation whose card is linked to it. done: once the engine part ended,
+  // whatever came of it (componentDispatchState says it).
+  showcaseDispatch(workspaceId: string, nodeId: string, agentId: string, body: string): { requestId: string; done: Promise<void> } {
+    const card = this.engineSession(workspaceId, agentId)
+    if (!card || !this.requests.connected(nodeId, card.id)) throw new Error('showcase_no_agent')
+    const row = this.requests.send(nodeId, card.id, body)
+    return { requestId: row.id, done: this.engineFromCard(row, card, 'showcase') }
   }
   // The agent cards linked to the caller's card, with the state of their agent in the engine: idle, working,
   // waiting (for the user), missing (not in the engine), stopped (the engine does not run). relay is the name the
@@ -141,6 +154,7 @@ export class Dispatcher {
         } catch { return [] }
       }),
       ...nodes.filter(n=>n.type==='note' && this.requests.connected(session.id,n.nodeId)).map(n=>({id:n.nodeId,nodeId:n.nodeId,title:n.title,type:'note',state:'available'})),
+      ...(this.showcases?.summary(session) ?? []),
       // The same rule as component.list (decision 5): only for a live actor, only the nodes connected to it.
       ...(this.components?.summary(this.componentActor(session)) ?? [])
     ]
@@ -179,21 +193,21 @@ export class Dispatcher {
       throw new Error(`The agent engine did not confirm it (${error instanceof Error ? error.message : error}); requestId=${id}`)
     } finally { this.engineStarting.delete(id) }
   }
-  // A component's approved dispatch or a person's request in a File card, for an agent card: the row is already there with
-  // the edge checked, and the engine part runs after it. What happens is only in the row (failed: engine_unavailable, engine_agent_missing, edge_revoked or engine_refused; unknown:
-  // engine_unconfirmed), which the component's dispatch and the File card read.
+  // A component's approved dispatch, a person's request in a File card or answer in a Vitrine card, for an agent card: the
+  // row is already there with the edge checked, and the engine part runs after it. What happens is only in the row (failed: engine_unavailable, engine_agent_missing, edge_revoked or engine_refused; unknown:
+  // engine_unconfirmed), which each of them reads; the promise only says when, and never rejects.
   private engineSession(workspaceId: string, id: string) {
     let session: ManagedSession
     try { session = this.registry.get(id) } catch { return undefined }
     return session.engineConversation && session.active && session.workspaceId === workspaceId ? session : undefined
   }
-  private engineFromCard(row: Request, target: ManagedSession, origin: 'file' | 'component') {
-    if (row.delivery_state !== 'queued' || row.outcome !== 'pending' || this.engineStarting.has(row.id)) return
+  private engineFromCard(row: Request, target: ManagedSession, origin: CardOrigin): Promise<void> {
+    if (row.delivery_state !== 'queued' || row.outcome !== 'pending' || this.engineStarting.has(row.id)) return Promise.resolve()
     let from: string | undefined
     try { from = this.nodeTitle?.(target.workspaceId, row.origin) } catch { /* Its workspace is gone: the fallback. */ }
-    from ||= this.names(target.workspaceId).find(n => n.nodeId === row.origin)?.title || (origin === 'file' ? 'Arquivo' : 'Componente')
+    from ||= this.names(target.workspaceId).find(n => n.nodeId === row.origin)?.title || { file: 'Arquivo', component: 'Componente', showcase: 'Vitrine' }[origin]
     this.engineStarting.add(row.id)
-    void (async () => {
+    return (async () => {
       const card = this.engineCard(target), engine = this.engine
       let up = false
       try { up = !!engine && !!card?.name && await engine.connect(true) } catch { /* Not started: said below. */ }
@@ -309,6 +323,7 @@ export class Dispatcher {
       this.requests.linkActivity?.(session.id, noteId)
       return result
     }
+    if (method === 'showcase.show' && this.showcases) return this.showcases.show(session, input)
     if ((method === 'note.create' || method === 'notify') && this.deps.services) return this.deps.services(session, method, input)
     throw new Error('Unknown RPC method')
   }

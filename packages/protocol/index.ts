@@ -11,6 +11,8 @@ export * from './card-names'
 export * from './portal'
 export * from './file'
 export * from './grid'
+export * from './showcase'
+import type { ShowcaseFeedbackInput, ShowcaseFeedbackResult, ShowcaseItemChanged, ShowcaseItemRef, ShowcaseRef, ShowcaseShownInput, ShowcaseState, ShowcaseTargets, ShowcaseViewBinding, ShowcaseViewNotification, ShowcaseViewReservation } from './showcase'
 import { GridSchema } from './grid'
 export const PROTOCOL_VERSION = 1
 export const NoteChanged = z.object({
@@ -221,6 +223,23 @@ export interface DesktopApi {
   fileReleaseView(binding: FileViewBinding): Promise<void>
   fileViewCommand(input: FileViewCommandInput): Promise<void>
   onFileViewEvent(callback: (message: FileViewNotification) => void): () => void
+  // A Vitrine card (contrato 6.11): its items are main's. state: null when it is not a showcase of an open project.
+  // shown: which item is on screen (null: none), the only one whose file is watched. html, image and media items are
+  // pages: reserve gives the <webview> its src and partition (one view per card, a new one ends the last), reload keeps
+  // it. markdown and text come as text. feedback: the person's choice and comment, to a linked agent card.
+  showcaseState(ref: ShowcaseRef): Promise<ShowcaseState | null>
+  onShowcaseChanged(callback: (state: ShowcaseState) => void): () => void
+  showcaseShown(input: ShowcaseShownInput): Promise<void>
+  onShowcaseItemChanged(callback: (change: ShowcaseItemChanged) => void): () => void
+  showcaseReserveView(item: ShowcaseItemRef): Promise<ShowcaseViewReservation>
+  showcaseReloadView(binding: ShowcaseViewBinding): Promise<void>
+  showcaseReleaseView(binding: ShowcaseViewBinding): Promise<void>
+  onShowcaseViewEvent(callback: (message: ShowcaseViewNotification) => void): () => void
+  showcaseReadText(item: ShowcaseItemRef): Promise<string>
+  showcaseTargets(ref: ShowcaseRef): Promise<ShowcaseTargets>
+  showcaseFeedback(input: ShowcaseFeedbackInput): Promise<ShowcaseFeedbackResult>
+  showcaseShowInFolder(item: ShowcaseItemRef): Promise<void>
+  showcaseRemove(ref: ShowcaseRef): Promise<void>
   // Custom components (§6.4, B2): the installed packages (error: a package refused, listed but not offered), a card's
   // reserved instance (its iframe's src), the handshake's two steps through main (hello for the iframe's ready, then
   // its echo; main transfers the port to the preload), and the card's end. Events: a package that changed (files: the

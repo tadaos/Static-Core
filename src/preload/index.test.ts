@@ -41,6 +41,29 @@ it('forwards File commands and subscribes to the two typed event channels', asyn
   }
 })
 
+it('forwards the Vitrine calls and its three events', async () => {
+  const api = electron.contextBridge.exposeInMainWorld.mock.calls.find(call => call[0] === 'stcore')![1] as DesktopApi
+  const ref = { workspaceId: 'workspace', nodeId: 'showcase' }, item = { ...ref, itemId: 'item' }, binding = { ...item, viewId: 'view', generation: 1 }, answer = { ...item, choose: true }
+  for (const [channel, run, argument] of [
+    ['showcase:state', () => api.showcaseState(ref), ref], ['showcase:shown', () => api.showcaseShown(item), item],
+    ['showcase:reserve-view', () => api.showcaseReserveView(item), item], ['showcase:reload-view', () => api.showcaseReloadView(binding), binding],
+    ['showcase:release-view', () => api.showcaseReleaseView(binding), binding], ['showcase:read-text', () => api.showcaseReadText(item), item],
+    ['showcase:targets', () => api.showcaseTargets(ref), ref], ['showcase:feedback', () => api.showcaseFeedback(answer), answer],
+    ['showcase:show-in-folder', () => api.showcaseShowInFolder(item), item], ['showcase:remove', () => api.showcaseRemove(ref), ref]
+  ] as const) {
+    await run()
+    expect(electron.ipcRenderer.invoke).toHaveBeenLastCalledWith(channel, argument)
+  }
+  for (const [channel, subscribe] of [['showcase:changed', api.onShowcaseChanged], ['showcase:item-changed', api.onShowcaseItemChanged], ['showcase:view-event', api.onShowcaseViewEvent]] as const) {
+    const callback = vi.fn(), stop = subscribe(callback), listener = electron.ipcRenderer.on.mock.calls.at(-1)![1]
+    expect(electron.ipcRenderer.on).toHaveBeenLastCalledWith(channel, listener)
+    listener({}, ref)
+    expect(callback).toHaveBeenCalledWith(ref)
+    stop()
+    expect(electron.ipcRenderer.removeListener).toHaveBeenLastCalledWith(channel, listener)
+  }
+})
+
 it('uses webUtils for a native drop and sends only the resolved path with card geometry', async () => {
   const api = electron.contextBridge.exposeInMainWorld.mock.calls.find(call => call[0] === 'stcore')![1] as DesktopApi
   const file = new File([], 'apresentação.pptx')

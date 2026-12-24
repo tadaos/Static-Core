@@ -11,13 +11,14 @@ import type { Components } from './components'
 import type { Core } from './core'
 import type { FileWiring } from './files'
 import type { Edges } from './portal'
+import type { ShowcaseWiring } from './showcase'
 
 // A page's processes: its own and those of the frames Chromium isolated from it.
 const pagePids = (guest: WebContents | undefined) => guest && !guest.isDestroyed() ? [...new Set(guest.mainFrame.framesInSubtree.map(frame => frame.osProcessId))] : []
 
 // The Recursos panel: what each card's processes use (F2), read only when the panel asks, and whether a card can be
 // unloaded now (F1). The renderer unloads it by unmounting its page.
-export function wireResources(core: Core, { portals }: Edges, files: FileWiring, components: Components, dispatcher: Dispatcher, engine: EngineLink) {
+export function wireResources(core: Core, { portals }: Edges, files: FileWiring, showcases: ShowcaseWiring, components: Components, dispatcher: Dispatcher, engine: EngineLink) {
   const { store, terminals, window, id, handle } = core
   const meter = new ResourceMeter()
   const portalGuest = (workspaceId: string, portalId: string) => { try { return portals.guest(portals.lifecycle.snapshot({ workspaceId, portalId }).binding) } catch { return undefined } }
@@ -29,6 +30,7 @@ export function wireResources(core: Core, { portals }: Edges, files: FileWiring,
     if (node.type === 'terminal') { const pid = terminals.pid(String(node.data.sessionId)); return { roots: pid ? [pid] : [], pids: [] } }
     if (node.type === 'portal') return { roots: [], pids: pagePids(portalGuest(workspaceId, node.id)) }
     if (node.type === 'file') return { roots: [], pids: pagePids(files.guest({ workspaceId, nodeId: node.id })) }
+    if (node.type === 'showcase') return { roots: [], pids: pagePids(showcases.guest({ workspaceId, nodeId: node.id })) }
     if (node.type === 'component') {
       const frame = components.instance(workspaceId, node.id)?.frame?.frameTreeNodeId
       const pid = window.webContents.mainFrame.framesInSubtree.find(each => each.frameTreeNodeId === frame)?.osProcessId
@@ -77,6 +79,7 @@ export function wireResources(core: Core, { portals }: Edges, files: FileWiring,
     const users = new Set(nodes.filter(node => node.type === 'agent').map(node => node.id))
     const linked = edges.some(edge => (edge.source === nodeId && users.has(edge.target)) || (edge.target === nodeId && users.has(edge.source)))
     if (type === 'component') { const instance = components.instance(workspaceId, nodeId); return { linked, typed: !!instance && typed.has(instance), ...components.work(workspaceId, nodeId) } }
+    if (type === 'showcase') return { linked, audible: showcases.guest({ workspaceId, nodeId })?.isCurrentlyAudible() }
     if (type !== 'portal') return { linked }
     const portal = { workspaceId, portalId: nodeId }
     let driven = false

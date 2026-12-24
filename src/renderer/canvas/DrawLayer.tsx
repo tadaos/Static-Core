@@ -8,7 +8,8 @@ export type Area = { x: number; y: number; width: number; height: number }
 export type ToolKind = 'terminal' | 'note' | 'portal' | 'file' | 'agent' | `component:${string}`
 // Smallest card that can be drawn, in flow units; a smaller rectangle is discarded and the tool stays on.
 export const MIN_AREA = { width: 160, height: 120 }
-export const DEFAULT_SIZE: Record<string, { width: number; height: number }> = { terminal: { width: 420, height: 250 }, note: { width: 290, height: 210 }, portal: { width: 360, height: 215 }, file: { width: 460, height: 560 }, agent: { width: 440, height: 480 }, component: { width: 300, height: 260 } }
+// showcase: never drawn (only an agent makes one, contrato 6.11), main's own size.
+export const DEFAULT_SIZE: Record<string, { width: number; height: number }> = { terminal: { width: 420, height: 250 }, note: { width: 290, height: 210 }, portal: { width: 360, height: 215 }, file: { width: 460, height: 560 }, agent: { width: 440, height: 480 }, showcase: { width: 720, height: 560 }, component: { width: 300, height: 260 } }
 const NAMES: Record<string, string> = { terminal: 'o Terminal', note: 'a Nota', portal: 'o Portal', file: 'o Arquivo', agent: 'o Agente' }
 
 // The tool mode (A1a): over the whole canvas while a component type is chosen, dragging draws the new card's area.

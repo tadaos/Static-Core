@@ -90,6 +90,23 @@ it('turns app refusals into tool errors with the same message, and screenshots i
   await c.close()
 })
 
+it('shows files in a showcase, with what went in and what did not', async () => {
+  const c = client(method => {
+    if (method === 'list') return [{ self: true, title: 'Ana', type: 'agent' }, { title: 'Landing', type: 'showcase', items: 2, chosen: { title: 'A', path: 'C:\\p\\a.html' } }]
+    return { name: 'Landing', nodeId: 'n', created: true, total: 1, items: [{ path: 'C:\\p\\a.html', id: 'i', title: 'A', kind: 'html' }, { path: 'x', error: 'File not found' }] }
+  })
+  await c.ready
+  const input = { name: 'Landing', items: [{ path: 'a.html', title: 'A\tb', note: 'uma\nduas' }, { path: 'x' }], mode: 'append' }
+  expect((await c.tool('show', input)).content[0].text).toBe('Created showcase "Landing", now with 1 item. Use this exact name to update it.\n- "A" (html)\n- NOT shown: "x": File not found')
+  expect(c.calls).toEqual([['showcase.show', input]])
+  expect((await c.tool('show', { items: [] })).isError).toBe(true)
+  expect((await c.tool('show', { items: Array(25).fill({ path: 'a' }) })).isError).toBe(true)
+  expect(c.calls).toHaveLength(1)
+  expect((await c.tool('list', {})).content[0].text).toContain('  - name: "Landing"; items: 2; chosen by the user: "A" (C:\\p\\a.html)')
+  expect((await c.ready).result.instructions).toContain('with show')
+  await c.close()
+})
+
 it('puts an agent to work at once, saying that its answer comes by itself', async () => {
   const row = { agent: 'ana-1--sub-1', provider: 'codex', state: 'running', task: 'revise' }
   const c = client((method, params) => method !== 'agent.status' ? row : params.agent ? { ...row, state: 'completed', result: 'tudo certo' } : [row])

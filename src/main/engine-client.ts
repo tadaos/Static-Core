@@ -120,7 +120,11 @@ export function agentState(m: EngineMirror, name: string | undefined): EngineAge
 // what the person did ask for or approve.
 // file: a request the person made in a File card (an engine task; its observations go back with file_comment_add).
 // component: an approved message of a component card (a send; nobody waits).
-export const engineFrame = (origin: 'file' | 'component', body: string) => (origin === 'file'
+// showcase: the person's choice or comment in a Vitrine card (a send).
+export type CardOrigin = 'file' | 'component' | 'showcase'
+export const engineFrame = (origin: CardOrigin, body: string) => (origin === 'showcase'
+  ? '[stcore kind=showcase] The user answered in that staticCore showcase card. Go on from what they chose or said; to show them something new there, call the show tool of your stcore MCP server with the name of that card.\n'
+  : origin === 'file'
   ? '[stcore kind=file] The user made this request in that staticCore File card. ' +
     'Work on it with the file tools of your stcore MCP server (file_info, file_read, file_comment_add), not the stcore CLI, and record each observation with file_comment_add and the request_id below. Your final message of this turn is kept as the answer to the request.\n'
   : '[stcore kind=component] The user approved this message of that staticCore component card. ' +

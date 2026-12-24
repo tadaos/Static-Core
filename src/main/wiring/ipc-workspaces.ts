@@ -11,9 +11,11 @@ import type { Core } from './core'
 import type { Launches } from './launches'
 import type { Edges } from './portal'
 import type { FileWiring } from './files'
+import { reconcileShowcases } from '../showcase/service'
+import type { ShowcaseWiring } from './showcase'
 
 // Workspaces (A4) and the layout saves; the live terminals by workspace (the sidebar's indicator).
-export function wireWorkspaces(core: Core, launches: Launches, { interruptPortals }: Edges, boot: () => BootTerminals, files?: FileWiring) {
+export function wireWorkspaces(core: Core, launches: Launches, { interruptPortals }: Edges, boot: () => BootTerminals, files?: FileWiring, showcases?: Pick<ShowcaseWiring, 'closeWorkspace'>) {
   const { store, window, links, id, registry, terminals, handle } = core
   const { closing } = launches
   // Every workspace, the closed ones too (the renderer's "Fechados" list).
@@ -60,6 +62,7 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
       store.setClosed(workspaceId, true)
       links.pruneAccess()
       files?.deactivate(workspaceId)
+      showcases?.closeWorkspace(workspaceId)
       links.componentEvent(workspaceId)
     } finally { closing.delete(workspaceId); publishLive() }
   })
@@ -99,7 +102,7 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
       if (parsed.nodes.some(other => other.id === node.id)) pending.delete(node.id)
       else parsed.nodes.push(node)
     }
-    const final = reconcileFileCards(saved, core.noteCards.reconcile(workspaceId, parsed))
+    const final = reconcileShowcases(saved, reconcileFileCards(saved, core.noteCards.reconcile(workspaceId, parsed)))
     // The title is main's (plano-nomes-unicos): a saved node keeps its own, a new one is made unique.
     const titles = settleTitles(final, saved, sent)
     const canonical = store.saveLayout(workspaceId, withMainData(final, saved))

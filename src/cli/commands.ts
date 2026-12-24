@@ -2,6 +2,7 @@ import type { Credentials, RpcCall } from './client'
 import { RpcTransportError } from './errors'
 import { PortalCommandInput } from '../../packages/protocol/portal'
 import { componentSafeText } from '../../packages/protocol/components'
+import type { ShowcaseShowResult } from '../../packages/protocol/showcase'
 import { componentOutput, runComponent } from './component'
 export function commandOutput(command: string | undefined, result: unknown, args: readonly string[] = []): string {
   if (command === 'list' && Array.isArray(result)) {
@@ -22,6 +23,12 @@ export function commandOutput(command: string | undefined, result: unknown, args
       lines.push('', 'Connected agent cards:')
       for (const card of agents) lines.push(`  - name: ${JSON.stringify(card.title)}; state: ${JSON.stringify(card.state)}${card.engine ? `; cli: ${JSON.stringify(card.engine.adapter)}${card.engine.model ? `; model: ${JSON.stringify(card.engine.model)}` : ''}` : ''}${card.relay ? `; reach it with the relay server's ask, send or delegate, agent: ${JSON.stringify(card.relay)}` : ''}`)
     }
+    // Contrato 6.11: the showcases filled by show, only when there are any.
+    const showcases = result.filter(row => row.type === 'showcase')
+    if (showcases.length) {
+      lines.push('', 'Connected showcases (show updates one by its name):')
+      for (const row of showcases) lines.push(`  - name: ${JSON.stringify(row.title)}; items: ${row.items}; chosen by the user: ${row.chosen ? `${JSON.stringify(row.chosen.title)} (${row.chosen.path})` : 'none'}`)
+    }
     // v1.2 §13: the component cards connected to yours; their name is component-provided text, escaped.
     lines.push('', 'Connected components:')
     const components = result.filter(row => row.type === 'component')
@@ -31,7 +38,7 @@ export function commandOutput(command: string | undefined, result: unknown, args
   }
   if (command === 'component') return componentOutput(args, result)
   if (command === 'check') return screenText(result as Screen) + '\n'
-  if ((command === 'note' || command === 'notify' || command === 'send') && typeof result === 'string') return result + '\n'
+  if ((command === 'note' || command === 'notify' || command === 'send' || command === 'show') && typeof result === 'string') return result + '\n'
   return JSON.stringify(result) + '\n'
 }
 export function commandFailureMessage(command: string | undefined, result: unknown): string {
@@ -156,6 +163,20 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     }
     throw new Error('Usage: stcore note create|read|write|edit')
   }
+  // Contrato 6.11: show <path...>, or the whole request as JSON on stdin (titles and notes; what the MCP tool uses).
+  if (command === 'show') {
+    const at = args.indexOf('--name'), name = at < 0 ? undefined : required(args[at+1],'--name')
+    if (at >= 0) args.splice(at,2)
+    const append = args.indexOf('--append')
+    if (append >= 0) args.splice(append,1)
+    if (!args.length || args.some(arg => arg.startsWith('--'))) throw new Error('Usage: stcore show [--name <name>] [--append] <path...> | stcore show -')
+    const json = args.length === 1 && args[0] === '-'
+    if (json && (name || append >= 0)) throw new Error('With -, give name and mode in the JSON')
+    const input = json ? JSON.parse(await io.readStdin()) : { ...(name ? {name} : {}), items: args.map(path => ({path})), ...(append >= 0 ? {mode:'append'} : {}) }
+    const shown = await call<ShowcaseShowResult>(credentials,'showcase.show',input,{timeoutMs:18000})
+    return [`${shown.created ? 'Created showcase' : 'Updated showcase'} ${JSON.stringify(shown.name)}, now with ${shown.total} ${shown.total === 1 ? 'item' : 'items'}. Use this exact name to update it.`,
+      ...shown.items.map(item => 'error' in item ? `- NOT shown: ${JSON.stringify(item.path)}: ${item.error}` : `- ${JSON.stringify(item.title)} (${item.kind})`)].join('\n')
+  }
   if (command === 'notify') {
     const message = await text(args)
     if (!message.trim()) throw new Error('Usage: stcore notify "message"')
@@ -163,5 +184,5 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     const { pushed } = await invoke<{pushed?:boolean}>('notify',{message})
     return pushed === false ? "OK: added to the user's inbox in staticCore. No system notification was shown (they are turned off or unavailable)." : 'OK: notification sent.'
   }
-  throw new Error('Usage: stcore list|send|check|note|notify|portal|component|file|mcp|debug; target/note: id or unique exact name (quote names with spaces); use - for stdin body')
+  throw new Error('Usage: stcore list|send|check|note|notify|show|portal|component|file|mcp|debug; target/note: id or unique exact name (quote names with spaces); use - for stdin body')
 }

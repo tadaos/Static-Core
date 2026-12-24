@@ -6,6 +6,7 @@ import { useCardMenu } from '../menus/CardToolbar'
 import { unloadBlock, unloaded } from '../unload'
 import { CardHeader, Context, Ports, useDropTarget, useVisible } from './context'
 import { useInView } from './on-screen'
+import { removeShowcase } from './ShowcaseCard'
 
 // How long a card stays off screen (another workspace shown, off the grid or out of the viewport) before it unloads;
 // one that has work then is asked again after the same time.
@@ -35,11 +36,11 @@ export function unloadable(Card: ComponentType<NodeProps>, idle: boolean) {
 
 // What stays of an unloaded card: its name, its menus (rename, connections, remove) and the way back.
 function UnloadedCard({ id, data, type, selected }: NodeProps) {
-  const context = useContext(Context), title = String(data.title), file = type === 'file'
+  const context = useContext(Context), title = String(data.title), file = type === 'file', showcase = type === 'showcase'
   const [renaming, setRenaming] = useState(false)
-  // A File's association is main's: it goes first, as in the File card.
-  const remove = async () => { try { if (file) await api.fileRemove({ workspaceId: context.workspace, nodeId: id }); await context.remove(id) } catch (error) { context.error(String(error)) } }
-  const menu = useCardMenu({ id, title, active: selected, end: { label: 'Remover', confirm: true, run: () => void remove() }, onRename: () => setRenaming(true), duplicable: !file })
+  // A File's association and a Vitrine's items are main's: they go first, as in their cards.
+  const remove = async () => { try { if (file) await api.fileRemove({ workspaceId: context.workspace, nodeId: id }); else if (showcase) await removeShowcase(context.workspace, id); await context.remove(id) } catch (error) { context.error(String(error)) } }
+  const menu = useCardMenu({ id, title, active: selected, end: { label: 'Remover', confirm: true, run: () => void remove() }, onRename: () => setRenaming(true), duplicable: !file && !showcase })
   return <article className={`card unloaded${useDropTarget(id) ? ' drop-target' : ''}`} onContextMenu={event => menu.show(event)}>
     {menu.element}
     <CardHeader id={id} title={title} actions={menu.actions}><CardTitle title={title} editing={renaming} onEditing={setRenaming} onRename={next => context.rename(id, next)}/><small className="card-state"><i className="state-dot tone-muted" aria-hidden/>descarregado</small></CardHeader>

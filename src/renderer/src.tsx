@@ -117,7 +117,7 @@ function App() {
   useEffect(() => api.onCardLoad(nodeIds => { for (const id of nodeIds) unloaded.load(id) }), [])
   const [live, setLive] = useState<Record<string, number>>({})
   useEffect(() => { const unsubscribe = api.onLiveTerminals(setLive); void api.liveTerminals().then(setLive, () => {}); return unsubscribe }, [])
-  // 5.62: a card main added or removed (a note an agent created, linked to its card; a File; a conversation opened in a
+  // 5.62: a card main added or removed (a note or a Vitrine an agent created, linked to its card; a File; a conversation opened in a
   // new card). Main saved it already.
   const pending = useRef(new Map<string, PendingCards>())
   const pendingFor = (workspaceId: string) => pending.current.get(workspaceId) ?? pending.current.set(workspaceId, pendingCards()).get(workspaceId)!
@@ -288,8 +288,9 @@ function App() {
     // main's, chosen again in its bar); a component its package.
     const duplicate = async (nodeId: string) => {
       const layout = layouts.get(workspaceId), node = layout?.nodes.find(item => item.id === nodeId)
-      // A File's association is main's (contrato 6.6): never copied here; its card offers no Duplicar.
-      if (!layout || !node || node.type === 'file') return
+      // A File's association (contrato 6.6) and a Vitrine's items (6.11) are main's: never copied here; those cards offer
+      // no Duplicar.
+      if (!layout || !node || node.type === 'file' || node.type === 'showcase') return
       const measured =document.querySelector<HTMLElement>(`.react-flow__node[data-id="${nodeId}"]`)
       const width = node.width ?? measured?.offsetWidth ?? 420, height = node.height ?? measured?.offsetHeight ?? 250
       const area = { x: node.position.x + width + 24, y: node.position.y, width, height }

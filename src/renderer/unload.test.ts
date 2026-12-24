@@ -11,7 +11,7 @@ beforeEach(() => {
   for (const id of unloaded.all().keys()) unloaded.load(id)
 })
 it('only cards with a page unload: never a terminal, an agent card or a note', () => {
-  expect(['portal', 'component', 'file', 'terminal', 'agent', 'note', undefined].map(canUnload)).toEqual([true, true, true, false, false, false, false])
+  expect(['portal', 'component', 'file', 'showcase', 'terminal', 'agent', 'note', undefined].map(canUnload)).toEqual([true, true, true, true, false, false, false, false])
 })
 it('unloads, tells the listeners and loads again', async () => {
   const listener = vi.fn(), stop = unloaded.subscribe(listener)

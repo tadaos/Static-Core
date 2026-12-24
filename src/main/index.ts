@@ -17,6 +17,8 @@ import { componentScheme } from './components/protocol'
 import { fileScheme } from './files/views'
 import { extractorScheme } from './files/extractor'
 import { wireFiles } from './wiring/files'
+import { showcaseScheme } from './showcase/views'
+import { wireShowcases } from './wiring/showcase'
 import { wireEngine } from './wiring/engine'
 import { wireNotifications } from './wiring/notifications'
 import { wireResources } from './wiring/resources'
@@ -33,7 +35,7 @@ import { WebviewAttach } from './webview-attach'
 //    agent engine, started only when an agent card asks), the ordered shutdown and the load; last, the boot's terminals.
 // A module that needs a later one gets it through core.links or a getter, read only at run time.
 const env = configureInstance()
-protocol.registerSchemesAsPrivileged([componentScheme, fileScheme, extractorScheme])
+protocol.registerSchemesAsPrivileged([componentScheme, fileScheme, extractorScheme, showcaseScheme])
 if (!app.requestSingleInstanceLock()) app.quit()
 else void app.whenReady().then(() => {
   const core = createCore(env)
@@ -44,10 +46,11 @@ else void app.whenReady().then(() => {
   const edges = wirePortalAndEdges(core, launches, services, attach)
   const files = wireFiles(core, launches, attach, services.dispatcher)
   services.dispatcher.useFiles(files.reads)
+  const showcases = wireShowcases(core, attach, services.dispatcher)
   const pipe = startPipeServer(core, services)
   let bootTerminals: BootTerminals | undefined
   const boot = () => bootTerminals!
-  const { creating } = wireWorkspaces(core, launches, edges, boot, files)
+  const { creating } = wireWorkspaces(core, launches, edges, boot, files, showcases)
   wireNoteLink(core.window)
   wireNoteImage(core.window)
   const { reopen } = wireTerminals(core, launches, creating, boot)
@@ -55,8 +58,8 @@ else void app.whenReady().then(() => {
   const components = wireComponents(core, launches, services)
   const engine = wireEngine(core, services.dispatcher, push)
   wireWorktrees(core, engine.client)
-  wireResources(core, edges, files, components, services.dispatcher, engine.client)
-  wireShutdown(core, services, bootTerminals, pipe, { close() { engine.close(); files.close(); components.close() } })
+  wireResources(core, edges, files, showcases, components, services.dispatcher, engine.client)
+  wireShutdown(core, services, bootTerminals, pipe, { close() { engine.close(); files.close(); showcases.close(); components.close() } })
   void bootTerminals.start(core.bootCards)
 })
 app.on('window-all-closed', () => app.quit())

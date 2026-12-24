@@ -9,7 +9,7 @@ const fileCommentsSchema = `CREATE TABLE IF NOT EXISTS file_comments (
 CREATE INDEX IF NOT EXISTS file_comments_card_order ON file_comments(workspace_id,node_id,created_at,id);`
 export function migrate(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as {user_version:number}).user_version
-  if(version>21) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
+  if(version>22) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
   db.exec('PRAGMA foreign_keys=ON')
   if(version<5) migrateV5(db)
   // v6 (A4): a closed workspace keeps its data, off the sidebar and the boot.
@@ -172,6 +172,14 @@ export function migrate(db: DatabaseSync) {
       db.exec('DROP TABLE IF EXISTS delivery_resolutions; DROP TABLE IF EXISTS role_preferences; DROP TABLE IF EXISTS component_credential_profiles; DROP TABLE IF EXISTS component_credentials;')
       if ((db.prepare('PRAGMA table_info(agent_requests)').all() as {name:string}[]).some(c=>c.name==='restart_hold')) db.exec('ALTER TABLE agent_requests DROP COLUMN restart_hold')
       db.exec('PRAGMA user_version=21; COMMIT;')
+    } catch (error) { db.exec('ROLLBACK'); throw error }
+  }
+  // v22 (contrato 6.11): the items of the Vitrine cards (main/showcase/service.ts).
+  if (version < 22) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.exec(`CREATE TABLE IF NOT EXISTS showcases(workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,node_id TEXT NOT NULL,items TEXT NOT NULL,chosen TEXT,agent_id TEXT NOT NULL,PRIMARY KEY(workspace_id,node_id));
+        PRAGMA user_version=22; COMMIT;`)
     } catch (error) { db.exec('ROLLBACK'); throw error }
   }
 }

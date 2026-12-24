@@ -4,7 +4,7 @@
 export const MAX_NAME = 80
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SUFFIX = / #([2-9]|[1-9]\d+)$/
-export const DEFAULT_NAMES: Record<string, string> = { terminal: 'Terminal', note: 'Nota', portal: 'Portal', component: 'Componente', agent: 'Agente' }
+export const DEFAULT_NAMES: Record<string, string> = { terminal: 'Terminal', note: 'Nota', portal: 'Portal', component: 'Componente', agent: 'Agente', showcase: 'Vitrine' }
 
 // One line, spaces collapsed, trimmed (no length check).
 export function cleanName(input: string): string {

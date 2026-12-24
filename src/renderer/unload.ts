@@ -3,7 +3,7 @@ import { api } from './api'
 // Unloaded cards (F1): their page is unmounted, so its process ends; the card, its URL and what it saved stay. In this
 // run's memory only. 'return': loads again when it comes back on screen; 'click': only when the person asks.
 export type Unloaded = 'return' | 'click'
-const UNLOADABLE = new Set(['portal', 'component', 'file'])
+const UNLOADABLE = new Set(['portal', 'component', 'file', 'showcase'])
 export const canUnload = (type: string | undefined) => type !== undefined && UNLOADABLE.has(type)
 let cards: ReadonlyMap<string, Unloaded> = new Map()
 const listeners = new Set<() => void>()

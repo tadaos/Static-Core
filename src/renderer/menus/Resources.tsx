@@ -7,7 +7,7 @@ import { CONVERSATION_STATES, atWork, conversationTitle } from './conversations-
 import { Modal } from './Modal'
 import './resources.css'
 
-const TYPES: Record<string, string> = { terminal: 'Terminal', agent: 'Agente', portal: 'Portal', component: 'Componente', file: 'Arquivo' }
+const TYPES: Record<string, string> = { terminal: 'Terminal', agent: 'Agente', portal: 'Portal', component: 'Componente', file: 'Arquivo', showcase: 'Vitrine' }
 const number = (value: number, digits: number) => value.toLocaleString('pt-BR', { minimumFractionDigits: digits, maximumFractionDigits: digits })
 export const cpuText = (usage: ResourceUsage | null) => !usage || usage.cpu === null ? '—' : `${number(usage.cpu, 1)}%`
 export const memoryText = (usage: ResourceUsage | null) => !usage ? '—' : usage.bytes >= 1024 ** 3 ? `${number(usage.bytes / 1024 ** 3, 2)} GB` : `${number(usage.bytes / 1024 ** 2, 0)} MB`
@@ -70,7 +70,7 @@ export function Resources({ onClose, onShow }: { onClose(): void; onShow(workspa
         const loaded = workspace.cards.filter(card => canUnload(card.type) && !off.has(card.id))
         return <tbody key={workspace.id}>
           <tr className="resources-sum"><th scope="row">{workspace.name}</th><td/><Usage usage={workspace.usage}/>
-            <td>{loaded.length > 0 && <button type="button" title="Portais, componentes e arquivos deste workspace; voltam ao reaparecer na tela. O que foi digitado numa página e não salvo se perde" onClick={() => void unload(workspace.id, loaded, 'return')}>Descarregar workspace</button>}</td></tr>
+            <td>{loaded.length > 0 && <button type="button" title="Portais, componentes, arquivos e vitrines deste workspace; voltam ao reaparecer na tela. O que foi digitado numa página e não salvo se perde" onClick={() => void unload(workspace.id, loaded, 'return')}>Descarregar workspace</button>}</td></tr>
           {workspace.cards.filter(card => card.type !== 'conversation').map(card => <Fragment key={card.id}><tr>
             <td><button type="button" className="resources-card" title="Ir para o card" onClick={() => onShow(workspace.id, card.id)}>{card.title}</button> <small>{TYPES[card.type] ?? card.type}{card.shared && ' · processo compartilhado'}</small></td>
             {card.type === 'agent' && !card.pids.length ? <td colSpan={3} title="Sem sessão aberta: nenhum processo rodando">ocioso</td> : <><td title={card.pids.join(', ')}>{pidText(off.has(card.id) ? [] : card.pids)}</td>

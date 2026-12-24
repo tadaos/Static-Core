@@ -27,11 +27,11 @@ export function edgeConnections(store: Store, registry: SessionRegistry) {
   function resolve(origin: string, target: string): LinkActivity | undefined {
     if (origin === target) return
     const from = cardOf(origin)
-    // Component dispatch and a person's File request carry their card node as origin.
+    // Component dispatch and a person's File request or Vitrine answer carry their card node as origin.
     if (!from) {
       const to = cardOf(target)
       const layout = to && layoutOf(to.workspaceId)
-      if (!layout?.nodes.some(node => node.id === origin && (node.type === 'component' || node.type === 'file'))) return
+      if (!layout?.nodes.some(node => node.id === origin && (node.type === 'component' || node.type === 'file' || node.type === 'showcase'))) return
       const edge = resolve(target, origin)
       if (edge) return { workspace: edge.workspace, from: edge.to, to: edge.from }
       return
