@@ -2,7 +2,7 @@ import { useContext, useState } from 'react'
 import type { NodeProps } from '@xyflow/react'
 import { api } from '../api'
 import { CardTitle } from '../card-title'
-import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
+import { useCardMenu } from '../menus/CardToolbar'
 import type { MenuEntry } from '../menus/ContextMenu'
 import { CardHeader, Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
 import { WorktreeBadge } from '../worktrees'
@@ -29,7 +29,7 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
     : { label: 'Fechar' as const, run: () => void api.stop(sessionId).catch(error => context.error(String(error))) }
   const own = ended ? [] : [{ label: 'Limpar', title: 'Limpa a tela deste terminal (o histórico do shell fica)', run: () => { xterm.current?.clear(); xterm.current?.focus() } }]
   // The right-click menu: the clipboard first (Copiar with the selection the right press found), as in the Maestri.
-  const menu = useCardMenu({ id, title: String(data.title), end, onRename: () => setRenaming(true), actions: own })
+  const menu = useCardMenu({ id, title: String(data.title), active, end, onRename: () => setRenaming(true), actions: own, own: () => clipboardEntries(xterm.current?.getSelection() || null) })
   const reclaim = () => requestAnimationFrame(() => xterm.current?.focus())
   const clipboardEntries = (selection: string | null): MenuEntry[] => ended ? [{ label: 'Reabrir', disabled: working, onSelect: reopen }] : [
     { label: 'Copiar', disabled: !selection, onSelect: () => { clipboard.current?.copy(selection!); reclaim() } },
@@ -39,8 +39,7 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
   onMenu.current = (event, selection) => menu.show(event, clipboardEntries(selection))
   return <article className={`card terminal${dropTarget ? ' drop-target' : ''}`} onContextMenu={event => menu.show(event, clipboardEntries(null))}>
     {menu.element}
-    <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)} actions={own}/>
-    <CardHeader id={id} title={String(data.title)}><span className="card-icon" aria-hidden>$_</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
+    <CardHeader id={id} title={String(data.title)} actions={menu.actions}><span className="card-icon" aria-hidden>$_</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
       <WorktreeBadge workspace={context.workspace} cwd={data.cwd}/>
       <small className="card-state"><i className={`state-dot tone-${stateTone}`} aria-hidden/>{state}</small>
       {ended && <button className="nodrag" disabled={working} title="Abre o terminal de novo e roda o seu comando de inicialização" onClick={reopen}>Reabrir</button>}</CardHeader>

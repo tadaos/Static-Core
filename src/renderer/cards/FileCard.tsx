@@ -4,7 +4,7 @@ import type { FileAgentRequestEntry, FileAgentRequestState, FileComment, FileSel
 import { stepZoom } from '../../file-viewer/layout'
 import { api } from '../api'
 import { CardTitle } from '../card-title'
-import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
+import { useCardMenu } from '../menus/CardToolbar'
 import type { MenuEntry } from '../menus/ContextMenu'
 import { attachInTurn } from './attach-queue'
 import { CardHeader, Context, Ports, Shield, useDropTarget, type CardBodyProps } from './context'
@@ -253,7 +253,7 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
   const line = request ? requestLine(request.state, request.agent) : null
   const end = { label: 'Remover' as const, confirm: true, run: () => void api.fileRemove(ref).then(() => context.remove(id), fail) }
   const [renaming, setRenaming] = useState(false)
-  const menu = useCardMenu({ id, title: String(data.title), end, onRename: () => setRenaming(true), duplicable: false })
+  const menu = useCardMenu({ id, title: String(data.title), active, end, onRename: () => setRenaming(true), duplicable: false, own: () => entries })
   const entries: MenuEntry[] = (['refresh', 'openExternal', 'showInFolder', 'locate'] as const).map(action => ({ label: actionLabel(action, fileFormat), onSelect: () => act(action) }))
 
   const status = state ? statusRow(state.status, fileFormat) : null
@@ -264,8 +264,7 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
   const toggleWrap = () => { const next = !wrap; setWrap(next); command({ type: 'wrap', on: next }) }
   return <article className={`card file${dropTarget ? ' drop-target' : ''}`} onContextMenu={event => menu.show(event, entries)}>
     {menu.element}
-    <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)} duplicable={false}/>
-    <CardHeader id={id} title={String(data.title)}><span className="card-icon" aria-hidden>▤</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
+    <CardHeader id={id} title={String(data.title)} actions={menu.actions}><span className="card-icon" aria-hidden>▤</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
       <small className="card-state file-status" title={state?.name}><i className={`state-dot tone-${tone}`} aria-hidden/>{state ? status!.word : 'abrindo'}</small></CardHeader>
     <div className="file-bar nodrag nokey" role="toolbar" aria-label={`Prévia de ${String(data.title)}`}>
       <span className="file-group">

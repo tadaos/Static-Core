@@ -236,10 +236,13 @@ try {
   const pane = await shown('.react-flow').boundingBox()
   const draw = async (x, y, width, height) => { await page.mouse.move(pane.x + x, pane.y + y); await page.mouse.down(); await page.mouse.move(pane.x + x + width, pane.y + y + height, { steps: 8 }); await page.mouse.up() }
   const choose = async name => { await page.getByRole('button', { name: 'Componentes', exact: true }).click(); await page.getByRole('menuitem', { name, exact: true }).click() }
-  // A2a: an inactive card's body is covered; its first click activates it (blue border, its menu above it).
+  // A2a: an inactive card's body is covered; its first click activates it (blue border, its actions in the header).
   const shield = name => page.locator('.card', { has: page.getByRole('button', { name: `Renomear ${name}`, exact: true }) }).locator('.card-shield')
   const activate = async name => { if (await shield(name).count()) await shield(name).click() }
   const actions = name => page.getByRole('toolbar', { name: `Ações de ${name}`, exact: true })
+  // An action of the active card's "⋯" menu (drawn outside the card); a header with no room has Conectar there too.
+  const more = async (toolbar, name) => { await toolbar.getByRole('button', { name: 'Mais ações', exact: true }).click(); await page.getByRole('menuitem', { name, exact: true }).click() }
+  const connect = async toolbar => { const button = toolbar.getByRole('button', { name: 'Conectar', exact: true }); if (await button.count()) await button.click(); else await more(toolbar, 'Conectar') }
   const created = async dialog => { await page.getByRole('dialog', { name: dialog }).waitFor(); await page.getByRole('button', { name: 'Concluir', exact: true }).click(); await page.getByRole('dialog', { name: dialog }).waitFor({ state: 'detached' }) }
   await choose('Nota')
   await draw(40, 90, 380, 300)
@@ -314,7 +317,7 @@ try {
     pencil: name => page.getByRole('button', { name: `Renomear ${name}`, exact: true }).press('Enter'),
     pencilClick: name => page.getByRole('button', { name: `Renomear ${name}`, exact: true }).click(),
     // A2b: Renomear in the active card's menu.
-    menu: async name => { await activate(name); await actions(name).getByRole('button', { name: 'Renomear', exact: true }).click() }
+    menu: async name => { await activate(name); await more(actions(name), 'Renomear') }
   }
   // No way in may move the canvas's viewport.
   const viewport = () => shown('.react-flow__viewport').evaluate(element => element.style.transform)
@@ -385,7 +388,7 @@ try {
   await page.locator('.react-flow__edge').first().waitFor({ timeout: 45000 })
   if (await page.locator('.react-flow__edgelabel-renderer button').count()) throw new Error('A conexão ainda mostra um rótulo')
   await activate('Servidor')
-  await actions('Servidor').getByRole('button', { name: 'Conexões', exact: true }).click()
+  await more(actions('Servidor'), 'Conexões')
   await page.getByRole('menuitem', { name: /^↔ Plano do dia/ }).click()
   await page.getByRole('menuitem', { name: 'Remover conexão', exact: true }).waitFor()
   await page.screenshot({ path: resolve(directory, 'edge.png') })
@@ -460,7 +463,7 @@ try {
   const dragToNote = async () => {
     let handle = null
     await until('alça parada', async () => { const box = await shellCard.locator('.react-flow__handle.source').boundingBox(); const still = box && handle && box.x === handle.x && box.y === handle.y; handle = box; return still }, 5000)
-    // A point of the note's header that is its own (not under another card's floating toolbar, not on a control).
+    // A point of the note's header that is its own (not under another card, not on a control).
     const target = await noteCard.locator('header').evaluate(header => {
       const box = header.getBoundingClientRect(), y = box.top + box.height / 2
       for (let x = box.left + 40; x < box.right - 8; x += 8) { const hit = document.elementFromPoint(x, y); if (hit && header.contains(hit) && !hit.closest('button, input')) return { x, y } }
@@ -483,20 +486,20 @@ try {
   })
   // A2b: Conectar in the active card's menu lists the other cards. The menu's keys are its own: arrows do not move the
   // card and Escape closes the menu, the card staying active.
-  const connectMenu = async () => { await activate('Plano do dia'); await actions('Plano do dia').getByRole('button', { name: 'Conectar', exact: true }).click() }
+  const connectMenu = async () => { await activate('Plano do dia'); await connect(actions('Plano do dia')) }
   await connectMenu()
-  if (!await actions('Plano do dia').getByRole('menuitem', { name: /^Terminal/ }).isDisabled()) throw new Error('Conectar oferece um par já ligado')
+  if (!await page.getByRole('menuitem', { name: /^Terminal/ }).isDisabled()) throw new Error('Conectar oferece um par já ligado')
   const placed = () => page.locator('.react-flow__node.selected').evaluateAll(nodes => nodes.map(node => node.style.transform))
   const before = await placed()
   for (const key of ['ArrowLeft', 'ArrowDown']) await page.keyboard.press(key)
   await page.keyboard.press('Escape')
   await page.waitForTimeout(300)
-  if (await actions('Plano do dia').getByRole('menu').count() || JSON.stringify(await placed()) !== JSON.stringify(before) || before.length !== 1) throw new Error('Teclas no menu Conectar mexeram ou desativaram o card: ' + JSON.stringify({ before, after: await placed() }))
+  if (await page.locator('.context-menu').count() || JSON.stringify(await placed()) !== JSON.stringify(before) || before.length !== 1) throw new Error('Teclas no menu Conectar mexeram ou desativaram o card: ' + JSON.stringify({ before, after: await placed() }))
   await page.evaluate(async () => { const workspace = (await window.stcore.workspaces())[0]; await window.stcore.saveLayout(workspace.id, { ...workspace.layout, edges: [] }) })
   await page.reload()
   await page.getByText('Ativo', { exact: true }).waitFor()
   await connectMenu()
-  await actions('Plano do dia').getByRole('menuitem', { name: /^Terminal/ }).click()
+  await page.getByRole('menuitem', { name: /^Terminal/ }).click()
   await until('Conectar liga sem arrastar', async () => await summary() === linked)
   await page.evaluate(async id => { await window.stcore.input(id, "'PID_' + $PID; Start-Process -WindowStyle Hidden ping.exe '-t 127.0.0.1'; ping.exe -t 127.0.0.1\r") }, last)
   await until('pid do pwsh final', async () => /PID_\d+/.test(await lastScreen()))
@@ -797,9 +800,12 @@ try {
   const removeFile = async (card, name) => {
     await card.locator('header .card-icon').click()
     const toolbar = shown(`[role=toolbar][aria-label="Ações de ${name}"]`)
-    if (await toolbar.getByRole('button', { name: 'Duplicar', exact: true }).count()) throw new Error('Card de Arquivo oferece Duplicar')
+    await toolbar.getByRole('button', { name: 'Mais ações', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Renomear', exact: true }).waitFor()
+    if (await page.getByRole('menuitem', { name: 'Duplicar', exact: true }).count()) throw new Error('Card de Arquivo oferece Duplicar')
+    await page.keyboard.press('Escape')
     await toolbar.getByRole('button', { name: 'Remover', exact: true }).click()
-    await toolbar.getByRole('button', { name: 'Confirmar remoção', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Confirmar remoção', exact: true }).click()
     await card.waitFor({ state: 'detached' })
   }
   await removeFile(txtCard, 'notas.txt')
@@ -946,8 +952,37 @@ try {
     await created('Opções da nota')
   }
   await activateB('Terminal')
-  await actionsB('Terminal').getByRole('button', { name: 'Conectar', exact: true }).click()
+  await connect(actionsB('Terminal'))
   await page.getByRole('menuitem', { name: 'Rascunho B', exact: true }).click()
+  // The active card's actions live in its header, inside the card; no other card has any. A header with no room keeps only
+  // "⋯" and ✕, with Conectar and Grupo in the menu, which opens over the card and inside the window. ✕ asks first.
+  const headerOf = async name => {
+    await activateB(name)
+    await actionsB(name).waitFor()
+    return inB(name).evaluate(card => {
+      const box = card.getBoundingClientRect(), bar = card.querySelector('header .card-actions'), at = bar.getBoundingClientRect(), end = bar.querySelector('.card-end').getBoundingClientRect()
+      return { inside: at.left >= box.left && at.right <= box.right && at.top >= box.top && at.bottom <= box.bottom && end.width > 0, title: card.querySelector('header .card-title').getBoundingClientRect().width,
+        labels: [...bar.querySelectorAll('.card-actions-labels button')].filter(button => button.getClientRects().length).map(button => button.textContent).join(), bars: [...document.querySelectorAll('.workspace-canvas:not([hidden]) :is(.card-actions,.card-toolbar,.react-flow__node-toolbar)')].length }
+    })
+  }
+  const wideHeader = await headerOf('Terminal')
+  if (!wideHeader.inside || wideHeader.labels !== 'Conectar,Grupo' || wideHeader.bars !== 1) throw new Error('Ações no cabeçalho do terminal: ' + JSON.stringify(wideHeader))
+  await page.screenshot({ path: resolve(directory, 'header-actions.png') })
+  const narrowHeader = await headerOf('Extra B')
+  if (!narrowHeader.inside || narrowHeader.labels !== '' || narrowHeader.bars !== 1 || narrowHeader.title < 20) throw new Error('Ações no cabeçalho estreito: ' + JSON.stringify(narrowHeader))
+  await actionsB('Extra B').getByRole('button', { name: 'Mais ações', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Grupo', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Novo grupo', exact: true }).waitFor()
+  if (!await page.getByRole('menuitem', { name: 'Conectar', exact: true }).count() || await page.getByRole('menuitem', { name: 'Remover', exact: true }).count()) throw new Error('Menu ⋯ do card estreito sem Conectar, ou com Remover')
+  const openMenus = await page.locator('.context-menu').evaluateAll(menus => menus.map(menu => { const box = menu.getBoundingClientRect(); return box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight && menu.contains(document.elementFromPoint(box.left + box.width / 2, box.bottom - 12)) }))
+  if (openMenus.length !== 2 || openMenus.includes(false)) throw new Error('Menu do cabeçalho cortado: ' + JSON.stringify(openMenus))
+  await page.screenshot({ path: resolve(directory, 'header-menu.png') })
+  await actionsB('Extra B').getByRole('button', { name: 'Mais ações', exact: true }).click()
+  await until('⋯ de novo fecha o menu', async () => await page.locator('.context-menu').count() === 0)
+  await actionsB('Extra B').getByRole('button', { name: 'Remover', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Manter', exact: true }).click()
+  await inB('Extra B').waitFor()
+  await activateB('Terminal')
   const layoutB = () => page.evaluate(async id => (await window.stcore.workspaces()).find(w => w.id === id).layout, projectB.id)
   await until('conexão terminal → nota em B', async () => (await layoutB()).edges.length === 1)
   await page.evaluate(async id => { await window.stcore.input(id, "'GRID_' + (6 * 7)\r") }, projectB.session)
@@ -1152,8 +1187,8 @@ try {
   if (JSON.stringify(back.positions) !== JSON.stringify(canvasB.positions) || back.viewport !== canvasB.viewport) throw new Error('Voltar ao canvas não restaurou as posições: ' + JSON.stringify({ canvasB, back }))
   if (hits['/b'] !== canvasB.loads || back.portal.binding.instance !== canvasB.portal.binding.instance || back.portal.epoch !== canvasB.portal.epoch || !back.portal.attached) throw new Error('A grade recarregou o Portal: ' + JSON.stringify({ before: canvasB.portal, after: back.portal }))
   // Maximizar X2 (plano-maximizar-card): a real double click on the terminal's header raises it over the canvas at zoom
-  // 1 (same session, a wider PTY); the first Esc restores and keeps it active (its toolbar), the second lets it go; the
-  // saved place and size and the viewport are as before. Maximizar in the toolbar, then a click on the backdrop,
+  // 1 (same session, a wider PTY); the first Esc restores and keeps it active (its header actions), the second lets it go; the
+  // saved place and size and the viewport are as before. Maximizar in its menu, then a click on the backdrop,
   // restores too. The note rises by double click and is renamed by its pencil while maximized; the palette restores
   // it. The Portal rises from its right-click menu without reloading.
   const maximizedB = () => shown('.react-flow__node.maximized')
@@ -1167,7 +1202,8 @@ try {
   await until('PTY do terminal maximizado com mais colunas', async () => await colsB() > canvasB.cols, 5000)
   if (sessionB(await layoutB()) !== projectB.session || (await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).exited || !(await inB('Terminal').locator('.xterm-rows').innerText()).includes('GRID_42')) throw new Error('Maximizar trocou ou perdeu a sessão do terminal de B')
   if (await shown('.react-flow__viewport').evaluate(element => element.style.transform) !== 'translate(0px, 0px) scale(1)') throw new Error('Maximizado fora do zoom 1')
-  await actionsB('Terminal').getByRole('button', { name: 'Restaurar', exact: true }).waitFor()
+  await actionsB('Terminal').waitFor()
+  await inB('Terminal').getByRole('button', { name: 'Restaurar Terminal', exact: true }).waitFor()
   // The canvas's Esc (a terminal keeps its own): from the card's node.
   await maximizedB().focus()
   await page.keyboard.press('Escape')
@@ -1177,8 +1213,16 @@ try {
   await actionsB('Terminal').waitFor({ state: 'hidden' })
   await until('terminal de B de volta às colunas do canvas', async () => await colsB() === canvasB.cols, 5000)
   if (await boxesB() !== savedB || await shown('.react-flow__viewport').evaluate(element => element.style.transform) !== canvasB.viewport) throw new Error('Restaurar não devolveu posição, tamanho ou viewport: ' + JSON.stringify({ savedB, now: await boxesB() }))
+  // A double click on the header of an inactive card, where ✕ appears with the first click, maximizes and closes nothing.
+  const terminalHeader = await inB('Terminal').locator('header').boundingBox()
+  await page.mouse.dblclick(terminalHeader.x + terminalHeader.width - 45, terminalHeader.y + terminalHeader.height / 2)
+  await maxOf('Terminal').waitFor()
+  if ((await page.evaluate(id => window.stcore.snapshot(id), projectB.session)).exited) throw new Error('Duplo clique no cabeçalho encerrou o terminal')
+  await page.screenshot({ path: resolve(directory, 'header-maximized.png') })
+  await shown('.maximize-backdrop').click({ position: { x: 4, y: 4 } })
+  await maximizedB().waitFor({ state: 'detached' })
   await activateB('Terminal')
-  await actionsB('Terminal').getByRole('button', { name: 'Maximizar', exact: true }).click()
+  await more(actionsB('Terminal'), 'Maximizar')
   await maxOf('Terminal').waitFor()
   await shown('.maximize-backdrop').click({ position: { x: 4, y: 4 } })
   await maximizedB().waitFor({ state: 'detached' })
@@ -1257,14 +1301,14 @@ try {
   if (alone.status !== 0 || alone.json?.length !== 1 || alone.json[0].self !== true || alone.json[0].title !== 'Agente' || alone.stdout.includes(currentAgent.env.STCORE_TOKEN)) throw new Error('Lista de um card sem conexões: ' + JSON.stringify(alone))
   const linkB = async name => {
     await activateB('Agente')
-    await actionsB('Agente').getByRole('button', { name: 'Conectar', exact: true }).click()
+    await connect(actionsB('Agente'))
     await page.getByRole('menuitem', { name, exact: true }).click()
   }
   if ((await agentRun(['note', 'read', 'Extra B'])).status === 0) throw new Error('O agente leu uma nota sem conexão')
   await linkB('Extra B')
   await until('nota lida pela conexão', async () => (await agentRun(['note', 'read', 'Extra B'])).status === 0)
   await activateB('Agente')
-  await actionsB('Agente').getByRole('button', { name: 'Conexões', exact: true }).click()
+  await more(actionsB('Agente'), 'Conexões')
   await page.getByRole('menuitem', { name: /^↔ Extra B/ }).click()
   await page.getByRole('menuitem', { name: 'Remover conexão', exact: true }).click()
   await until('nota recusada após remover a conexão', async () => (await agentRun(['note', 'read', 'Extra B'])).status !== 0)
@@ -1354,20 +1398,25 @@ try {
       const fileEdge = nodeId => page.evaluate(async ({ workspaceId, terminal, nodeId }) => (await window.stcore.workspaces()).find(w => w.id === workspaceId).layout.edges
         .some(edge => (edge.source === terminal && edge.target === nodeId) || (edge.source === nodeId && edge.target === terminal)), { workspaceId, terminal: agentNodeB.id, nodeId })
       // Each link waits for the renderer to know the previous ones (its Conectar marks them "já ligado"), not only main:
-      // the renderer's own follow-up of the save (titles, grid) re-renders the toolbar after main has the edge.
+      // the renderer's own follow-up of the save (titles, grid) comes after main has the edge. The menu lists what it knew
+      // when it opened, so it is opened again until they are there.
       const quoted = title => title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
       const connectFile = async (file, previous) => {
         await activateB('Agente')
-        const toolbar = actionsB('Agente'), button = toolbar.getByRole('button', { name: 'Conectar', exact: true })
-        await button.click()
+        const toolbar = actionsB('Agente')
         const fail = what => async error => { throw new Error(`F2: ${what}: ${error.message.split('\n')[0]} ` + JSON.stringify({
-          expanded: await button.getAttribute('aria-expanded').catch(String), items: await page.getByRole('menuitem').allInnerTexts(),
+          items: await page.getByRole('menuitem').allInnerTexts(),
           selected: await page.evaluate(() => [...document.querySelectorAll('.react-flow__node.selected')].map(node => node.getAttribute('data-id')))
         })) }
-        await toolbar.getByRole('menu').waitFor({ timeout: 10000 }).catch(fail('Conectar não abriu'))
-        for (const linked of previous)
-          await toolbar.getByRole('menuitem', { name: new RegExp(`^${quoted(linked.data.title)}\\s*já ligado$`) }).waitFor({ timeout: 10000 }).catch(fail(`${linked.data.title} sem "já ligado"`))
-        await toolbar.getByRole('menuitem', { name: file.data.title, exact: true }).click({ timeout: 10000 }).catch(fail(`${file.data.title} fora do Conectar`))
+        const item = page.getByRole('menuitem', { name: file.data.title, exact: true })
+        await until('F2: Conectar com os anteriores "já ligado"', async () => {
+          await connect(toolbar)
+          await item.waitFor()
+          for (const linked of previous)
+            if (!await page.getByRole('menuitem', { name: new RegExp(`^${quoted(linked.data.title)}\\s*já ligado$`) }).count()) { await page.keyboard.press('Escape'); await page.keyboard.press('Escape'); await activateB('Agente'); return false }
+          return true
+        }, 10000).catch(fail('Conectar'))
+        await page.getByRole('menuitem', { name: file.data.title, exact: true }).click({ timeout: 10000 }).catch(fail(`${file.data.title} fora do Conectar`))
         await until(`F2: ${file.data.title} ligado ao agente`, () => fileEdge(file.id))
       }
       for (const [index, file] of files.entries()) await connectFile(file, files.slice(0, index))
@@ -1508,7 +1557,7 @@ try {
       }
       // Removed as a user removes it (Conexões, Remover conexão): the renderer's next save must not bring it back.
       await activateB('Agente')
-      await actionsB('Agente').getByRole('button', { name: 'Conexões', exact: true }).click()
+      await more(actionsB('Agente'), 'Conexões')
       await page.getByRole('menuitem', { name: new RegExp('^↔ ' + quoted(pdf.data.title)) }).click()
       await page.getByRole('menuitem', { name: 'Remover conexão', exact: true }).click()
       await until('F2: conexão do PDF removida', async () => !await fileEdge(pdf.id))
@@ -1661,7 +1710,7 @@ try {
   await notConnected('leitura pelo nome sem conexão', ['Olá'])
   await notConnected('leitura pelo binding sem conexão', ['--node', olaNode.id, '--instance', firstOla, '--generation', '1', '--json'])
   await activateB('Agente')
-  await actionsB('Agente').getByRole('button', { name: 'Conectar', exact: true }).click()
+  await connect(actionsB('Agente'))
   await page.getByRole('menuitem', { name: 'Olá', exact: true }).click()
   const olaEdge = async () => (await layoutB()).edges.find(edge => [edge.source, edge.target].sort().join() === [olaNode.id, agentNodeB.id].sort().join()) ?? null
   await until('Olá conectado ao agente de B', async () => !!(await olaEdge()))
@@ -1852,7 +1901,7 @@ try {
   // E4: removing the edge (Conexões, Remover conexão) refuses at once, by name and by the live binding, with the same
   // generic answer; the list is empty again.
   await activateB('Agente')
-  await actionsB('Agente').getByRole('button', { name: 'Conexões', exact: true }).click()
+  await more(actionsB('Agente'), 'Conexões')
   await page.getByRole('menuitem', { name: /^↔ Olá/ }).click()
   await page.getByRole('menuitem', { name: 'Remover conexão', exact: true }).click()
   await until('conexão com o Olá removida', async () => !(await olaEdge()))
@@ -1872,7 +1921,7 @@ try {
   const smokeCard = shown('.card.component').filter({ has: page.getByRole('button', { name: 'Renomear Smoke', exact: true }) })
   const smokeInstance = () => smokeCard.locator('iframe.component-view').getAttribute('data-component-instance').catch(() => null)
   await activateB('Agente')
-  await actionsB('Agente').getByRole('button', { name: 'Conectar', exact: true }).click()
+  await connect(actionsB('Agente'))
   await page.getByRole('menuitem', { name: 'Smoke', exact: true }).click()
   let smokeRows = []
   await until('Smoke na lista do agente', async () => { smokeRows = await componentList(); return smokeRows.length === 1 && smokeRows[0].componentId === 'smoke' && smokeRows[0].state === 'connected' })
@@ -2105,7 +2154,7 @@ try {
   const byMain = await page.evaluate(async id => { const node = (await window.stcore.workspaces()).find(w => w.id === id).layout.nodes.find(node => node.data.title === 'Terminal #2'); return window.stcore.renameCard(id, node.id, 'TERMINAL').then(() => 'renamed', String) }, workspaceC)
   if (!byMain.includes('Já existe outro card chamado') || JSON.stringify(await titlesC()) !== '["Terminal","Terminal #2"]' || !await inC('Terminal #2').count()) throw new Error('Renomear para o nome de outro card com outra caixa não foi recusado: ' + JSON.stringify({ byMain, titles: await titlesC() }))
   await activate('Terminal #2')
-  await shown('[role=toolbar][aria-label="Ações de Terminal #2"]').getByRole('button', { name: 'Duplicar', exact: true }).click()
+  await more(shown('[role=toolbar][aria-label="Ações de Terminal #2"]'), 'Duplicar')
   await until('Duplicar "Terminal #2" dá "Terminal #3"', async () => JSON.stringify(await titlesC()) === '["Terminal","Terminal #2","Terminal #3"]')
     .catch(async error => { throw new Error(`${error.message}: ${JSON.stringify(await titlesC())}`) })
   await inC('Terminal #3').waitFor()
@@ -2290,8 +2339,10 @@ try {
   const trelloDenied = await trelloRead()
   if (trelloDenied.status === 0 || !(trelloDenied.stdout + trelloDenied.stderr).includes('component_not_connected') || (trelloDenied.stdout + trelloDenied.stderr).includes('Cartão')) throw new Error('Agente sem aresta leu o Trello: ' + JSON.stringify(trelloDenied))
   await activateB('Criado')
-  // Dispatched: the card is near the top, where the canvas's own bar covers its menu.
-  await actionsB('Criado').getByRole('button', { name: 'Conectar', exact: true }).dispatchEvent('click')
+  // Dispatched: the card is near the top, where the canvas's own bar may cover its header.
+  const criadoConnect = actionsB('Criado').getByRole('button', { name: 'Conectar', exact: true })
+  if (await criadoConnect.count()) await criadoConnect.dispatchEvent('click')
+  else { await actionsB('Criado').getByRole('button', { name: 'Mais ações', exact: true }).dispatchEvent('click'); await page.getByRole('menuitem', { name: 'Conectar', exact: true }).dispatchEvent('click') }
   await page.getByRole('menuitem', { name: 'Trello Smoke', exact: true }).dispatchEvent('click')
   // v2 V1: the new edge reaches the component as a count only.
   await trelloFrame.locator('#exposed', { hasText: '2 tarefas expostas a 1 card ligado' }).waitFor({ timeout: 20000 })

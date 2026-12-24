@@ -3,7 +3,7 @@ import { useStore, type NodeProps } from '@xyflow/react'
 import type { DesktopApi, PortalErrorCode, PortalProgress } from '../../../packages/protocol'
 import { api } from '../api'
 import { CardTitle } from '../card-title'
-import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
+import { useCardMenu } from '../menus/CardToolbar'
 import type { MenuEntry } from '../menus/ContextMenu'
 import { CardHeader, Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
 import { attachInTurn } from './attach-queue'
@@ -136,7 +136,7 @@ export function PortalBody({ id, data, dropTarget, ports, active = true, moved =
   const recover = () => void api.portalRecover(node).catch(fail)
   const end = { label: 'Remover' as const, confirm: true, run: () => void context.remove(id) }
   // The right-click menu (on the card's header, bar or footer; the page has its own): the page first, as in the Maestri.
-  const menu = useCardMenu({ id, title: String(data.title), end, onRename: () => setRenaming(true) })
+  const menu = useCardMenu({ id, title: String(data.title), active, end, onRename: () => setRenaming(true), own: () => pageEntries })
   const pageEntries: MenuEntry[] = [
     { label: 'Voltar', disabled: !progress?.canGoBack, onSelect: () => history('back') },
     { label: 'Avançar', disabled: !progress?.canGoForward, onSelect: () => history('forward') },
@@ -145,8 +145,7 @@ export function PortalBody({ id, data, dropTarget, ports, active = true, moved =
   ]
   return <article className={`card portal${dropTarget ? ' drop-target' : ''}`} onContextMenu={event => menu.show(event, pageEntries)}>
     {menu.element}
-    <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)}/>
-    <CardHeader id={id} title={String(data.title)}><span className="card-icon" aria-hidden>◎</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
+    <CardHeader id={id} title={String(data.title)} actions={menu.actions}><span className="card-icon" aria-hidden>◎</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
       <small className="card-state portal-title" title={progress?.title ?? undefined}><i className={`state-dot tone-${problem || stalled ? 'error' : loading || !progress?.attached ? 'progress' : 'ok'}`} aria-hidden/>{progress?.title || (problem || stalled ? 'erro' : loading || !progress?.attached ? 'carregando' : 'carregado')}</small></CardHeader>
     <form className="portal-bar nodrag nokey" onSubmit={event => { event.preventDefault(); go(address ?? progress?.url ?? '') }}>
       <button type="button" aria-label="Voltar" title="Voltar" disabled={!progress?.canGoBack} onClick={() => history('back')}>←</button>

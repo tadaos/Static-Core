@@ -9,7 +9,7 @@ import { ComponentDialog, capabilityLabel, type ComponentDialogTab } from '../me
 import { studioErrorMessage } from '../studio/files'
 import { cardIndicators } from '../menus/component-exposed'
 import { CardTitle } from '../card-title'
-import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
+import { useCardMenu } from '../menus/CardToolbar'
 import type { MenuEntry } from '../menus/ContextMenu'
 import { Modal } from '../menus/Modal'
 import { SWITCH_WARNING, switchOptions } from '../menus/component-switch'
@@ -160,7 +160,7 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   const exportFile = () => { if (componentId) void api.studioExportSave(componentId).catch(error => context.error(`Exportar ${title}: ${studioErrorMessage(error)}`)) }
   const actions = componentId ? [{ label: 'Exportar', title: 'Salva o componente num arquivo para compartilhar (sem configurações, chaves nem permissões)', run: exportFile }] : []
   // The right-click menu (outside its page, which has its own): Recarregar and Permissões, then the card's actions.
-  const menu = useCardMenu({ id, title, end, onRename: () => setRenaming(true), onOptions, actions })
+  const menu = useCardMenu({ id, title, active, end, onRename: () => setRenaming(true), onOptions, actions, own: () => ownEntries() })
   // C1 (decision 5): Usar cópia… (a submenu with more than one) on a factory card, Voltar ao original on a copy; what
   // is installed is read when the menu opens, and main checks the relation again.
   const ask = (target: { id: string; name: string }, back: boolean) => setSwitching({ id: target.id, name: target.name, back })
@@ -172,15 +172,19 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
     if (copies.length > 1) return [{ label: 'Usar cópia…', children: copies.map(copy => ({ label: `${copy.name} (${copy.id})`, onSelect: () => ask(copy, false) })) }]
     return []
   }
-  const showMenu = (event: { clientX: number; clientY: number; preventDefault(): void; stopPropagation(): void }) => {
-    event.preventDefault(); event.stopPropagation()
-    const at = { clientX: event.clientX, clientY: event.clientY, preventDefault() {}, stopPropagation() {} }
-    void switchEntries().catch(() => []).then(switches => menu.show(at, [
+  const ownEntries = async (): Promise<MenuEntry[]> => {
+    const switches = await switchEntries().catch(() => [])
+    return [
       { label: 'Recarregar', onSelect: () => setAttempt(value => value + 1) },
       ...(status && status.grants.length > 0 ? [{ label: 'Permissões…', onSelect: () => openDialog('grants') }] : []),
       ...(componentId ? [{ label: 'Configurações e chaves…', onSelect: () => openDialog('settings') }, { label: 'Agentes…', onSelect: () => openDialog('agents') }] : []),
       ...switches
-    ]))
+    ]
+  }
+  const showMenu = (event: { clientX: number; clientY: number; preventDefault(): void; stopPropagation(): void }) => {
+    event.preventDefault(); event.stopPropagation()
+    const at = { clientX: event.clientX, clientY: event.clientY, preventDefault() {}, stopPropagation() {} }
+    void ownEntries().then(first => menu.show(at, first))
   }
   const confirmSwitch = () => {
     if (!switching || switching.busy || !context.switchComponent) return
@@ -190,8 +194,7 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
   }
   return <article className={`card component${dropTarget ? ' drop-target' : ''}`} data-phase={phase} onContextMenu={showMenu}>
     {menu.element}
-    <CardToolbar id={id} title={title} active={active} end={end} onRename={() => setRenaming(true)} onOptions={onOptions} actions={actions}/>
-    <CardHeader id={id} title={title}><span className="card-icon" aria-hidden>▥</span><CardTitle title={title} editing={renaming} onEditing={setRenaming} onRename={next => context.rename(id, next)}/><small className="card-state"><i className={`state-dot tone-${TONES[phase]}`} aria-hidden/>{PHASES[phase]}</small>
+    <CardHeader id={id} title={title} actions={menu.actions}><span className="card-icon" aria-hidden>▥</span><CardTitle title={title} editing={renaming} onEditing={setRenaming} onRename={next => context.rename(id, next)}/><small className="card-state"><i className={`state-dot tone-${TONES[phase]}`} aria-hidden/>{PHASES[phase]}</small>
       {componentId && indicators.exposed && <button className="nodrag component-indicator" aria-label={indicators.exposed} title={indicators.exposed} {...indicatorEvents}><span aria-hidden>◈</span></button>}
       {componentId && indicators.messages && <button className="nodrag component-indicator" aria-label={indicators.messages} title={indicators.messages} {...indicatorEvents}><span aria-hidden>✉</span></button>}
       {status && status.grants.length > 0 && <button className="nodrag component-grants-open" onClick={() => openDialog('grants')}>Permissões</button>}</CardHeader>

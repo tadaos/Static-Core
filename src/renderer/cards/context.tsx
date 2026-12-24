@@ -39,12 +39,13 @@ function Tags({ id }: { id: string }) {
   const tags = useContext(GridTags)?.(id) ?? []
   return tags.length ? <span className="link-tags" aria-label="Conexões">{tags.map(tag => <small key={tag.text} className="link-tag" title={tag.title}>{tag.text}</small>)}</span> : null
 }
-export function CardHeader({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+// actions: the active card's own (useCardMenu), last at the right.
+export function CardHeader({ id, title, actions, children }: { id: string; title: string; actions?: ReactNode; children: ReactNode }) {
   const maximize = useContext(Maximize)
-  if (!maximize) return <header>{children}</header>
+  if (!maximize) return <header>{children}{actions}</header>
   const on = maximize.maximized === id
   return <header className="nopan" onDoubleClick={event => { if (ignoresDoubleClick(event.target)) return; event.stopPropagation(); maximize.toggle(id) }}>{children}<Tags id={id}/>
-    <button className="card-maximize nodrag" aria-pressed={on} aria-label={`${on ? 'Restaurar' : 'Maximizar'} ${title}`} title={on ? 'Restaurar (duplo clique no cabeçalho)' : 'Maximizar (duplo clique no cabeçalho)'} onClick={() => maximize.toggle(id)}>⤢</button></header>
+    <button className="card-maximize nodrag" aria-pressed={on} aria-label={`${on ? 'Restaurar' : 'Maximizar'} ${title}`} title={on ? 'Restaurar (duplo clique no cabeçalho)' : 'Maximizar (duplo clique no cabeçalho)'} onClick={() => maximize.toggle(id)}>⤢</button>{actions}</header>
 }
 export function Shield({ active }: { active: boolean }) { return active ? null : <div className="card-shield" aria-hidden="true"/> }
 

@@ -2,7 +2,7 @@ import { useContext, useEffect, useState, useSyncExternalStore, type ComponentTy
 import type { NodeProps } from '@xyflow/react'
 import { api } from '../api'
 import { CardTitle } from '../card-title'
-import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
+import { useCardMenu } from '../menus/CardToolbar'
 import { unloadBlock, unloaded } from '../unload'
 import { CardHeader, Context, Ports, useDropTarget, useVisible } from './context'
 import { useInView } from './on-screen'
@@ -39,12 +39,10 @@ function UnloadedCard({ id, data, type, selected }: NodeProps) {
   const [renaming, setRenaming] = useState(false)
   // A File's association is main's: it goes first, as in the File card.
   const remove = async () => { try { if (file) await api.fileRemove({ workspaceId: context.workspace, nodeId: id }); await context.remove(id) } catch (error) { context.error(String(error)) } }
-  const card = { id, title, end: { label: 'Remover' as const, confirm: true, run: () => void remove() }, onRename: () => setRenaming(true), duplicable: !file }
-  const menu = useCardMenu(card)
+  const menu = useCardMenu({ id, title, active: selected, end: { label: 'Remover', confirm: true, run: () => void remove() }, onRename: () => setRenaming(true), duplicable: !file })
   return <article className={`card unloaded${useDropTarget(id) ? ' drop-target' : ''}`} onContextMenu={event => menu.show(event)}>
     {menu.element}
-    <CardToolbar {...card} active={selected}/>
-    <CardHeader id={id} title={title}><CardTitle title={title} editing={renaming} onEditing={setRenaming} onRename={next => context.rename(id, next)}/><small className="card-state"><i className="state-dot tone-muted" aria-hidden/>descarregado</small></CardHeader>
+    <CardHeader id={id} title={title} actions={menu.actions}><CardTitle title={title} editing={renaming} onEditing={setRenaming} onRename={next => context.rename(id, next)}/><small className="card-state"><i className="state-dot tone-muted" aria-hidden/>descarregado</small></CardHeader>
     <Ports/>
     <div className="card-body"><button className="nodrag" onClick={() => unloaded.load(id)}>Descarregado — clique para recarregar</button></div>
   </article>

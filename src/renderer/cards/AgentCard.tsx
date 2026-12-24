@@ -1,7 +1,7 @@
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { useStoreApi, type NodeProps } from '@xyflow/react'
 import { CardTitle } from '../card-title'
-import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
+import { useCardMenu } from '../menus/CardToolbar'
 import { useContextMenu, type MenuEntry } from '../menus/ContextMenu'
 import { ago } from '../inbox/model'
 import { reportAgent } from '../agent-count'
@@ -390,10 +390,12 @@ function AgentConversation({ id, data, active, config, card, linesOpen, setLines
   }
   // No confirmation here: closing deletes nothing, and context.remove asks by itself when a conversation is working or waiting.
   const end = { label: 'Remover' as const, run: () => void context.remove(id) }
-  const menu = useCardMenu({ id, title: String(data.title), end, onRename: () => setRenaming(true), onOptions: () => setSettings(true) })
+  const menu = useCardMenu({ id, title: String(data.title), active, end, onRename: () => setRenaming(true), onOptions: () => setSettings(value => !value), own: () => entriesMenu,
+    actions: stoppable ? [{ label: 'Interromper', title: 'Interrompe o turno do agente e o que ele delegou', run: interrupt, bar: true }] : [] })
   const entriesMenu: MenuEntry[] = [
     { label: 'Interromper turno', hint: 'Também para os subagentes e tarefas que ele delegou', disabled: !stoppable, onSelect: interrupt },
-    { label: 'Nova conversa', hint: 'Com o mesmo CLI, modelo e permissões; a atual continua na lista', disabled: !config, onSelect: newConversation }
+    { label: 'Nova conversa', hint: 'Com o mesmo CLI, modelo e permissões; a atual continua na lista', disabled: !config, onSelect: newConversation },
+    ...(lineCount > 0 ? [{ label: `Linhagem · ${lineCount}`, hint: 'Tudo o que esta conversa já invocou', onSelect: () => setLinesOpen(true) }] : [])
   ]
   const [tone, label] = STATES[now.state]
   const title = (agent: string) => childLabel(view.state, agent) ?? engine.title(agent)
@@ -510,9 +512,7 @@ function AgentConversation({ id, data, active, config, card, linesOpen, setLines
   const current = lines.filter(entry => entry.running || !entry.earlier), earlier = lines.filter(entry => !entry.running && entry.earlier)
   return <div className="agent-shown" onContextMenu={event => menu.show(event, entriesMenu)}>
     {menu.element}
-    <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)} onOptions={() => setSettings(value => !value)}
-      actions={stoppable ? [{ label: 'Interromper', title: 'Interrompe o turno do agente e o que ele delegou', run: interrupt }] : []}/>
-    <CardHeader id={id} title={String(data.title)}><span className="card-icon" aria-hidden>✦</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
+    <CardHeader id={id} title={String(data.title)} actions={menu.actions}><span className="card-icon" aria-hidden>✦</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
       <WorktreeBadge workspace={context.workspace} cwd={config?.cwd}/><small className="card-state"><i className={`state-dot tone-${tone}`} aria-hidden/>{label}{config && ` · ${config.adapter}${config.model ? ` ${config.model}` : ''}`}</small>
       {lineCount > 0 && <button className="nodrag" aria-expanded={linesOpen} title="Tudo o que esta conversa já invocou" onClick={() => setLinesOpen(!linesOpen)}>Linhagem · {lineCount}</button>}</CardHeader>
     <div className="agent-main">

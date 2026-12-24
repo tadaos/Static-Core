@@ -650,7 +650,7 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
     </div></ViewportPortal>}
     {grid && root && maximized === null && <ViewportPortal><GridEmpty cells={all} selected={selectedCell} onSelect={cell => { setActive(null); selectEmpty(cell) }} onCreate={(kind, cell) => { selectEmpty(cell); createIn(kind, cell) }}/></ViewportPortal>}
     {/* G4: the bottom bar, for the selected cell: new empty cells around it, Tirar da grade, Remover célula, and the
-        active card's own menu (CardToolbar renders into it). */}
+        active card's own menu (useCardMenu renders into it). */}
     {grid && maximized === null && selectedCell !== null && <Panel position="bottom-center" className="grid-bar nodrag nopan">
       <div role="toolbar" aria-label="Célula da grade" title="Ctrl+Alt+setas: célula vizinha · Ctrl+Alt+Shift+setas: trocar com ela"
         aria-keyshortcuts="Control+Alt+ArrowLeft Control+Alt+ArrowRight Control+Alt+ArrowUp Control+Alt+ArrowDown Control+Alt+Shift+ArrowLeft Control+Alt+Shift+ArrowRight Control+Alt+Shift+ArrowUp Control+Alt+Shift+ArrowDown">

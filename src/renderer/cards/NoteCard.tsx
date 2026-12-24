@@ -4,7 +4,8 @@ import type { NodeProps } from '@xyflow/react'
 import type { DesktopApi } from '../../../packages/protocol'
 import { api } from '../api'
 import { CardTitle } from '../card-title'
-import { CardToolbar, useCardMenu } from '../menus/CardToolbar'
+import { useCardMenu } from '../menus/CardToolbar'
+import type { MenuEntry } from '../menus/ContextMenu'
 import { CardHeader, Context, Ports, Shield, useDropTarget, type CardBodyProps } from './context'
 
 export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBodyProps) {
@@ -110,12 +111,12 @@ export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBod
   }
   const end = { label: 'Remover' as const, confirm: true, run: () => void context.remove(id) }
   // The right-click menu: the note's text first (Copiar conteúdo, as in the Maestri), then the card's actions.
-  const menu = useCardMenu({ id, title: String(data.title), end, onRename: () => setRenaming(true) })
+  const textEntries = (): MenuEntry[] => [{ label: 'Copiar conteúdo', disabled: !text, onSelect: () => void navigator.clipboard.writeText(text).catch(() => {}) }]
+  const menu = useCardMenu({ id, title: String(data.title), active, end, onRename: () => setRenaming(true), own: textEntries })
   return <article className={`card note${dropTarget ? ' drop-target' : ''}`} data-color={typeof data.color === 'string' && data.color ? data.color : undefined}
-    onContextMenu={event => menu.show(event, [{ label: 'Copiar conteúdo', disabled: !text, onSelect: () => void navigator.clipboard.writeText(text).catch(() => {}) }])}>
+    onContextMenu={event => menu.show(event, textEntries())}>
     {menu.element}
-    <CardToolbar id={id} title={String(data.title)} active={active} end={end} onRename={() => setRenaming(true)}/>
-    <CardHeader id={id} title={String(data.title)}><span className="card-icon" aria-hidden>≡</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/> <button type="button" className="nodrag note-mode" aria-pressed={mode === 'edit'} title={mode === 'edit' ? 'Voltar a Ler (Esc)' : 'Editar (duplo clique no texto)'} onClick={() => mode === 'edit' ? toRead() : toEdit()}>{mode === 'edit' ? 'Ler' : 'Editar'}</button> <small className="card-state" title={conflict ? 'Conflito de revisão' : saving ? 'Salvando' : 'Salvo'}><i className={`state-dot tone-${conflict ? 'error' : saving ? 'progress' : 'ok'}`} aria-hidden/>r{revision}</small></CardHeader>{ports}
+    <CardHeader id={id} title={String(data.title)} actions={menu.actions}><span className="card-icon" aria-hidden>≡</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/> <button type="button" className="nodrag note-mode" aria-pressed={mode === 'edit'} title={mode === 'edit' ? 'Voltar a Ler (Esc)' : 'Editar (duplo clique no texto)'} onClick={() => mode === 'edit' ? toRead() : toEdit()}>{mode === 'edit' ? 'Ler' : 'Editar'}</button> <small className="card-state" title={conflict ? 'Conflito de revisão' : saving ? 'Salvando' : 'Salvo'}><i className={`state-dot tone-${conflict ? 'error' : saving ? 'progress' : 'ok'}`} aria-hidden/>r{revision}</small></CardHeader>{ports}
     <div className="card-body">{mode === 'edit'
       ? <textarea ref={field} className="nodrag nowheel" value={text} onChange={e => edit(e.target.value)} onBlur={save} placeholder="Nota em Markdown" aria-label="Conteúdo da nota"
           onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); toRead() } }}/>
