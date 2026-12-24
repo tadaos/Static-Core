@@ -24,10 +24,9 @@ export class Requests {
     const legacy = db.prepare("SELECT id,delivery_state,outcome FROM agent_requests WHERE delivery_phase='queued' AND delivery_state!='queued'").all() as { id: string; delivery_state: string; outcome: string }[]
     const updatePhase = db.prepare('UPDATE agent_requests SET delivery_phase=? WHERE id=?')
     for (const row of legacy) updatePhase.run(migrateDelivery(row.delivery_state, row.outcome), row.id)
-    // Nothing is resumed on restart, including what an earlier version held for an agent's resume (restart_hold): what
+    // Nothing is resumed on restart: what
     // was never handed over failed, the rest is uncertain.
-    db.exec(`UPDATE agent_requests SET restart_hold=NULL WHERE restart_hold IS NOT NULL;
-      UPDATE agent_requests SET
+    db.exec(`UPDATE agent_requests SET
       outcome=CASE WHEN delivery_phase='queued' THEN 'failed' ELSE 'unknown' END,
       reason=CASE WHEN delivery_phase='queued' THEN 'target_exited' ELSE 'app_restarted' END
       WHERE outcome IN ('pending','unknown');

@@ -9,7 +9,7 @@ const fileCommentsSchema = `CREATE TABLE IF NOT EXISTS file_comments (
 CREATE INDEX IF NOT EXISTS file_comments_card_order ON file_comments(workspace_id,node_id,created_at,id);`
 export function migrate(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as {user_version:number}).user_version
-  if(version>20) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
+  if(version>21) throw new Error('Banco de uma versão mais recente; use o aplicativo correspondente')
   db.exec('PRAGMA foreign_keys=ON')
   if(version<5) migrateV5(db)
   // v6 (A4): a closed workspace keeps its data, off the sidebar and the boot.
@@ -163,6 +163,15 @@ export function migrate(db: DatabaseSync) {
       db.exec(`CREATE TABLE IF NOT EXISTS agent_conversations(id TEXT PRIMARY KEY,workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,node_id TEXT,current INTEGER NOT NULL DEFAULT 0,engine_agent TEXT NOT NULL UNIQUE,settings TEXT NOT NULL,title TEXT,renamed INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,used_at INTEGER,deleted_at INTEGER);
         CREATE INDEX IF NOT EXISTS agent_conversations_card ON agent_conversations(workspace_id,node_id);
         PRAGMA user_version=20; COMMIT;`)
+    } catch (error) { db.exec('ROLLBACK'); throw error }
+  }
+  // v21: what the agents in terminals and the credential profiles left behind, with no reader since their removal.
+  if (version < 21) {
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.exec('DROP TABLE IF EXISTS delivery_resolutions; DROP TABLE IF EXISTS role_preferences; DROP TABLE IF EXISTS component_credential_profiles; DROP TABLE IF EXISTS component_credentials;')
+      if ((db.prepare('PRAGMA table_info(agent_requests)').all() as {name:string}[]).some(c=>c.name==='restart_hold')) db.exec('ALTER TABLE agent_requests DROP COLUMN restart_hold')
+      db.exec('PRAGMA user_version=21; COMMIT;')
     } catch (error) { db.exec('ROLLBACK'); throw error }
   }
 }

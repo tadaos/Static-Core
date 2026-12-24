@@ -24,14 +24,11 @@ describe('workspaces (A4)', () => {
     request('r-bound-a', randomUUID(), JSON.stringify({ workspaceId: a.id, nodeId: node }))
     request('r-legacy-a', session, null)
     request('r-b', other, JSON.stringify({ workspaceId: b.id, nodeId: randomUUID() }))
-    store.db.prepare("INSERT INTO delivery_resolutions VALUES('res','r-bound-a','{}','desktop','{}')").run()
-    store.db.prepare("INSERT INTO role_preferences VALUES(?,'claude','r')").run(a.id)
-    store.db.prepare("INSERT INTO role_preferences VALUES(?,'claude','r')").run(b.id)
     expect(() => store.remove(a.id)).toThrow('Feche o projeto')
     store.setClosed(a.id, true); store.remove(a.id)
     expect(() => store.workspace(a.id)).toThrow('Workspace inexistente')
     const count = (sql: string) => (store.db.prepare(sql).get() as { n: number }).n
-    expect([count('SELECT count(*) n FROM notes'), count('SELECT count(*) n FROM agent_requests'), count('SELECT count(*) n FROM delivery_resolutions'), count('SELECT count(*) n FROM role_preferences')]).toEqual([1, 1, 0, 1])
+    expect([count('SELECT count(*) n FROM notes'), count('SELECT count(*) n FROM agent_requests')]).toEqual([1, 1])
     expect(store.workspace(b.id).layout.nodes).toEqual([])
   })
   it('a card id both layouts have (a copied layout) keeps the other workspace’s requests', () => {

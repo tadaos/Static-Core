@@ -44,13 +44,12 @@ describe('requests to agent cards', () => {
     expect(requests.engineFailed(failed.id, 'engine_task_failed', 'why')).toMatchObject({ outcome: 'failed', reason: 'engine_task_failed', result: 'why' })
   })
   it('closes at boot what an earlier version left open for agents in terminals, held requests included', () => {
-    const { db } = open(), hold = JSON.stringify({ provider: 'claude', providerId: randomUUID(), originNode: null })
-    const add = (id: string, state: string, phase: string, held: string | null = null) =>
-      db.prepare("INSERT INTO agent_requests(id,origin,target,body,body_hash,delivery_state,delivery_phase,outcome,created_at,restart_hold) VALUES(?,'a','b','x','x',?,?,'pending',1,?)").run(id, state, phase, held)
-    add('queued-one', 'queued', 'queued'); add('held-one', 'queued', 'queued', hold); add('typing-one', 'queued', 'attempting'); add('sent-one', 'submitted', 'confirmed'); add('v4-one', 'injected_unconfirmed', 'queued')
+    const { db } = open()
+    const add = (id: string, state: string, phase: string) =>
+      db.prepare("INSERT INTO agent_requests(id,origin,target,body,body_hash,delivery_state,delivery_phase,outcome,created_at) VALUES(?,'a','b','x','x',?,?,'pending',1)").run(id, state, phase)
+    add('queued-one', 'queued', 'queued'); add('held-one', 'queued', 'queued'); add('typing-one', 'queued', 'attempting'); add('sent-one', 'submitted', 'confirmed'); add('v4-one', 'injected_unconfirmed', 'queued')
     const requests = new Requests(db)
     expect(['queued-one', 'held-one', 'typing-one', 'sent-one', 'v4-one'].map(id => { const row = requests.get(id); return [row.outcome, row.delivery_phase, row.reason] })).toEqual([
       ['failed', 'failed', 'target_exited'], ['failed', 'failed', 'target_exited'], ['unknown', 'unknown', 'app_restarted'], ['unknown', 'confirmed', 'app_restarted'], ['unknown', 'unknown', 'app_restarted']])
-    expect(db.prepare('SELECT count(*) AS n FROM agent_requests WHERE restart_hold IS NOT NULL').get()).toEqual({ n: 0 })
   })
 })

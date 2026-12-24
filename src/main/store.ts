@@ -71,14 +71,11 @@ export class Store {
     const mine = `json_extract(target_binding,'$.workspaceId')=?`
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      this.db.prepare(`DELETE FROM delivery_resolutions WHERE request_id IN (SELECT id FROM agent_requests WHERE ${mine})`).run(id)
       this.db.prepare(`DELETE FROM agent_requests WHERE ${mine}`).run(id)
       for (const card of ids) {
-        this.db.prepare('DELETE FROM delivery_resolutions WHERE request_id IN (SELECT id FROM agent_requests WHERE origin=? OR target=?)').run(card, card)
         this.db.prepare('DELETE FROM agent_requests WHERE origin=? OR target=?').run(card, card)
       }
       this.db.prepare('DELETE FROM notes WHERE workspace_id=?').run(id)
-      this.db.prepare('DELETE FROM role_preferences WHERE workspace_id=?').run(id)
       this.db.prepare('DELETE FROM workspaces WHERE id=?').run(id)
       this.db.exec('COMMIT')
     } catch (error) { this.db.exec('ROLLBACK'); throw error }
