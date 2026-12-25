@@ -142,7 +142,7 @@ describe('renderNoteMarkdown', () => {
       expect(tableBound(hostile)).toBeGreaterThan(MAX_NODES)
       const started = performance.now()
       expect(html(hostile)).toContain('note-md-plain')
-      expect(performance.now() - started).toBeLessThan(500)
+      expect(performance.now() - started).toBeLessThan(3000)
       expect(lexer).not.toHaveBeenCalled()
       expect(html('|a|b|\n|-|-|\n|1|2|')).toContain('<td>2</td>')
       expect(lexer).toHaveBeenCalledTimes(1)

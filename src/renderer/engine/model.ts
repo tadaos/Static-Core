@@ -224,8 +224,12 @@ export const messageLabel = (message: MessageRecord) => message.auto === 'compac
 export const messageText = (message: MessageRecord) => message.origin === undefined ? message.text : message.text.replace(/^\[stcore kind=\w+\][^\n]*\n/, '')
 // The tools whose call is shown as the message it sends (relay is the engine's own MCP server).
 const RELAY_SENDS = /^mcp__(relay__(ask|send|delegate)|stcore__agent_(spawn|ask))$/
-export function conversation(state: EngineState, name: string, limit = 300): Entry[] {
-  if (!name) return []
+export const PAGE = 300
+export const conversation = (state: EngineState, name: string, limit = PAGE): Entry[] => conversationPage(state, name, limit).entries
+// The last `limit` of them, and how many came before (every tool call and reasoning counts, so a long turn alone may
+// push out the request that started it): the card says so and shows more when asked.
+export function conversationPage(state: EngineState, name: string, limit = PAGE): { entries: Entry[]; earlier: number } {
+  if (!name) return { entries: [], earlier: 0 }
   const view = currentView(state, name)
   const told = (message: MessageRecord) => ({ kind: 'message' as const, messageId: message.id, from: message.origin ?? message.from, origin: messageOrigin(message), label: messageLabel(message), text: messageText(message) })
   const entries: (Entry & { id: number })[] = []
@@ -260,7 +264,7 @@ export function conversation(state: EngineState, name: string, limit = 300): Ent
   }
   for (const turn of state.turns.values()) if (turn.agent === name && turn.failure && view.turnIn(turn)) entries.push({ key: `t${turn.id}`, id: turn.id, ts: turn.endedAt ?? turn.startedAt, kind: 'problem', text: turn.text ?? '', turn })
   const at = (entry: Entry) => entry.kind === 'request' && entry.request.status === 'pending' ? Number.MAX_VALUE : entry.ts
-  return entries.sort((a, b) => at(a) - at(b) || RANK[a.kind] - RANK[b.kind] || a.id - b.id).slice(-limit).map(({ id: _id, ...entry }) => entry as Entry)
+  return { earlier: Math.max(0, entries.length - limit), entries: entries.sort((a, b) => at(a) - at(b) || RANK[a.kind] - RANK[b.kind] || a.id - b.id).slice(-limit).map(({ id: _id, ...entry }) => entry as Entry) }
 }
 // What the agent said and did in its turns, or, with `parent`, what the subagent of its CLI that this call started did.
 function worked(state: EngineState, name: string, inTurn: (turn: number, ts: number) => boolean, parent?: string) {

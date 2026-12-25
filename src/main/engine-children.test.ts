@@ -1,10 +1,11 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Engine, startServer, type AgentAdapter, type SessionInput, type TurnResult } from 'staticrelay'
 import { Store } from './store'
+import { removeTemp } from './test-temp'
 import { Requests } from './requests'
 import { SessionRegistry } from './session-registry'
 import { edgeConnections } from './connections'
@@ -42,7 +43,7 @@ async function setup() {
     }
   })
   const workDir = mkdtempSync(join(tmpdir(), 'stcore-engine-'))
-  cleanup.push(() => rmSync(workDir, { recursive: true, force: true }))
+  cleanup.push(() => removeTemp(workDir))
   const engine = new Engine({ approvals: true, workDir })
   await engine.start()
   const server = await startServer(engine, { token: 'secret', adapters: { claude: () => adapter('claude'), codex: () => adapter('codex') } })

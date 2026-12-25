@@ -141,6 +141,13 @@ it('watches only the item on screen and tells when its file changes', async () =
   t.itemChanged.mockClear()
   await t.show({ name: 'Vitrine', items: [{ path: 'a.html' }] })
   expect(t.itemChanged).toHaveBeenCalledWith({ ...ref, itemId: a.id, missing: false })
+  // Changed and shown again: one reload, not a second one from the next look at the file.
+  await t.showcases.check()
+  t.itemChanged.mockClear()
+  writeFileSync(a.path, '<p>uma versão nova')
+  await t.show({ name: 'Vitrine', items: [{ path: 'a.html' }] })
+  await t.showcases.check()
+  expect(t.itemChanged).toHaveBeenCalledOnce()
   await t.showcases.shown({ ...ref, itemId: null })
   t.itemChanged.mockClear()
   writeFileSync(a.path, '<p>mais outro texto')
@@ -173,7 +180,7 @@ it('leaves nothing of a card removed by either side, or of a removed project, an
 
 it('works from the worktree of the conversation too', async () => {
   const t = setup(), tree = realpathSync.native(mkdtempSync(join(tmpdir(), 'stcore-showcase-tree-')))
-  cleanup.push(() => rmSync(tree, { recursive: true, force: true }))
+  cleanup.push(() => rmSync(tree, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   mkdirSync(join(tree, 'sub')); writeFileSync(join(tree, 'sub', 'x.html'), 'x')
   await expect(t.show({ items: [{ path: join(tree, 'sub', 'x.html') }] })).rejects.toThrow('Outside the project')
   const showcases = new Showcases({ store: t.store, registry: t.registry, requests: t.requests, dispatcher: t.dispatcher, folder: () => tree, changed() {}, itemChanged() {}, prune() {} })

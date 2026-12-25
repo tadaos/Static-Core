@@ -1,18 +1,25 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { copyFile, link, mkdtemp, open, readFile, readdir, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import { watch, type FSWatcher } from 'node:fs'
+import { mkdir, mkdtemp, open, readFile, readdir, rename, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { expect, it, vi } from 'vitest'
-import { FILE_MAX_BYTES, FILE_PROPOSAL_AUTHOR_LIMIT, FileState, type XlsxDiff } from '../../../packages/protocol/file'
+import { FILE_MAX_BYTES, FileState, type XlsxDiff } from '../../../packages/protocol/file'
 import { Store } from '../store'
+import { removeTemp } from '../test-temp'
 import { inspectLocal, localPath, selectedSource, validateSelection } from './paths'
 import { FileRecords, reconcileFileCards } from './records'
 import { FileCards } from './service'
 import { FileSnapshots } from './snapshots'
 import { WindowsFileCopy, type FileCopyHelper } from './windows-copy'
 import { FileProposals } from './proposals'
-import type { FileExtractor } from './extractor'
-import { prepareWorkRoot } from './work-root'
+
+// The real watch, recorded.
+vi.mock('node:fs', async original => {
+  const actual = await original<typeof import('node:fs')>()
+  return { ...actual, watch: vi.fn(actual.watch) }
+})
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const fallback = () => ({ close: vi.fn(), run: vi.fn<FileCopyHelper['run']>().mockResolvedValue('unavailable') })
@@ -34,7 +41,7 @@ async function fixtureWithHelper<H extends FileCopyHelper>(helper: H) {
     const result = cards.create({ workspaceId: workspace.id, position: { x: 1, y: 2 } }, selectedSource(path))
     return { ...result, ref: { workspaceId: workspace.id, nodeId: result.node.id } }
   }
-  const dispose = async () => { cards.close(); store.close(); await rm(root, { recursive: true, force: true, maxRetries: 3 }) }
+  const dispose = async () => { cards.close(); store.close(); removeTemp(root) }
   return { store, workspace, records, source, root, cache, snapshots, cards, create, dispose, changed, revoke, helper, validate }
 }
 
@@ -201,58 +208,66 @@ it.runIf(process.platform === 'win32')('copies through the persistent Windows he
     const copy = await open(target, 'r')
     try { expect(await copy.readFile('utf8')).toBe('texto correto') }
     finally { await copy.close() }
-  } finally { helper.close(); await rm(root, { recursive: true, force: true, maxRetries: 3 }) }
+  } finally { helper.close(); removeTemp(root) }
 }, 20000)
 
-it('keeps a frozen proposal across a source refresh, exports exclusively and follows the saved copy on request', async () => {
+it('stops watching a deleted folder, says once that the file is gone and watches again when the folder is back', async () => {
+  const f = await fixture()
+  try {
+    const folder = join(f.root, 'pasta'), source = join(folder, 'notas.txt')
+    await mkdir(folder)
+    await writeFile(source, 'primeira versão')
+    const { ref } = f.create(source)
+    await f.cards.refresh(ref)
+    const armed = () => vi.mocked(watch).mock.calls.flatMap(([path], index) => path === folder ? [vi.mocked(watch).mock.results[index].value as FSWatcher] : [])
+    await vi.waitFor(() => expect(armed()).toHaveLength(1))
+    const closed = vi.fn()
+    armed()[0].on('close', closed)
+    f.changed.mockClear()
+    removeTemp(folder)
+    await vi.waitFor(() => expect(f.cards.state(ref)).toMatchObject({ status: 'missing' }), { timeout: 3000 })
+    await vi.waitFor(() => expect(closed).toHaveBeenCalled(), { timeout: 3000 })
+    await delay(300)
+    expect(f.changed).toHaveBeenCalledTimes(1)
+    f.cards.revalidate()
+    await delay(100)
+    expect(armed()).toHaveLength(1)
+    await mkdir(folder)
+    await writeFile(source, 'segunda versão')
+    f.cards.revalidate()
+    await vi.waitFor(() => expect(armed()).toHaveLength(2))
+    await vi.waitFor(() => expect(f.cards.state(ref)).toMatchObject({ status: 'changed' }), { timeout: 3000 })
+    await rename(source, join(folder, 'outro.txt'))
+    await vi.waitFor(() => expect(f.cards.state(ref)).toMatchObject({ status: 'missing' }), { timeout: 3000 })
+  } finally { await f.dispose() }
+}, 20000)
+
+it('keeps a saved proposal across a source refresh, exports exclusively and follows the saved copy on request', async () => {
   const f = await fixtureWithHelper(new WindowsFileCopy())
-  const root = await prepareWorkRoot(f.root, f.workspace.id)
-  const actor = { workspaceId: f.workspace.id, agentId: randomUUID(), generation: 1 }
-  const grant = vi.fn<() => { root: string; author: { id: string; name: string } } | undefined>(
-    () => ({ root, author: { id: actor.agentId, name: 'Terminal' } }))
-  const extractor = { validateProposal: vi.fn(async () => {}) }
   const revokeView = vi.fn()
   const proposals = new FileProposals({
-    cards: f.cards, snapshots: f.snapshots, extractor, grant, revokeView,
+    cards: f.cards, snapshots: f.snapshots, revokeView,
     previewRoot: join(f.root, 'previews'), publishWindows: f.helper.publish.bind(f.helper)
   })
   try {
     const { ref } = f.create()
     const initial = await f.cards.refresh(ref)
-    if (process.platform === 'win32') await writeFile(f.source + ':Zone.Identifier', '[ZoneTransfer]\r\nZoneId=3\r\n')
-    const edit = async (input?: { path: string; summary?: string }) => {
-      let result
-      await vi.waitFor(() => {
-        result = proposals.edit(actor, ref, input, () => true)
-        expect(result).not.toMatchObject({ status: 'processing' })
-      }, { timeout: 10000 })
-      return result! as ReturnType<typeof proposals.edit>
-    }
-    grant.mockReturnValueOnce(undefined)
-    expect(await edit()).toMatchObject({ error: 'work_root_not_granted', hint: expect.stringContaining('Reinicie') })
-    const copy = await edit()
-    expect(copy).toMatchObject({ ok: true, path: expect.stringContaining(root), revision: initial.revision?.hash })
-    if (!copy.ok || !('path' in copy)) throw new Error('copy failed')
-    expect(await readFile(copy.path, 'utf8')).toBe('primeira versão')
-    expect(await edit({ path: f.source })).toMatchObject({ error: 'file_invalid_path' })
-    const alias = join(copy.path, '..', 'alias.txt')
-    await link(f.source, alias)
-    expect(await edit({ path: alias })).toMatchObject({ error: 'file_invalid_path' })
-    await writeFile(copy.path, 'proposta pronta')
+    const zone = Buffer.from('[ZoneTransfer]\r\nZoneId=3\r\n').toString('base64')
+    // As a version that still created proposals left it: the snapshot beside the others, the row in the card.
+    const proposed = join(f.root, 'proposta.txt')
+    await writeFile(proposed, 'proposta pronta')
+    const stage = await f.snapshots.capture(proposed, new AbortController().signal)
+    await f.snapshots.install(ref, stage, 'proposal-')
+    await f.snapshots.discard(stage)
+    const xlsxDiff: XlsxDiff = { total: 0, truncated: false, changes: [] }
+    f.cards.updateProposals(ref, [{ id: randomUUID(), hash: stage.hash, bytes: stage.bytes, format: 'txt', base: initial.revision!.hash,
+      summary: 'Emenda', author: { id: randomUUID(), name: 'Terminal' }, zone, source: f.source, workId: randomUUID(), workFile: 'trabalho.txt', xlsxDiff }])
     await writeFile(f.source, 'nova versão')
-    await f.cards.refresh(ref)
-    const proposed = await edit({ path: copy.path, summary: 'Emenda' })
-    expect(proposed).toMatchObject({ ok: true, proposal: { base: copy.revision, stale: true, summary: 'Emenda' } })
-    if (!proposed.ok || !('proposal' in proposed)) throw new Error('propose failed')
-    expect(await edit({ path: copy.path, summary: 'Emenda' })).toEqual(proposed)
-    await expect(readFile(copy.path)).rejects.toMatchObject({ code: 'ENOENT' })
-    const nextCopy = await edit()
-    expect(nextCopy).toMatchObject({ ok: true, path: expect.any(String) })
-    if (!nextCopy.ok || !('path' in nextCopy)) throw new Error('copy failed')
-    expect(nextCopy.path).not.toBe(copy.path)
-    expect(await readFile(nextCopy.path, 'utf8')).toBe('nova versão')
-    const input = { ...ref, proposalId: proposed.proposal.id }
-    expect(proposals.snapshot(ref, proposed.proposal.hash, input.proposalId)).toMatchObject({ format: 'txt' })
+    const proposal = (await f.cards.refresh(ref)).proposals![0]
+    expect(proposal).toMatchObject({ base: initial.revision!.hash, stale: true, summary: 'Emenda', xlsxDiff })
+    expect(proposal).not.toHaveProperty('source')
+    const input = { ...ref, proposalId: proposal.id }
+    expect(proposals.snapshot(ref, proposal.hash, input.proposalId)).toMatchObject({ format: 'txt' })
     const target = join(f.root, 'resultado.txt')
     await expect(proposals.save(input, async () => f.source)).rejects.toThrow('file_invalid_path')
     await writeFile(target, 'destino existente')
@@ -273,7 +288,7 @@ it('keeps a frozen proposal across a source refresh, exports exclusively and fol
     expect(launch).toHaveBeenCalledTimes(10)
     expect(await readFile(launch.mock.calls[0][0], 'utf8')).toBe('proposta pronta')
     f.cards.deactivate(ref.workspaceId)
-    expect(f.cards.state(ref)?.proposals).toMatchObject([proposed.proposal])
+    expect(f.cards.state(ref)?.proposals).toMatchObject([proposal])
     await proposals.follow({ ...ref, receipt: saved!.receipt })
     expect(f.records.get(ref)?.source_path).toBe(output)
     await proposals.discard(input)
@@ -284,133 +299,3 @@ it('keeps a frozen proposal across a source refresh, exports exclusively and fol
     await f.dispose()
   }
 }, 30000)
-
-it('keeps one editable copy per agent and card without sharing an eight-copy quota', async () => {
-  const f = await fixture()
-  const root = await prepareWorkRoot(f.root, f.workspace.id)
-  const proposals = new FileProposals({
-    cards: f.cards, snapshots: f.snapshots, extractor: { validateProposal: vi.fn() },
-    grant: actor => ({ root, author: { id: actor.agentId, name: 'Terminal' } }), revokeView: vi.fn(),
-    previewRoot: join(f.root, 'previews'), publishWindows: vi.fn()
-  })
-  try {
-    const { ref } = f.create()
-    await f.cards.refresh(ref)
-    const agents = Array.from({ length: 9 }, () => ({ workspaceId: ref.workspaceId, agentId: randomUUID(), generation: 1 }))
-    const copy = (actor: typeof agents[number], card = ref) => vi.waitFor(() => {
-      const result = proposals.edit(actor, card, undefined, () => true)
-      expect(result).not.toMatchObject({ status: 'processing' })
-      if (!('path' in result)) throw new Error(JSON.stringify(result))
-      return result.path
-    })
-    const paths: string[] = []
-    for (const agent of agents) paths.push(await copy(agent))
-    const original = paths[0]
-    await writeFile(original, 'trabalho em andamento')
-    const replacement = await copy(agents[0])
-    expect(replacement).not.toBe(original)
-    await expect(readFile(original)).rejects.toMatchObject({ code: 'ENOENT' })
-    expect(await readFile(replacement, 'utf8')).toBe('primeira versão')
-    expect(await readFile(paths[8], 'utf8')).toBe('primeira versão')
-    const second = f.create().ref
-    await f.cards.refresh(second)
-    expect(await copy(agents[0], second)).not.toBe(replacement)
-    expect(await readdir(root)).toHaveLength(10)
-  } finally {
-    proposals.close()
-    await f.dispose()
-  }
-})
-
-it('validates XLSX proposals against the pinned base and publishes their cell diff in FileState', async () => {
-  const helper: FileCopyHelper = { close: vi.fn(), async run(source, target) {
-    if (target) await copyFile(source, target)
-    return 'ok'
-  } }
-  const f = await fixtureWithHelper(helper)
-  const root = await prepareWorkRoot(f.root, f.workspace.id)
-  const actor = { workspaceId: f.workspace.id, agentId: randomUUID(), generation: 1 }
-  const diff: XlsxDiff = { total: 1, truncated: false, changes: [{
-    sheet: 'Dados', cell: 'A1', before: { formula: null, savedValue: { type: 'number', text: '7' }, state: 'value' },
-    after: { formula: { text: '1+1', kind: 'normal' }, savedValue: null, state: 'formula_without_cached_value' },
-    recalculateOnOpen: true
-  }] }
-  const validateProposal = vi.fn<FileExtractor['validateProposal']>().mockImplementation(async (_revision, _signal, _open, { base }) => {
-    const handle = await base!.open()
-    try { expect(await handle.readFile('utf8')).toBe('revisão base') }
-    finally { await handle.close() }
-    return diff
-  })
-  const proposals = new FileProposals({
-    cards: f.cards, snapshots: f.snapshots, extractor: { validateProposal },
-    grant: () => ({ root, author: { id: actor.agentId, name: 'Terminal' } }), revokeView: vi.fn(),
-    previewRoot: join(f.root, 'previews'), publishWindows: vi.fn()
-  })
-  try {
-    const source = join(f.root, 'planilha.xlsx')
-    await writeFile(source, 'revisão base')
-    const { ref } = f.create(source)
-    const initial = await f.cards.refresh(ref)
-    const edit = (input?: { path: string }) => vi.waitFor(() => {
-      const result = proposals.edit(actor, ref, input, () => true)
-      expect(result).not.toMatchObject({ status: 'processing' })
-      return result
-    })
-    const copy = await edit()
-    if (!('path' in copy)) throw new Error('missing XLSX work copy')
-    await writeFile(source, 'outra revisão publicada')
-    await f.cards.refresh(ref)
-    await writeFile(copy.path, 'planilha proposta')
-    const proposed = await edit({ path: copy.path })
-    expect(validateProposal).toHaveBeenCalledWith({ format: 'xlsx', bytes: Buffer.byteLength('planilha proposta') },
-      expect.any(AbortSignal), expect.any(Function), { base: { bytes: initial.revision?.bytes, open: expect.any(Function) } })
-    expect(proposed).toMatchObject({ ok: true, proposal: { format: 'xlsx', stale: true, base: initial.revision?.hash, xlsxDiff: diff } })
-    expect(f.cards.state(ref)?.proposals).toMatchObject([{ xlsxDiff: diff }])
-    expect(f.changed).toHaveBeenLastCalledWith(expect.objectContaining({ proposals: [expect.objectContaining({ xlsxDiff: diff })] }))
-  } finally {
-    proposals.close()
-    await f.dispose()
-  }
-})
-
-it('sets a per-author proposal allowance and leaves other authors and human discard available', async () => {
-  const helper: FileCopyHelper = { close: vi.fn(), async run(source, target) {
-    if (target) await copyFile(source, target)
-    return 'ok'
-  } }
-  const f = await fixtureWithHelper(helper)
-  const root = await prepareWorkRoot(f.root, f.workspace.id)
-  const actor = { workspaceId: f.workspace.id, agentId: randomUUID(), generation: 1 }
-  const proposals = new FileProposals({
-    cards: f.cards, snapshots: f.snapshots, extractor: { validateProposal: vi.fn() },
-    grant: acting => ({ root, author: { id: acting.agentId, name: 'Terminal' } }), revokeView: vi.fn(),
-    previewRoot: join(f.root, 'previews'), publishWindows: vi.fn()
-  })
-  try {
-    const { ref } = f.create()
-    await f.cards.refresh(ref)
-    const edit = (acting: typeof actor, input?: { path: string }) => vi.waitFor(() => {
-      const result = proposals.edit(acting, ref, input, () => true)
-      expect(result).not.toMatchObject({ status: 'processing' })
-      return result
-    })
-    const propose = async (acting: typeof actor, text: string) => {
-      const copy = await edit(acting)
-      if (!('path' in copy)) throw new Error('missing work copy')
-      await writeFile(copy.path, text)
-      return edit(acting, { path: copy.path })
-    }
-    for (let index = 0; index < FILE_PROPOSAL_AUTHOR_LIMIT; index++) {
-      expect(await propose(actor, 'proposta ' + index)).toMatchObject({ ok: true, proposal: { author: { id: actor.agentId } } })
-    }
-    expect(await propose({ ...actor, generation: 2 }, 'excedente')).toMatchObject({ error: 'file_limit_exceeded' })
-    const other = { ...actor, agentId: randomUUID() }
-    expect(await propose(other, 'proposta de outro agente')).toMatchObject({ ok: true, proposal: { author: { id: other.agentId } } })
-    const first = f.cards.state(ref)!.proposals![0]
-    await proposals.discard({ ...ref, proposalId: first.id })
-    expect(await propose(actor, 'nova vaga')).toMatchObject({ ok: true, proposal: { author: { id: actor.agentId } } })
-  } finally {
-    proposals.close()
-    await f.dispose()
-  }
-})

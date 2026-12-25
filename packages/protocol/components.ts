@@ -696,7 +696,7 @@ export const ComponentRequest = z.discriminatedUnion('method', [
   request.extend({ method: z.literal('off'), params: z.object({ event: ComponentTopic }).strict() }).strict(),
   // v1.2: key and value are checked by the host's exposed state (closed errors, never a protocol detach), so the
   // schema only bounds their shape here.
-  request.extend({ method: z.literal('expose'), params: z.object({ key: z.string().max(256), value: z.unknown() }).strict() }).strict(),
+  request.extend({ method: z.literal('expose'), params: z.object({ key: z.string().max(256), value: z.unknown().optional() }).strict() }).strict(),
   request.extend({ method: z.literal('unexpose'), params: z.object({ key: z.string().max(256) }).strict() }).strict(),
   request.extend({ method: z.literal('expose.list'), params: empty }).strict()
 ])

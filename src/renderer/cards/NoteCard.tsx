@@ -3,6 +3,7 @@ import { imageDataUrl, renderNoteMarkdown, toggleTask, type NoteImages, type Not
 import type { NodeProps } from '@xyflow/react'
 import type { DesktopApi } from '../../../packages/protocol'
 import { api } from '../api'
+import { beforeClose } from '../before-close'
 import { CardTitle } from '../card-title'
 import { useCardMenu } from '../menus/CardToolbar'
 import type { MenuEntry } from '../menus/ContextMenu'
@@ -47,7 +48,11 @@ export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBod
     finally { savingRef.current = false; setSaving(false) }
   }) }
   const edit = (value: string) => { setText(value); clearTimeout(timer.current); timer.current = setTimeout(save, 500) }
-  useEffect(() => () => { clearTimeout(timer.current); if (textRef.current !== savedText.current) save() }, [])
+  // The app closing waits for what was typed and for a save on its way, also of a note that just left the screen.
+  useEffect(() => {
+    const forget = beforeClose(() => { save(); return chain.current })
+    return () => { clearTimeout(timer.current); if (textRef.current !== savedText.current) save(); void chain.current.finally(forget) }
+  }, [])
   // A write from outside (the note_write tool, D22) replaces the text when nothing here is waiting to be saved. The main
   // process announces it on note:changed (onNoteChanged); a newer revision in the card's data is taken the same way.
   const scroll = useRef<{ top: number; atEnd: boolean } | null>(null)

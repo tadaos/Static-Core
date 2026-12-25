@@ -1,5 +1,5 @@
 import { _electron as electron } from '@playwright/test'
-import { appendFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
@@ -84,6 +84,12 @@ const fixturePort = fixture.address().port
 // .cache may not exist yet (only a vitest run creates it otherwise).
 mkdirSync(resolve('.cache'), { recursive: true })
 const directory = mkdtempSync(resolve('.cache/smoke-'))
+// The folders of earlier runs. One still in use (a run at the same time) or held open stays for the next run.
+for (const entry of readdirSync(resolve('.cache'), { withFileTypes: true })) {
+  const old = resolve('.cache', entry.name)
+  if (!entry.isDirectory() || !entry.name.startsWith('smoke-') || old === directory) continue
+  try { rmSync(old, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) } catch { /* in use */ }
+}
 // Arquivo F1: a small valid PDF, one page per entry: its lines as Helvetica text, or (null) a filled rectangle with
 // no text at all, as a scanned page looks to the viewer.
 const pdfFixture = pages => {

@@ -68,6 +68,17 @@ export const conversations = {
   async interruptCard(nodeId: string) { await Promise.all(onCard(nodeId).map(row => interrupt(row.id))) }
 }
 
+// Something read from a card's conversations and what they are doing, read again only when one of its records or the
+// engine's view of one of its agents (engine.viewOf: also what its children do) is another: the engine speaks at every
+// step of every agent, and each reading goes through all it knows.
+export function cardReader<T>(nodeId: string, read: () => T): () => T {
+  let seen: unknown[] | undefined, value: T
+  return () => {
+    const own = onCard(nodeId), now = [...own, ...own.map(row => engine.viewOf(row.engineAgent))]
+    if (!seen || seen.length !== now.length || now.some((each, index) => each !== seen![index])) { seen = now; value = read() }
+    return value
+  }
+}
 // A list is the same array until something in it changes.
 const kept = new Map<string, { list: ConversationView[]; text: string }>()
 function stable(key: string, list: ConversationView[]) {

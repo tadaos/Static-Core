@@ -78,7 +78,9 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
   const [command, ...args] = argv
   const invoke = <T>(method: string, params: unknown) => call<T>(credentials, method, params)
   const required = (value: string|undefined, name: string) => { if (!value) throw new Error(`Missing ${name}`); return value }
-  const text = async (values: string[]) => values.length === 1 && values[0] === '-' ? plainText(await io.readStdin()) : values.join(' ')
+  const text = async (values: string[], normalize = plainText) => values.length === 1 && values[0] === '-' ? normalize(await io.readStdin()) : values.join(' ')
+  // A note is never typed anywhere: its tabs are content (as note edit takes them), only the line ends are normalized.
+  const noteText = (values: string[]) => text(values, value => value.replace(/\r\n/g, '\n'))
   if (command === 'list') {
     if (args.length && (args.length !== 1 || args[0] !== '--json')) throw new Error('Usage: stcore list [--json]')
     return invoke('list',{})
@@ -137,7 +139,7 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
     if (action === 'create') {
       const at = args.indexOf('--name'), name = at < 0 ? undefined : required(args[at+1],'--name')
       if (at >= 0) args.splice(at,2)
-      const created = await invoke<{name:string}>('note.create',{...(args.length ? {content:await text(args)} : {}),...(name ? {name} : {})})
+      const created = await invoke<{name:string}>('note.create',{...(args.length ? {content:await noteText(args)} : {}),...(name ? {name} : {})})
       return `Created note ${JSON.stringify(created.name)}. Use this exact name in later note commands.`
     }
     const noteId = required(args.shift(),'note name')
@@ -153,7 +155,7 @@ export async function runCommand(argv: string[], credentials: Credentials, call:
       // Scripts from before 5.62 pass the revision first: write <note> <revision> <text>.
       const revision = args.length > 1 && /^\d+$/.test(args[0]) ? Number(args.shift()) : undefined
       if (!args.length) throw new Error('Usage: stcore note write <note> <text|->')
-      await invoke('note.write',{noteId,content:await text(args),...(revision !== undefined ? {revision} : {})})
+      await invoke('note.write',{noteId,content:await noteText(args),...(revision !== undefined ? {revision} : {})})
       return 'OK'
     }
     if (action === 'edit') {

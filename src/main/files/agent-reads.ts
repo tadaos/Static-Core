@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import {
-  FILE_CLI_BYTES, FileCliCommentAdd, FileCliCommentList, FileCliInfo, FileCliPropose, FileCliRead, FileReadQuery, fileCliError, fileCliJson, officeStatusErrors,
+  FILE_CLI_BYTES, FileCliCommentAdd, FileCliCommentList, FileCliInfo, FileCliRead, FileReadQuery, fileCliError, fileCliJson, officeStatusErrors,
   XLSX_PAGE_CELLS, XLSX_READ_PART_BYTES, XlsxReadQuery, fileJsonString,
   type FileAnchor, type FileCliCard, type FileCliMethod, type FileCliResult, type FileReadItem, type XlsxCell
 } from '../../../packages/protocol/file'
@@ -19,7 +19,6 @@ type Dependencies = {
   live(actor: Actor): boolean
   connected(agentId: string, nodeId: string): boolean
   jobs: Pick<FileJobs, 'read'>
-  edit?(actor: Actor, ref: FileRef, input: { path: string; summary?: string; requestId?: string } | undefined, authorized: () => boolean): FileCliResult
   comment?(actor: Actor, ref: FileRef, input: FileCliCommentAdd | { from?: number }, authorized: () => boolean): FileCliResult
 }
 const defaultLimit = 20
@@ -56,10 +55,9 @@ export class FileAgentReads {
       return { ok: true, untrusted: true, files }
     }
     const read = method === 'file.read' ? FileCliRead.safeParse(input) : undefined
-    const proposal = method === 'file.propose' ? FileCliPropose.safeParse(input) : undefined
     const comment = method === 'file.comment.add' ? FileCliCommentAdd.safeParse(input)
       : method === 'file.comment.list' ? FileCliCommentList.safeParse(input) : undefined
-    const parsed = read ?? proposal ?? comment ?? FileCliInfo.safeParse(input)
+    const parsed = read ?? comment ?? FileCliInfo.safeParse(input)
     if (!parsed.success) return fileCliError('file_invalid_arguments')
     const { target } = parsed.data
     const byId = nodes.find(node => node.nodeId === target.toLowerCase())
@@ -71,8 +69,6 @@ export class FileAgentReads {
     const state = this.deps.state(ref)
     if (!state || !linked(node.nodeId)) return fileCliError('file_not_connected')
     const authorized = () => this.deps.live(actor) && linked(node.nodeId)
-    if (method === 'file.copy' || proposal?.success)
-      return this.deps.edit?.(actor, ref, proposal?.data, authorized) ?? fileCliError('file_failed')
     if (comment?.success)
       return this.deps.comment?.(actor, ref, comment.data, authorized) ?? fileCliError('file_failed')
     const info = { ok: true, untrusted: true, file: publicCard(node, state) } as const

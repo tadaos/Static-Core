@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises'
-import { DOMParser, XMLSerializer } from '@xmldom/xmldom'
+import { DOMParser } from '@xmldom/xmldom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import * as XLSX from 'xlsx'
-import { XLSX_DIFF_BYTES, XLSX_PAGE_CELLS, XLSX_READ_PART_BYTES, fileJsonString, type XlsxReadQuery } from '../../packages/protocol/file'
+import { XLSX_PAGE_CELLS, XLSX_READ_PART_BYTES, type XlsxReadQuery } from '../../packages/protocol/file'
 import { xlsxBounds } from '../../packages/protocol/xlsx-address'
 import { xlsx } from './xlsx'
 import { zipParts } from './test-zip'
@@ -36,10 +36,10 @@ const rows = '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1"><f t="shared" si=
   '<c r="C1" t="inlineStr"><is><t>texto</t></is></c><c r="D1" t="str"><f>""</f><v/></c></row>' +
   '<row r="2"><c r="B2"><f t="shared" si="0"/></c><c r="C2" t="b"><v>0</v></c><c r="D2" t="e"><v>#DIV/0!</v></c></row>'
 
-async function extract(bytes: Uint8Array<ArrayBuffer>, base?: Uint8Array<ArrayBuffer>, validationOnly = false, query?: XlsxReadQuery) {
+async function extract(bytes: Uint8Array<ArrayBuffer>, validationOnly = false, query?: XlsxReadQuery) {
   let pending = ''
   const values = []
-  for await (const unit of xlsx(bytes, base, validationOnly, query)) {
+  for await (const unit of xlsx(bytes, validationOnly, query)) {
     pending += unit.text
     if (unit.end) {
       values.push(JSON.parse(pending))
@@ -50,7 +50,7 @@ async function extract(bytes: Uint8Array<ArrayBuffer>, base?: Uint8Array<ArrayBu
 }
 
 const read = (bytes: Uint8Array<ArrayBuffer>, sheet: string, range: string, limit = 20) =>
-  extract(bytes, undefined, false, { sheet, range, ...xlsxBounds(range)!.start, limit })
+  extract(bytes, false, { sheet, range, ...xlsxBounds(range)!.start, limit })
 
 function sheetJsFile(values: Array<Array<string | number>>) {
   const book = XLSX.utils.book_new()
@@ -59,7 +59,7 @@ function sheetJsFile(values: Array<Array<string | number>>) {
   return Uint8Array.from(XLSX.write(book, { type: 'buffer', bookType: 'xlsx', bookSST: true }) as Buffer)
 }
 
-beforeEach(() => { vi.stubGlobal('DOMParser', DOMParser); vi.stubGlobal('XMLSerializer', XMLSerializer) })
+beforeEach(() => { vi.stubGlobal('DOMParser', DOMParser) })
 afterEach(() => vi.unstubAllGlobals())
 
 it('reads sheet names and dimensions, string tables, inline text and formula caches independently', async () => {
@@ -78,7 +78,7 @@ it('reads sheet names and dimensions, string tables, inline text and formula cac
   expect(d2.savedValue).toEqual({ type: 'error', text: '#DIV/0!' })
   await expect(read(bytes, 'Dados!', 'B2')).resolves.toMatchObject([expect.any(Object), b2])
   expect(empty).toEqual({ name: 'Vazia', dimension: null, rows: 0, columns: 0 })
-  await expect(extract(bytes, undefined, true)).resolves.toEqual([])
+  await expect(extract(bytes, true)).resolves.toEqual([])
 })
 
 it('opens a SheetJS 0.20.3 export with an unused XLSB default and reads its real shared string', async () => {
@@ -90,16 +90,16 @@ it('opens a SheetJS 0.20.3 export with an unused XLSB default and reads its real
   expect([...zip.names()].some(name => /\.bin$/i.test(name))).toBe(false)
   for (const path of ['docProps/core.xml', 'xl/theme/theme1.xml', 'xl/styles.xml', 'xl/sharedStrings.xml', 'xl/metadata.xml'])
     expect(zip.has(path)).toBe(true)
-  await expect(extract(bytes, undefined, true)).resolves.toEqual([])
+  await expect(extract(bytes, true)).resolves.toEqual([])
   await expect(read(bytes, 'Exportado', 'A1')).resolves.toMatchObject([
     { name: 'Exportado' }, { cell: 'A1', savedValue: { type: 'string', text: 'Produto' } }
   ])
   const parts = Object.fromEntries(await Promise.all([...zip.names()].map(async name => [name, await zip.xml(name)] as const)))
-  await expect(extract(zipParts({ ...parts, 'xl/binary.bin': 'actual binary part' }), undefined, true)).rejects.toThrow('file_active_content')
-  await expect(extract(zipParts({ ...parts, 'xl/vbaProject.bin': 'macro' }), undefined, true)).rejects.toThrow('file_active_content')
+  await expect(extract(zipParts({ ...parts, 'xl/binary.bin': 'actual binary part' }), true)).rejects.toThrow('file_active_content')
+  await expect(extract(zipParts({ ...parts, 'xl/vbaProject.bin': 'macro' }), true)).rejects.toThrow('file_active_content')
 })
 
-it('accepts ordinary office ancillary parts and retains the baseline comparison when editing a cell', async () => {
+it('accepts ordinary office ancillary parts', async () => {
   const book = template(rows, true)
   const drawing = 'http://schemas.openxmlformats.org/drawingml/2006/'
   const extensions: Record<string, [string, string]> = {
@@ -128,16 +128,13 @@ it('accepts ordinary office ancillary parts and retains the baseline comparison 
     '<tableParts count="1" xmlns:r="' + r + '"><tablePart r:id="table"/></tableParts>')
   book['xl/drawings/_rels/drawing1.xml.rels'] = rels(rel('chart', 'chart', '../charts/chart1.xml'))
   const bytes = zipParts(book)
-  await expect(extract(bytes, undefined, true)).resolves.toEqual([])
-  await expect(read(bytes, 'Dados!', 'A1')).resolves.toMatchObject([expect.any(Object), { savedValue: { text: 'A B!' } }])
-  const edited = { ...book, 'xl/data/s.xml': book['xl/data/s.xml'].replace('texto', 'texto revisado') }
-  await expect(extract(zipParts(edited), bytes)).resolves.toMatchObject([{ total: 1, changes: [{ cell: 'C1' }] }])
-})
+  await expect(extract(bytes, true)).resolves.toEqual([])
+  await expect(read(bytes, 'Dados!', 'A1')).resolves.toMatchObject([expect.any(Object), { savedValue: { text: 'A B!' } }])})
 
 it('validates and reads a SheetJS workbook beyond 100,000 cells by selected sheet and page', async () => {
   const length = 100_050
   const bytes = sheetJsFile(Array.from({ length }, (_, index) => [index + 1]))
-  await expect(extract(bytes, undefined, true)).resolves.toEqual([])
+  await expect(extract(bytes, true)).resolves.toEqual([])
   await expect(extract(bytes)).resolves.toMatchObject([
     { name: 'Exportado', rows: length, columns: 1 }, { name: 'Resumo', rows: 1, columns: 1 }
   ])
@@ -154,12 +151,12 @@ it('validates a sheet above the CLI part limit, preserving other sheets and the 
   const files = template(rows)
   files['xl/data/empty.xml'] = sheet + '</worksheet>'
   const bytes = zipParts(files)
-  await expect(extract(bytes, undefined, true)).resolves.toEqual([])
+  await expect(extract(bytes, true)).resolves.toEqual([])
   await expect(extract(bytes)).resolves.toMatchObject([expect.any(Object), { name: 'Vazia', dimension: 'A71' }])
   await expect(read(bytes, 'Vazia', 'A71')).rejects.toThrow('file_xlsx_part_limit')
   await expect(read(bytes, 'Dados!', 'A1')).resolves.toMatchObject([expect.any(Object), { cell: 'A1' }])
   files['xl/data/empty.xml'] = sheet + '<sheetProtection sheet="1"/></worksheet>'
-  await expect(extract(zipParts(files), undefined, true)).rejects.toThrow('file_protected_document')
+  await expect(extract(zipParts(files), true)).rejects.toThrow('file_protected_document')
 }, 20000)
 
 it('stops the isolated range at the next coordinate for a wide row', async () => {
@@ -170,90 +167,19 @@ it('stops the isolated range at the next coordinate for a wide row', async () =>
   expect(page).toHaveLength(count)
   const nextCell = page.at(-1).nextCell
   expect(xlsxBounds(nextCell)?.start.column).toBe(count)
-  const resumed = await extract(bytes, undefined, false, { sheet: 'Dados!', range: 'A1:ZZ1', row: 1, column: count, limit: 1 })
+  const resumed = await extract(bytes, false, { sheet: 'Dados!', range: 'A1:ZZ1', row: 1, column: count, limit: 1 })
   expect(resumed.slice(1)).toMatchObject([{ cell: nextCell, savedValue: { text: '1' } }])
 })
 
-it('reports before and after cells and allows complete calcChain removal plus fullCalcOnLoad', async () => {
-  const old = template(rows, true)
-  const next = template(rows.replace('SUM(A1,$A$1,A$2,A:A,1:1)&amp;"A1"</f><v>0</v>', 'A1+10</f>')
-    .replace('<c r="C2" t="b"><v>0</v></c>', ''))
-  next['xl/book.xml'] = next['xl/book.xml'].replace('calcId=', 'fullCalcOnLoad="1" calcId=')
-  const [diff] = await extract(zipParts(next), zipParts(old))
-  expect(diff).toMatchObject({ total: 3, truncated: false, changes: [
-    { sheet: 'Dados!', cell: 'B1', before: { savedValue: { text: '0' } }, after: { formula: { text: 'A1+10' }, savedValue: null }, recalculateOnOpen: true },
-    { cell: 'B2', after: { formula: { text: 'A2+10' } }, recalculateOnOpen: true },
-    { cell: 'C2', before: { savedValue: { type: 'boolean' } }, after: null, recalculateOnOpen: false }
-  ] })
-})
-
-it.each([
-  ['connections', 'xl/connections.xml', '<connections/>'],
-  ['external links', 'xl/externalLinks/externalLink1.xml', '<externalLink/>'],
-  ['OLE embeddings', 'xl/embeddings/oleObject1.bin', 'embedded'],
-  ['macros', 'xl/vbaProject.bin', 'macro'],
-  ['auxiliary external relationships', 'xl/drawings/_rels/a.xml.rels', rels(rel('external', 'hyperlink', 'https://example.invalid', ' TargetMode="External"'))]
-])('rejects new %s parts against the base', async (_label, path, value) => {
-  const base = template(rows)
-  await expect(extract(zipParts({ ...base, [path]: value }), zipParts(base))).rejects.toThrow('file_active_content')
-})
-
-it.each(['WEBSERVICE("https://example.invalid")', '[1]Sheet!A1', "'dde'|'command'!A1", 'UnknownAddin(1)'])(
-  'rejects newly introduced active or unsupported expressions', async (formula) => {
-    const next = template('<row r="1"><c r="A1"><f>' + formula + '</f></c></row>')
-    await expect(extract(zipParts(next), zipParts(template(rows)))).rejects.toThrow('file_active_content')
-  })
-
-it.each(['WEBSERVICE("https://example.invalid/?q="&amp;A1)', '[1]Sheet!A1', 'UnknownAddin(A1)'])(
-  'does not recalculate an unchanged unsafe formula when only its inputs were edited', async formula => {
-    const input = '<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>' + formula + '</f><v>0</v></c></row>'
-    const base = zipParts(template(input))
-    const candidate = template(input.replace('<v>1</v>', '<v>2</v>'))
-    await expect(extract(zipParts(candidate), base)).resolves.toMatchObject([{ total: 1 }])
-    for (const flag of ['fullCalcOnLoad="1"', 'forceFullCalc=" true "']) {
-      const changed = { ...candidate, 'xl/book.xml': candidate['xl/book.xml'].replace('calcId=', flag + ' calcId=') }
-      await expect(extract(zipParts(changed), base)).rejects.toThrow('file_active_content')
-    }
-    const withChain = zipParts(template(input, true))
-    await expect(extract(zipParts(candidate), withChain)).rejects.toThrow('file_active_content')
-  })
-
-it('keeps pre-existing unchanged auxiliary links and refuses new worksheet active markup', async () => {
-  const link = { 'xl/data/_rels/s.xml.rels': rels(rel('external', 'hyperlink', 'https://example.invalid', ' TargetMode="External"')) }
-  const base = zipParts({ ...template(rows), ...link })
-  await expect(extract(zipParts({ ...template(rows.replace('texto', 'alterado')), ...link }), base)).resolves.toMatchObject([{ total: 1 }])
-  const next: Record<string, string> = { ...template(rows), ...link }
-  next['xl/data/s.xml'] = worksheet(rows, '<oleObjects/>')
-  await expect(extract(zipParts(next), base)).rejects.toThrow('file_active_content')
-})
-
-it('rejects protected and encrypted files and caps the number of diff entries', async () => {
+it('rejects protected and encrypted files', async () => {
   const protectedSheet = template(rows)
   protectedSheet['xl/data/s.xml'] = worksheet(rows, '<sheetProtection sheet="1"/>')
   await expect(extract(zipParts(protectedSheet))).rejects.toThrow('file_protected_document')
   await expect(extract(Uint8Array.of(0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1))).rejects.toThrow('file_password_required')
-  const changed = Array.from({ length: 110 }, (_, index) => '<row r="' + (index + 4) + '"><c><v>1</v></c></row>').join('')
-  const [diff] = await extract(zipParts(template(rows + changed)), zipParts(template(rows)))
-  expect(diff).toMatchObject({ total: 110, truncated: true })
-  expect(diff.changes).toHaveLength(100)
-  const wide = '<row r="4"><c t="inlineStr"><is><t>' + '\u202e'.repeat(9000) + '</t></is></c></row>'
-  const [bounded] = await extract(zipParts(template(rows + wide)), zipParts(template(rows)))
-  expect(bounded).toEqual({ total: 1, truncated: true, changes: [] })
-  expect(Buffer.byteLength(fileJsonString(bounded))).toBeLessThanOrEqual(XLSX_DIFF_BYTES)
 })
 
-it.runIf(process.env.STCORE_TEST_XLSX_COPY === '1')('reads and proposes an isolated cell change against the real workbook copy in .cache', async () => {
+it.runIf(process.env.STCORE_TEST_XLSX_COPY === '1')('reads the real workbook copy in .cache', async () => {
   const bytes = Uint8Array.from(await readFile('.cache/arquivo-f6/real.xlsx'))
   const parsed = await extract(bytes)
   expect(parsed[0]).toMatchObject({ name: expect.any(String), dimension: expect.any(String) })
-  expect((await read(bytes, parsed[0].name, 'A1:Z20')).some(unit => unit.cell && unit.savedValue)).toBe(true)
-  const archive = new OfficeZip(bytes)
-  const parts = Object.fromEntries(await Promise.all([...archive.names()].map(async name => [name, await archive.xml(name)] as const)))
-  const path = 'xl/worksheets/sheet1.xml'
-  const sheet = new TextDecoder().decode(parts[path])
-  const numeric = /<c r="([A-Z]+\d+)"(?: s="\d+")?(?: t="n")?><v>(-?\d+(?:\.\d+)?)<\/v><\/c>/.exec(sheet)
-  if (!numeric) throw new Error('expected a plain numeric cell in local test copy')
-  const change = numeric[0].replace('<v>' + numeric[2] + '</v>', '<v>123456789</v>')
-  const [diff] = await extract(zipParts({ ...parts, [path]: sheet.replace(numeric[0], change) }), bytes)
-  expect(diff).toMatchObject({ total: 1, changes: [{ cell: numeric[1], after: { savedValue: { text: '123456789' } } }] })
-})
+  expect((await read(bytes, parsed[0].name, 'A1:Z20')).some(unit => unit.cell && unit.savedValue)).toBe(true)})

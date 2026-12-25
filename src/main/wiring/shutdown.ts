@@ -6,7 +6,7 @@ import type { Services } from './dispatcher'
 import type { PipeState } from './pipe-server'
 
 // The window's guards, the ordered shutdown and the renderer's load.
-export function wireShutdown(core: Core, { dispatcher }: Services, boot: BootTerminals, pipe: PipeState, components: { close(): void }) {
+export function wireShutdown(core: Core, { dispatcher }: Services, boot: BootTerminals, pipe: PipeState, components: { close(): Promise<void> }) {
   const { store, window, state, registry, terminals } = core
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', event => event.preventDefault())
@@ -20,10 +20,11 @@ export function wireShutdown(core: Core, { dispatcher }: Services, boot: BootTer
     const booted = Promise.race([boot.close(), new Promise(resolve => setTimeout(resolve, 5000))])
     void flushLayout().then(() => booted).then(() => { dispatcher.close(); return pipe.server?.close() }).catch(() => {})
       .then(() => { registry.close(); return terminals.close() }).catch(() => {}).finally(() => {
-      }).catch(() => {}).finally(() => {
+      }).catch(() => {}).finally(async () => {
         // Component ports, package watchers, the decisions' observer and the router (its operations in flight end)
-        // go before the db, like every other part.
-        try { components.close() } catch { /* Closing anyway. */ }
+        // go before the db, like every other part. The agent engine's process is waited for, bounded there (engine.ts):
+        // quitting before it ends would leave it, and the agents it runs, behind.
+        try { await components.close() } catch { /* Closing anyway. */ }
         store.close()
         state.closed = true; app.quit()
       })

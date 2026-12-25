@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { Requests } from './requests'
 import { Dispatcher, type WorkspaceName } from './dispatcher'
+import { EngineRefusal, type EngineLink } from './engine-client'
 import { SessionRegistry } from './session-registry'
 import { testAgent } from './test-agent'
 
@@ -44,6 +45,22 @@ it('lets an agent card list, type into and read a terminal connected to it, and 
     }
     for (const text of ['a\x03', 'a\tb', 'é'.repeat(16385)]) await expect(t.call('send', { target: 'Servidor', text })).rejects.toThrow('plain text up to 32 KB')
     expect(t.terminals.write).toHaveBeenCalledTimes(3)
+  } finally { t.close() }
+})
+it('records a request as attempted before its command leaves for the engine, and still takes its refusal', async () => {
+  const t = setup()
+  try {
+    const COMP = randomUUID(), phases: string[] = []
+    let refuse!: (error: Error) => void
+    const command = vi.fn(() => { phases.push(t.requests.get(id).delivery_phase); return new Promise<unknown>((_, reject) => { refuse = reject }) })
+    t.dispatcher.useEngine({ connected: true, connect: async () => true, mirror: { agents: new Map([[t.agent.engineAgent, {}]]) }, command, watchTask: vi.fn() } as unknown as EngineLink)
+    const id: string = randomUUID()
+    t.dispatcher.componentDispatch(t.agent.workspaceId, COMP, t.agent.id, 'oi', id)
+    await vi.waitFor(() => expect(command).toHaveBeenCalledTimes(1))
+    expect(phases).toEqual(['attempted'])
+    expect(t.dispatcher.componentDispatchState(id)).toBe('pending')
+    refuse(new EngineRefusal('x', 'não'))
+    await vi.waitFor(() => expect(t.requests.get(id)).toMatchObject({ outcome: 'failed', delivery_phase: 'failed', reason: 'engine_refused' }))
   } finally { t.close() }
 })
 it('serves only a conversation of the engine, and only its methods', async () => {

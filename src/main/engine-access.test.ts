@@ -1,11 +1,12 @@
 import { afterEach, expect, it } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { PassThrough } from 'node:stream'
 import { createInterface } from 'node:readline'
 import { Store } from './store'
+import { removeTemp } from './test-temp'
 import type { InboxNotice } from '../../packages/protocol'
 import { Requests } from './requests'
 import { SessionRegistry } from './session-registry'
@@ -119,7 +120,7 @@ it('acts as the card the conversation is on at each call, and as none while it i
 
 it('keeps the installation secret in userData', () => {
   const directory = mkdtempSync(join(tmpdir(), 'stcore-engine-access-'))
-  cleanup.push(() => rmSync(directory, { recursive: true, force: true }))
+  cleanup.push(() => removeTemp(directory))
   const file = join(directory, 'engine-access.key')
   const secret = installationSecret(file)
   expect(readFileSync(file, 'utf8')).toBe(secret.toString('hex'))

@@ -28,7 +28,7 @@ describe('factory package priority and the SDK bootstrap', () => {
       await rm(path.join(factory, 'demo'), { recursive: true })
       expect((await loadInstalledPackage(user, 'demo', factory)).manifest.name).toBe('User')
     } finally {
-      await rm(root, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     }
   })
   it.each(['absent', 'refused'])('uses getRandomValues UUID v4 when randomUUID is %s and applies validated theme events to :root', async mode => {

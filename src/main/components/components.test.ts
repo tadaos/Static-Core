@@ -24,7 +24,7 @@ async function setup(theme: () => Record<string, string> = () => ({ '--stcore-co
   const bridge = new ComponentBridge({ channel: () => ({ port1: port, port2: port }), transfer, escape: vi.fn() })
   const reservation = bridge.reserve(randomUUID(), randomUUID(), pkg, 10)
   const handler = componentProtocol(bridge, theme)
-  return { directory, pkg, bridge, reservation, handler, close, transfer, cleanup: () => rm(directory, { recursive: true, force: true }) }
+  return { directory, pkg, bridge, reservation, handler, close, transfer, cleanup: () => rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) }
 }
 describe('component isolation', () => {
   it('serves current theme CSS to existing and newly reserved instances', async () => {

@@ -45,6 +45,19 @@ export function wirePortalAndEdges(core: Core, launches: Launches, { dispatcher 
       store.saveLayout(node.workspaceId, layout)
     }
   })
+  // The Portal cards each project has: one that leaves the saved layout takes its downloads along, unless another project
+  // has a card with its id (a layout copied with its ids): the folder is that one's too.
+  const portalIds = (workspaceId: string) => new Set(store.workspace(workspaceId).layout.nodes.filter(node => node.type === 'portal').map(node => node.id))
+  const cards = new Map(store.list().map(workspace => [workspace.id, portalIds(workspace.id)]))
+  const forget = (workspaceId: string, present: Set<string>) => {
+    const before = cards.get(workspaceId)
+    if (present.size) cards.set(workspaceId, present); else cards.delete(workspaceId)
+    for (const portalId of before ?? []) {
+      if (present.has(portalId) || [...cards.values()].some(ids => ids.has(portalId))) continue
+      void portals.removeDownloads({ workspaceId, portalId }).catch(error => console.error('staticCore: Portal downloads not removed', error))
+    }
+  }
+  store.onLayoutSaved(workspaceId => forget(workspaceId, portalIds(workspaceId)))
   portals.lifecycle.onProgress(progress => { if (!window.isDestroyed()) window.webContents.send('portal:progress', progress) })
   // The Portal's current binding: the canonical snapshot, while its instance is not destroyed.
   const currentPortal = (node: PortalNode) => { try { const state = portals.lifecycle.snapshot(node); return state.destroyed ? undefined : state } catch { return undefined } }
@@ -78,6 +91,7 @@ export function wirePortalAndEdges(core: Core, launches: Launches, { dispatcher 
   // queue); Retomar automação, after the user closed DevTools, gives the page a new generation.
   handle('portal:interrupt', input => { const node = PortalInterruptInput.parse(input); portalBroker.interrupt(node.workspaceId, node.portalId) })
   handle('portal:recover', input => { portalBroker.recover(PortalNode.parse(input)) })
-  return { interruptPortals, portals }
+  // A project was removed (no layout save tells it): the downloads of its Portals go with it.
+  return { interruptPortals, portals, removeWorkspace: (workspaceId: string) => forget(workspaceId, new Set()) }
 }
 export type Edges = ReturnType<typeof wirePortalAndEdges>

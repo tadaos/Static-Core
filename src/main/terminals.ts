@@ -105,10 +105,10 @@ export class Terminals {
       if (s.queuedBytes > 1048576 && !s.paused) { child.pause(); s.paused = true }
       s.pending = s.pending.then(() => new Promise<void>(resolve => { terminal.write(data, resolve) })).then(() => {
         s.parsed = seq; s.lastOutputAt = performance.now()
-        this.emit({ sessionId: s.id, seq, data })
         s.queuedBytes -= size
         if (s.paused && s.queuedBytes < 262144 && !s.exited) { child.resume(); s.paused = false }
-      })
+        this.emit({ sessionId: s.id, seq, data })
+      }).catch(error => console.warn('[terminal] output', s.id, error))
     })
     child.onExit(({ exitCode }) => {
       s.exited = true; exit()
@@ -151,10 +151,11 @@ export class Terminals {
     s.pty.write(data)
   }
   // What is checked synchronously right before an agent card's text is typed (terminal-typing.ts): a prefill in course or
-  // its held resize, the last human typing (performance.now clock) and the shell's prompt.
-  guard(id: string): { exited: boolean; prefilling: boolean; lastTypedAt: number | null; atPrompt: boolean; promptRevision: number } | undefined {
+  // its held resize, the last human typing (performance.now clock), the shell's prompt and whether it is in the middle of
+  // an unfinished command (continuation).
+  guard(id: string): { exited: boolean; prefilling: boolean; lastTypedAt: number | null; atPrompt: boolean; promptRevision: number; continuation?: boolean } | undefined {
     const s = this.sessions.get(id)
-    return s && { exited: s.exited, prefilling: s.prefilling || !!s.resizeHold, lastTypedAt: s.lastTypedAt, atPrompt: s.atPrompt, promptRevision: s.promptRevision }
+    return s && { exited: s.exited, prefilling: s.prefilling || !!s.resizeHold, lastTypedAt: s.lastTypedAt, atPrompt: s.atPrompt, promptRevision: s.promptRevision, continuation: !s.exited && !s.atPrompt && continuationLine(s.terminal) }
   }
   // Supervisor-originated writes (what an agent card sends); never counted as human input.
   write(id: string, data: string) { const s = this.get(id); if (s.exited) throw new Error('Terminal encerrado'); if (data.includes('\r')) s.atPrompt = false; s.pty.write(data) }
@@ -215,10 +216,12 @@ export class Terminals {
     const s = this.get(id)
     // During a prefill's hold only the last size is kept; it is applied when the hold ends.
     if (s.resizeHold) { s.heldSize = { cols, rows }; return }
+    // node-pty throws for a shell that ended before its exit event got here. Nothing appended to pending may reject: the
+    // output after it, the snapshots and the exit event all wait on that chain.
     s.pending = s.pending.then(() => {
       if (s.exited) return
       for (const size of resizeSteps({ cols: s.terminal.cols, rows: s.terminal.rows }, { cols, rows })) { s.pty.resize(size.cols, size.rows); s.terminal.resize(size.cols, size.rows) }
-    })
+    }).catch(error => console.warn('[terminal] resize', s.id, error))
     await s.pending
   }
   private holdResize(s: Session) {
@@ -263,6 +266,15 @@ function idlePrompt(terminal: HeadlessTerminal) {
 function prefilledLine(terminal: HeadlessTerminal, text: string) {
   const line = cursorLine(terminal, { prediction: true }), prompt = line === null ? null : /^PS [^>]*> /.exec(line)
   return !!prompt && line!.slice(prompt[0].length) === text
+}
+// The cursor is on a line of pwsh's continuation prompt, whatever is typed on it: an unfinished command, which draws no
+// prompt mark and so is not told from a running program by atPrompt.
+function continuationLine(terminal: HeadlessTerminal) {
+  const buffer = terminal.buffer.active
+  if (buffer.type !== 'normal') return false
+  let row = buffer.baseY + buffer.cursorY
+  while (row > 0 && buffer.getLine(row)?.isWrapped) row--
+  return buffer.getLine(row)?.translateToString(false, 0, 3) === '>> '
 }
 // The visible rows as text, right-trimmed.
 function viewport(terminal: HeadlessTerminal): string[] {

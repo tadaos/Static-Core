@@ -1,5 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
-import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, MiniMap, ConnectionMode, NodeResizer, Panel, ViewportPortal, applyNodeChanges, useReactFlow, useStore, useStoreApi, useUpdateNodeInternals, type NodeProps, type Viewport } from '@xyflow/react'
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
+import { ReactFlow, ReactFlowProvider, Background, Controls, ControlButton, MiniMap, ConnectionMode, NodeResizer, Panel, ViewportPortal, useReactFlow, useStore, useStoreApi, useUpdateNodeInternals, type NodeProps, type Viewport } from '@xyflow/react'
 import { GRID_PRESETS, addEmpty, gridLinks, linkTags, neighbor, swap, type GridLink, placeNew, removeCell, takeOut, type Grid, type Side, applyPreset, dropOn, dropZone, equalize, type DropZone, type GridCellRect, layoutTree, placeFromOut, reconcile, resize, splitAt, type CanvasNode, type Gutter, type Tree, type GridPresetKey, type CardGroup, type Layout, type LayoutView, type Rect } from '../../../packages/protocol'
 import { CardGroups, Context, GridBar, GridTags, Maximize, OffGrid, Ports } from '../cards/context'
 import { HEADER_CONTROLS, maximizedRect } from './maximize'
@@ -8,6 +8,8 @@ import { GroupFrames } from './Groups'
 import { NOTE_COLORS } from '../menus/NoteOptions'
 import { cleanName, nameError, uniqueName } from '../../../packages/protocol/card-names'
 import { snapViewport, wholePosition } from './snap'
+import { cardFor, changeNodes, passingChanges, reuseNodes, type CellIntent } from './node-changes'
+import type { ChangeLayout } from '../layout-writer'
 import { canvasCommands } from '../menus/CommandPalette'
 import { TOPBAR_SLOT } from '../menus/Toolbar'
 import { createPortal } from 'react-dom'
@@ -84,10 +86,14 @@ function Zoom({ minimap, onMinimap }: { minimap: boolean; onMinimap(shown: boole
   </Controls>
 }
 const LINK_FLASH = 1800
-export function Canvas(props: { workspace: string; layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area): void }) {
+// onChange takes the change, not the layout: what is written is never built from the layout of a render (layout-writer).
+// cancelled: the card asked for will not be made (its form closed, its file not chosen).
+type CanvasProps = { workspace: string; layout: Layout; onChange: ChangeLayout; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area, cancelled?: () => void): void }
+// Drawn again only when its own project changes: every open one stays mounted.
+export const Canvas = memo(function Canvas(props: CanvasProps) {
   return <ReactFlowProvider><Flow {...props}/></ReactFlowProvider>
-}
-function Flow({ workspace, layout, onChange, connect, create }: { workspace: string; layout: Layout; onChange(layout: Layout): void; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area): void }) {
+})
+function Flow({ workspace, layout, onChange, connect, create }: CanvasProps) {
   const [tool, setTool] = useState<ToolKind | null>(null)
   const [active, setActive] = useState<string | null>(null)
   // Maximizar (plano-maximizar-card): the card risen over the canvas, in memory only, never saved. `maximizedRef` is
@@ -203,18 +209,21 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
   // or a new column; only `out` stays off it). Saved when reconciling changes it (main reconciles again and agrees).
   const grid = layout.view?.mode === 'grid'
   // G4: a card created for a cell (its empty-cell shortcut, the component bar with a cell selected) goes to that cell:
-  // the first card that appears and was not there when it was asked (placeNew; reconcile's rule when it can't).
-  const intent = useRef<{ cell: string; known: Set<string> } | null>(null)
+  // the first card of its kind that appears and was not there when it was asked (placeNew; reconcile's rule when it can't).
+  const intent = useRef<CellIntent | null>(null)
   const reconciled = useMemo(() => {
     if (!grid) return layout
     const wanted = intent.current, shownGrid = layout.grid
     if (wanted && shownGrid) {
-      const fresh = layout.nodes.find(node => !wanted.known.has(node.id))
+      const fresh = cardFor(wanted, layout.nodes)
       if (fresh) { intent.current = null; const placed = placeNew(shownGrid, fresh.id, wanted.cell); if (placed) return reconcile({ ...layout, grid: placed }) }
     }
     return reconcile(layout)
   }, [grid, layout])
-  useEffect(() => { if (reconciled !== layout) onChange(reconciled) }, [reconciled, layout])
+  // A grid changed since this render is reconciled by the next one.
+  useEffect(() => { if (reconciled !== layout) onChange(now => now === layout ? reconciled : now.view?.mode === 'grid' && now.grid === layout.grid ? reconcile({ ...now, grid: reconciled.grid }) : now) }, [reconciled, layout])
+  // An edit of the grid as it is shown, with the cards as they are now.
+  const putGrid = (next: Grid) => onChange(now => reconcile({ ...now, grid: next }))
   const out = grid ? reconciled.grid?.out ?? [] : []
   const domNode = useStore(state => state.domNode)
   const width = useStore(state => state.width), height = useStore(state => state.height)
@@ -235,8 +244,8 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
   // G3: a header dragged (or a card of the list) onto a zone of the grid. Pointer events on the window; once it moves
   // 6 px a cover over every card body (iframes and xterm keep their events otherwise) shows the zone's preview.
   const [moving, setMoving] = useState<{ zone: DropZone | null } | null>(null)
-  const drag = useRef({ all, inner, grid: reconciled.grid, onChange, layout: reconciled })
-  drag.current = { all, inner, grid: reconciled.grid, onChange, layout: reconciled }
+  const drag = useRef({ all, inner, grid: reconciled.grid, putGrid })
+  drag.current = { all, inner, grid: reconciled.grid, putGrid }
   const press = useRef<{ source: { cell: string } | { node: string }; pointer: number; x: number; y: number; element: Element; active: boolean; cleanup(): void } | null>(null)
   const startMove = (event: React.PointerEvent, source: { cell: string } | { node: string }) => {
     if (event.button !== 0 || press.current || maximizedRef.current !== null) return
@@ -260,12 +269,12 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
       if (!current || (next && next.pointerId !== pointer)) return
       current.cleanup()
       if (!next || !current.active) return
-      const zone = zoneAt(next.clientX, next.clientY), { grid: shownGrid, layout: base, onChange: save } = drag.current
+      const zone = zoneAt(next.clientX, next.clientY), { grid: shownGrid, putGrid: save } = drag.current
       // The click that follows a drag (a list item) must not also act.
       window.addEventListener('click', swallow, { capture: true, once: true }); setTimeout(() => window.removeEventListener('click', swallow, true), 0)
       if (!zone || !shownGrid) return
       const next2 = dropOn(shownGrid, current.source, zone)
-      if (next2 !== shownGrid) save({ ...base, grid: next2 })
+      if (next2 !== shownGrid) save(next2)
     }
     const swallow = (click: MouseEvent) => { click.stopPropagation(); click.preventDefault() }
     const up = (next: PointerEvent) => finish(next), cancel = (next: PointerEvent) => { if (next.pointerId === pointer) finish(null) }
@@ -286,8 +295,8 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
     const nodeId = header.closest('.react-flow__node')?.getAttribute('data-id'), cell = nodeId ? cells[nodeId] : undefined
     if (cell) startMove(event, { cell: cell.id })
   }
-  const saveRoot = (next: Tree) => { if (reconciled.grid && next !== reconciled.grid.root) onChange({ ...reconciled, grid: { ...reconciled.grid, root: next } }) }
-  const saveGrid = (next: Grid) => { if (reconciled.grid && next !== reconciled.grid) onChange({ ...reconciled, grid: next }) }
+  const saveRoot = (next: Tree) => { if (reconciled.grid && next !== reconciled.grid.root) putGrid({ ...reconciled.grid, root: next }) }
+  const saveGrid = (next: Grid) => { if (reconciled.grid && next !== reconciled.grid) putGrid(next) }
   // G4: the selected cell: the active card's, or an empty one picked (never saved, like the active card).
   const [emptySelected, selectEmpty] = useState<string | null>(null)
   useEffect(() => { if (active !== null) { selectEmpty(null); setPicked([]) } }, [active])
@@ -298,8 +307,8 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
     return { x: Math.round(right + 40), y: 0, ...(DEFAULT_SIZE[kind.startsWith('component:') ? 'component' : kind] ?? DEFAULT_SIZE.component) }
   }
   const createIn = (kind: ToolKind, cell: string | null) => {
-    intent.current = cell ? { cell, known: new Set(layout.nodes.map(node => node.id)) } : null
-    create(kind, canvasArea(kind))
+    const wanted = intent.current = cell ? { cell, kind, known: new Set(layout.nodes.map(node => node.id)) } : null
+    create(kind, canvasArea(kind), () => { if (intent.current === wanted) intent.current = null })
   }
   const [bar, setBar] = useState<HTMLElement | null>(null)
   const cellAction = (run: (gridNow: Grid, cell: string) => { grid: Grid; select: string | null }) => {
@@ -419,35 +428,34 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
   const [naming, setNaming] = useState<string | null>(null)
   const createGroup = (ids: readonly string[]) => {
     const group: CardGroup = { id: crypto.randomUUID(), title: uniqueName('Grupo', groups.map(each => each.title)), nodeIds: [] }
-    onChange(regroup(layout, ids, group)); select([]); setNaming(group.id)
+    onChange(now => regroup(now, ids, group)); select([]); setNaming(group.id)
   }
-  const changeGroup = (id: string, change: Partial<CardGroup>) => onChange({ ...layout, groups: shownGroups(layout).map(group => group.id === id ? { ...group, ...change } : group) })
+  const changeGroup = (id: string, change: Partial<CardGroup>) => onChange(now => ({ ...now, groups: shownGroups(now).map(group => group.id === id ? { ...group, ...change } : group) }))
   const renameGroup = (group: CardGroup, input: string) => { const title = cleanName(input), error = nameError(title); if (error) cardContext.error(error); else changeGroup(group.id, { title }) }
   const groupEntries = (group: CardGroup): MenuEntry[] => [
     { label: 'Renomear', onSelect: () => setNaming(group.id) },
     { label: 'Cor', children: NOTE_COLORS.map(([color, label]) => ({ label: `${label}${(group.color ?? '') === color ? ' ✓' : ''}`, onSelect: () => changeGroup(group.id, { color: color || undefined }) })) },
     { label: 'Selecionar os cards', onSelect: () => select(group.nodeIds) },
     'separator',
-    { label: 'Desfazer grupo', hint: 'Os cards ficam onde estão', onSelect: () => onChange(regroup(layout, group.nodeIds)) }
+    { label: 'Desfazer grupo', hint: 'Os cards ficam onde estão', onSelect: () => onChange(now => regroup(now, group.nodeIds)) }
   ]
-  // Cards without a group dropped with their center inside a frame join it. The drop itself goes
-  // in the same write: this render's layout is from before it.
-  const dropInGroup = (dragged: readonly { id: string; position: CanvasNode['position'] }[]) => {
-    const dropped = { ...layout, nodes: applyNodeChanges(dragged.map(({ id, position }) => ({ type: 'position' as const, id, position: wholePosition(position), dragging: false })), layout.nodes) as CanvasNode[] }
-    let next: Layout = dropped
+  // Cards without a group dropped with their center inside a frame join it. The layout as it is now has the drop already
+  // (React Flow gives the last positions before the end of the drag).
+  const dropInGroup = (dragged: readonly { id: string }[]) => onChange(now => {
+    let next = now
     for (const { id } of dragged) {
-      const node = dropped.nodes.find(node => node.id === id)
+      const node = now.nodes.find(node => node.id === id)
       if (!node || groups.some(group => group.nodeIds.includes(id))) continue
       const { x, y, width, height } = boxOf(node)
       const group = groups.find(({ frame }) => intersects(frame, { x: x + width / 2, y: y + height / 2, width: 0, height: 0 }))
       if (group) next = regroup(next, [id], group)
     }
-    if (next !== dropped) onChange(next)
-  }
+    return next
+  })
   const cardGroups = (nodeId: string) => {
     const mine = groups.find(group => group.nodeIds.includes(nodeId))
-    return [...(mine ? [{ label: `Tirar de ${mine.title}`, onSelect: () => onChange(regroup(layout, [nodeId])) }] : []),
-      ...groups.filter(group => group !== mine).map(group => ({ label: `Pôr em ${group.title}`, onSelect: () => onChange(regroup(layout, [nodeId], group)) })),
+    return [...(mine ? [{ label: `Tirar de ${mine.title}`, onSelect: () => onChange(now => regroup(now, [nodeId])) }] : []),
+      ...groups.filter(group => group !== mine).map(group => ({ label: `Pôr em ${group.title}`, onSelect: () => onChange(now => regroup(now, [nodeId], group)) })),
       { label: 'Novo grupo', onSelect: () => createGroup([nodeId]) }]
   }
   // Arrumar (arrange.ts): every card, or the selected ones clear of the others. The places before it stay in memory, and
@@ -455,7 +463,7 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
   const [tidied, setTidied] = useState<{ before: Record<string, CanvasNode['position']>; after: Record<string, CanvasNode['position']> } | null>(null)
   const untidy = tidied && Object.keys(tidied.after).length === layout.nodes.length && layout.nodes.every(({ id, position }) => tidied.after[id]?.x === position.x && tidied.after[id].y === position.y) ? tidied.before : null
   useEffect(() => { if (tidied && !untidy) setTidied(null) }, [tidied, untidy])
-  const place = (at: Record<string, CanvasNode['position']>) => onChange({ ...layout, nodes: layout.nodes.map(node => at[node.id] ? { ...node, position: at[node.id] } : node) })
+  const place = (at: Record<string, CanvasNode['position']>, passing = false) => onChange(now => ({ ...now, nodes: now.nodes.map(node => at[node.id] ? { ...node, position: at[node.id] } : node) }), passing)
   const tidy = (ids: readonly string[] = layout.nodes.map(node => node.id)) => {
     const wanted = layout.nodes.filter(node => ids.includes(node.id))
     const others = [...layout.nodes.filter(node => !ids.includes(node.id)).map(boxOf), ...groups.filter(group => !group.nodeIds.some(id => ids.includes(id))).map(group => group.frame)]
@@ -477,13 +485,15 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
   }
   // Maximized: that card takes the central rectangle at zoom 1, above the backdrop (zIndex on the node: React Flow
   // writes it inline); the others stay mounted and alive but inert. The saved place and size are never touched.
-  const nodes = layout.nodes.map(n => {
+  type Drawn = ReturnType<typeof placed> & { zIndex?: number; domAttributes?: { inert: boolean } }
+  const drawnNodes = useRef<Drawn[]>([])
+  const nodes = drawnNodes.current = reuseNodes(drawnNodes.current, layout.nodes.map((n): Drawn => {
     const node = placed(n)
     if (maximized === null) return node
     if (n.id !== maximized) return { ...node, draggable: false, domAttributes: { inert: true } }
     const rect = maximizedRect({ x: 0, y: 0, width, height }, MINIMUM[node.type as keyof typeof MINIMUM] ?? MINIMUM.unknown)
     return { ...node, position: { x: rect.x, y: rect.y }, width: rect.width, height: rect.height, draggable: false, zIndex: 2000, className: 'sized maximized' }
-  })
+  }))
   // Focus goes to the maximized card and comes back where it was on restore; the change is announced.
   const [announced, setAnnounced] = useState('')
   useEffect(() => {
@@ -505,7 +515,7 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
   const restoreThen = (action: () => void) => { if (maximizedRef.current === null) return action(); afterRestore.current = action; setMaximized(null) }
   useEffect(() => { const run = afterRestore.current; if (run && maximized === null) { afterRestore.current = null; run() } })
   const maximize = useMemo(() => ({ maximized, toggle: toggleMaximized }), [maximized, toggleMaximized])
-  const view = (next: LayoutView) => { setTool(null); onChange({ ...layout, view: next }) }
+  const view = (next: LayoutView) => { setTool(null); onChange(now => ({ ...now, view: next })) }
   // The palette's canvas actions, for the visible workspace only (re-registered on each render, so never stale).
   // The component menu and the mode switch live in the topbar, for the visible workspace only.
   const [slot, setSlot] = useState<HTMLElement | null>(null)
@@ -546,12 +556,11 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
   // one, else the last.
   const bring = (nodeId: string) => {
     if (!reconciled.grid) return
-    onChange({ ...reconciled, grid: placeFromOut(reconciled.grid, nodeId, active !== null ? cells[active]?.id ?? null : null) }); setActive(nodeId)
+    putGrid(placeFromOut(reconciled.grid, nodeId, active !== null ? cells[active]?.id ?? null : null)); setActive(nodeId)
   }
   // The four old divisions are presets: the cards keep their reading order, the ones left over go off the grid.
   const preset = (key: GridPresetKey) => {
-    const base = reconcile({ ...layout, view: { mode: 'grid' } })
-    setTool(null); onChange({ ...base, grid: applyPreset(base.grid!, key) })
+    setTool(null); onChange(now => { const base = reconcile({ ...now, view: { mode: 'grid' } }); return { ...base, grid: applyPreset(base.grid!, key) } })
   }
   return <Several.Provider value={several}><CardGroups.Provider value={fixed ? null : cardGroups}><GridMode.Provider value={grid}><GridBar.Provider value={grid && maximized === null ? bar : null}><GridTags.Provider value={tags}><OffGrid.Provider value={off}><Maximize.Provider value={maximize}><LivePairs.Provider value={live}><ReactFlow ariaLabelConfig={ARIA} minZoom={0.25} maxZoom={2} nodes={nodes} edges={layout.edges.map(edge => ({ ...edge, type: 'capability', hidden: fixed }))} nodeTypes={nodeTypes} edgeTypes={edgeTypes} deleteKeyCode={null}
     panOnDrag={!tool && !fixed} zoomOnScroll={false} panOnScroll={!fixed} zoomOnPinch={!fixed} zoomOnDoubleClick={!fixed} nodesDraggable={!fixed} nodesConnectable={!fixed}
@@ -595,12 +604,14 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
       const by = event.shiftKey ? 32 : 8, [dx, dy] = [step[0] * by, step[1] * by]
       if (!event.altKey) {
         const moving = chosen.includes(node.id) ? chosen : [node.id]
-        return place(Object.fromEntries(layout.nodes.filter(item => moving.includes(item.id)).map(item => [item.id, { x: item.position.x + dx, y: item.position.y + dy }])))
+        return onChange(now => ({ ...now, nodes: now.nodes.map(item => moving.includes(item.id) ? { ...item, position: { x: item.position.x + dx, y: item.position.y + dy } } : item) }))
       }
       const measured = flow.getNode(node.id)?.measured, [minWidth, minHeight] = MINIMUM[node.type as keyof typeof MINIMUM] ?? MINIMUM.unknown
-      const width = node.width ?? measured?.width ?? minWidth, height = node.height ?? measured?.height ?? minHeight
-      const next = { ...node, width: Math.max(minWidth, Math.round(width + dx)), height: Math.max(minHeight, Math.round(height + dy)) }
-      onChange({ ...layout, nodes: layout.nodes.map(item => item.id === node.id ? next : item) })
+      onChange(now => ({ ...now, nodes: now.nodes.map(item => {
+        if (item.id !== node.id) return item
+        const width = item.width ?? measured?.width ?? minWidth, height = item.height ?? measured?.height ?? minHeight
+        return { ...item, width: Math.max(minWidth, Math.round(width + dx)), height: Math.max(minHeight, Math.round(height + dy)) }
+      }) }))
     }}
     onNodesChange={changes => {
       for (const change of changes) if (change.type === 'select') {
@@ -608,9 +619,7 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
         if (!change.selected) setPicked(current => current.includes(change.id) ? current.filter(id => id !== change.id) : current)
       }
       // In the grid (or maximized) the nodes' place and size are the view's: only the canvas's changes are saved.
-      // Card positions stay whole (snap.ts): a dragged card never rests on a fraction of a pixel.
-      const kept = fixed ? [] : changes.filter(change => change.type !== 'select').map(change => change.type === 'position' && change.position ? { ...change, position: wholePosition(change.position) } : change)
-      if (kept.length) onChange({ ...layout, nodes: applyNodeChanges(kept, layout.nodes) as CanvasNode[] })
+      if (!fixed) onChange(now => changeNodes(now, changes), passingChanges(changes, document.body.classList.contains('card-resizing')))
     }}
     connectionMode={ConnectionMode.Loose} connectionRadius={40}
     onConnect={connection => connect(connection.source, connection.target)}
@@ -624,7 +633,7 @@ function Flow({ workspace, layout, onChange, connect, create }: { workspace: str
     <GridViewport identity={fixed}/>
     {paneMenu.element}
     {groups.length > 0 && <GroupFrames groups={groups} editing={naming} onEditing={setNaming} onRename={renameGroup} onMenu={paneMenu.open} entries={groupEntries}
-      onMove={(from, by) => place(Object.fromEntries([...from].map(([id, at]) => [id, wholePosition({ x: at.x + by.x, y: at.y + by.y })])))}/>}
+      onMove={(from, by) => place(Object.fromEntries([...from].map(([id, at]) => [id, wholePosition({ x: at.x + by.x, y: at.y + by.y })])), true)} onMoved={() => onChange(now => ({ ...now }))}/>}
     {lasso && <div className="draw-rect lasso" style={{ left: lasso.x, top: lasso.y, width: lasso.width, height: lasso.height }}/>}
     {several && <Panel position="bottom-center" className="grid-bar nodrag nopan"><div role="toolbar" aria-label="Cards selecionados">
       <span className="grid-bar-name">{chosen.length} cards selecionados</span>

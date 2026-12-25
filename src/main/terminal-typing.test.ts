@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { readScreen, typeInTerminal } from './terminal-typing'
 
 const ticket = { generation: 1, humanInputRevision: 0, promptRevision: 3, seq: 1 }
-function fake(state: Partial<{ exited: boolean; prefilling: boolean; lastTypedAt: number | null; atPrompt: boolean; promptRevision: number }> | undefined = {}) {
+function fake(state: Partial<{ exited: boolean; prefilling: boolean; lastTypedAt: number | null; atPrompt: boolean; promptRevision: number; continuation: boolean }> | undefined = {}) {
   return {
     guard: () => state && { exited: false, prefilling: false, lastTypedAt: null, atPrompt: true, promptRevision: 3, ...state },
     prefill: vi.fn(async () => ({ ok: true as const, ticket })), submit: vi.fn((_id: string, _text: string, _ticket: unknown, beforeEnter: () => void) => { beforeEnter(); return { submitted: true as const, seq: 2 } }), write: vi.fn()
@@ -28,7 +28,7 @@ it('hands the text and an Enter to a program running there, as they are', async 
   expect(terminals.prefill).not.toHaveBeenCalled()
 })
 it('writes nothing over a person, another command, a shell still starting or one that ended', async () => {
-  for (const [state, reason] of [[{ lastTypedAt: 9000 }, 'human_control'], [{ prefilling: true }, 'terminal_busy'], [{ promptRevision: 0, atPrompt: false }, 'terminal_starting'], [{ exited: true }, 'not running'], [undefined, 'not running']] as const) {
+  for (const [state, reason] of [[{ lastTypedAt: 9000 }, 'human_control'], [{ prefilling: true }, 'terminal_busy'], [{ promptRevision: 0, atPrompt: false }, 'terminal_starting'], [{ atPrompt: false, continuation: true }, 'terminal_busy: the shell is in the middle'], [{ exited: true }, 'not running'], [undefined, 'not running']] as const) {
     const terminals = { ...fake(), guard: () => state && fake(state).guard() }
     await expect(typeInTerminal(terminals, 't', 'dir', () => 10_000)).rejects.toThrow(reason)
     expect(terminals.write).not.toHaveBeenCalled(); expect(terminals.prefill).not.toHaveBeenCalled()

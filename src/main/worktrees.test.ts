@@ -9,10 +9,11 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { featureSlug } from '../../packages/protocol/worktrees'
+import { removeTemp } from './test-temp'
 import { EXECUTES, OFFLINE, Worktrees, parseWorktrees, userGit } from './worktrees'
 
 const execute = promisify(execFile), homes: string[] = []
-afterEach(async () => { for (const home of homes.splice(0)) await rm(home, { recursive: true, force: true, maxRetries: 3 }) })
+afterEach(() => { for (const home of homes.splice(0)) removeTemp(home) })
 const temporary = async () => realpath(await mkdtemp(path.join(tmpdir(), 'stcore-worktree-')))
 const git = async (cwd: string, ...args: string[]) => (await execute('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=F', '-c', 'user.email=f@example.invalid', ...args], { cwd, windowsHide: true })).stdout.trim()
 // One repository with a commit, made once; each test works on its own copy of it.
@@ -28,7 +29,7 @@ beforeAll(async () => {
   // Installed, and turned on in the person's or the system's config.
   lfs = await git(base, 'lfs', 'version').then(() => git(base, 'config', 'filter.lfs.process')).then(Boolean, () => false)
 }, 60000)
-afterAll(() => rm(base, { recursive: true, force: true, maxRetries: 3 }))
+afterAll(() => removeTemp(base))
 async function fixture() {
   const home = await temporary()
   homes.push(home)

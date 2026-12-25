@@ -18,6 +18,8 @@ export async function typeInTerminal(terminals: Typable, id: string, text: strin
   if (state.prefilling) throw new Error('terminal_busy: another command is being typed in this terminal; nothing was written')
   if (state.lastTypedAt !== null && now() - state.lastTypedAt < HUMAN_QUIET_MS) throw new Error('human_control: the user typed in this terminal in the last 2 s; nothing was written')
   if (!state.promptRevision) throw new Error('terminal_starting: the shell has not shown its prompt yet; nothing was written, try again in a few seconds')
+  // The Enter would run or extend what the person left half written.
+  if (!state.atPrompt && state.continuation) throw new Error('terminal_busy: the shell is in the middle of an unfinished multi-line command (its >> prompt), perhaps the user\'s; nothing was written, ask the user to finish or cancel it')
   const typed = { atPrompt: state.atPrompt, promptRevision: state.promptRevision }
   if (!state.atPrompt) { terminals.write(id, text.replace(/\n/g, '\r') + '\r'); return typed }
   if (!/^[^\p{Cc}\p{Cf}]{1,512}$/u.test(text)) throw new Error('This terminal is at its shell prompt, which takes one command line: a single line, no control characters, up to 512 characters; nothing was written')

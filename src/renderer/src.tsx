@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { saveBeforeClose } from './before-close'
+import { layoutWriter, type ChangeLayout } from './layout-writer'
 import { leaves, reconcile, sameGrid, settleGrid, type CanvasNode, type Layout, type TerminalOpened, type Workspace } from '../../packages/protocol'
 import { startupMessage } from './startup-message'
 import { api } from './api'
@@ -56,11 +58,18 @@ function App() {
   useEffect(() => { setVisibleWorkspace(active); if (active) try { localStorage.setItem(LAST_WORKSPACE, active) } catch { /* kept for this run */ } }, [active])
   const [error, setError] = useState('')
   const saveQueue = useRef(Promise.resolve())
-  useEffect(() => api.onFlush(() => saveQueue.current), [])
   const current = workspaces.find(w => w.id === active && !w.closed)
   // Workspaces as of the latest change, also between renders: async actions read and write through it (card-actions).
-  const workspacesRef = useRef(workspaces); workspacesRef.current = workspaces
-  const replaceWorkspaces = (change: (rows: Workspace[]) => Workspace[]) => { workspacesRef.current = change(workspacesRef.current); setWorkspaces(change) }
+  // It is never set from a render, which may be of a state older than the last change.
+  const workspacesRef = useRef(workspaces)
+  const replaceWorkspaces = (change: (rows: Workspace[]) => Workspace[]) => { workspacesRef.current = change(workspacesRef.current); setWorkspaces(workspacesRef.current) }
+  const showLayout = (workspaceId: string, layout: Layout) => replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout } : w))
+  // The canvas's changes, over the layout as it is now; the frames of a drag are only shown (layout-writer). Made once:
+  // what it calls reads only refs.
+  const [writer] = useState(() => layoutWriter({ get: workspaceId => workspacesRef.current.find(w => w.id === workspaceId)?.layout, draw: showLayout, save: (workspaceId, layout) => updateIn(workspaceId, layout) }))
+  // Main has every layout this view shows.
+  const settled = () => { writer.flush(); return saveQueue.current }
+  useEffect(() => api.onFlush(async () => { await Promise.all([settled(), saveBeforeClose()]); await settled() }), [])
   // A card main opened again at boot (§6.5) has a new session, already in the saved layout.
   const adopt = ({ workspaceId, nodeId, sessionId, startup }: TerminalOpened) => {
     const title = workspacesRef.current.find(w => w.id === workspaceId)?.layout.nodes.find(node => node.id === nodeId)?.data.title, message = startupMessage(startup)
@@ -110,7 +119,7 @@ function App() {
     if (opening.current.has(to.open)) return
     opening.current.add(to.open)
     engine.wake()
-    void saveQueue.current.then(() => conversations.openInNewCard(to.open, besideCards(workspacesRef.current.find(w => w.id === workspace)?.layout ?? { nodes: [], edges: [] }, DEFAULT_SIZE.agent)))
+    void settled().then(() => conversations.openInNewCard(to.open, besideCards(workspacesRef.current.find(w => w.id === workspace)?.layout ?? { nodes: [], edges: [] }, DEFAULT_SIZE.agent)))
       .then(({ nodeId }) => { if (nodeId) focus(nodeId) }, error => setError(ipcMessage(error))).finally(() => opening.current.delete(to.open))
   }
   useEffect(() => api.onEngineReveal(agent => { const card = engine.card(agent); if (card) reveal(card.workspace, card.node, card.conversation) }), [])
@@ -139,8 +148,9 @@ function App() {
     return unsubscribe
   }, [])
   const updateIn = (workspaceId: string, sent: Layout) => {
+    writer.saved(workspaceId)
     const layout = keepCards(sent, workspacesRef.current.find(w => w.id === workspaceId)?.layout, pending.current.get(workspaceId))
-    replaceWorkspaces(rows => rows.map(w => w.id === workspaceId ? { ...w, layout } : w))
+    showLayout(workspaceId, layout)
     saveQueue.current = saveQueue.current.catch(() => {}).then(async () => { const sending = withRev(workspaceId, withoutNoteText(layout)); return { sending, result: await api.saveLayout(workspaceId, sending) } }).then(({ sending, result }) => { applyTitles(workspaceId, result?.titles); adoptGrid(workspaceId, layout.grid, sending.grid?.rev, result) }).catch(error => setError(String(error)))
   }
   // Grid revisions (plano-modo-grade G1, P2): an accepted save moves rev r to r'; a save queued before that reply was
@@ -192,20 +202,31 @@ function App() {
     if (!titles || !Object.keys(titles).length) return
     replaceWorkspaces(rows => rows.map(w => w.id !== workspaceId ? w : { ...w, layout: { ...w.layout, nodes: w.layout.nodes.map(node => node.id in titles && node.data.title !== titles[node.id] ? { ...node, data: { ...node.data, title: titles[node.id] } } : node) } }))
   }
-  const layouts: Layouts = { get: workspaceId => workspacesRef.current.find(w => w.id === workspaceId)?.layout, set: updateIn, settled: () => saveQueue.current }
+  const layouts: Layouts = { get: workspaceId => workspacesRef.current.find(w => w.id === workspaceId)?.layout, set: updateIn, settled }
   // Shown only over its own workspace: switching while a card is created leaves its modal there.
-  const [options, setOptions] = useState<OptionsTarget | null>(null)
+  const [options, setOptions] = useState<OptionsTarget | null>(null), made = useRef<OptionsTarget | null>(null)
   const [closing, setClosing] = useState<{ node: string; title: string; close(interrupt: boolean): Promise<void> } | null>(null)
   // Every canvas stays mounted while its workspace is open (A4): switching shows another one, its terminals and their
-  // screens untouched. Each one's actions are bound to its own workspace.
+  // screens untouched. Each one's actions are bound to its own workspace, and stay the same objects (so its canvas and
+  // cards are not drawn again) until something they show changes: which one is on screen, the component summaries and
+  // actions, the grid and, for the lists of connections, the cards' names and edges. The rest they read when called.
+  const scopes = useRef(new Map<string, { about: unknown[]; scope: ReturnType<typeof scoped> }>())
+  const scopeOf = ({ id, layout }: Workspace) => {
+    const visible = id === active, about = [visible, visible && summary, visible && actionsView, layout.view?.mode, layout.edges, JSON.stringify(layout.nodes.map(node => [node.id, node.data.title]))]
+    const kept = scopes.current.get(id)
+    if (kept?.about.every((value, index) => value === about[index])) return kept.scope
+    const scope = scoped(id)
+    scopes.current.set(id, { about, scope })
+    return scope
+  }
   const scoped = (workspaceId: string) => {
     // A connection is the whole permission (5.34): adding or removing an edge in the saved layout is all there is.
     const edges = {
       async remove(edgeId: string) {
-        await saveQueue.current
+        await settled()
         const layout = layouts.get(workspaceId)
         if (layout) updateIn(workspaceId, { ...layout, edges: layout.edges.filter(edge => edge.id !== edgeId) })
-        await saveQueue.current
+        await settled()
       }
     }
     const connect = (source: string | null, target: string | null) => {
@@ -266,10 +287,10 @@ function App() {
     // A File (plano-arquivos F1, contrato 6.6) is main's from the start: its picker chooses the file (no path comes back
     // here), main saves node and association together and also announces the card (canvas:card); whichever arrives
     // first adds it, the other finds it there. Cancelling the picker creates nothing.
-    const addFile = async (area: Area) => {
+    const addFile = async (area: Area, cancelled?: () => void) => {
       await layouts.settled()
       const created = await api.fileOpen({ workspaceId, position: { x: area.x, y: area.y }, width: area.width, height: area.height })
-      if (!created) return
+      if (!created) return cancelled?.()
       replaceWorkspaces(rows => rows.map(w => w.id !== workspaceId || w.layout.nodes.some(node => node.id === created.node.id) ? w : { ...w, layout: { ...w.layout, nodes: [...w.layout.nodes, created.node] } }))
     }
     // A custom component (§6.4) is drawn the same way, named after its manifest; its package gives it its page.
@@ -321,11 +342,11 @@ function App() {
       decideAction: (proposal, approve) => (approve ? api.componentActionApprove(workspaceId, proposal.id, proposal.digest) : api.componentActionDeny(workspaceId, proposal.id, proposal.digest))
         .catch(error => setError(`Ação ${proposal.action.label}: ${String(error).match(/\bcomponent_[a-z_]+/)?.[0] ?? 'falhou'}`)),
       duplicate: nodeId => duplicate(nodeId).catch(error => setError(String(error))),
-      workspace: workspaceId, visible: workspaceId === active, error: setError, rename, links, settled: () => saveQueue.current,
+      workspace: workspaceId, visible: workspaceId === active, error: setError, rename, links, settled,
       grid: layouts.get(workspaceId)?.view?.mode === 'grid', connections,
       async reopen(nodeId) {
         await reopenCard(api, layouts, workspaceId, nodeId).then(message => { if (message) setError(message) }, error => setError(String(error)))
-        await saveQueue.current
+        await settled()
       },
       // The person removed it here: a write without it is a removal now, even of a card main added (F4).
       // An agent card's conversations stay in the project (contrato 6.10); interrupt stops those at work first, and a stop
@@ -335,7 +356,7 @@ function App() {
           const { working, waiting } = conversations.counts(nodeId)
           if (working + waiting) return setClosing({ node: nodeId, title: String(layouts.get(workspaceId)?.nodes.find(node => node.id === nodeId)?.data.title ?? 'Agente'), close: interrupt => context.remove(nodeId, { interrupt }) })
         }
-        if (options?.interrupt) await conversations.interruptCard(nodeId); forgetCard(pending.current.get(workspaceId), nodeId); await removeCard(layouts, workspaceId, nodeId); await saveQueue.current
+        if (options?.interrupt) await conversations.interruptCard(nodeId); forgetCard(pending.current.get(workspaceId), nodeId); await removeCard(layouts, workspaceId, nodeId); await settled()
       },
       // C1: the card to its factory original or a copy of it (main checks the relation); the error is the caller's.
       switchComponent: (nodeId, componentId) => switchCard(api, layouts, workspaceId, nodeId, componentId),
@@ -352,12 +373,13 @@ function App() {
       },
       options: nodeId => setOptions({ workspaceId, nodeId })
     }
-    const create = (tool: string, area: Area) => {
+    const create = (tool: string, area: Area, cancelled?: () => void) => {
       if (tool.startsWith('component:')) return void addComponent(tool.slice('component:'.length), area)
-      if (tool === 'file') return void addFile(area).catch(error => setError(ipcMessage(error)))
-      return tool === 'note' ? addNote(area) : tool === 'portal' ? addPortal(area) : setOptions({ workspaceId, area, ...(tool === 'agent' ? { agent: true } : {}) })
+      if (tool === 'file') return void addFile(area, cancelled).catch(error => { cancelled?.(); setError(ipcMessage(error)) })
+      return tool === 'note' ? addNote(area) : tool === 'portal' ? addPortal(area) : setOptions({ workspaceId, area, cancelled, ...(tool === 'agent' ? { agent: true } : {}) })
     }
-    return { context, connect, create, addAgent }
+    const change: ChangeLayout = (make, passing) => writer.change(workspaceId, make, passing)
+    return { context, connect, create, addAgent, change }
   }
   // A4: the folder's project (a closed one opens again), its modal, Fechar (it leaves the sidebar, nothing is deleted),
   // the closed ones opened again or removed.
@@ -383,11 +405,12 @@ function App() {
     {actionsView && actionsView.workspaceId === active && actionsView.pending.length > 0 && <div className="action-queue" role="status" aria-live="polite">
       {actionsView.pending.length === 1 ? '1 aprovação pendente' : `${actionsView.pending.length} aprovações pendentes`} neste projeto: veja a faixa sobre o card</div>}
     {open.length ? open.map(workspace => {
-      const { context, connect, create, addAgent } = scoped(workspace.id)
+      const { context, connect, create, addAgent, change } = scopeOf(workspace)
       return <div key={workspace.id} className="workspace-canvas" hidden={workspace.id !== active}>
         <Context.Provider value={context}>
-          <Canvas workspace={workspace.id} layout={workspace.layout} onChange={layout => updateIn(workspace.id, layout)} connect={connect} create={create}/>
-          {options?.workspaceId === workspace.id && workspace.id === active && <CardOptions target={options} workspaceCwd={workspace.cwd} layouts={layouts} warn={setError} addAgent={addAgent} onCreated={node => { if ('cwd' in options) reveal(workspace.id, node) }} onClose={() => setOptions(null)}/>}
+          <Canvas workspace={workspace.id} layout={workspace.layout} onChange={change} connect={connect} create={create}/>
+          {options?.workspaceId === workspace.id && workspace.id === active && <CardOptions target={options} workspaceCwd={workspace.cwd} layouts={layouts} warn={setError} addAgent={addAgent} onCreated={node => { made.current = options; if ('cwd' in options) reveal(workspace.id, node) }}
+            onClose={() => { if ('area' in options && made.current !== options) options.cancelled?.(); setOptions(null) }}/>}
           <div className="canvas-hint">Cards conectados interagem livremente; remova a conexão em Conexões, no menu do card · Ctrl+clique ou Shift+arrastar seleciona vários</div>
         </Context.Provider>
       </div>

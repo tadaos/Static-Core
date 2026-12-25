@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { closeSync, existsSync, ftruncateSync, mkdtempSync, openSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Session, WebContents, WebPreferences } from 'electron'
@@ -15,6 +15,7 @@ class Guest extends EventEmitter {
   session: Session
   loadURL = vi.fn(async (_url: string) => {})
   setBackgroundThrottling = vi.fn()
+  setWebRTCIPHandlingPolicy = vi.fn()
   setWindowOpenHandler = vi.fn()
   closeDevTools = vi.fn()
   navigationHistory = { canGoBack: vi.fn(() => true), canGoForward: vi.fn(() => false), goBack: vi.fn(), goForward: vi.fn() }
@@ -239,6 +240,60 @@ it('saves a Portal download to its card folder without a dialog, under a plain n
       { name: 'metas__x__.csv', path: join(folder, 'metas__x__.csv'), bytes: 0, state: 'progressing' }
     ])
     expect(['CON.txt', '...', '', 'a\u0007b. '].map(downloadName)).toEqual(['_CON.txt', 'download', 'download', 'a_b'])
+    h.views.close()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+it('gives a site no client certificate and keeps WebRTC off direct UDP', () => {
+  const h = setup(), { guest } = h.attach(), event = { preventDefault: vi.fn() }, callback = vi.fn()
+  guest.emit('select-client-certificate', event, 'https://example.org/', [{ subjectName: 'Pessoa' }], callback)
+  expect(event.preventDefault).toHaveBeenCalledOnce()
+  expect(callback).toHaveBeenCalledExactlyOnceWith()
+  expect(guest.setWebRTCIPHandlingPolicy).toHaveBeenCalledWith('disable_non_proxied_udp')
+  h.views.close()
+})
+it('caps a Portal downloads at once and in total, ends them with the Portal, and removes the folder with the card', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'portal-downloads-')), MB = 1024 * 1024
+  try {
+    const h = setup(root), folder = join(root, h.node.portalId)
+    let { guest } = h.attach()
+    const start = (total: number) => {
+      const item = Object.assign(new EventEmitter(), { getFilename: () => 'a.bin', getTotalBytes: () => total, getReceivedBytes: vi.fn(() => 0), setSavePath: vi.fn(), cancel: vi.fn(() => { item.emit('done', {}, 'cancelled') }) })
+      const event = { preventDefault: vi.fn() }
+      h.session.emit('will-download', event, item, guest)
+      return { item, denied: event.preventDefault.mock.calls.length > 0 }
+    }
+    const [first, second, third] = [start(1), start(1), start(0)]
+    expect(start(1).denied).toBe(true)
+    first.item.emit('done', {}, 'completed')
+    // An interrupted one is not resumed by anybody: it gives its place up.
+    second.item.emit('updated', {}, 'interrupted')
+    expect(second.item.cancel).toHaveBeenCalledOnce()
+    // The folder already holds 900 MiB (sparse), from before a restart.
+    const old = openSync(join(folder, 'old.bin'), 'w')
+    ftruncateSync(old, 900 * MB)
+    closeSync(old)
+    expect(start(200 * MB).denied).toBe(true)
+    const fits = start(100 * MB)
+    expect(fits.denied).toBe(false)
+    // One that announced no size is stopped as it passes what is left.
+    fits.item.getReceivedBytes.mockReturnValue(100 * MB)
+    fits.item.emit('updated', {}, 'progressing')
+    expect(fits.item.cancel).not.toHaveBeenCalled()
+    third.item.getReceivedBytes.mockReturnValue(30 * MB)
+    third.item.emit('updated', {}, 'progressing')
+    expect(third.item.cancel).toHaveBeenCalledOnce()
+    h.views.destroy(h.binding())
+    expect(fits.item.cancel).toHaveBeenCalledOnce()
+    expect(existsSync(folder)).toBe(true)
+    guest = h.attach().guest
+    const last = start(1)
+    expect(last.denied).toBe(false)
+    await h.views.removeDownloads(h.node)
+    expect(last.item.cancel).toHaveBeenCalledOnce()
+    expect(existsSync(folder)).toBe(false)
+    expect(h.views.downloads(h.node)).toEqual([])
     h.views.close()
   } finally {
     rmSync(root, { recursive: true, force: true })

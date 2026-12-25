@@ -1,8 +1,9 @@
 import { expect, it, vi } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { installMainLog } from './main-log'
+import { removeTemp } from './test-temp'
 
 it('tees all main console levels with timestamps and rotates main.log at the size limit',()=>{
   const directory=mkdtempSync(join(tmpdir(),'stcore-log-'))
@@ -18,5 +19,5 @@ it('tees all main console levels with timestamps and rotates main.log at the siz
     expect(readFileSync(file+'.1','utf8')).toBe(content)
     expect(readFileSync(file,'utf8')).toContain('x'.repeat(180))
     expect(spies.map(spy=>spy.mock.calls.length)).toEqual([2,1,1])
-  } finally {restore();spies.forEach(spy=>spy.mockRestore());rmSync(directory,{recursive:true,force:true})}
+  } finally {restore();spies.forEach(spy=>spy.mockRestore());removeTemp(directory)}
 })

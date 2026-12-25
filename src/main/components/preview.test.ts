@@ -25,7 +25,7 @@ import { decisionKey, proofOf, proven } from '../wiring/component-grants'
 const temps: string[] = []
 const servers: Server[] = []
 afterEach(async () => {
-  for (const dir of temps.splice(0)) await rm(dir, { recursive: true, force: true })
+  for (const dir of temps.splice(0)) await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   for (const server of servers.splice(0)) { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())) }
 })
 async function serve(handler: RequestListener) {

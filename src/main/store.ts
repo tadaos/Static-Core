@@ -60,7 +60,7 @@ export class Store {
   setCwd(id: string, cwd: string) { this.update('UPDATE workspaces SET cwd=? WHERE id=?', cwd, id) }
   setClosed(id: string, closed: boolean) { this.update('UPDATE workspaces SET closed=? WHERE id=?', closed ? 1 : 0, id) }
   private update(sql: string, value: string | number, id: string) { if (!this.db.prepare(sql).run(value, id).changes) throw new Error('Workspace inexistente') }
-  // Only a closed workspace: its layout, notes, role preferences and the requests to its cards go, in one transaction.
+  // Only a closed workspace: its layout, notes and the requests to its cards go, in one transaction.
   remove(id: string) {
     const workspace = this.workspace(id)
     if (!workspace.closed) throw new Error('Feche o projeto antes de removê-lo')

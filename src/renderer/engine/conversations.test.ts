@@ -3,12 +3,12 @@ import type { Conversation, ConversationsChanged } from '../../../packages/proto
 import { fromSnapshot } from './model'
 import type { Command, Snapshot } from './protocol'
 
-const h = vi.hoisted(() => ({ rows: [] as unknown[], push: (_change: unknown) => {}, calls: [] as unknown[][], sent: [] as unknown[], view: {} as Record<string, unknown> }))
+const h = vi.hoisted(() => ({ rows: [] as unknown[], push: (_change: unknown) => {}, calls: [] as unknown[][], sent: [] as unknown[], view: {} as Record<string, unknown>, views: {} as Record<string, unknown> }))
 vi.mock('../card-title', () => ({ ipcMessage: (error: Error) => error.message.replace(/^.*: Error: /, '') }))
-vi.mock('./client', () => ({ engine: { view: () => h.view, subscribe: () => () => {}, command: async (command: unknown) => { h.sent.push(command) } } }))
+vi.mock('./client', () => ({ engine: { view: () => h.view, viewOf: (name: string) => h.views[name], subscribe: () => () => {}, command: async (command: unknown) => { h.sent.push(command) } } }))
 vi.mock('../api', () => ({ api: new Proxy({}, { get: (_target, name: string) => name === 'conversations' ? async () => h.rows : name === 'onConversations' ? (callback: typeof h.push) => { h.push = callback }
   : async (...args: unknown[]) => { h.calls.push([name, ...args]); if (args[0] === 'gone') throw new Error("Error invoking remote method 'x': Error: Conversa inexistente") } }) }))
-import { conversations } from './conversations'
+import { cardReader, conversations } from './conversations'
 
 const row = (id: string, nodeId: string | null, more: Partial<Conversation> = {}): Conversation => ({ id, workspaceId: 'w', nodeId, current: true, engineAgent: id, adapter: 'claude', title: null, createdAt: 1, usedAt: null, ...more })
 const agent = (name: string, more: object = {}) => ({ name, adapter: 'claude', busy: false, ...more })
@@ -19,6 +19,20 @@ beforeEach(async () => {
   h.view = { phase: 'ready', state: fromSnapshot({ seq: 1, agents: [agent('ana', { busy: true }), agent('bia'), agent('bia--sub-1', { busy: true }), agent('dora')], messages: [], turns: [], items: [], commands: [], conversations: [], schedules: [], models: [],
     tasks: [task(1, 'bia', 'bia--sub-1')], requests: [{ id: 5, ts: 1, agent: 'bia--sub-1', turn: 1, status: 'pending', kind: 'approval', tool: 'Bash', input: {} }] } as unknown as Snapshot) }
   await conversations.load()
+})
+
+it('reads a card\'s conversations again only when a record or an agent of theirs changes', () => {
+  h.views = { ana: {}, bia: {}, caio: {} }
+  const read = vi.fn(() => conversations.ofCard('n')), reader = cardReader('n', read), first = reader()
+  h.views.caio = {}
+  expect(reader()).toBe(first)
+  h.views.bia = {}
+  expect(reader()).not.toBe(first)
+  h.push({ workspaceId: 'x', conversations: [] })
+  reader()
+  expect(read).toHaveBeenCalledTimes(2)
+  h.push({ workspaceId: 'w', conversations: [row('ana', 'n')] })
+  expect(reader().map(each => each.id)).toEqual(['ana'])
 })
 
 it('lists a card\'s and a project\'s conversations with what each is doing, last used first', () => {

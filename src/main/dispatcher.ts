@@ -176,6 +176,8 @@ export class Dispatcher {
   // a send a message.send. The row says what happened; a failure throws too, for main.log.
   private async engineHandOver(id: string, name: string, ask: boolean, text: string, origin: string) {
     const engine = this.engine!
+    // Written before the command leaves: an app that ends before the answer must not call it never sent.
+    this.requests.attempted(id)
     this.engineStarting.add(id)
     try {
       if (ask) {

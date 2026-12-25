@@ -21,7 +21,6 @@ export const XLSX_MAX_ROWS = 1_048_576
 export const XLSX_MAX_COLUMNS = 16_384
 export const XLSX_MAX_SHEETS = 200
 export const XLSX_MAX_DIFF = 100
-export const XLSX_DIFF_BYTES = 40 * 1024
 export const XLSX_CELL_CHARS = 32767
 export const XlsxSheetName = z.string().min(1).max(31).regex(/^[^\p{Cc}\\/:?*\[\]]+$/u)
 export const XlsxAddress = z.string().regex(/^[A-Z]{1,3}[1-9]\d{0,6}$/)
@@ -95,13 +94,11 @@ export const FILE_ANCHOR_QUOTE = 512
 export const FILE_COMMENT_LIMIT = 200
 export const FILE_COMMENT_AUTHOR_LIMIT = 40
 export const FILE_COMMENT_AGENT_LIMIT = FILE_COMMENT_LIMIT - FILE_COMMENT_AUTHOR_LIMIT
-export const FILE_PROPOSAL_AUTHOR_LIMIT = 2
 
 const fileTarget = z.string().min(1).max(200)
 const fileStart = z.number().int().min(1).max(FILE_EXTRACT_UNITS)
 const fileLimit = z.number().int().min(1).max(100)
 export const FileCliInfo = z.object({ target: fileTarget }).strict()
-export const FileCliPropose = FileCliInfo.extend({ path: z.string().min(1).max(4096), summary: z.string().max(1000).optional(), requestId: z.string().uuid().optional() })
 export const FileCliRead = z.union([
   FileCliInfo.extend({ from: fileStart.optional(), limit: fileLimit.optional() }),
   FileCliInfo.extend({ sheet: XlsxSheetName, range: XlsxRange, limit: fileLimit.optional() }),
@@ -115,7 +112,7 @@ export const XlsxReadQuery = z.object({
 }).strict()
 export type XlsxReadQuery = z.infer<typeof XlsxReadQuery>
 export const XlsxPageNext = z.object({ nextCell: XlsxAddress }).strict()
-export type FileCliMethod = 'file.list' | 'file.info' | 'file.read' | 'file.copy' | 'file.propose' | 'file.comment.add' | 'file.comment.list'
+export type FileCliMethod = 'file.list' | 'file.info' | 'file.read' | 'file.comment.add' | 'file.comment.list'
 export type FileCliCard = Pick<FileState, 'nodeId' | 'format' | 'status' | 'revision'> & { title: string }
 export const FileOfficeAnchor = z.string().max(56).regex(/^(?:(?:p|slide):[1-9]\d{0,8}|table:[1-9]\d{0,8}\/row:[1-9]\d{0,8}\/cell:[1-9]\d{0,8})$/)
 const XlsxAnchor = z.string().max(43).regex(/^[^\p{Cc}\\/:?*\[\]]{1,31}![A-Z]{1,3}[1-9]\d{0,6}$/u)
@@ -181,8 +178,8 @@ export const FileExtractSlice = z.union([
 export type FileExtractSlice = z.infer<typeof FileExtractSlice>
 export type FileCliError = FileExtractionError | 'file_invalid_arguments' | 'file_unauthorized' | 'file_transport' |
   'file_not_connected' | 'file_ambiguous' | 'file_not_ready' | 'file_invalid_cursor' | 'file_stale_cursor' |
-  'file_queue_full' | 'file_failed' | 'work_root_not_granted' | 'file_unsupported' |
-  'file_invalid_path' | 'file_work_not_found' | 'file_format_mismatch' | 'file_invalid_anchor' | 'file_stale_revision' |
+  'file_queue_full' | 'file_failed' | 'file_unsupported' |
+  'file_invalid_path' | 'file_format_mismatch' | 'file_invalid_anchor' | 'file_stale_revision' |
   'file_comment_conflict' | 'file_request_not_found'
 export type FileCliResult = { untrusted: true } & (
   | { ok: false; error: FileCliError; hint?: string; candidates?: Pick<FileCliCard, 'nodeId' | 'title'>[] }

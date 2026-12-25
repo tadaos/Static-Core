@@ -97,6 +97,10 @@ it('note verbs as the Maestri\'s (5.62): create, read with line numbers and rang
   await run('note','write','Plano','-')
   expect(calls.map(c=>c.p)).toEqual([{noteId:'Plano',content:'novo texto'},{noteId:'Plano',content:'texto',revision:3},{noteId:'Plano',content:'42'},{noteId:'Plano',content:'from\nstdin'}])
   calls.length=0
+  // Tabs are the note's content.
+  for (const argv of [['note','write','Plano','-'],['note','create','-']]) await runCommand(argv,credentials,call,{readStdin:async()=>'a:\r\n\tb'})
+  expect(calls.map(c=>c.p)).toEqual([{noteId:'Plano',content:'a:\n\tb'},{content:'a:\n\tb'}])
+  calls.length=0
   expect(await run('note','edit','Plano','old text','new text')).toBe('OK')
   await expect(run('note','edit','Plano','3','text','more')).rejects.toThrow('note edit <note> <old text> <new text>')
   expect(await run('notify','build','done')).toBe('OK: notification sent.')

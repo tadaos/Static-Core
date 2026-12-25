@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { statSync, type Stats } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { LIMIT_REACHED, inspectItem, openFile, readText } from './paths'
 import { cleanName, nameError, nameKey, uniqueName, type CanvasNode, type Layout } from '../../../packages/protocol'
@@ -114,7 +115,11 @@ export class Showcases {
       // The item on screen may be the same file with other content, or a page whose own files changed.
       const watched = this.watched.get(showcaseKey(ref))
       if (watched && !items.some(item => item.id === watched.ref.itemId)) this.unwatch(ref)
-      else if (watched) this.deps.itemChanged({ ...watched.ref, missing: false })
+      else if (watched) {
+        // The view reloads now: the next check must not find the same change and reload it again.
+        watched.signature = signatureNow(watched.path)
+        this.deps.itemChanged({ ...watched.ref, missing: watched.signature === 'missing' })
+      }
     }
     requests.linkActivity?.(session.id, node.id)
     return { name: String(node.data.title), nodeId: node.id, created: !known, total: items.length, items: results }
@@ -191,7 +196,8 @@ export class Showcases {
     this.lastShown.set(key, itemId)
     this.watched.set(key, entry)
     this.timer ??= setInterval(() => void this.check(), CHECK_MS).unref()
-    entry.signature = await signature(path)
+    const first = await signature(path)
+    entry.signature ??= first
   }
   private unwatch(ref: ShowcaseRef) {
     this.watched.delete(showcaseKey(ref))
@@ -204,8 +210,9 @@ export class Showcases {
     this.checking = true
     try {
       for (const [key, entry] of [...this.watched]) {
-        const now = await signature(entry.path)
-        if (this.watched.get(key) !== entry || entry.signature === undefined || entry.signature === now) continue
+        const before = entry.signature, now = await signature(entry.path)
+        // Another signature than before: show() told of the change while the file was looked at.
+        if (this.watched.get(key) !== entry || before === undefined || entry.signature !== before || before === now) continue
         entry.signature = now
         this.deps.itemChanged({ ...entry.ref, missing: now === 'missing' })
       }
@@ -236,7 +243,9 @@ export class Showcases {
   }
 }
 
-const signature = (path: string) => stat(path).then(info => `${info.size}:${info.mtimeMs}`, () => 'missing')
+const signed = (info: Stats) => `${info.size}:${info.mtimeMs}`
+const signature = (path: string) => stat(path).then(signed, () => 'missing')
+const signatureNow = (path: string) => { try { return signed(statSync(path)) } catch { return 'missing' } }
 
 // What the agent reads; written here, never by the renderer. Names and titles are quoted: an agent gave them.
 export function feedbackText(showcase: string, items: ShowcaseItem[], index: number, choose: boolean, comment: string): string {

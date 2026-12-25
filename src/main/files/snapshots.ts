@@ -9,6 +9,7 @@ import { pendingProposals, type FileRecord, type FileSnapshot } from './records'
 import type { FileCopyHelper, WindowsFileCopy } from './windows-copy'
 
 const quota = 1024 * 1024 * 1024
+// base- files were pinned by the removed edit proposals: still swept at startup.
 const ownedName = /^(?:(?:stage|base)-[a-f0-9-]{36}|(?:proposal-)?[a-f0-9-]{36}\.[a-f0-9-]{36}\.[a-f0-9]{64})$/i
 const snapshotName = (ref: FileRef, hash: string) => ref.workspaceId + '.' + ref.nodeId + '.' + hash
 type Stage = FileSnapshot & { path: string }
@@ -55,13 +56,13 @@ export class FileSnapshots {
     return fingerprint(stat)
   }
 
-  capture(source: string, signal: AbortSignal, singleLink = false): Promise<Stage> {
-    const task = this.serial.then(() => this.captureOne(source, signal, singleLink))
+  capture(source: string, signal: AbortSignal): Promise<Stage> {
+    const task = this.serial.then(() => this.captureOne(source, signal))
     this.serial = task.catch(() => {})
     return task
   }
 
-  private async captureOne(source: string, signal: AbortSignal, singleLink: boolean): Promise<Stage> {
+  private async captureOne(source: string, signal: AbortSignal): Promise<Stage> {
     signal.throwIfAborted()
     await this.initialized
     await inspectLocal(this.root, true)
@@ -70,11 +71,9 @@ export class FileSnapshots {
       const path = join(this.root, 'stage-' + randomUUID())
       try {
         const before = await inspectSource(source)
-        if (singleLink && before.nlink !== 1n) throw new FileProblem('denied')
         if ((await this.storedBytes()) + Number(before.size) > quota) throw new FileProblem('error')
-        const result = await this.helper.run(source, path, FILE_MAX_BYTES, signal, singleLink)
+        const result = await this.helper.run(source, path, FILE_MAX_BYTES, signal)
         if (result === 'unavailable') {
-          if (singleLink && process.platform === 'win32') throw new FileProblem('denied')
           requireFallbackLocal(source)
           requireFallbackLocal(path)
           await copyUnverified(source, path, fingerprint(before), signal)
@@ -142,14 +141,6 @@ export class FileSnapshots {
         if (checked?.dev === identity.dev && checked.ino === identity.ino) await drop(temporary)
       }
     }
-  }
-
-  async pinBase(ref: FileRef, hash: string, bytes: number, id: string): Promise<Stage> {
-    await this.initialized
-    await inspectLocal(this.root, true)
-    const path = join(this.root, 'base-' + id)
-    await link(join(this.root, snapshotName(ref, hash)), path)
-    return { path, hash, bytes, verified: true, fingerprint: '' }
   }
 
   openStage(stage: Stage) {

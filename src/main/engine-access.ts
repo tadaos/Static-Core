@@ -14,7 +14,7 @@ import { transportEnvironment } from './transport'
 // - it is revoked (inactive, its token replaced) at once when the conversation is deleted, for good, and when its project
 //   is closed (until it opens again) or removed;
 // - its methods are an allowlist (ENGINE_METHODS, enforced by the pipe), and no other kind of session authenticates there:
-//   no note deletion, no work copy or edit proposal of a file, nothing that opens a card;
+//   no note deletion, nothing that writes a file of a File card;
 // - agent.* (engine-children.ts) reaches only the agents this conversation's own agent started.
 // Which conversations exist is main's own record (conversations.ts), never said by the renderer.
 // The id and token are an HMAC of the conversation by a secret kept in userData, so the same one gets the same definition

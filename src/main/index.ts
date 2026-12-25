@@ -1,4 +1,4 @@
-import { app, protocol } from 'electron'
+import { app, dialog, protocol } from 'electron'
 import type { BootTerminals } from './boot-terminals'
 import { configureInstance } from './wiring/environment'
 import { createCore } from './wiring/core'
@@ -39,6 +39,12 @@ protocol.registerSchemesAsPrivileged([componentScheme, fileScheme, extractorSche
 if (!app.requestSingleInstanceLock()) app.quit()
 else void app.whenReady().then(() => {
   const core = createCore(env)
+  // Opening the app again brings this one forward.
+  app.on('second-instance', () => {
+    if (core.window.isDestroyed()) return
+    if (core.window.isMinimized()) core.window.restore()
+    core.window.show(); core.window.focus()
+  })
   const launches = createLaunches(core)
   const push = wireNotifications(core)
   const services = createDispatcher(core, push)
@@ -59,7 +65,17 @@ else void app.whenReady().then(() => {
   const engine = wireEngine(core, services.dispatcher, push)
   wireWorktrees(core, engine.client)
   wireResources(core, edges, files, showcases, components, services.dispatcher, engine.client)
-  wireShutdown(core, services, bootTerminals, pipe, { close() { engine.close(); files.close(); showcases.close(); components.close() } })
+  wireShutdown(core, services, bootTerminals, pipe, {
+    async close() {
+      const ended = engine.close()
+      try { files.close(); showcases.close(); components.close() } finally { await ended }
+    }
+  })
   void bootTerminals.start(core.bootCards)
+}).catch(error => {
+  // Without this a failed boot (a database of a newer version) stays as a process with no window that holds the instance.
+  console.error('[boot]', error)
+  dialog.showErrorBox('O staticCore não abriu', `Não foi possível iniciar o aplicativo.\n\n${error instanceof Error ? error.message : error}`)
+  app.exit(1)
 })
 app.on('window-all-closed', () => app.quit())

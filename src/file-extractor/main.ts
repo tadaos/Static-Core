@@ -4,34 +4,32 @@ import { txt } from './text'
 type Fragment = { text: string; end: boolean; anchor?: string }
 const query = new URL(location.href).searchParams
 const format = FileFormat.safeParse(query.get('format'))
-const proposal = query.get('proposal') === '1'
 const validationOnly = query.get('validate') === '1'
 let source: AsyncGenerator<Fragment> | undefined
 let pending: Fragment | undefined
 
-async function read(part: string) {
-  const response = await fetch('../' + part)
+async function read() {
+  const response = await fetch('../revision')
   if (!response.ok) throw new Error('file_extraction_failed')
   return new Uint8Array(await response.arrayBuffer())
 }
 
 async function* extract(format: FileFormat): AsyncGenerator<Fragment> {
-  const bytes = await read('revision')
+  const bytes = await read()
   if (format === 'txt') {
-    yield* txt(bytes, proposal)
+    yield* txt(bytes)
     return
   }
   if (format === 'docx' || format === 'pptx') {
     const { office } = await import('./office')
-    const baseline = proposal ? await read('baseline') : undefined
-    yield* office(bytes, format, proposal, baseline)
+    yield* office(bytes, format)
     return
   }
   if (format === 'xlsx') {
     const { xlsx } = await import('./xlsx')
     const raw = query.get('xlsx')
     const range = raw === null ? undefined : XlsxReadQuery.parse(JSON.parse(raw))
-    yield* xlsx(bytes, proposal ? await read('baseline') : undefined, validationOnly, range)
+    yield* xlsx(bytes, validationOnly, range)
     return
   }
   const { pdf } = await import('./pdf')

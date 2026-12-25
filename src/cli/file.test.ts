@@ -44,15 +44,12 @@ it('passes literal sheet names with a required A1 range and disallows mixed pagi
   expect(commandHelp(['file', '--help'])).toContain('--sheet')
 })
 
-it('passes the work path and summary as literal values and rejects extra proposal options', async () => {
-  const call = vi.fn<FileCliCall>().mockResolvedValue({ ok: false, untrusted: true, error: 'work_root_not_granted', hint: 'Reinicie' })
-  const path = 'C:\\Arquivos de trabalho\\cópia.docx'
-  await expect(runFileCli(['copy', 'Carta'], credentials, call).then(decode)).resolves.toMatchObject({ exit: 3, hint: 'Reinicie' })
-  expect(call).toHaveBeenLastCalledWith(credentials, 'file.copy', { target: 'Carta' }, { timeoutMs: 3000 })
-  await runFileCli(['propose', 'Carta', path, '--summary', 'Ajustei o texto'], credentials, call)
-  expect(call).toHaveBeenLastCalledWith(credentials, 'file.propose', { target: 'Carta', path, summary: 'Ajustei o texto' }, { timeoutMs: 3000 })
-  await expect(runFileCli(['propose', 'Carta', path, '--summary'], credentials, call).then(decode)).resolves.toMatchObject({ exit: 1, error: 'file_invalid_arguments' })
-  expect(commandHelp(['file', '--help'])).toContain('ZipArchiveMode')
+it('offers no verb to copy a file or propose an edit of it', async () => {
+  const call = vi.fn<FileCliCall>()
+  for (const args of [['copy', 'Carta'], ['propose', 'Carta', 'C:\\cópia.docx']])
+    await expect(runFileCli(args, credentials, call).then(decode)).resolves.toMatchObject({ exit: 1, error: 'file_invalid_arguments' })
+  expect(call).not.toHaveBeenCalled()
+  expect(commandHelp(['file', '--help'])).not.toMatch(/propose|file copy/)
 })
 
 it('accepts a file read anchor as JSON or base64url and exposes no agent edit or delete verb', async () => {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Terminals, agentEnvironment, bundledConpty, headlessOptions, resizeSteps, resolveShell, terminalIdentity, terminalReport } from './terminals'
 
 describe('the PTY backend', () => {
@@ -240,6 +240,36 @@ describe('terminal supervisor', () => {
       await terminals.stop(id)
       await until(async () => (await terminals.snapshot(id)).exited)
       expect(counter.kills).toBe(0)
+    } finally { await terminals.close() }
+  }, 20000)
+  it('a resize that node-pty refuses (the shell already ended) stops neither the output nor the exit event', async () => {
+    const events: any[] = [], terminals = new Terminals(event => events.push(event)), warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { id } = terminals.launch(randomUUID(), parse(process.cwd()).root, { args: ISOLATED_SHELL })
+      await until(async () => (await terminals.inspect(id)).lines.some(line => line.startsWith('PS ')))
+      const child = (terminals as unknown as { sessions: Map<string, { pty: { resize(cols: number, rows: number): void } }> }).sessions.get(id)!.pty
+      child.resize = () => { throw new Error('Cannot resize a pty that has already exited') }
+      await terminals.resize(id, 100, 30)
+      expect(warn).toHaveBeenCalledTimes(1)
+      terminals.input(id, "'AFTER_' + 1; exit\r")
+      await until(async () => events.some(event => event.exited))
+      expect((await terminals.snapshot(id)).data).toContain('AFTER_1')
+    } finally { warn.mockRestore(); await terminals.close() }
+  }, 20000)
+  it('tells an unfinished multi-line command from a running program', async () => {
+    const terminals = new Terminals(() => {})
+    try {
+      const { id } = terminals.launch(randomUUID(), parse(process.cwd()).root, { args: ISOLATED_SHELL })
+      await until(async () => (await terminals.inspect(id)).lines.some(line => line.startsWith('PS ')))
+      expect(terminals.guard(id)).toMatchObject({ atPrompt: true, continuation: false })
+      terminals.input(id, 'if ($true) {\r')
+      await until(async () => terminals.guard(id)!.continuation === true)
+      terminals.input(id, 'Start-Sleep 2')
+      await until(async () => lastLine(await terminals.inspect(id)).endsWith('Sleep 2'))
+      expect(terminals.guard(id)).toMatchObject({ atPrompt: false, continuation: true })
+      terminals.input(id, ' }\r')
+      await until(async () => terminals.guard(id)!.continuation === false)
+      expect(terminals.guard(id)!.atPrompt).toBe(false)
     } finally { await terminals.close() }
   }, 20000)
   it('refuses launches once closing, so a launch resolving late cannot escape the shutdown', async () => {

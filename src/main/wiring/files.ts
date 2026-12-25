@@ -55,13 +55,10 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
     emit: value => send('file:view-event', value)
   })
   const proposals = new FileProposals({
-    cards, snapshots, extractor,
+    cards, snapshots,
     previewRoot: join(app.getPath('userData'), 'file-proposal-previews'),
     publishWindows: (...args) => helper.publish(...args),
-    validateRequest: (...args) => agentRequests.validateResponse(...args),
-    revokeView: (ref, id) => views.revoke(ref, id),
-    // No agent has a folder to edit a copy in: the ones that had it ran in terminals.
-    grant: () => undefined
+    revokeView: (ref, id) => views.revoke(ref, id)
   })
   const anchors = new FileAnchors(cards, jobs)
   const comments = new FileComments({
@@ -90,7 +87,6 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
     const ref = { workspaceId, nodeId }
     if (cards.state(ref)) requestChanged(ref)
   })
-  core.registry.onRevoke(id => proposals.revokeAgent(id))
   const reads = new FileAgentReads({
     nodes: workspaceId => store.workspace(workspaceId).layout.nodes.flatMap(node =>
       node.type === 'file' ? [{ nodeId: node.id, title: node.data.title }] : []),
@@ -99,7 +95,6 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
     live: actor => !state.shuttingDown && live(actor),
     connected: (agentId, nodeId) => requests.connected(agentId, nodeId),
     jobs,
-    edit: (...args) => proposals.edit(...args),
     comment: (actor, ref, input, authorized) => {
       const agent = registry.get(actor.agentId)
       const node = store.workspace(ref.workspaceId).layout.nodes.find(node => node.type === 'agent' && node.id === agent.engineNode)

@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, open, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, open, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Session, WebContents, WebPreferences } from 'electron'
 import { expect, it, vi } from 'vitest'
 import { FILE_VIEW_EVENT_PREFIX } from '../../../packages/protocol/file'
+import { removeTemp } from '../test-temp'
 import { WebviewAttach } from '../webview-attach'
 import { FileViews } from './views'
 
@@ -156,6 +157,6 @@ it('routes one Portal and two Arquivo tickets and binds requests and viewer mess
   } finally {
     views.close()
     gate.close()
-    await rm(root, { recursive: true, force: true, maxRetries: 3 })
+    removeTemp(root)
   }
 })

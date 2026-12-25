@@ -1,4 +1,5 @@
 import { watch, type FSWatcher } from 'node:fs'
+import { lstat } from 'node:fs/promises'
 import { basename, dirname } from 'node:path'
 import { officeStatusErrors, type FileOpenInput, type FileRef, type FileState, type FileStatus } from '../../../packages/protocol/file'
 import { FileProblem, fileProblem, fingerprint, inspectLocal, inspectSource, officeExtension } from './paths'
@@ -255,12 +256,23 @@ export class FileCards {
     if (!this.current(entry) || entry.watcher) return
     const source = entry.record.source_path
     const parent = dirname(source), name = basename(source).toLowerCase()
-    void inspectLocal(parent, true).then(() => {
+    void inspectLocal(parent, true).then(folder => {
       if (!this.current(entry) || source !== entry.record.source_path || entry.watcher) return
-      const watcher = watch(parent, { persistent: false }, (_event, leaf) => {
+      let checking = false
+      const watcher = watch(parent, { persistent: false }, (event, leaf) => {
+        // On Windows a deleted watched folder makes fs.watch repeat 'rename' without end, a core at 100%. One check at a
+        // time says whether this is still the folder; the next focus or refresh arms again once it is back.
+        if (event === 'rename' && !checking) {
+          checking = true
+          void lstat(parent, { bigint: true }).then(now => now.dev === folder.dev && now.ino === folder.ino, () => false).then(same => {
+            checking = false
+            if (same || entry.watcher !== watcher) return
+            this.disarm(entry)
+            this.verifySoon(entry)
+          })
+        }
         if (leaf && leaf.toLowerCase() !== name) return
-        clearTimeout(entry.debounce)
-        entry.debounce = setTimeout(() => this.verify(entry), 200)
+        this.verifySoon(entry)
       })
       entry.watcher = watcher
       watcher.on('error', () => {
@@ -268,6 +280,11 @@ export class FileCards {
         this.verify(entry)
       })
     }).catch(() => {})
+  }
+
+  private verifySoon(entry: Entry): void {
+    clearTimeout(entry.debounce)
+    entry.debounce = setTimeout(() => this.verify(entry), 200)
   }
 
   private disarm(entry: Entry): void {

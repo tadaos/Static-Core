@@ -24,6 +24,7 @@ const START_TIMEOUT = 30_000
 
 export function wireEngine(core: Core, dispatcher: Dispatcher, push: Push) {
   let running: { child: ChildProcess; target: Promise<Target> } | undefined
+  let closing = false
   const start = () => {
     const source = process.env.STCORE_RELAY_DIR
     const cli = source ? join(resolve(source), 'src', 'cli.ts') : app.isPackaged ? join(process.resourcesPath, 'engine', 'index.mjs') : join(__dirname, '../engine/index.mjs')
@@ -37,7 +38,7 @@ export function wireEngine(core: Core, dispatcher: Dispatcher, push: Push) {
     const child = spawn(node, ['--disable-warning=ExperimentalWarning', cli, 'serve', '--dir', directory, '--token-stdin'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: agentEnvironment(process.env) })
     const entry = { child, target: new Promise<Target>((ready, failed) => {
       let output = '', errors = ''
-      const timer = setTimeout(() => { failed(new Error('O motor de agentes não respondeu ao iniciar.')); kill(child) }, START_TIMEOUT)
+      const timer = setTimeout(() => { failed(new Error('O motor de agentes não respondeu ao iniciar.')); void kill(child) }, START_TIMEOUT)
       child.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
         // Its first line of JSON says where it listens; the rest is its own log.
         if (output.length < 65536) output += chunk
@@ -60,7 +61,10 @@ export function wireEngine(core: Core, dispatcher: Dispatcher, push: Push) {
     return entry
   }
   // One engine for the app: a request while it starts waits for the same one, and one after it died starts another.
-  const target = () => (running ??= start()).target
+  const target = () => {
+    if (closing) throw new Error('O app está encerrando.')
+    return (running ??= start()).target
+  }
   // Contrato 6.7: main's own client, for a component's dispatch or a File card's request to an agent card, and for the agents
   // an agent card starts. It connects once the engine runs; only those requests start it from here (list never does).
   const client = new EngineClient({ running: () => running?.target, start: target })
@@ -107,21 +111,29 @@ export function wireEngine(core: Core, dispatcher: Dispatcher, push: Push) {
   core.handle('engine:access', () => access.grant())
   return {
     client,
-    // Its stdin closed, the engine closes its agents and its state by itself; the tree is ended if it does not.
-    close() {
-      client.close()
-      access.close()
-      conversations.close()
+    // Resolves once the engine's process ended. The renderer, still alive meanwhile, cannot start another.
+    async close() {
+      closing = true
       const child = running?.child
       running = undefined
-      if (!child || child.exitCode !== null) return
-      child.stdin?.end()
-      setTimeout(() => kill(child), 4000).unref()
+      const ended = child && endEngine(child)
+      try { client.close(); access.close(); conversations.close() } finally { await ended }
     }
   }
 }
-function kill(child: ChildProcess) {
-  if (child.pid === undefined || child.exitCode !== null) return
-  if (process.platform === 'win32') execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {})
-  else child.kill('SIGTERM')
+const over = (child: ChildProcess) => child.pid === undefined || child.exitCode !== null || child.signalCode !== null
+// Its stdin closed, the engine closes its agents and its state by itself; the tree is ended if it does not within `grace`
+// ms. Resolves on its exit, or once the kill was tried.
+export function endEngine(child: ChildProcess, grace = 4000): Promise<void> {
+  if (over(child)) return Promise.resolve()
+  return new Promise(resolve => {
+    const timer = setTimeout(() => { void kill(child).then(resolve) }, grace)
+    child.once('exit', () => { clearTimeout(timer); resolve() })
+    child.stdin?.end()
+  })
+}
+function kill(child: ChildProcess): Promise<void> {
+  if (over(child)) return Promise.resolve()
+  if (process.platform !== 'win32') { child.kill('SIGTERM'); return Promise.resolve() }
+  return new Promise(resolve => { execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, () => resolve()) })
 }

@@ -5,7 +5,10 @@ import { rpcCall } from '../cli/client'
 import { createConnection } from 'node:net'
 import { RpcApplicationError, errorExitCode } from '../cli/errors'
 import { runCommand } from '../cli/commands'
+import { randomUUID } from 'node:crypto'
 import { testAgent } from './test-agent'
+// A pipe name is machine-wide: two runs at once (the gate's export and the working tree) must not meet on one.
+const uniquePipe = (name: string) => instancePipe(`${name}-${randomUUID().slice(0, 8)}`)
 describe('authenticated local pipe', () => {
   it('keeps the instance address stable and validates instance names',()=>{
     expect(instancePipe('dev')).toBe('\\\\.\\pipe\\stcore-dev')
@@ -13,7 +16,7 @@ describe('authenticated local pipe', () => {
     expect(()=>instancePipe('../bad')).toThrow('Invalid instance')
   })
   it('retries an occupied address after two seconds without changing it',async()=>{
-    const pipe=instancePipe('retry-test'),registry=new SessionRegistry(pipe),session=testAgent(registry)
+    const pipe=uniquePipe('retry-test'),registry=new SessionRegistry(pipe),session=testAgent(registry)
     const first=await startPipe({pipe,registry,applyAcl:async()=>{},handler:()=>({})})
     const log=vi.spyOn(console,'error').mockImplementation(()=>{})
     const errors:(string|null)[]=[],started=Date.now()
@@ -26,7 +29,7 @@ describe('authenticated local pipe', () => {
     } finally {await second.close();log.mockRestore();registry.close()}
   })
   it('describes a live app even for previous-session credentials without authorizing operations',async()=>{
-    const pipe=instancePipe('describe-test'),registry=new SessionRegistry(pipe),session=testAgent(registry)
+    const pipe=uniquePipe('describe-test'),registry=new SessionRegistry(pipe),session=testAgent(registry)
     const handler=vi.fn(()=>({ok:true})),server=await startPipe({pipe,registry,applyAcl:async()=>{},handler,describe:{instance:'dev',version:'1.2.3'}})
     try {
       const credentials=registry.credentials(session.id)
@@ -42,7 +45,7 @@ describe('authenticated local pipe', () => {
     } finally {await server.close();registry.close()}
   })
   it('carries a component.read answer up to 512 KiB, while other methods keep the common frame limit',async()=>{
-    const pipe=instancePipe('component-read-limit'),registry=new SessionRegistry(pipe),session=testAgent(registry)
+    const pipe=uniquePipe('component-read-limit'),registry=new SessionRegistry(pipe),session=testAgent(registry)
     const big={values:'x'.repeat(500*1024)}
     const server=await startPipe({pipe,registry,applyAcl:async()=>{},handler:()=>big})
     try {
@@ -52,7 +55,7 @@ describe('authenticated local pipe', () => {
     } finally {await server.close();registry.close()}
   })
   it('cancels an occupied-pipe retry when the app shuts down',async()=>{
-    const pipe=instancePipe('retry-abort'),registry=new SessionRegistry(pipe),abort=new AbortController()
+    const pipe=uniquePipe('retry-abort'),registry=new SessionRegistry(pipe),abort=new AbortController()
     const first=await startPipe({pipe,registry,applyAcl:async()=>{},handler:()=>({})})
     const log=vi.spyOn(console,'error').mockImplementation(()=>{})
     try {
@@ -60,7 +63,7 @@ describe('authenticated local pipe', () => {
     } finally {await first.close();registry.close();log.mockRestore()}
   })
   it('carries explicit app errors to send and check without an unconfirmed warning; a missing pipe is pre-write',async()=>{
-    const pipe=instancePipe('test'),registry=new SessionRegistry(pipe),session=testAgent(registry)
+    const pipe=uniquePipe('test'),registry=new SessionRegistry(pipe),session=testAgent(registry)
     const message='Sem permissão ask de Origem para Revisor. Peça ao usuário para ligar os dois cards no canvas e marcar Enviar pedidos (ask).'
     let calls=0
     const server=await startPipe({pipe,registry,applyAcl:async()=>{},handler:()=>{calls++;throw new Error(message)}})
@@ -74,7 +77,7 @@ describe('authenticated local pipe', () => {
     await expect(rpcCall(registry.credentials(session.id),'list',{})).rejects.toMatchObject({mayHaveBeenSent:false})
   })
   it('frames Unicode, rejects bad tokens and revoked generations, never exposes token in list', async () => {
-    const pipe = instancePipe('test'), registry = new SessionRegistry(pipe), session = testAgent(registry)
+    const pipe = uniquePipe('test'), registry = new SessionRegistry(pipe), session = testAgent(registry)
     const server = await startPipe({ pipe, registry, applyAcl: async () => {}, handler: (s,m,p) => ({ session: s.id, method: m, payload: p }) })
     try {
       const credentials = registry.credentials(session.id)
@@ -86,7 +89,7 @@ describe('authenticated local pipe', () => {
     } finally { await server.close() }
   })
   it('authenticates no terminal, and serves an agent card only its own methods', async () => {
-    const pipe = instancePipe('test'), registry = new SessionRegistry(pipe), shell = registry.createTerminal('w'), agent = testAgent(registry)
+    const pipe = uniquePipe('test'), registry = new SessionRegistry(pipe), shell = registry.createTerminal('w'), agent = testAgent(registry)
     const handler = vi.fn(() => ({})), server = await startPipe({ pipe, registry, applyAcl: async () => {}, handler })
     try {
       for (const token of ['', '0'.repeat(64)]) await expect(rpcCall({ pipe, sessionId: shell.id, generation: 1, token }, 'list', {})).rejects.toThrow('Unauthorized')
@@ -95,7 +98,7 @@ describe('authenticated local pipe', () => {
     } finally { await server.close() }
   })
   it('closes on oversize and client deadline, without retry', async () => {
-    const pipe = instancePipe('test'), registry = new SessionRegistry(pipe), s = testAgent(registry)
+    const pipe = uniquePipe('test'), registry = new SessionRegistry(pipe), s = testAgent(registry)
     let calls = 0
     const server = await startPipe({ pipe, registry, applyAcl: async () => {}, handler: async () => { calls++; await new Promise(r => setTimeout(r,100)); return {} } })
     try {
@@ -106,7 +109,7 @@ describe('authenticated local pipe', () => {
     } finally { await server.close() }
   })
   it('retries ACL three times, logs failures and keeps authenticated RPC available in degraded mode', async () => {
-    const pipe = instancePipe('test'), registry = new SessionRegistry(pipe), session=testAgent(registry)
+    const pipe = uniquePipe('test'), registry = new SessionRegistry(pipe), session=testAgent(registry)
     const log=vi.spyOn(console,'error').mockImplementation(()=>{})
     const applyAcl=vi.fn(async()=>{throw new Error('ACL denied')})
     const server=await startPipe({ pipe, registry, handler: () => ({ok:true}), applyAcl })
@@ -119,7 +122,7 @@ describe('authenticated local pipe', () => {
     } finally {await server.close();log.mockRestore()}
   })
   it('recovers from transient ACL failure without marking delivery degraded',async()=>{
-    const pipe=instancePipe('test'),registry=new SessionRegistry(pipe)
+    const pipe=uniquePipe('test'),registry=new SessionRegistry(pipe)
     const log=vi.spyOn(console,'error').mockImplementation(()=>{})
     const applyAcl=vi.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValue(undefined)
     const server=await startPipe({pipe,registry,handler:()=>({}),applyAcl})

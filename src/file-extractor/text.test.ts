@@ -30,10 +30,3 @@ it('bounds the guest slice data and preserves surrogate pairs across fragments',
   expect(FileExtractSlice.safeParse({ done: false, fragments: [...parts, ...parts] }).success).toBe(false)
   expect(FileExtractSlice.safeParse({ done: false, fragments: [{ text: '', end: true, path: 'hidden' }] }).success).toBe(false)
 })
-
-it('refuses PDF bytes and binary controls disguised as an edited TXT', () => {
-  for (const content of ['%PDF-1.7\n', 'um\u0002dois']) {
-    expect(() => [...txt(Buffer.from(content), true)]).toThrow('file_invalid_document')
-  }
-  expect([...txt(Buffer.from('Ação\t\r\n'), true)].map(part => part.text).join('')).toBe('Ação\t')
-})

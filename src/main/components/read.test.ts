@@ -342,7 +342,7 @@ describe('component git log (real temporary repository)', () => {
       git.forget('owner')
       await expect(git.log(root, 'owner', { cursor: first.next! })).rejects.toThrow('component_protocol_invalid')
     } finally {
-      await rm(root, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     }
   }, 20000)
 })

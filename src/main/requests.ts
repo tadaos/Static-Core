@@ -5,8 +5,8 @@ import { DeliveryBinding, type DeliveryState } from '../../packages/protocol/del
 export const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 export type Outcome = 'pending' | 'replied' | 'unknown' | 'failed' | 'cancelled'
 // A request to an agent card: what a person asks in a File card (origin: its node; the engine task's result is the
-// answer) or an approved message of a component card. Columns of agent_requests not here are of versions that delivered
-// to agents in terminals; their rows stay as history.
+// answer) or an approved message of a component card. The rows of versions that delivered to agents in terminals stay
+// as history.
 export type Request = { id: string; origin: string; target: string; body: string; body_hash: string; delivery_state: 'queued' | 'submitted' | 'injected_unconfirmed'; delivery_phase: DeliveryState; outcome: Outcome; reason: string | null; result: string | null; turn: string | null; created_at: number; target_binding: string | null; attempted_at: number | null; confirmation: string | null; resolution: string | null; replacement_of: string | null }
 // A reply kept within 128 KiB, cut at a whole character, with a marker saying so.
 export function capped(result: string, marker: string) {
@@ -24,8 +24,8 @@ export class Requests {
     const legacy = db.prepare("SELECT id,delivery_state,outcome FROM agent_requests WHERE delivery_phase='queued' AND delivery_state!='queued'").all() as { id: string; delivery_state: string; outcome: string }[]
     const updatePhase = db.prepare('UPDATE agent_requests SET delivery_phase=? WHERE id=?')
     for (const row of legacy) updatePhase.run(migrateDelivery(row.delivery_state, row.outcome), row.id)
-    // Nothing is resumed on restart: what
-    // was never handed over failed, the rest is uncertain.
+    // Nothing is resumed on restart: what was never handed over failed (target_exited, the reason saved rows already
+    // have), the rest is uncertain.
     db.exec(`UPDATE agent_requests SET
       outcome=CASE WHEN delivery_phase='queued' THEN 'failed' ELSE 'unknown' END,
       reason=CASE WHEN delivery_phase='queued' THEN 'target_exited' ELSE 'app_restarted' END
@@ -127,6 +127,9 @@ export class Requests {
     this.db.prepare("UPDATE agent_requests SET outcome='unknown',delivery_state='injected_unconfirmed',delivery_phase='unknown',attempted_at=COALESCE(attempted_at,?),reason=? WHERE id=? AND outcome='pending' AND delivery_phase<>'confirmed'").run(Date.now(), reason, id)
     return this.get(id)
   }
-  // It never reached the engine.
-  failDelivery(id: string, reason: string) { this.db.prepare("UPDATE agent_requests SET outcome='failed',delivery_phase='failed',reason=? WHERE id=? AND outcome='pending' AND delivery_phase='queued' AND attempted_at IS NULL").run(reason, id); return this.get(id) }
+  // Its command is about to go to the engine: from here on, without an answer, the engine may have it (a boot that finds
+  // this phase says unknown, not failed).
+  attempted(id: string) { this.db.prepare("UPDATE agent_requests SET delivery_phase='attempted',attempted_at=? WHERE id=? AND outcome='pending' AND delivery_phase='queued'").run(Date.now(), id); return this.get(id) }
+  // It never reached the engine, or the engine refused it.
+  failDelivery(id: string, reason: string) { this.db.prepare("UPDATE agent_requests SET outcome='failed',delivery_phase='failed',reason=? WHERE id=? AND outcome='pending' AND delivery_phase IN ('queued','attempted')").run(reason, id); return this.get(id) }
 }

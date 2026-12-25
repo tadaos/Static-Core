@@ -69,14 +69,13 @@ public static class LocalFileCapture {
     }
   }
 
-  public static string Run(string source, string target, int limit, bool singleLink) {
+  public static string Run(string source, string target, int limit) {
     var parents = new List<SafeFileHandle>();
     try {
       PinParents(source, parents);
       if (!String.IsNullOrEmpty(target)) PinParents(target, parents);
       using (var handle = Open(source, false, String.IsNullOrEmpty(target))) {
         var original = Inspect(handle, false);
-        if (singleLink && original.Links != 1) return "denied";
         if (target == null || target.Length == 0) return "ok";
         if (original.SizeHigh != 0 || original.SizeLow > limit) return "too_large";
         using (var input = new FileStream(handle, FileAccess.Read))
@@ -161,7 +160,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
       [Console]::WriteLine([LocalFileCapture]::Publish($request.source, $request.temporary, $request.target,
         [bool]$request.hasZone, [string]$request.zone, $request.limit))
     } else {
-      [Console]::WriteLine([LocalFileCapture]::Run($request.source, $request.target, $request.limit, [bool]$request.singleLink))
+      [Console]::WriteLine([LocalFileCapture]::Run($request.source, $request.target, $request.limit))
     }
   } catch { [Console]::WriteLine('error') }
 }
@@ -171,10 +170,10 @@ export type CopyResult = 'ok' | 'missing' | 'denied' | 'busy' | 'too_large' | 'e
 const results = new Set<string>(['ok', 'missing', 'denied', 'busy', 'too_large', 'error'])
 
 export interface FileCopyHelper {
-  run(source: string, target: string | null, limit: number, signal: AbortSignal, singleLink?: boolean): Promise<CopyResult>
+  run(source: string, target: string | null, limit: number, signal: AbortSignal): Promise<CopyResult>
   close(): void
 }
-type Request = { source: string; target: string | null; limit: number; singleLink?: boolean;
+type Request = { source: string; target: string | null; limit: number;
   temporary?: string; hasZone?: boolean; zone?: string | null }
 
 export class WindowsFileCopy implements FileCopyHelper {
@@ -185,8 +184,8 @@ export class WindowsFileCopy implements FileCopyHelper {
   private pending?: (line: string) => void
   private queue: Promise<unknown> = Promise.resolve()
 
-  run(source: string, target: string | null, limit: number, signal: AbortSignal, singleLink = false): Promise<CopyResult> {
-    return this.request({ source, target, limit, singleLink }, signal).then(answer =>
+  run(source: string, target: string | null, limit: number, signal: AbortSignal): Promise<CopyResult> {
+    return this.request({ source, target, limit }, signal).then(answer =>
       answer === 'unavailable' || results.has(answer) ? answer as CopyResult : 'error')
   }
 

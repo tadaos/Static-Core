@@ -43,6 +43,17 @@ describe('requests to agent cards', () => {
     requests.engineStarted(failed.id, 'engine-task:2')
     expect(requests.engineFailed(failed.id, 'engine_task_failed', 'why')).toMatchObject({ outcome: 'failed', reason: 'engine_task_failed', result: 'why' })
   })
+  it('a request whose command was on its way when the app ended is uncertain at the next boot, one never sent failed', () => {
+    const { db, requests } = open()
+    const [queued, sent, refused, started] = ['one', 'two', 'three', 'four'].map(body => requests.send('A', 'B', body))
+    for (const row of [sent, refused, started]) expect(requests.attempted(row.id)).toMatchObject({ outcome: 'pending', delivery_state: 'queued', delivery_phase: 'attempted' })
+    // The engine's answer still settles it, either way.
+    expect(requests.failDelivery(refused.id, 'engine_refused')).toMatchObject({ outcome: 'failed', delivery_phase: 'failed' })
+    expect(requests.engineStarted(started.id, 'engine-task:1')).toMatchObject({ outcome: 'pending', delivery_phase: 'confirmed' })
+    const next = new Requests(db)
+    expect(next.get(queued.id)).toMatchObject({ outcome: 'failed', delivery_phase: 'failed' })
+    expect(next.get(sent.id)).toMatchObject({ outcome: 'unknown', delivery_phase: 'unknown', reason: 'app_restarted' })
+  })
   it('closes at boot what an earlier version left open for agents in terminals, held requests included', () => {
     const { db } = open()
     const add = (id: string, state: string, phase: string) =>

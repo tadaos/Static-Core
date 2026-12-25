@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$PipePath, [int]$TimeoutMs=3000)
+param([Parameter(Mandatory=$true)][string]$PipePath, [int]$TimeoutMs=3000, [int]$ResponseLimit=262144)
 $ErrorActionPreference = 'Stop'
 $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
 [Console]::InputEncoding = $utf8
@@ -33,7 +33,8 @@ try {
       if ($count -eq 0) { throw 'Closed before response' }
       $newline = [Array]::IndexOf($chunk,[byte]10,0,$count)
       $take = if ($newline -ge 0) { $newline } else { $count }
-      if ($response.Length + $take -gt 262143) { throw 'Response too large' }
+      # The limit counts the line break, which is not kept here.
+      if ($response.Length + $take -ge $ResponseLimit) { throw 'Response too large' }
       $response.Write($chunk,0,$take)
       if ($newline -ge 0) { break }
     }

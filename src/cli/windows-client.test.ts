@@ -26,12 +26,17 @@ it.skipIf(process.platform !== 'win32')('classifies a nonexistent pipe through t
     }
     await expect(windowsExchange(credentials.pipe,'{}\n',1)).rejects.toMatchObject({name:'TimeoutError',mayHaveBeenSent:false})
     const pipe='\\\\.\\pipe\\stcore-live-'+randomUUID()
-    let received=''
-    const server=createServer(socket=>{socket.setEncoding('utf8');socket.on('data',data=>{received+=data;if(received.includes('\n'))socket.end('{"ok":true}\n')})})
+    let received='',answer='{"ok":true}\n'
+    // The helper leaves in the middle of an answer over its limit.
+    const server=createServer(socket=>{socket.setEncoding('utf8');socket.on('error',()=>{});socket.on('data',data=>{received+=data;if(received.includes('\n'))socket.end(answer)})})
     await new Promise<void>(resolve=>server.listen(pipe,resolve))
     try {
       expect(await windowsExchange(pipe,'{"request":"hello"}\n',10000)).toBe('{"ok":true}\n')
       expect(received).toBe('{"request":"hello"}\n')
+      // An answer over the default limit passes only where the caller's own limit allows it (a screenshot, component.read).
+      answer=JSON.stringify('x'.repeat(4_000_000))+'\n'
+      expect(await windowsExchange(pipe,'{}\n',20000,undefined,answer.length)===answer).toBe(true)
+      await expect(windowsExchange(pipe,'{}\n',20000)).rejects.toMatchObject({name:'RpcTransportError',mayHaveBeenSent:true})
     } finally {await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()))}
-  } finally {rmSync(directory,{recursive:true,force:true})}
-},30000)
+  } finally {rmSync(directory,{ recursive: true, force: true, maxRetries: 5, retryDelay: 100 })}
+},60000)

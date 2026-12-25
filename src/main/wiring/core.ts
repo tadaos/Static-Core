@@ -43,6 +43,11 @@ export function createCore(env: Environment) {
   // A closed workspace (A4) is not restored.
   const bootCards = store.list().filter(workspace => !workspace.closed).flatMap(workspace => workspace.layout.nodes.filter(node => node.type === 'terminal').map(node => ({ workspaceId: workspace.id, nodeId: node.id })))
   const window = new BrowserWindow({ width: 1450, height: 950, backgroundColor: '#090c10', icon: app.isPackaged ? join(process.resourcesPath, 'icon.ico') : join(app.getAppPath(), 'assets/icon.ico'), title: `staticCore · ${env.instance}`, webPreferences: { preload: join(__dirname, '../preload/index.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: true } })
+  // A component's frame has no network by its CSP, which does not cover WebRTC: no UDP of its own leaves the window.
+  window.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
+  // Main's own requests (a component's staticcore.http) have no page to answer for them: Electron would give the site the
+  // person's first certificate. The views that open sites refuse on their own guest.
+  app.on('select-client-certificate', (event, contents, _url, _list, callback) => { if (!contents) { event.preventDefault(); callback() } })
   forwardNoteChanges(store, window)
   const noteCards = forwardNoteCards(store, window)
   const state = { shuttingDown: false, closed: false }

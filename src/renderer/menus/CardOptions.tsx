@@ -12,8 +12,8 @@ import { TerminalOptions, type Named } from './TerminalOptions'
 
 // Where the options modal belongs: it acts on that workspace's card even if the user switched workspaces meanwhile.
 // area: a Terminal (or an agent card, agent) still to be created in that drawn area (A1c); cwd: in that worktree, picked in
-// the worktrees panel, so the new card is then shown.
-export type OptionsTarget = { workspaceId: string; nodeId: string } | { workspaceId: string; area: CardArea; agent?: true; cwd?: string }
+// the worktrees panel, so the new card is then shown; cancelled: called when it closes without making the card.
+export type OptionsTarget = { workspaceId: string; nodeId: string } | { workspaceId: string; area: CardArea; agent?: true; cwd?: string; cancelled?: () => void }
 const DRAFT = { title: 'Terminal', startup: '', autoRun: false }
 // The options modal of a card (A1b): a Terminal's go to main (card:configure, after the card itself was saved); a
 // note's name and color are the renderer's own data. A drawn Terminal is created by main with its options

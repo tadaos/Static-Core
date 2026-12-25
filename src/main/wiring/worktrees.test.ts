@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +9,7 @@ import { Conversations } from '../conversations'
 import { applyEngineEvent, emptyMirror, type EngineLink } from '../engine-client'
 import { SessionRegistry } from '../session-registry'
 import { Store } from '../store'
+import { removeTemp } from '../test-temp'
 import type { Core } from './core'
 import { wireWorktrees } from './worktrees'
 
@@ -43,5 +44,5 @@ it('keeps the folder of a conversation without a card while it has something to 
     // With nothing left to do it does not hold the folder.
     await expect(remove()).resolves.toEqual({ leftover: false })
     expect(existsSync(made)).toBe(false)
-  } finally { store.close(); rmSync(home, { recursive: true, force: true, maxRetries: 3 }) }
+  } finally { store.close(); removeTemp(home) }
 }, 60_000)

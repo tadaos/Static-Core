@@ -1,4 +1,5 @@
-import { closeSync, mkdirSync, openSync } from 'node:fs'
+import { closeSync, lstatSync, mkdirSync, openSync, readdirSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import type { DownloadItem, Session, WebContents } from 'electron'
 import { PortalAttachResult, PortalBounds, PortalErrorCode, PortalHistoryInput, PortalNavigateInput, PortalNode, type PortalBinding, type PortalDownload } from '../../../packages/protocol/portal'
@@ -34,7 +35,23 @@ export type PortalViewsDependencies = {
 }
 const nodeKey = (node: PortalNode) => `${node.workspaceId}:${node.portalId}`
 const partitionFor = (node: PortalNode) => `persist:ws-${node.workspaceId}`
+// One file; all the files of one Portal's folder, by size and by number; and how many it downloads at once.
 const DOWNLOAD_LIMIT = 256 * 1024 * 1024
+const DOWNLOAD_TOTAL = 1024 * 1024 * 1024
+const DOWNLOAD_FILES = 1000
+const DOWNLOAD_ACTIVE = 3
+// A Portal's downloads in flight, and the bytes its folder holds besides them.
+type Active = { stored: number; items: Map<DownloadItem, { record: PortalDownload; total: number }> }
+// Read from the disk as each download starts: a file somebody deleted gives its space back, and one from before a
+// restart still counts.
+function stored(dir: string, { items }: Active): number {
+  const writing = new Set([...items.values()].map(({ record }) => record.name)), names = readdirSync(dir)
+  if (names.length >= DOWNLOAD_FILES) throw new Error('portal_limit_exceeded')
+  return names.reduce((sum, name) => {
+    if (writing.has(name)) return sum
+    try { return sum + lstatSync(join(dir, name)).size } catch { return sum }
+  }, 0)
+}
 // The page's suggested name as one plain Windows file name: no folders, reserved characters or device names.
 export function downloadName(suggested: string): string {
   let name = (suggested.split(/[\\/]/).at(-1) ?? '').replace(/[\p{Cc}\p{Cf}<>:"|?*]/gu, '_').replace(/[. ]+$/, '').trim()
@@ -64,6 +81,7 @@ export class PortalViews {
   private sessions = new Map<Session, { workspaceId: string; dispose: () => void }>()
   // The last downloads of each Portal card, across its instances (D51c).
   private saved = new Map<string, PortalDownload[]>()
+  private active = new Map<string, Active>()
   private closing = false
   private attach: WebviewAttach
   constructor(private deps: PortalViewsDependencies) {
@@ -107,6 +125,8 @@ export class PortalViews {
   private didAttach(entry: Entry, guest: WebContents): void {
     entry.guest = guest
     guest.setBackgroundThrottling(false)
+    // WebRTC does not pass the session's webRequest: without this its UDP reaches the private network the policy denies.
+    guest.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
     this.guardGuest(entry, guest)
     this.lifecycle.update(entry.binding, { attached: true })
     // Wait until Chromium finishes attaching/loading the harmless initial blank, never focus here.
@@ -173,22 +193,44 @@ export class PortalViews {
     } })
   }
   private save(node: PortalNode, item: DownloadItem, dir: string): void {
-    if (item.getTotalBytes() > DOWNLOAD_LIMIT) throw new Error('portal_limit_exceeded')
+    const key = nodeKey(node), active: Active = this.active.get(key) ?? { stored: 0, items: new Map() }, total = item.getTotalBytes()
+    if (total > DOWNLOAD_LIMIT || active.items.size >= DOWNLOAD_ACTIVE) throw new Error('portal_limit_exceeded')
     mkdirSync(dir, { recursive: true })
+    active.stored = stored(dir, active)
+    // The announced sizes of those in flight count now; a page may announce none, so what arrives is checked as it does.
+    const used = [...active.items.values()].reduce((sum, each) => sum + Math.max(each.total, each.record.bytes), active.stored)
+    if (used >= DOWNLOAD_TOTAL || used + total > DOWNLOAD_TOTAL) throw new Error('portal_limit_exceeded')
     const path = reserve(dir, downloadName(item.getFilename()))
     item.setSavePath(path)
     const record: PortalDownload = { name: basename(path), path, bytes: 0, state: 'progressing' }
-    const list = this.saved.get(nodeKey(node)) ?? []
+    const list = this.saved.get(key) ?? []
     list.push(record)
-    this.saved.set(nodeKey(node), list.slice(-20))
-    item.on('updated', () => {
+    this.saved.set(key, list.slice(-20))
+    active.items.set(item, { record, total })
+    this.active.set(key, active)
+    item.on('updated', (_event, state) => {
       record.bytes = item.getReceivedBytes()
-      if (record.bytes > DOWNLOAD_LIMIT) item.cancel()
+      const all = [...active.items.values()].reduce((sum, each) => sum + each.record.bytes, active.stored)
+      // Nothing resumes an interrupted one: left so, it would hold its place for good.
+      if (state === 'interrupted' || record.bytes > DOWNLOAD_LIMIT || all > DOWNLOAD_TOTAL) item.cancel()
     })
     item.once('done', (_event, state) => {
       record.bytes = item.getReceivedBytes()
       record.state = state
+      active.items.delete(item)
+      if (state === 'completed') active.stored += record.bytes
+      if (!active.items.size) this.active.delete(key)
     })
+  }
+  private cancelDownloads(node: PortalNode): void {
+    for (const item of [...this.active.get(nodeKey(node))?.items.keys() ?? []]) { try { item.cancel() } catch { /* Its session is gone. */ } }
+  }
+  // The card left its project for good: its downloads end and their folder goes. An unloaded or recreated Portal keeps it.
+  async removeDownloads(node: PortalNode): Promise<void> {
+    this.cancelDownloads(node)
+    this.saved.delete(nodeKey(node))
+    // Windows may hold a cancelled file for a moment.
+    if (this.deps.downloadDir) await rm(this.deps.downloadDir(node), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
   }
   downloads(node: PortalNode): PortalDownload[] {
     return (this.saved.get(nodeKey(node)) ?? []).map(download => ({ ...download }))
@@ -240,6 +282,8 @@ export class PortalViews {
       }
       if (input.key === 'F12' || input.control && input.shift && ['i', 'j', 'c'].includes(input.key.toLowerCase())) event.preventDefault()
     })
+    // A site must not learn who the person is from a certificate of theirs: none is given (Electron's default is the first).
+    on('select-client-certificate', (event: { preventDefault(): void }, _url, _list, callback: () => void) => { event.preventDefault(); callback() })
     on('devtools-opened', () => guest.closeDevTools())
     on('focus', () => {
       if (!entry.active || !entry.visible) this.deps.embedder.focus()
@@ -364,6 +408,7 @@ export class PortalViews {
     if (!entry || entry.binding.instance !== binding.instance || entry.binding.generation !== binding.generation) return
     this.entries.delete(nodeKey(binding))
     for (const dispose of entry.dispose.splice(0)) dispose()
+    this.cancelDownloads(entry.binding)
     this.lifecycle.destroy(entry.binding)
     if (entry.guest && !entry.guest.isDestroyed()) entry.guest.close()
   }

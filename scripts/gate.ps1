@@ -30,7 +30,7 @@ foreach ($path in $scanned) {
   $text = [IO.File]::ReadAllText($path)
   $bareCr = ([regex]::Matches($text, "\r(?!\n)")).Count
   $tok = ([regex]::Matches($text, 'sk-ant-|ghp_|gho_|github_pat_|xox[a-z]?-[A-Za-z0-9]{8}|AKIA[A-Z0-9]{12}|AIza[A-Za-z0-9_-]{20}')).Count
-  if ($path -like '*\scripts\gate.ps1' -or $path -like '*\src\main\delivery\capture.ts' -or $path -like '*\src\main\delivery\capture.test.ts') { $tok = 0 }  # this file carries the patterns themselves
+  if ($path -like '*\scripts\gate.ps1') { $tok = 0 }  # this file carries the patterns themselves
   if ($nul -or $bareCr -or $tok) { $dirty++; Write-Output "SCAN ALERT $path nul=$nul bareCR=$bareCr tok=$tok" }
 }
 Write-Output ("SCAN {0} files, {1} alerts" -f @($scanned).Count, $dirty)

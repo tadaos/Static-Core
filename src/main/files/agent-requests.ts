@@ -21,7 +21,7 @@ const inlineJson = (value: unknown) => JSON.stringify(value).replace(/[\u007f-\u
   char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'))
 
 // What the agent card gets: the request, and the tools of its stcore MCP server to work on it (file_info, file_read,
-// file_comment_add). No proposal: file copy and propose are not offered to an agent card.
+// file_comment_add). No agent can propose an edit of the file.
 function body(input: FileAgentRequestPreviewInput, title: string, format: FileState['format'], revision: string | undefined, anchor?: FileAnchor) {
   const file = inlineJson(input.nodeId)
   const where = anchor && revision

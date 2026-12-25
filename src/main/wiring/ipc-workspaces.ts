@@ -15,7 +15,7 @@ import { reconcileShowcases } from '../showcase/service'
 import type { ShowcaseWiring } from './showcase'
 
 // Workspaces (A4) and the layout saves; the live terminals by workspace (the sidebar's indicator).
-export function wireWorkspaces(core: Core, launches: Launches, { interruptPortals }: Edges, boot: () => BootTerminals, files?: FileWiring, showcases?: Pick<ShowcaseWiring, 'closeWorkspace'>) {
+export function wireWorkspaces(core: Core, launches: Launches, { interruptPortals, removeWorkspace: removePortals }: Edges, boot: () => BootTerminals, files?: FileWiring, showcases?: Pick<ShowcaseWiring, 'closeWorkspace'>) {
   const { store, window, links, id, registry, terminals, handle } = core
   const { closing } = launches
   // Every workspace, the closed ones too (the renderer's "Fechados" list).
@@ -80,6 +80,8 @@ export function wireWorkspaces(core: Core, launches: Launches, { interruptPortal
     interruptPortals(workspaceId)
     if (files) await files.removeWorkspace(workspaceId)
     else store.remove(workspaceId)
+    // Its Portals' download folders go with it (the layout is gone, so no layout save would prune them).
+    removePortals(workspaceId)
     links.pruneAccess()
     links.componentEvent(workspaceId)
   })

@@ -4,7 +4,7 @@ import { RpcTransportError } from './errors'
 const BEFORE_SEND_FAILURE = 'Não foi possível conectar ao staticCore antes de enviar: aplicativo fechado, acesso negado ao pipe ou helper lento; nada foi enviado.'
 export function windowsExchange(pipe: string, frame: string, timeoutMs: number, signal?: AbortSignal, responseLimit=262144): Promise<string> {
   return new Promise((resolve,reject) => {
-    const child=spawn('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(__dirname,'pipe-client.ps1'),'-PipePath',pipe,'-TimeoutMs',String(timeoutMs)],{windowsHide:true,stdio:['pipe','pipe','pipe']})
+    const child=spawn('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',join(__dirname,'pipe-client.ps1'),'-PipePath',pipe,'-TimeoutMs',String(timeoutMs),'-ResponseLimit',String(responseLimit)],{windowsHide:true,stdio:['pipe','pipe','pipe']})
     let output='',size=0,done=false,written=false
     const finish=(error?:Error)=>{if(done)return;done=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);child.kill();if(error)reject(error);else resolve(output)}
     const abort=()=>finish(new RpcTransportError('RPC aborted',written))

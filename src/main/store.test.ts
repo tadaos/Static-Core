@@ -15,7 +15,7 @@ describe('workspaces (A4)', () => {
     expect(store.workspace(a.id).closed).toBe(false)
     for (const change of [() => store.rename('x', 'n'), () => store.setCwd('x', 'C:/'), () => store.setClosed('x', true)]) expect(change).toThrow('Workspace inexistente')
   })
-  it('removes only a closed workspace, with its notes, requests and role preferences; others stay', () => {
+  it('removes only a closed workspace, with its notes and requests; others stay', () => {
     const store = open(), a = store.create('A', 'C:/A'), b = store.create('B', 'C:/B')
     const node = randomUUID(), session = randomUUID(), other = randomUUID(), note = randomUUID()
     store.saveLayout(a.id, { nodes: [{ id: node, type: 'terminal', schemaVersion: 1, position: { x: 0, y: 0 }, data: { title: 't', sessionId: session } }], edges: [] })

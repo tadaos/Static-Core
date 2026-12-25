@@ -1,12 +1,13 @@
 import { afterEach, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ConversationRecord } from 'staticrelay/protocol'
 import { Conversations } from './conversations'
 import { MAX_WORKSPACE_CONVERSATIONS } from '../../packages/protocol/conversations'
 import { Store } from './store'
+import { removeTemp } from './test-temp'
 
 const cleanup: (() => unknown)[] = []
 afterEach(() => { for (const each of cleanup.splice(0).reverse()) each() })
@@ -49,7 +50,7 @@ it('never gives two cards one agent, nor a card an agent another one started', (
 
 it('keeps the conversations of a card that left, also after a restart, and brings the first back with it', () => {
   const directory = mkdtempSync(join(tmpdir(), 'stcore-conversations-')), file = join(directory, 'w.sqlite')
-  cleanup.push(() => rmSync(directory, { recursive: true, force: true }))
+  cleanup.push(() => removeTemp(directory))
   let store = new Store(file), conversations = new Conversations(store)
   const W = store.create('w', process.cwd()).id, A = randomUUID(), layout = { nodes: [agent(A, { engineAgent: 'ana-1' })], edges: [] }
   store.saveLayout(W, layout)

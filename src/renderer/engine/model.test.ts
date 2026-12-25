@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Layout } from '../../../packages/protocol'
 import type { Conversation } from '../../../packages/protocol/conversations'
-import { agentCost, agentData, agentName, activity, agentPhase, applyEvent, approvalView, asideFork, asideOf, cardAgent, childLabel, commandMatches, concerned, conversation, conversationRows, conversationStates, delegations, descendants, desiredAgents, duration, emptyState, fromSnapshot, lineage, lineageCount, lineageSpent, moveBefore, nativeSubagents, pendingRequests, queue, requestSummary, rows, statusView, subagentConversation, syncCommands, toolView, unapplied, unappliedPermission, withAccess } from './model'
+import { PAGE, agentCost, agentData, agentName, activity, agentPhase, applyEvent, approvalView, asideFork, asideOf, cardAgent, childLabel, commandMatches, concerned, conversation, conversationPage, conversationRows, conversationStates, delegations, descendants, desiredAgents, duration, emptyState, fromSnapshot, lineage, lineageCount, lineageSpent, moveBefore, nativeSubagents, pendingRequests, queue, requestSummary, rows, statusView, subagentConversation, syncCommands, toolView, unapplied, unappliedPermission, withAccess } from './model'
 import type { AgentRecord, Command, EngineEvent, ItemRecord, Snapshot, ToolDetail } from './protocol'
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -478,6 +478,14 @@ describe('the card at a glance', () => {
   it('never cuts what waits for the person, however old', () => {
     const state = stateOf({ agents: busy, turns: [turn(1)], items: [1, 2, 3, 4].map(id => item(id, { type: 'text', text: `t${id}` })), requests: [{ id: 1, ts: 5, agent: 'ana', turn: 1, status: 'pending', kind: 'approval', tool: 'Bash', input: {} }] })
     expect(conversation(state, 'ana', 2).map(entry => entry.kind)).toEqual(['said', 'request'])
+  })
+  it('says how many entries came before the ones it gives, and gives them with a higher limit', () => {
+    const state = stateOf({ agents: busy, turns: [turn(1)], items: Array.from({ length: PAGE + 5 }, (_, index) => item(index + 1, { type: 'text', text: `t${index + 1}` })) })
+    const page = conversationPage(state, 'ana')
+    expect([page.entries.length, page.earlier, page.entries[0]]).toMatchObject([PAGE, 5, { text: 't6' }])
+    const all = conversationPage(state, 'ana', 2 * PAGE)
+    expect([all.entries.length, all.earlier, all.entries[0]]).toMatchObject([PAGE + 5, 0, { text: 't1' }])
+    expect(conversationPage(state, '')).toEqual({ entries: [], earlier: 0 })
   })
   it('asks a side question to a copy that only reads, which is its card\'s alone', () => {
     const server = { type: 'stdio' as const, command: 'node', env: { STCORE_TOKEN: 'segredo' } }
