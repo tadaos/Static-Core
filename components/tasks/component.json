@@ -3,6 +3,31 @@
   "id": "tasks",
   "name": "Tarefas",
   "icon": "storage",
-  "defaultSize": { "width": 320, "height": 360 },
-  "requests": { "storage": true }
+  "defaultSize": { "width": 340, "height": 420 },
+  "requests": { "storage": true, "dispatch": true },
+  "exposes": [
+    {
+      "key": "status",
+      "label": "Estado",
+      "description": "Contagens (todo, doing, done, total), limite de tarefas, storageGranted (true; false: a pessoa ainda não permitiu guardar e a lista só existe na tela; null: não deu para saber agora)."
+    },
+    {
+      "key": "tasks",
+      "label": "Tarefas",
+      "description": "A lista na ordem da pessoa: id, text, state (todo, doing, done), note (resultado curto), by (quem mudou o estado por último; \"você\" é a pessoa, não o agente) e changedAt. truncated: true se não coube tudo; as feitas saem primeiro."
+    },
+    {
+      "key": "next",
+      "label": "Próxima tarefa",
+      "description": "A primeira tarefa em todo, ou null se não há. Para \"fazer a próxima tarefa\": leia, envie start com o id, faça e envie done com note."
+    },
+    {
+      "key": "requests",
+      "label": "Pedidos",
+      "description": "Resposta de cada mensagem por requestId (o id da mensagem): state done ou error com code, e o id da tarefa (no add, o id criado). As 40 mais recentes."
+    }
+  ],
+  "messages": {
+    "description": "JSON estrito, em data: {\"op\":\"add\",\"text\":\"até 200\"}; {\"op\":\"start\",\"id\":\"<id de tasks>\"} ao começar; {\"op\":\"done\",\"id\":\"…\",\"note\":\"resultado, até 500, opcional\"} ao terminar; {\"op\":\"reopen\",\"id\":\"…\"}; {\"op\":\"note\",\"id\":\"…\",\"note\":\"…\"}. Sem outros campos. Só a pessoa remove. A resposta sai em requests pelo id da mensagem; se start der tasks_already_started, outro já pegou: leia next de novo."
+  }
 }

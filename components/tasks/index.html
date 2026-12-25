@@ -6,14 +6,29 @@
   <link rel="stylesheet" href="/__sdk/theme.css">
   <link rel="stylesheet" href="style.css">
   <script src="/__sdk/v1.js"></script>
+  <script src="model.js"></script>
   <script src="tasks.js"></script>
 </head>
 <body>
   <form id="add" autocomplete="off">
-    <input id="text" aria-label="Nova tarefa" maxlength="200" placeholder="Nova tarefa">
+    <input id="text" type="text" aria-label="Nova tarefa" maxlength="200" placeholder="Nova tarefa">
     <button type="submit">Adicionar</button>
   </form>
+  <div id="bar" hidden>
+    <div id="filters" role="group" aria-label="Mostrar">
+      <button type="button" data-filter="all" aria-pressed="true">Todas</button>
+      <button type="button" data-filter="open" aria-pressed="false">Pendentes</button>
+      <button type="button" data-filter="done" aria-pressed="false">Feitas</button>
+    </div>
+    <button id="clear" type="button" hidden>Limpar feitas</button>
+  </div>
+  <div id="empty" hidden>
+    <p>Escreva acima uma tarefa que você quer ver pronta.</p>
+    <p>Depois conecte este card a um agente e peça a ele: “fazer a próxima tarefa”.</p>
+  </div>
+  <p id="none" hidden>Nenhuma tarefa neste filtro.</p>
   <ul id="list" aria-label="Tarefas do projeto"></ul>
   <p id="state" role="status">Aguardando a ponte…</p>
+  <p id="problem" role="status" hidden><span id="problem-text"></span> <button id="retry" type="button">Tentar de novo</button></p>
 </body>
 </html>

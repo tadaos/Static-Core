@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>Receitas</title>
+  <link rel="stylesheet" href="/__sdk/theme.css">
+  <link rel="stylesheet" href="style.css">
+  <script src="/__sdk/v1.js"></script>
+  <script src="recipes.js"></script>
+  <script src="model.js"></script>
+  <script src="prompts.js"></script>
+</head>
+<body>
+  <main id="list-view" aria-label="Receitas">
+    <div class="bar">
+      <input id="search" type="search" aria-label="Buscar receitas" placeholder="Buscar receitas" maxlength="100">
+      <button id="new" type="button" disabled>Nova receita</button>
+    </div>
+    <p class="hint" id="found" role="status"></p>
+    <div id="groups"></div>
+  </main>
+
+  <main id="recipe-view" aria-labelledby="title" hidden>
+    <div class="bar"><button id="back" type="button">← Receitas</button></div>
+    <h1 id="title" tabindex="-1"></h1>
+    <p class="hint" id="when"></p>
+    <p class="tip" id="tip"></p>
+    <div id="fields"></div>
+    <div class="field">
+      <label for="preview">Texto final</label>
+      <textarea id="preview" readonly rows="10" aria-describedby="preview-hint"></textarea>
+      <small id="preview-hint">Muda enquanto você preenche. O que está [entre colchetes] ainda falta.</small>
+    </div>
+    <div class="bar" id="deliver-bar" hidden>
+      <label for="agents">Entregar a…</label>
+      <select id="agents"></select>
+      <button class="main" id="deliver" type="button">Entregar</button>
+    </div>
+    <p class="hint" id="agents-problem" role="status"></p>
+    <button id="agents-again" type="button" hidden>Verificar de novo</button>
+    <div class="bar">
+      <button id="select" type="button">Selecionar texto</button>
+      <button id="clear" type="button">Limpar campos</button>
+      <button id="duplicate" type="button">Duplicar em Minhas</button>
+      <button id="edit" type="button">Editar</button>
+      <button id="remove" type="button">Excluir</button>
+    </div>
+  </main>
+
+  <main id="edit-view" aria-labelledby="edit-heading" hidden>
+    <h1 id="edit-heading" tabindex="-1"></h1>
+    <div class="field"><label for="edit-title">Título</label><input id="edit-title" type="text"></div>
+    <div class="field"><label for="edit-when">Quando usar (opcional)</label><input id="edit-when" type="text"></div>
+    <div class="field">
+      <label for="edit-body">Texto do pedido</label>
+      <textarea id="edit-body" rows="12" aria-describedby="edit-body-hint"></textarea>
+      <small id="edit-body-hint">Escreva {{nome do campo}} onde algo muda a cada uso: cada um vira um campo abaixo.</small>
+    </div>
+    <div id="edit-fields"></div>
+    <div class="bar">
+      <button class="main" id="save" type="button">Salvar</button>
+      <button id="cancel" type="button">Cancelar</button>
+    </div>
+  </main>
+
+  <footer>
+    <p id="note" role="status"></p>
+    <p id="state" role="status">Aguardando a ponte…</p>
+    <button id="retry" type="button" hidden>Tentar de novo</button>
+  </footer>
+</body>
+</html>

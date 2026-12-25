@@ -32,7 +32,7 @@ function setup() {
 describe('component settings: manifest v1.1', () => {
   it('keeps v1 manifests (no settings) and the factory packages valid', async () => {
     expect(ComponentManifest.safeParse(base).success).toBe(true)
-    for (const id of ['hello', 'tasks', 'usage', 'trello', 'git']) {
+    for (const id of ['hello', 'tasks', 'usage', 'trello', 'git', 'prompts']) {
       const text = await readFile(path.join(__dirname, '..', '..', '..', 'components', id, 'component.json'), 'utf8')
       expect(ComponentManifest.safeParse(JSON.parse(text)).success).toBe(true)
     }

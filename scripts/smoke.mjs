@@ -1986,8 +1986,11 @@ try {
   })
   await tasksAsks.filter({ hasText: 'Armazenamento' }).waitFor()
   await tasksAsks.getByRole('button', { name: 'Revisar', exact: true }).click()
-  await tasksDialog.getByRole('group', { name: 'Armazenamento', exact: true }).getByRole('button', { name: 'Permitir', exact: true }).click()
-  await tasksDialog.getByRole('group', { name: 'Armazenamento', exact: true }).getByRole('button', { name: 'Permitir', exact: true, pressed: true }).waitFor()
+  // Both of what it asks for: with one undecided the card keeps asking.
+  for (const capability of ['Armazenamento', 'Entregar a agentes']) {
+    await tasksDialog.getByRole('group', { name: capability, exact: true }).getByRole('button', { name: 'Permitir', exact: true }).click()
+    await tasksDialog.getByRole('group', { name: capability, exact: true }).getByRole('button', { name: 'Permitir', exact: true, pressed: true }).waitFor()
+  }
   await tasksDialog.getByRole('button', { name: 'Concluir', exact: true }).click()
   await tasksDialog.waitFor({ state: 'detached' })
   await until('Tarefas sem pedido pendente', async () => await tasksAsks.count() === 0)

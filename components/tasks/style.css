@@ -1,12 +1,49 @@
-body { margin: 0; padding: 12px; font: 13px var(--stcore-font, IBM Plex Sans, Segoe UI, system-ui, sans-serif); color: var(--stcore-fg, #e6f9f7); background: var(--stcore-bg, #090c10); }
-form { display: flex; gap: 6px; }
-input[type=text], #text { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--stcore-surface, #1d1f23); border: 1px solid var(--stcore-border, #35351c); border-radius: var(--stcore-radius, 3px); padding: 6px 8px; }
-button { font: inherit; color: inherit; background: var(--stcore-surface, #1d1f23); border: 1px solid var(--stcore-border, #35351c); border-radius: var(--stcore-radius, 3px); padding: 5px 10px; cursor: pointer; }
-button:focus-visible, input:focus-visible { outline: 2px solid var(--stcore-accent, #e6d94c); outline-offset: 1px; }
-ul { list-style: none; margin: 10px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px; border-radius: var(--stcore-radius, 3px); background: var(--stcore-surface, #1d1f23); }
-li label { display: flex; align-items: center; gap: 8px; min-width: 0; }
-li span { overflow-wrap: anywhere; }
-li input:checked + span { text-decoration: line-through; color: var(--stcore-muted, #778283); }
-li button { font-size: 11px; padding: 2px 8px; }
-#state { margin: 0; color: var(--stcore-muted, #778283); font-size: 12px; }
+/* Tarefas on the host's theme tokens only (/__sdk/theme.css). The card may be as narrow as 220 px: rows wrap. */
+*, *::before, *::after { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; padding: 12px; font: 13px/1.4 var(--stcore-font); color: var(--stcore-fg); background: var(--stcore-bg) }
+p { margin: 0 }
+button, input[type=text], textarea { font: inherit; color: inherit; background: var(--stcore-surface); border: 1px solid var(--stcore-border); border-radius: var(--stcore-radius) }
+button { padding: 5px 10px; cursor: pointer }
+button:hover:not(:disabled) { border-color: var(--stcore-accent) }
+button:disabled { opacity: .45; cursor: default }
+button.danger { color: var(--stcore-danger); border-color: var(--stcore-danger) }
+input[type=text], textarea { flex: 1; min-width: 0; padding: 6px 8px }
+:focus-visible { outline: 2px solid var(--stcore-accent); outline-offset: 1px }
+
+#add { display: flex; gap: 6px }
+#bar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin-top: 10px }
+#filters { display: flex; gap: 4px }
+#bar button { padding: 2px 8px; font-size: 12px }
+#filters button { color: var(--stcore-muted) }
+#filters button[aria-pressed=true] { color: var(--stcore-fg); border-color: var(--stcore-accent) }
+#empty { margin: 14px 0; display: flex; flex-direction: column; gap: 6px }
+#none { margin: 14px 0; color: var(--stcore-muted) }
+#state, #problem { color: var(--stcore-muted); font-size: 12px }
+#problem { margin-top: 6px; color: var(--stcore-warn) }
+#problem button { padding: 1px 8px; font-size: 12px; color: var(--stcore-fg) }
+
+#list { list-style: none; margin: 10px 0; padding: 0; display: flex; flex-direction: column; gap: 5px }
+li { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; padding: 6px 8px; border-left: 3px solid var(--stcore-border); border-radius: var(--stcore-radius); background: var(--stcore-surface) }
+li[data-state=doing] { border-left-color: var(--stcore-accent) }
+li[data-state=done] { border-left-color: var(--stcore-accent2) }
+.row { display: flex; align-items: flex-start; gap: 8px; width: 100% }
+.text { flex: 1; min-width: 0; overflow-wrap: anywhere; padding-top: 1px }
+li[data-state=done] .text { color: var(--stcore-muted); text-decoration: line-through }
+.more { padding: 0 7px; border-color: transparent; background: none; color: var(--stcore-muted) }
+.note { width: 100%; padding-left: 8px; border-left: 1px solid var(--stcore-border); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px }
+.meta { color: var(--stcore-muted); font-size: 11px; overflow-wrap: anywhere }
+.sent { color: var(--stcore-accent) }
+.acts { display: flex; flex-wrap: wrap; gap: 4px }
+.acts button, .give { padding: 2px 8px; font-size: 11px; max-width: 100%; overflow-wrap: anywhere }
+.edit { width: 100%; display: flex; flex-direction: column; gap: 5px }
+.edit textarea { resize: vertical }
+
+/* The state: three native radios (one tab stop, arrows change it) drawn as one small control. */
+.states { flex: none; display: flex; border: 1px solid var(--stcore-border); border-radius: var(--stcore-radius) }
+.states label { position: relative; display: grid; place-items: center; width: 20px; height: 20px; color: var(--stcore-muted); cursor: pointer }
+.states input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer }
+.states label:has(input:checked) { color: var(--stcore-bg); background: var(--stcore-muted) }
+.states .doing:has(input:checked) { background: var(--stcore-accent) }
+.states .done:has(input:checked) { background: var(--stcore-accent2) }
+.states label:has(input:focus-visible) { outline: 2px solid var(--stcore-accent); outline-offset: 1px }
