@@ -301,7 +301,8 @@ export function FileBody({ id, data, dropTarget, ports, active = true }: CardBod
     </div>
     <FileProposals proposals={views} revision={state?.revision ?? null} shown={shown?.id ?? null} onShow={setPicked} act={actOnProposal} message={error => proposalError(clean(error))}
       onCell={(proposal, sheet, cell) => { if (shown?.id === proposal && ready) goToTarget({ sheet, cell }); else { pendingCell.current = { proposal, sheet, cell }; setPicked(proposal) } }}/>
-    {panel === 'ask' && <FileAsk targets={() => api.fileAgentTargets(ref)} selection={anchorHere} unitOnly={unitHere} message={clean} close={() => closePanel('ask')}
+    {panel === 'ask' && <FileAsk targets={async () => { await context.settled?.(); return api.fileAgentTargets(ref) }} cards={context.agentCards?.(id)} link={agentId => context.linkAgent?.(id, agentId)} create={() => context.createAgent?.(id)}
+selection={anchorHere} unitOnly={unitHere} message={clean} close={() => closePanel('ask')}
       preview={async input => { const result = await untilReady(() => api.fileAgentRequestPreview({ ...ref, ...input })); return { body: result.body, hash: result.hash } }}
       send={input => untilReady(() => api.fileAskAgent({ ...ref, ...input }))}
       onSent={(state, agent) => { setFollowed({ state, agent }); closePanel('ask') }}/>}

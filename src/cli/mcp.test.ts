@@ -22,6 +22,22 @@ function client(app: (method: string, params: any) => unknown, clientName = 'cla
   return { calls, request, tool, ready, close: async () => { input.end(); await served } }
 }
 
+it('lists the limits agents need before calling tools', async () => {
+  const c = client(() => [])
+  await c.ready
+  const { tools } = (await c.request('tools/list')).result
+  await c.close()
+  const description = (name: string) => tools.find((tool: { name: string }) => tool.name === name)?.description
+  for (const limit of ['16 KiB', '10/s per agent and card', '60/s per card', '30/s per agent']) {
+    expect(description('component_send')).toContain(limit)
+  }
+  expect(description('component_read')).toContain('8 KiB')
+  for (const name of ['note_create', 'note_write', 'note_edit']) expect(description(name)).toContain('65,536')
+  expect(description('file_read')).toContain('64 KiB')
+  expect(description('file_read')).toContain('cursor')
+  expect(description('ask')).toContain('while the user is typing')
+})
+
 it('answers the MCP handshake and refuses unknown methods, tools and bad arguments', async () => {
   const c = client(() => [])
   expect((await c.ready).result.protocolVersion).toBe('2025-06-18')

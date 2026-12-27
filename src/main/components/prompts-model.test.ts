@@ -58,7 +58,7 @@ describe('Receitas: package', () => {
 
 describe('Receitas: built-in recipes', () => {
   it('are complete, unique and describe exactly the fields their bodies use', () => {
-    expect(recipes.length).toBeGreaterThanOrEqual(12)
+    expect(recipes).toHaveLength(22) // README.md and contract 6.4 state this count
     expect(new Set(recipes.map(each => each.id)).size).toBe(recipes.length)
     for (const each of recipes) {
       expect(each.id).toMatch(/^[a-z-]+$/)
@@ -75,6 +75,21 @@ describe('Receitas: built-in recipes', () => {
       const known = each.id === 'write-email' ? filled.replace('[entre colchetes]', '') : filled
       expect(known, each.id).not.toMatch(/\{\{|\}\}|\[(?! \])|\n\n\n|:[ \t]*\n\n|: *$/)
     }
+  })
+  it('for learning leave the files alone, and none speaks of the machinery', () => {
+    for (const name of ['bug-hints', 'explain-changes', 'learn-concept', 'guide-me', 'learning-log']) {
+      const found = recipes.find(each => each.id === name)
+      expect(found?.category, name).toBe('Código')
+      expect(found?.body, name).toMatch(/não altere arquivos/i)
+    }
+    for (const each of recipes) expect([each.title, each.when, each.tip, each.body].join('\n'), each.id).not.toMatch(/\bMCP\b|\btokens?\b|\bferramentas? (?:note|file|show|component)_/i)
+  })
+  it('fix-error fixes by default and passes on how the person wants the help', () => {
+    const recipe = recipes.find(each => each.id === 'fix-error')!
+    const required = { erro: 'E', passos: 'P' }
+    expect(M.missing(recipe, values(required))).toEqual([])
+    expect(M.fill(recipe, values(required))).not.toContain('Como quero a ajuda')
+    expect(M.fill(recipe, values({ ...required, ajuda: 'explicar a causa e me deixar corrigir' }))).toContain('Como quero a ajuda: explicar a causa e me deixar corrigir\n')
   })
 })
 

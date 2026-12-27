@@ -4,17 +4,19 @@ import { ADAPTERS, agentData, type Adapter, type AgentData } from './model'
 // How an agent runs, as the person chooses it: the lists the card's controls and the form of a new card share, and what
 // that form starts with and gives the card. Without React.
 
-// The options of each CLI the card sets, in the CLI's own words; an empty choice is the CLI's default, which asks before
-// what needs permission. A mode that does not ask is only ever the person's own choice.
+// The options of each CLI the card sets, by what happens (the CLI's own word is in the tooltip); an empty choice is the
+// CLI's default, which asks before what needs permission. A mode that does not ask is only ever the person's own choice.
 export const CHOICES: Record<Adapter, Record<string, { label: string; standard: string; choices: [value: string, label: string][] }>> = {
   claude: {
-    permissionMode: { label: 'Permissões', standard: 'Pergunta antes (padrão)', choices: [['acceptEdits', 'Edita sem perguntar (acceptEdits)'], ['plan', 'Só planeja (plan)'], ['auto', 'Um classificador decide (auto)'], ['bypassPermissions', 'Nunca pergunta (bypassPermissions)']] }
+    permissionMode: { label: 'Permissões', standard: 'Pergunta antes de agir (padrão)', choices: [['acceptEdits', 'Edita arquivos sem perguntar'], ['plan', 'Só planeja, não altera nada'], ['auto', 'Decide sozinho quando é seguro'], ['bypassPermissions', 'Nunca pergunta (acesso total)']] }
   },
   codex: {
-    sandbox: { label: 'Acesso', standard: 'Só leitura (padrão)', choices: [['read-only', 'Só leitura (read-only)'], ['workspace-write', 'Escreve no projeto (workspace-write)'], ['danger-full-access', 'Sem sandbox (danger-full-access)']] },
-    approvalPolicy: { label: 'Aprovações', standard: 'Quando o agente pede (padrão)', choices: [['on-request', 'Quando o agente pede (on-request)'], ['untrusted', 'Todo comando não confiável (untrusted)']] }
+    sandbox: { label: 'Acesso', standard: 'Só leitura (padrão)', choices: [['read-only', 'Só leitura'], ['workspace-write', 'Altera arquivos do projeto'], ['danger-full-access', 'Acesso total ao computador']] },
+    approvalPolicy: { label: 'Aprovações', standard: 'Quando o agente pede (padrão)', choices: [['on-request', 'Quando o agente pede'], ['untrusted', 'Antes de comandos não confiáveis']] }
   }
 }
+// The efforts in common words; one not known here shows as the CLI calls it.
+export const EFFORT_NAMES: Record<string, string> = { none: 'Nenhum', minimal: 'Mínimo', low: 'Baixo', medium: 'Médio', high: 'Alto', xhigh: 'Muito alto', max: 'Máximo' }
 const EFFORTS: Record<Adapter, string[]> = { claude: ['low', 'medium', 'high', 'xhigh', 'max'], codex: ['minimal', 'low', 'medium', 'high', 'xhigh'] }
 export type AgentStart = Pick<AgentData, 'adapter' | 'model' | 'options'>
 const named = (models: AgentModel[], name: string) => models.find(model => model.id === name || model.aliases?.includes(name))

@@ -71,6 +71,7 @@ button { font: inherit; color: inherit }
 .row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px } .row .at { flex: 1; min-width: 0 }
 .rc { padding: 6px 10px; border-bottom: 1px solid var(--line) } .rc .tx { white-space: pre-wrap; overflow-wrap: anywhere }
 .send { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 10px; border-top: 1px solid var(--line) } .send:empty { display: none }
+.send .btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .send .held, .send .to { flex-basis: 100% } .held > .warn { flex: 1; min-width: 12em }
 .dn { padding: 10px 12px; color: var(--muted) }
 .pane.dv { overflow: hidden }
 .dscroll { flex: 1; min-height: 0; overflow: auto; position: relative }

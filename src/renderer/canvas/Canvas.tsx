@@ -88,12 +88,12 @@ function Zoom({ minimap, onMinimap }: { minimap: boolean; onMinimap(shown: boole
 const LINK_FLASH = 1800
 // onChange takes the change, not the layout: what is written is never built from the layout of a render (layout-writer).
 // cancelled: the card asked for will not be made (its form closed, its file not chosen).
-type CanvasProps = { workspace: string; layout: Layout; onChange: ChangeLayout; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area, cancelled?: () => void): void }
+type CanvasProps = { workspace: string; layout: Layout; onChange: ChangeLayout; connect(source: string | null, target: string | null): void; create(tool: ToolKind, area: Area, cancelled?: () => void): void; startWithFile(area: Area): void }
 // Drawn again only when its own project changes: every open one stays mounted.
 export const Canvas = memo(function Canvas(props: CanvasProps) {
   return <ReactFlowProvider><Flow {...props}/></ReactFlowProvider>
 })
-function Flow({ workspace, layout, onChange, connect, create }: CanvasProps) {
+function Flow({ workspace, layout, onChange, connect, create, startWithFile }: CanvasProps) {
   const [tool, setTool] = useState<ToolKind | null>(null)
   const [active, setActive] = useState<string | null>(null)
   // Maximizar (plano-maximizar-card): the card risen over the canvas, in memory only, never saved. `maximizedRef` is
@@ -195,7 +195,7 @@ function Flow({ workspace, layout, onChange, connect, create }: CanvasProps) {
         { label: 'Nota', onSelect: () => create('note', area('note')) },
         { label: 'Portal', onSelect: () => create('portal', area('portal')) },
         { label: 'Agente', hint: 'Claude ou Codex pelo motor de agentes', onSelect: () => create('agent', area('agent')) },
-        { label: 'Arquivo…', hint: 'PDF, TXT, Word ou PowerPoint da máquina', onSelect: () => create('file', area('file')) },
+        { label: 'Arquivo…', hint: 'PDF, TXT, Word, Excel ou PowerPoint da máquina', onSelect: () => create('file', area('file')) },
         { label: 'Componente', children: async () => (await api.componentsList().catch(() => [])).map(item => ({ label: item.name, onSelect: () => create(`component:${item.id}`, area('component')) })) }
       ] },
       'separator',
@@ -309,6 +309,11 @@ function Flow({ workspace, layout, onChange, connect, create }: CanvasProps) {
   const createIn = (kind: ToolKind, cell: string | null) => {
     const wanted = intent.current = cell ? { cell, kind, known: new Set(layout.nodes.map(node => node.id)) } : null
     create(kind, canvasArea(kind), () => { if (intent.current === wanted) intent.current = null })
+  }
+  // The empty canvas's first card: below the component panel, with the cards to come (across, in flow units) centered.
+  const startArea = (kind: string, across: number): Area => {
+    const box = domNode!.getBoundingClientRect(), left = Math.max(24, (box.width - across * flow.getZoom()) / 2)
+    return { ...wholePosition(flow.screenToFlowPosition({ x: box.left + left, y: box.top + GRID_TOP + 16 })), ...DEFAULT_SIZE[kind] }
   }
   const [bar, setBar] = useState<HTMLElement | null>(null)
   const cellAction = (run: (gridNow: Grid, cell: string) => { grid: Grid; select: string | null }) => {
@@ -679,6 +684,14 @@ function Flow({ workspace, layout, onChange, connect, create }: CanvasProps) {
       {untidy && <button title="Volta os cards para onde estavam" onClick={undoTidy}>Desfazer arrumação</button>}</>, slot)}
     {slot && createPortal(<ViewSwitch grid={grid} onView={view} onPreset={preset} onEdge={addEdge}
       outside={grid && out.length > 0 ? <OffGridMenu items={out.map(nodeId => ({ id: nodeId, title: String(layout.nodes.find(node => node.id === nodeId)?.data.title) }))} swaps={active !== null && !!cells[active]} onBring={bring} onPress={(event, nodeId) => startMove(event, { node: nodeId })}/> : null}/>, slot)}
+    {/* An empty canvas (the grid's empty cells have their own shortcuts): only the buttons take the pointer. */}
+    {!grid && !tool && !layout.nodes.length && <div className="canvas-start" role="group" aria-label="Começar">
+      <h2>Por onde começar?</h2>
+      <div>
+        <button className="primary" title="Escolha um PDF, TXT, Word, Excel ou PowerPoint" onClick={() => startWithFile(startArea('file', DEFAULT_SIZE.file.width + 24 + DEFAULT_SIZE.agent.width))}>Trabalhar com um arquivo</button>
+        <button onClick={() => create('agent', startArea('agent', DEFAULT_SIZE.agent.width))}>Conversar com a IA</button>
+      </div>
+    </div>}
     {tool && <DrawLayer tool={tool} onCancel={cancel} onDraw={area => { setTool(null); create(tool, area) }}/>}
   </ReactFlow></LivePairs.Provider></Maximize.Provider></OffGrid.Provider></GridTags.Provider></GridBar.Provider></GridMode.Provider></CardGroups.Provider></Several.Provider>
 }

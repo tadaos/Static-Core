@@ -8,7 +8,7 @@ import { reportAgent } from '../agent-count'
 import { engine } from '../engine/client'
 import { cardReader, conversations, useCurrentConversation } from '../engine/conversations'
 import { NO_ANSWER, carryDraft, endLostEdits, giveBack, keys, settingsPatch, typed, useTyped, type Answering, type Editing } from '../engine/typed'
-import { PAGE, ADAPTERS, DELEGATION_LABELS, FAILURES, LINEAGE_KINDS, LINEAGE_LABELS, USER, activity, agentCost, agentPhase, approvalView, asideOf, childLabel, commandMatches, conversation, conversationPage, conversationRows, delegations, duration, lineage, lineageCount, lineageSpent, messageLabel, messageOrigin, messageText, moveBefore, nativeSubagents, queue, rows, statusView, subagentConversation, toolView, unapplied, unappliedPermission, type ActivityState, type Adapter, type AgentPhase,type ConversationRow, type Delegation, type DelegationState, type Entry, type NativeSubagent, type EngineState, type Lineage, type LineageState, type Origin, type Row } from '../engine/model'
+import { PAGE, ADAPTERS, DELEGATION_LABELS, LINEAGE_KINDS, LINEAGE_LABELS, USER, activity, agentCost, agentPhase, approvalTitle, approvalView, asideOf, childLabel, commandMatches, conversation, conversationPage, conversationRows, delegations, doingLine, duration, failureText, lineage, lineageCount, lineageSpent, messageLabel, messageOrigin, messageText, moveBefore, nativeSubagents, queue, rows, statusView, subagentConversation, toolView, unapplied, unappliedPermission, type ActivityState, type Adapter, type AgentPhase,type ConversationRow, type Delegation, type DelegationState, type Entry, type NativeSubagent, type EngineState, type Lineage, type LineageState, type Origin, type Row } from '../engine/model'
 import type { AgentCommand, AgentRecord, ApprovalDecision, Command, DeliveryMode, MessageRecord, RequestRecord, UserAnswers } from '../engine/protocol'
 import { CardHeader, Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
 import type { Conversation, ConversationPatch } from '../../../packages/protocol/conversations'
@@ -21,7 +21,7 @@ import { api } from '../api'
 const STATES: Record<ActivityState, [tone: string, label: string]> = { unknown: ['muted', 'Desconhecido'], starting: ['progress', 'Preparando'], ready: ['ok', 'Pronto'], working: ['progress', 'Trabalhando'], waiting: ['warn', 'Esperando você'], done: ['ok', 'Terminou'], failed: ['error', 'Falhou'], interrupted: ['error', 'Interrompido'] }
 const TONES: Record<DelegationState, string> = { queued: 'progress', working: 'progress', waiting: 'warn', completed: 'ok', failed: 'error', interrupted: 'error', cancelled: 'error' }
 const LINEAGE_TONES: Record<LineageState, string> = { ...TONES, removed: 'muted' }
-const DECISIONS: Record<ApprovalDecision['type'], string> = { accept: 'permitido', acceptForSession: 'permitido nesta sessão', decline: 'negado', cancel: 'negado, turno cancelado' }
+const DECISIONS: Record<ApprovalDecision['type'], string> = { accept: 'permitido', acceptForSession: 'permitido nesta sessão', decline: 'negado', cancel: 'negado, agente parado' }
 const oneLine = (value: unknown, max = 160) => { const text = (typeof value === 'string' ? value : JSON.stringify(value) ?? '').replace(/\s+/g, ' ').trim(); return text.length > max ? `${text.slice(0, max)}…` : text }
 const cut = (text: string, max: number) => text.length > max ? `${text.slice(0, max)}\n… (${text.length - max} caracteres a mais)` : text
 // Text of a tool as it is; a diff with its added and removed lines told apart.
@@ -47,9 +47,9 @@ const Markdown = memo(function Markdown({ text }: { text: string }) {
 const Tools = memo(function Tools({ row: { calls, failed }, waiting }: { row: Extract<Row, { kind: 'tools' }>; waiting: boolean }) {
   const [open, setOpen] = useState(false), { view } = calls[0]
   const verb = !calls.some(call => call.running) ? view.verb : waiting ? 'Aguardando você:' : view.doing
-  const line = <>{verb}{calls.map((call, index) => <span key={call.key}>{index > 0 && ','} <code title={oneLine(call.view.text, 2000)}>{oneLine(call.view.text)}</code></span>)}{failed && <b> · falhou</b>}</>
+  const line = <>{verb}{calls.map((call, index) => <span key={call.key}>{call.view.text && <>{index > 0 && ','} <code title={oneLine(call.view.text, 2000)}>{oneLine(call.view.text)}</code></>}{call.view.where && ` ${call.view.where}`}</span>)}{failed && <b> · falhou</b>}</>
   const inside = () => calls.map(call => <div key={call.key}>
-    {calls.length > 1 && <small>{oneLine(call.view.text)}</small>}{call.view.body && <Code text={call.view.body} diff={call.view.diff}/>}{call.result?.text.trim() && <Code text={call.result.text}/>}</div>)
+    {calls.length > 1 && <small>{oneLine(call.view.text)}{call.view.where && ` ${call.view.where}`}</small>}{call.view.body && <Code text={call.view.body} diff={call.view.diff}/>}{call.result?.text.trim() && <Code text={call.result.text}/>}</div>)
   if (failed) return <div className="agent-row tool error"><p>{line}</p>{inside()}</div>
   if (!calls.some(call => call.view.body || call.result?.text.trim())) return <p className="agent-row tool">{line}</p>
   return <details className="agent-row tool" onToggle={event => setOpen(event.currentTarget.open)}><summary>{line}</summary>{open && inside()}</details>
@@ -87,18 +87,20 @@ function Question({ request, draft, answer }: { request: Extract<RequestRecord, 
 // A tool the agent may not use by itself: the person allows it once or for the session, refuses it (with a reason the
 // agent reads, where its CLI carries one), or refuses it and stops the turn.
 function Approval({ request, cwd, draft, decide }: { request: Extract<RequestRecord, { kind: 'approval' }>; cwd?: string; draft: string; decide(decision: ApprovalDecision): void }) {
-  const [reason, setReason] = useTyped(draft, ''), view = useMemo(() => approvalView(request.tool, request.input, cwd), [request, cwd])
+  const [reason, setReason] = useTyped(draft, ''), view = useMemo(() => approvalView(request.tool, request.input, cwd), [request, cwd]), title = approvalTitle(request.tool, request.input, cwd)
   return <div className="agent-request nodrag nokey" role="group" aria-label={`Permissão para ${request.tool}`}>
-    <p>Quer usar <strong>{request.tool}</strong>{view.path && <> em <code>{view.path}</code></>}</p>
+    {title ? <p><strong>{title.text}</strong>{title.target && <> <code>{title.target}</code></>} <span className="agent-request-tool">{request.tool}</span></p>
+      : <p>Quer usar <strong>{request.tool}</strong>{view.path && <> em <code>{view.path}</code></>}</p>}
     {view.note && <p>{view.note}</p>}
     <Code text={view.body} diff={view.diff} max={Infinity}/>
     {view.rest && <><p>Também na chamada:</p><Code text={view.rest} max={Infinity}/></>}
     <div className="agent-request-actions">
       <button onClick={() => decide({ type: 'accept' })}>Permitir</button>
-      <button title="Não pergunta de novo pelo mesmo nesta conversa" onClick={() => decide({ type: 'acceptForSession' })}>Sempre nesta sessão</button>
+      <button onClick={() => decide({ type: 'acceptForSession' })}>Sempre nesta sessão</button>
       <button onClick={() => decide({ type: 'decline', ...(reason.trim() ? { message: reason.trim() } : {}) })}>Negar</button>
-      <button title="Nega e interrompe o turno" onClick={() => decide({ type: 'cancel' })}>Cancelar turno</button>
+      <button title="Nega e interrompe o que o agente está fazendo" onClick={() => decide({ type: 'cancel' })}>Negar e parar</button>
     </div>
+    <p className="agent-request-hint">Sempre nesta sessão: não pergunta de novo por este pedido nem por parecidos, até o agente reiniciar ou trocar de conversa.</p>
     <input aria-label="Motivo da recusa" placeholder="Motivo, se negar (opcional)" value={reason} onChange={event => setReason(event.target.value)}/>
   </div>
 }
@@ -475,9 +477,15 @@ function AgentConversation({ id, data, active, config, card, linesOpen, setLines
       case 'notice': return <p key={entry.key} className={`agent-row notice ${entry.level}`}>{entry.text}</p>
       case 'tools': return <Tools key={entry.key} row={entry} waiting={phase === 'waiting'}/>
       case 'tool-error': return <div key={entry.key} className="agent-row tool error"><p>Uma ferramenta falhou</p><Code text={entry.text}/></div>
-      case 'problem': return <p key={entry.key} className="agent-row problem" role="status">{entry.turn?.failure ? entry.turn.failure.kind === 'interrupted' ? 'Turno interrompido.' : `${FAILURES[entry.turn.failure.kind] ?? 'erro'}: ${entry.text}` : entry.text}
-        {entry.turn?.failure?.retryAt && ` Volta em ${new Date(entry.turn.failure.retryAt).toLocaleString('pt-BR')}.`}
-        {entry.turn?.failure?.sessionReusable === false && agent === name && <button className="nodrag" title="Esta conversa não pode continuar; ela fica na lista, para ler" onClick={newConversation}>Nova conversa</button>}</p>
+      case 'problem': {
+        const failure = entry.turn?.failure
+        if (!failure) return <p key={entry.key} className="agent-row problem" role="status">{entry.text}</p>
+        const said = failureText(failure, entry.text, view.state.agents.get(agent)?.adapter === 'codex' ? 'codex' : 'claude')
+        return <div key={entry.key} className="agent-row problem" role="status"><p>{said.split('`').map((part, index) => index % 2 ? <code key={index}>{part}</code> : part)}
+          {failure.retryAt && ` Volta em ${new Date(failure.retryAt).toLocaleString('pt-BR')}.`}
+          {failure.sessionReusable === false && agent === name && <button className="nodrag" title="Esta conversa não pode continuar; ela fica na lista, para ler" onClick={newConversation}>Nova conversa</button>}</p>
+          {failure.kind !== 'interrupted' && entry.text.trim() && <details className="nodrag"><summary>Detalhes</summary><Code text={entry.text}/></details>}</div>
+      }
       case 'request': {
         const request = entry.request, draft = keys.answer(name, request.id), by = entry.by && <small className="agent-by">Subagente {title(entry.by)}</small>
         if (request.status === 'pending') return <div key={entry.key} className="agent-row asked"><small>{request.kind === 'approval' ? 'Precisa da sua permissão' : 'Precisa da sua resposta'}</small>{by}{request.kind === 'approval'
@@ -525,7 +533,7 @@ function AgentConversation({ id, data, active, config, card, linesOpen, setLines
   // A subagent of the agent's own CLI. What one in the background does after the turn that started it is only its progress.
   const lastTool = (said: Entry[], cwd?: string) => {
     const last = said.findLast(entry => entry.kind === 'tool'), tool = last?.kind === 'tool' ? toolView(last.name, last.input, last.detail, cwd) : undefined
-    return tool && `${tool.doing} ${tool.text}`
+    return tool && doingLine(tool)
   }
   const native = ({ key, call, text, prompt, since, progress, stop }: NativeSubagent) => {
     const said = call ? subagentConversation(view.state, name, call) : []
@@ -614,7 +622,7 @@ function AgentConversation({ id, data, active, config, card, linesOpen, setLines
       {status.context && <span className={`agent-context${full ? ' high' : ''}`} title="Quanto da janela do modelo a conversa ocupa">Contexto {status.context.percent !== undefined && <i className="agent-bar" aria-hidden><b style={{ width: `${status.context.percent}%` }}/></i>}{status.context.text}{full && ' · perto do limite'}</span>}
       {status.context && <button title="Começa uma conversa nova neste card; a atual continua na lista" onClick={newConversation}>Nova conversa</button>}
       {status.limits.length > 0 && <span>{status.limits.map((limit, index) => <span key={limit.text} title={limit.title}>{index > 0 && ' · '}{limit.text}</span>)}</span>}
-      {status.cost && <span title="Custo da conversa atual">{status.cost}</span>}
+      {status.cost && <span title="Custo que o CLI informa para esta conversa. Se você usa uma assinatura, não é necessariamente uma cobrança à parte.">{status.cost}</span>}
     </footer>}
     </div>
   </div>

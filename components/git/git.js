@@ -6,8 +6,9 @@
 // watching, Atualizar, the workspace event and coming back to the window (after 15 s) re-read.
 // Exposes: status, changes, log (first page), requests, and diff.<id> only when an agent asks by message.
 // Review (E1): the diff may be read against a base branch; a click on a line writes a comment, a file may be marked as
-// reviewed, and the pending comments go in one request to a linked agent (review.<id> exposed, agents.dispatch pointing at
-// it). Comments and marks are kept in the component's storage, per worktree.
+// reviewed, and the pending comments go in one request to a linked agent: inside the message when they fit, else exposed as
+// review.<id>, which stays until the agent (or the person) says it was read. Comments and marks are kept in the component's
+// storage, per worktree.
 const M = globalThis.GitModel
 const $ = id => document.getElementById(id)
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -23,7 +24,8 @@ const S = {
   draft: null, // the comment being written on a diff line: an anchor (M.anchorFor) plus scope and text
   edit: null, // the pending comment being edited: { id, text }
   agents: null, agentsProblem: '', // agents.targets(), read when Comentários opens
-  sent: null, reviewNote: '', // the request on its way: { requestId, label, key, ids, review }
+  sent: null, reviewNote: '', // the request on its way: { requestId, label, ids, review, held } (held: only a review too big for the message)
+  prefs: M.parsePrefs(null), prefsRead: false, picked: new Map(), // how to send; the agent chosen in this session, by worktreeId
   diffToken: 0, diffRev: '',
   log: { commits: [], next: null, head: null, loading: false, error: '', oid: undefined, token: 0 },
   open: null // the commit expanded in Histórico: { hash, files, truncated, error, sel }
@@ -110,6 +112,10 @@ function record(envelope, op, target, state, failure) {
 async function onMessage(envelope) {
   const request = M.parseRequest(envelope && envelope.payload)
   if (!request) return record(envelope, 'invalid', null, 'error', 'git_invalid_request')
+  if (request.op === 'read') {
+    const refused = reviewRead(request.review, String(envelope.from && envelope.from.name || ''))
+    return record(envelope, 'read', request.review, refused ? 'error' : 'done', refused)
+  }
   if (request.op === 'refresh') {
     if (S.inFlight) return record(envelope, 'refresh', null, 'error', 'git_busy')
     record(envelope, 'refresh', null, 'pending')
@@ -185,7 +191,10 @@ async function loadTargets() {
   try { value = M.parseTargets(await window.staticcore.git.targets()) } catch { return }
   if (!value) return
   S.targets = value
+  const before = S.targetsSig
   renderTargets()
+  // Who works in the folder shown may be another agent now.
+  if (S.targetsSig !== before && S.tab === 'review') redrawReview()
 }
 // The binding moved (the user chose, a terminal was unlinked, the host's event): every id, cursor and diff of the old one
 // is void. What is on screen is dropped and the status and the log are read again.
@@ -480,6 +489,22 @@ async function loadReview(id) {
   if (!reviews.has(id)) reviews.set(id, { id, comments: [], seen: new Map(), known: new Set(), marks: new Map(), synced: false, unsaved: false, queue: Promise.resolve() })
   const R = reviews.get(id)
   if (!R.synced) await syncReview(R, R.unsaved)
+  if (!S.prefsRead) await syncPrefs(() => {})
+}
+// The last mode and the agent chosen per worktree. `change` edits what was just read from the storage, one at a time.
+let prefsQueue = Promise.resolve()
+function syncPrefs(change) {
+  change(S.prefs)
+  return prefsQueue = prefsQueue.then(async () => {
+    try {
+      const stored = M.parsePrefs(await window.staticcore.storage.get('send'))
+      const first = !S.prefsRead, before = JSON.stringify(M.storedPrefs(stored))
+      change(stored)
+      const after = M.storedPrefs(stored)
+      if (first) { S.prefs = stored; S.prefsRead = true }
+      if (JSON.stringify(after) !== before) await window.staticcore.storage.set('send', after)
+    } catch { /* not kept: the choice still holds while the card is open */ }
+  })
 }
 // Reads what is stored, merges and, with `write`, stores the result; one at a time. Nothing is written with a request on
 // its way: a storage write voids the approval the person is looking at (§22). settle writes then.
@@ -495,7 +520,7 @@ function syncReview(R, write) {
         R.known = new Set(ids)
         for (const [mark, stamp] of marks) if (R.marks.get(mark) === stamp) R.marks.delete(mark)
         R.unsaved = false
-      }
+      } else if (write) R.late = true // release writes it
     } catch { R.unsaved = true }
     if (S.status && review() === R && JSON.stringify(R.comments) !== shown) redrawReview()
   })
@@ -555,7 +580,12 @@ function renderDraft() {
     editor(S.draft.text, text => { S.draft.text = text }, text => { const at = Date.now(); review().comments.push({ ...S.draft, text, at, id: at.toString(36) + Math.random().toString(36).slice(2, 8) }); void saveReview(review()); S.reviewNote = ''; close() }, close))
   changes.compose.append(box)
 }
-const locked = comment => !!S.sent && S.sent.ids.has(comment.id)
+// Big reviews exposed as review.<id>, oldest first: { key, label, branch, count, ids, review, state, read }. state: sending |
+// delivered | uncertain. While one is not read, its comments stay in the list, locked, and its key stays exposed.
+const held = []
+const holding = comment => held.find(each => !each.read && each.ids.has(comment.id))
+const locked = comment => (!!S.sent && S.sent.ids.has(comment.id)) || !!holding(comment)
+const sendable = R => R.comments.filter(each => !holding(each))
 function renderReview(force) {
   const body = $('body')
   if (!force && body.dataset.view === 'review') return
@@ -566,6 +596,8 @@ function renderReview(force) {
     const item = el('div', 'rc'), top = el('div', 'row')
     top.append(el('span', 'at', M.anchorLabel(comment)), el('span', 'mu', comment.scope))
     if (M.outdated(comment, S.stamps)) { const old = el('span', 'warn', 'desatualizado'); old.title = 'O arquivo mudou ou saiu do diff depois do comentário.'; top.append(old) }
+    // sentTo is kept with the comment: a card that reloaded no longer exposes that review, and the comment may be sent again.
+    if (typeof comment.sentTo === 'string') top.append(el('span', 'warn', 'enviado a ' + comment.sentTo.slice(0, 80) + ', leitura não confirmada'))
     item.append(top, el('pre', 'ex', comment.excerpt.join('\n')))
     if (S.edit && S.edit.id === comment.id && !locked(comment)) {
       const close = () => { S.edit = null; S.reviewNote = ''; renderReview(true) }
@@ -577,20 +609,55 @@ function renderReview(force) {
     }
     wrap.append(item)
   }
-  if (comments.length && !S.sent) {
+  for (const each of held) {
+    if (each.read || each.state === 'sending') continue
+    const row = el('div', 'row held'), what = 'a revisão entregue a ' + each.label
+    row.append(el('span', 'warn', 'Revisão com ' + each.count + (each.count === 1 ? ' comentário' : ' comentários') + (each.review === R ? '' : ' (' + each.branch + ')') +
+      (each.state === 'uncertain' ? ': entrega incerta a ' + each.label + '. Confira no agente.' : ': entregue a ' + each.label + ', que ainda não avisou que leu.')))
+    const read = button('btn', 'Já foi lida', () => finishRead(each), 'Já foi lida: tirar da lista ' + what), back = button('btn', 'Voltar à lista', () => void takeBack(each), 'Cancelar e voltar à lista ' + what)
+    read.title = 'Tira estes comentários da lista.'; back.title = 'O agente deixa de poder ler esta revisão, e os comentários podem ser enviados de novo.'
+    row.append(read, back); bar.append(row)
+  }
+  if (sendable(R).length && !S.sent) {
     if (S.agentsProblem) bar.append(el('span', 'warn', S.agentsProblem))
     else if (!S.agents) bar.append(el('span', 'mu', 'Lendo os agentes ligados…'))
-    else {
-      const select = el('select', 'target'); select.setAttribute('aria-label', 'Agente ligado')
-      for (const each of S.agents) { const option = el('option', '', each.label + (each.state === 'idle' ? ' · ocioso' : each.state === 'busy' ? ' · ocupado' : '')); option.value = each.id; select.append(option) }
-      select.value = S.agentPick && S.agents.some(each => each.id === S.agentPick) ? S.agentPick : S.agents[0].id
-      select.addEventListener('change', () => { S.agentPick = select.value })
-      bar.append(select, button('btn', 'Enviar ao agente', () => void sendReview(S.agents.find(each => each.id === select.value))))
-    }
+    else bar.append(...sendControls(R))
   }
   if (S.reviewNote) bar.append(el('span', 'mu', S.reviewNote))
   if (R.unsaved) bar.append(el('span', 'warn', 'Comentários e marcas não estão guardados e somem se o card recarregar. Confira a permissão de guardar dados.'))
   body.replaceChildren(wrap, bar)
+}
+// What to ask, who receives and the button that says it.
+function sendControls(R) {
+  const mode = el('select', 'target'), select = el('select', 'target'), note = el('span', 'to')
+  mode.setAttribute('aria-label', 'O que pedir ao agente')
+  for (const each of M.MODES) { const option = el('option', '', each.label); option.value = each.key; mode.append(option) }
+  mode.value = S.prefs.mode
+  mode.title = 'Só perguntar: o agente responde na conversa dele e não altera arquivos.'
+  mode.addEventListener('change', () => { const value = mode.value; void syncPrefs(prefs => { prefs.mode = value }) })
+  // The followed folder as the host last said it: while the two disagree, nobody is taken for its agent.
+  const settled = S.target === undefined || S.target === S.targets.bound
+  const owner = settled ? M.ownerAgent(S.targets, S.agents) : null
+  const picked = S.picked.get(R.id) || (S.prefs.picks.has(R.id) ? { label: S.prefs.picks.get(R.id) } : null)
+  let agent = M.pickAgent(S.agents, owner, picked, !settled || S.targets.bound)
+  select.setAttribute('aria-label', 'Quem recebe')
+  const none = el('option', '', 'Escolha o agente…'); none.value = ''; none.disabled = true
+  select.append(none)
+  for (const each of S.agents) { const option = el('option', '', each.label + (each.state === 'idle' ? ' · ocioso' : each.state === 'busy' ? ' · ocupado' : '')); option.value = each.id; select.append(option) }
+  const send = button('btn', '', () => void sendReview(agent))
+  const show = () => {
+    const said = M.recipientNote(agent, owner)
+    select.value = agent ? agent.id : ''
+    send.disabled = !agent; send.textContent = agent ? 'Enviar a ' + agent.label : 'Enviar'
+    note.className = 'to ' + (said.warn ? 'warn' : 'mu'); note.textContent = said.text
+  }
+  select.addEventListener('change', () => {
+    agent = S.agents.find(each => each.id === select.value) || null
+    if (agent) { const label = agent.label; S.picked.set(R.id, { id: agent.id, label }); void syncPrefs(prefs => { prefs.picks.delete(R.id); prefs.picks.set(R.id, label) }) }
+    show()
+  })
+  show()
+  return [mode, select, send, note]
 }
 // Comentários on screen: what another card stored, and which comments are outdated.
 async function openReview() {
@@ -609,39 +676,106 @@ async function loadAgents() {
   }
   redrawReview()
 }
-const reviewKeys = [] // the exposed reviews, oldest first
-async function dropReview(key) {
-  reviewKeys.splice(reviewKeys.indexOf(key), 1)
-  try { await window.staticcore.unexpose(key) } catch { /* gone with the instance */ }
+async function dropReview(entry) {
+  const at = held.indexOf(entry)
+  if (at < 0) return
+  held.splice(at, 1)
+  try { await window.staticcore.unexpose(entry.key) } catch { /* gone with the instance */ }
+}
+// Read (the agent's message, or the person says so): its comments leave the list. The key stays exposed until another big
+// review needs the room.
+function finishRead(entry) {
+  entry.read = true
+  entry.review.comments = entry.review.comments.filter(each => !entry.ids.has(each.id))
+  S.reviewNote = 'Revisão lida por ' + entry.label + '.'
+  void saveReview(entry.review)
+  redrawReview()
+}
+async function takeBack(entry) {
+  tag(entry, null)
+  const dropped = dropReview(entry)
+  S.reviewNote = ''
+  void saveReview(entry.review)
+  redrawReview()
+  await dropped
+}
+// Writes on the comments of a review who it was delivered to, so a card that reloads can still say it (or null: clears it).
+function tag(entry, label) {
+  entry.review.comments = entry.review.comments.map(each => {
+    if (!entry.ids.has(each.id)) return each
+    const { sentTo, sentKey, ...rest } = each
+    return { ...rest, at: Date.now(), ...(label === null ? {} : { sentTo: label, sentKey: entry.key }) }
+  })
+}
+// The message {op: 'read'}: only the agent it was sent to counts (by the card's name; the host gives nothing else in common).
+// Returns the error code, or '' when taken.
+function reviewRead(key, name) {
+  const from = name.slice(0, 80), entry = held.find(each => each.key === key)
+  if (entry) {
+    if (entry.label !== from) return 'git_not_recipient'
+    if (entry.read) return ''
+    // Its receipt has not come yet: settle finishes.
+    if (S.sent && S.sent.held === entry) entry.early = true
+    else finishRead(entry)
+    return ''
+  }
+  // Read before this card reloaded: the comments kept the key.
+  for (const R of reviews.values()) {
+    const mine = R.comments.filter(each => each.sentKey === key)
+    if (!mine.length) continue
+    if (mine[0].sentTo !== from) return 'git_not_recipient'
+    if (S.sent && mine.some(each => S.sent.ids.has(each.id))) return 'git_busy'
+    R.comments = R.comments.filter(each => each.sentKey !== key)
+    void saveReview(R); redrawReview()
+    return ''
+  }
+  return 'git_unknown_review'
+}
+// The request on its way ended: what could not be stored meanwhile is stored now.
+function release(R) {
+  S.sent = null
+  for (const each of reviews.values()) if (each === R || each.late) { each.late = false; void saveReview(each) }
 }
 async function sendReview(target) {
   if (S.sent || !target) return
   if (S.edit) { S.reviewNote = 'Salve ou cancele a edição antes de enviar.'; return redrawReview() }
-  const R = review(), key = 'review.' + Date.now().toString(36)
-  const sent = S.sent = { requestId: null, label: target.label, key, ids: new Set(R.comments.map(each => each.id)), review: R }
+  const R = review(), mode = S.prefs.mode
+  const sent = S.sent = { requestId: null, label: target.label, ids: new Set(sendable(R).map(each => each.id)), review: R, held: null }
   S.reviewNote = 'Enviando…'
   redrawReview()
+  const stop = note => { release(R); S.reviewNote = note; redrawReview() }
   try {
+    // A choice still being stored would void the approval (§22).
+    await prefsQueue
     await syncReview(R, false)
     if (!S.status || review() !== R) throw new Error('component_document_changed')
     await readStamps()
     if (!S.status || review() !== R) throw new Error('component_document_changed')
-    sent.ids = new Set(R.comments.map(each => each.id))
-    const value = R.comments.length ? M.reviewValue(S.status, R.comments, new Date().toISOString(), S.stamps) : null
-    if (!value) { S.sent = null; void saveReview(R); S.reviewNote = R.comments.length ? 'Comentários demais para um pedido só: encurte ou remova alguns.' : ''; return redrawReview() }
-    const count = R.comments.length
-    // The previous review stays readable: its agent may still be getting to it.
-    while (reviewKeys.length >= M.MAX_REVIEWS) await dropReview(reviewKeys[0])
-    reviewKeys.push(key)
-    if ((await window.staticcore.expose(key, value)).dropped) throw new Error('component_limit_exceeded')
-    const receipt = await window.staticcore.agents.dispatch(target.id, M.reviewText(key, count))
+    const comments = sendable(R)
+    sent.ids = new Set(comments.map(each => each.id))
+    if (!comments.length) return stop('')
+    let text = M.reviewInline(S.status, comments, S.stamps, mode)
+    if (!text) {
+      const value = M.reviewValue(S.status, comments, new Date().toISOString(), S.stamps, mode)
+      if (!value) return stop('Comentários demais para um pedido só: encurte ou remova alguns.')
+      // Only a review already read gives its room; one still to be read is never dropped for another.
+      const old = held.length >= M.MAX_REVIEWS ? held.find(each => each.read) : null
+      if (held.length >= M.MAX_REVIEWS && !old) return stop('Já há ' + held.length + ' revisões grandes esperando leitura. Antes de enviar outra, marque uma como lida ou volte uma à lista. Uma revisão curta cabe na mensagem e pode ir agora.')
+      if (old) await dropReview(old)
+      const key = 'review.' + Date.now().toString(36)
+      const entry = sent.held = { key, label: target.label, branch: M.branchText(S.status), count: comments.length, ids: sent.ids, review: R, state: 'sending', read: false, early: false }
+      held.push(entry)
+      if ((await window.staticcore.expose(key, value)).dropped) throw new Error('component_limit_exceeded')
+      text = M.reviewText(key, comments.length, mode)
+    }
+    const receipt = await window.staticcore.agents.dispatch(target.id, text)
     sent.requestId = receipt.requestId
     settle([receipt])
     void watchExpiry(sent)
   } catch (error) {
-    S.sent = null; void saveReview(R)
+    if (sent.held) void dropReview(sent.held)
+    release(R)
     S.reviewNote = M.code(error) === 'component_permission_denied' ? 'Permita “Entregar a agentes” em Permissões.' : M.code(error) === 'component_not_connected' ? 'Esse agente não está mais ligado a este card.' : 'Não deu para enviar; os comentários continuam aqui.'
-    if (reviewKeys.includes(key)) void dropReview(key)
     void loadAgents()
   }
 }
@@ -653,17 +787,21 @@ async function watchExpiry(sent) {
     await sleep(30000)
   }
 }
-// The host's receipts: the comments sent leave the list only when the request was delivered.
+// The host's receipts: the comments sent leave the list when the message that carries them was delivered; those of a big
+// review, only when it was read.
 function settle(receipts) {
   const sent = S.sent, receipt = sent && Array.isArray(receipts) && receipts.find(each => each && each.requestId === sent.requestId)
   if (!receipt) return
-  const outcome = M.reviewOutcome(receipt, sent.label)
+  const entry = sent.held, outcome = M.reviewOutcome(receipt, sent.label, !!entry)
   if (outcome.step === 'wait' && outcome.text === S.reviewNote) return
   S.reviewNote = outcome.text
-  if (outcome.step === 'sent') sent.review.comments = sent.review.comments.filter(each => !sent.ids.has(each.id))
-  // An uncertain delivery may have arrived: its review stays readable.
-  else if (outcome.step === 'keep' && receipt.state !== 'uncertain') void dropReview(sent.key)
-  if (outcome.step !== 'wait') { S.sent = null; void saveReview(sent.review) }
+  if (outcome.step === 'wait') return redrawReview()
+  if (!entry) { if (outcome.step === 'sent') sent.review.comments = sent.review.comments.filter(each => !sent.ids.has(each.id)) }
+  // An uncertain delivery may have arrived: its review stays readable too.
+  else if (outcome.step === 'sent' || receipt.state === 'uncertain') { entry.state = outcome.step === 'sent' ? 'delivered' : 'uncertain'; tag(entry, entry.label) }
+  else void dropReview(entry)
+  release(sent.review)
+  if (entry && entry.early && held.includes(entry)) return finishRead(entry)
   redrawReview()
 }
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Layout } from '../../../packages/protocol'
 import type { Conversation } from '../../../packages/protocol/conversations'
-import { PAGE, agentCost, agentData, agentName, activity, agentPhase, applyEvent, approvalView, asideFork, asideOf, cardAgent, childLabel, commandMatches, concerned, conversation, conversationPage, conversationRows, conversationStates, delegations, descendants, desiredAgents, duration, emptyState, fromSnapshot, lineage, lineageCount, lineageSpent, moveBefore, nativeSubagents, pendingRequests, queue, requestSummary, rows, statusView, subagentConversation, syncCommands, toolView, unapplied, unappliedPermission, withAccess } from './model'
+import { PAGE, agentCost, agentData, agentName, activity, agentPhase, applyEvent, approvalTitle, approvalView, asideFork, asideOf, cardAgent, childLabel, commandMatches, concerned, conversation, conversationPage, conversationRows, conversationStates, delegations, descendants, desiredAgents, doingLine, duration, emptyState, failureText, fromSnapshot, lineage, lineageCount, lineageSpent, moveBefore, nativeSubagents, pendingRequests, queue, requestSummary, rows, statusView, subagentConversation, syncCommands, toolView, unapplied, unappliedPermission, withAccess } from './model'
 import type { AgentRecord, Command, EngineEvent, ItemRecord, Snapshot, ToolDetail } from './protocol'
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -176,7 +176,7 @@ describe('the command menu and the status footer', () => {
     const view = statusView({ model: 'claude-haiku', effort: 'high', permissionMode: 'default', context: { usedTokens: 12345, maxTokens: 200000 }, limits: [{ name: '5h', usedPercent: 10.4, resetsAt: 1797033868496 }, { name: '7d', usedPercent: 11 }] }, 0.0123)
     expect(view).toMatchObject({ model: 'claude-haiku', effort: 'high', permissionMode: 'default', context: { text: '6% · 12k de 200k' }, cost: 'US$ 0,012' })
     expect(view.context?.percent).toBeCloseTo(6.17, 1)
-    expect(view.limits.map(limit => limit.text)).toEqual(['5h 10%', '7d 11%'])
+    expect(view.limits.map(limit => limit.text)).toEqual(['5h: 10% usado', '7d: 11% usado'])
     expect(view.limits[0].title).toMatch(/renova em/)
     expect(view.limits[1].title).toBe('Franquia de 7d')
     expect(statusView({ context: { usedTokens: 40_000, maxTokens: 1_000_000 } }, undefined).context?.text).toBe('4% · 40k de 1M')
@@ -418,6 +418,32 @@ describe('the conversation a card shows', () => {
     expect(toolView('Read', { file_path: 'C:/other/b.ts' }, undefined, 'C:/p')).toMatchObject({ verb: 'Leu', text: 'C:/other/b.ts' })
     expect(toolView('Estranha', { x: 1 })).toMatchObject({ verb: 'Usou', text: 'Estranha {"x":1}' })
   })
+  it('describes the tools of the canvas as actions', () => {
+    const view = (tool: string, input: unknown) => toolView(`mcp__stcore__${tool}`, input, { kind: 'mcp', server: 'stcore', tool })
+    expect(view('ask', { target: 'Terminal', text: 'npm test' })).toEqual({ verb: 'Rodou', doing: 'Rodando', text: 'npm test', where: 'em Terminal' })
+    expect(doingLine(view('ask', { target: 'Terminal', text: 'npm test' }))).toBe('Rodando npm test em Terminal')
+    expect(view('send', { target: 'Terminal', text: '' })).toEqual({ verb: 'Apertou Enter em', doing: 'Apertando Enter em', text: 'Terminal' })
+    expect(view('list', {})).toEqual({ verb: 'Viu os cards conectados', doing: 'Vendo os cards conectados', text: '' })
+    expect(view('check', { target: 'Terminal' })).toMatchObject({ verb: 'Leu a tela de', text: 'Terminal' })
+    expect(view('note_create', { content: '# Plano\num' })).toMatchObject({ verb: 'Criou a nota', text: 'Plano', body: '# Plano\num' })
+    expect(view('note_edit', { note: 'Plano', old_text: 'a', new_text: 'b' })).toMatchObject({ text: 'Plano', body: '-a\n+b', diff: true })
+    expect(view('file_read', { file: 'Vendas', sheet: 'Jan', from: 1 })).toMatchObject({ verb: 'Leu o arquivo', text: 'Vendas', body: '{\n  "sheet": "Jan",\n  "from": 1\n}' })
+    expect(view('component_send', { component: 'Tarefas', data: '{"op":"list"}' })).toEqual({ verb: 'Enviou', doing: 'Enviando', text: '{"op":"list"}', where: 'para Tarefas' })
+    expect(view('portal_click', { portal: 'Site', x: 1, y: 2 })).toMatchObject({ verb: 'Clicou em', text: '1, 2', where: 'em Site' })
+    expect(view('show', { items: [{ path: 'out/a.html' }, { path: 'b.png', title: 'Opção B' }] })).toMatchObject({ verb: 'Mostrou', text: 'a.html, Opção B' })
+    expect(view('nova', { a: 1 })).toMatchObject({ verb: 'Usou staticCore', text: 'nova {"a":1}' })
+  })
+  it('says how a turn failed and what to do next', () => {
+    const says = (kind: string, text: string, adapter: 'claude' | 'codex' = 'claude', more: object = {}) => failureText({ kind, ...more } as Parameters<typeof failureText>[0], text, adapter)
+    expect(says('permission', 'Failed to authenticate. API Error: 401')).toMatch(/^Você não está conectado ao Claude\. .*`claude`.*`\/login`/)
+    expect(says('unknown', 'Not logged in · Please run /login')).toMatch(/^Você não está conectado ao Claude/)
+    expect(says('permission', 'unexpected status 401 Unauthorized', 'codex')).toMatch(/conectado ao Codex\. .*`codex login`/)
+    expect(says('permission', 'sandbox denied', 'codex')).toMatch(/^O Codex recusou este pedido/)
+    expect(says('transport', 'claude could not run: spawn claude ENOENT')).toMatch(/^O Claude não foi encontrado neste computador\. Instale o Claude Code/)
+    expect(says('transport', 'claude exited with code 1.')).toMatch(/^O programa do Claude parou/)
+    expect(says('transport', 'x', 'claude', { sessionReusable: false })).toMatch(/Comece uma nova conversa/)
+    expect(says('usage_limit', 'limit', 'codex')).toMatch(/^Você chegou ao limite de uso do Codex/)
+  })
   it('keeps conversations and tasks from the snapshot and the events', () => {
     let state = stateOf({ conversations: [conv(1, 's')] })
     state = applyEvent(state, { seq: 2, ts: 1, type: 'task', record: { id: 1, from: 'ana', to: 'kid', messageId: 1, text: 't', status: 'running', createdAt: 1, delivered: false } })
@@ -474,6 +500,14 @@ describe('the card at a glance', () => {
     expect(approvalView('Write', { file_path: 'a.ts', content: 'x\ny' })).toMatchObject({ body: '+x\n+y', diff: true })
     expect(approvalView('apply_patch', { changes: [{ path: 'a.ts', kind: { type: 'update', move_path: 'b.ts' }, diff: '-x\n+y' }], grantRoot: 'C:/' })).toEqual({ body: 'a.ts {"kind":{"type":"update","move_path":"b.ts"}}\n-x\n+y', diff: true, rest: '{"grantRoot":"C:/"}' })
     expect(approvalView('Outra', { z: 1 }).body).toBe('{\n  "z": 1\n}')
+  })
+  it('says what an approval is for', () => {
+    expect(approvalTitle('Bash', { command: 'ls' })).toEqual({ text: 'Quer rodar um comando no seu computador' })
+    expect(approvalTitle('Edit', { file_path: 'C:\\p\\a.ts' }, 'C:\\p')).toEqual({ text: 'Quer alterar o arquivo', target: 'a.ts' })
+    expect(approvalTitle('Write', { file_path: 'a.ts' })).toEqual({ text: 'Quer criar ou substituir o arquivo', target: 'a.ts' })
+    expect(approvalTitle('apply_patch', { changes: [{ path: 'a.ts', kind: { type: 'add' } }] })).toEqual({ text: 'Quer criar o arquivo', target: 'a.ts' })
+    expect(approvalTitle('apply_patch', { changes: [{ path: 'a' }, { path: 'b' }] })).toEqual({ text: 'Quer alterar 2 arquivos' })
+    expect(approvalTitle('mcp__ops__run', { command: 'x' })).toBeUndefined()
   })
   it('never cuts what waits for the person, however old', () => {
     const state = stateOf({ agents: busy, turns: [turn(1)], items: [1, 2, 3, 4].map(id => item(id, { type: 'text', text: `t${id}` })), requests: [{ id: 1, ts: 5, agent: 'ana', turn: 1, status: 'pending', kind: 'approval', tool: 'Bash', input: {} }] })

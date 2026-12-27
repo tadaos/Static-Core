@@ -10,6 +10,8 @@ type Status = { revision: string, root: string, linked: boolean, truncated: bool
 type Diff = { id: string, path: string, kind: string, truncated: boolean, hunks: { hunkId: string, header: string, section: string, lines: Line[] }[] }
 type Anchor = { path: string, side: string, line: number, key: string, excerpt: string[] }
 type Stored = { comments: { id: string, at: number, text: string }[], seen: Map<string, string> }
+type Named = { id: string, label: string }
+type Prefs = { mode: string, picks: Map<string, string> }
 type Model = {
   BUDGET: Record<string, number>, MAX_DIFFS: number, ROW: number, FOLD_LINES: number
   bytes(value: unknown): number
@@ -26,13 +28,20 @@ type Model = {
   lineKey(path: string, line: Line): string
   anchorFor(diff: Diff, hunk: number, at: number): Anchor
   anchorLabel(anchor: Anchor): string
-  reviewValue(status: Status, comments: (Anchor & { scope: string, text: string })[], sampledAt: string, stamps?: Map<string, string>): null | { comments: unknown[] }
+  reviewValue(status: Status, comments: (Anchor & { scope: string, text: string })[], sampledAt: string, stamps?: Map<string, string>, mode?: string): null | { comments: unknown[] }
+  DISPATCH: number
+  reviewInline(status: Status, comments: (Anchor & { scope: string, text: string })[], stamps: Map<string, string> | undefined, mode: string): string | null
+  ownerAgent(targets: { targets: Named[], bound: string | null }, agents: Named[]): Named | null
+  pickAgent(agents: Named[], owner: Named | null, picked: { id?: string, label: string } | null, bound: string | null): Named | null
+  recipientNote(agent: Named | null, owner: Named | null): { warn: boolean, text: string }
+  parsePrefs(raw: unknown): Prefs
+  storedPrefs(prefs: Prefs): { mode: string, picks: [string, string][] }
   storedReview(comments: object[], seen: Map<string, string>): { comments: object[], seen: [string, string][] }
   parseReview(raw: unknown): Stored
   mergeReview(stored: Stored, mine: Stored & { known: Set<string>, marks: Map<string, string> }): Stored & { known: Set<string> }
   outdated(comment: object, stamps: Map<string, string> | undefined): boolean
-  reviewText(key: string, count: number): string
-  reviewOutcome(receipt: { state: string } | null, label: string): { step: string, text: string }
+  reviewText(key: string, count: number, mode: string): string
+  reviewOutcome(receipt: { state: string } | null, label: string, reference?: boolean):{ step: string, text: string }
   parseCommitFiles(raw: unknown): null | { files: Entry[], truncated: boolean }
   branchText(status: Status): string
   syncText(status: Status): string
@@ -267,14 +276,79 @@ describe('components/git', () => {
     expect(added.key).toBe(M.lineKey('src/f1.ts', shown.hunks[0].lines[2]))
     expect(added.key).not.toBe(M.lineKey('src/f1.ts', line('add', 5, 'outro')))
     const comment = { ...added, scope: 'desde origin/main', text: 'Por quê?' }
-    expect(M.reviewValue(M.parseStatus(status())!, [comment], 'agora')).toEqual({ source: 'git', kind: 'review', root: 'C:\\repo', branch: 'main', sampledAt: 'agora',
+    expect(M.reviewValue(M.parseStatus(status())!, [comment], 'agora')).toEqual({ source: 'git', kind: 'review', mode: 'change', root: 'C:\\repo', branch: 'main', sampledAt: 'agora',
       comments: [{ path: 'src/f1.ts', line: 5, side: 'new', diff: 'desde origin/main', excerpt: added.excerpt, comment: 'Por quê?' }] })
     expect(M.reviewValue(M.parseStatus(status())!, Array.from({ length: 20 }, () => ({ ...comment, text: 'x'.repeat(2000) })), 'agora')).toBeNull()
     // What the host accepts in a dispatch: one plain line up to 1 KiB.
-    const text = M.reviewText('review.mabc1234', 999)
-    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(1024)
-    expect(text).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u)
-    expect(text).toContain('chave review.mabc1234 ')
+    for (const mode of ['change', 'ask']) {
+      const text = M.reviewText('review.mabc1234', 999, mode)
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(1024)
+      expect(text).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u)
+      expect(text).toContain('chave review.mabc1234 ')
+      expect(M.parseRequest(JSON.parse(text.match(/\{"op".*?\}/)![0]))).toEqual({ op: 'read', review: 'review.mabc1234' })
+    }
+  })
+
+  it('sends the comments inside the message when they fit, in one plain line and losing nothing', () => {
+    const now = M.parseStatus(status())!
+    const text = 'Por quê?\nLinha\u2028dois \u{1f468}\u200d\u{1f469} \u{e0001}'
+    const comment = { ...M.anchorFor(diff(1, 3), 0, 1), scope: 'staged', text }
+    const items = (message: string | null) => JSON.parse(message!.slice(message!.indexOf(' Itens: ') + 8))
+    const message = M.reviewInline(now, [comment], undefined, 'change')!
+    expect(message).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u)
+    expect(items(message)).toEqual({ root: 'C:\\repo', branch: 'main', comments: [{ path: 'src/f1.ts', line: 1, diff: 'staged', excerpt: comment.excerpt, comment: text }] })
+    // The excerpt goes first, but not that of a removed line; past the limit the review has to be exposed.
+    const wide = { ...comment, text: 'ok', excerpt: ['x'.repeat(160), 'y'.repeat(160), 'z'.repeat(160)] }
+    const cut = M.reviewInline(now, [wide, { ...wide, line: 9 }], undefined, 'change')
+    expect(Buffer.byteLength(cut!)).toBeLessThanOrEqual(M.DISPATCH)
+    expect(items(cut).comments.map((each: object) => 'excerpt' in each)).toEqual([false, false])
+    expect(M.reviewInline(now, [{ ...wide, side: 'old' }, { ...wide, side: 'old' }], undefined, 'change')).toBeNull()
+    expect(M.reviewInline(now, [{ ...comment, text: 'é'.repeat(600) }], undefined, 'change')).toBeNull()
+  })
+
+  it('tells the agent not to touch files when the person only asks', () => {
+    const now = M.parseStatus(status())!, comment = { ...M.anchorFor(diff(1, 3), 0, 1), scope: 'staged', text: 'Por quê?' }
+    const ask = [M.reviewInline(now, [comment], undefined, 'ask')!, M.reviewText('review.a', 1, 'ask')], change = [M.reviewInline(now, [comment], undefined, 'change')!, M.reviewText('review.a', 1, 'change')]
+    for (const text of ask) { expect(text).toContain('não altere nenhum arquivo'); expect(text).not.toContain('Atenda cada item') }
+    for (const text of change) { expect(text).toContain('Atenda cada item'); expect(text).not.toContain('não altere') }
+    expect(M.reviewValue(now, [comment], 'agora', undefined, 'ask')).toMatchObject({ mode: 'ask' })
+  })
+
+  it('accepts the message that a review was read, and only its exact shape', () => {
+    expect(M.parseRequest({ op: 'read', review: 'review.mabc1' })).toEqual({ op: 'read', review: 'review.mabc1' })
+    for (const bad of [{ op: 'read' }, { op: 'read', review: 'status' }, { op: 'read', review: 'review.' }, { op: 'read', review: 'review.a\n' }, { op: 'read', review: 'review.a', x: 1 }]) expect(M.parseRequest(bad)).toBeNull()
+  })
+
+  it('picks who receives: the choice made here, the agent of the followed folder, never just the first', () => {
+    const ana = { id: 'a1', label: 'Ana' }, bia = { id: 'b1', label: 'Bia' }, agents = [ana, bia]
+    const follow = (bound: string | null, ...labels: string[]) => ({ targets: labels.map(label => ({ id: `t-${label}`, label })), bound })
+    expect(M.ownerAgent(follow('t-Bia', 'Ana', 'Bia'), agents)).toBe(bia)
+    expect(M.ownerAgent(follow(null, 'Ana', 'Bia'), agents)).toBeNull()
+    // A terminal, or a name on two cards: nobody is taken for the agent of the folder.
+    expect(M.ownerAgent(follow('t-Terminal 1', 'Terminal 1', 'Bia'), agents)).toBeNull()
+    expect(M.ownerAgent(follow('t-Bia', 'Bia', 'Bia'), agents)).toBeNull()
+    expect(M.ownerAgent(follow('t-Bia', 'Bia'), [bia, { id: 'b2', label: 'Bia' }])).toBeNull()
+    expect(M.pickAgent(agents, bia, null, 't-Bia')).toBe(bia)
+    expect(M.pickAgent(agents, bia, { id: 'a1', label: 'Ana' }, 't-Bia')).toBe(ana)
+    // From the storage only the name comes; an agent that is gone falls back.
+    expect(M.pickAgent(agents, bia, { label: 'Ana' }, 't-Bia')).toBe(ana)
+    expect(M.pickAgent(agents, bia, { id: 'x', label: 'Saiu' }, 't-Bia')).toBe(bia)
+    expect(M.pickAgent(agents, null, null, null)).toBeNull()
+    expect(M.pickAgent([ana], null, null, null)).toBe(ana)
+    expect(M.pickAgent([ana], null, null, 't-Terminal 1')).toBeNull()
+    expect(M.recipientNote(ana, bia)).toEqual({ warn: true, text: 'Atenção: esta é a pasta de Bia, mas quem vai receber é Ana.' })
+    expect(M.recipientNote(bia, bia).warn).toBe(false)
+    expect(M.recipientNote(ana, null).text).toContain('Vai para Ana')
+    expect(M.recipientNote(null, bia).warn).toBe(true)
+  })
+
+  it('remembers the mode and the choice per worktree, bounded', () => {
+    expect(M.parsePrefs(null)).toEqual({ mode: 'change', picks: new Map() })
+    expect(M.parsePrefs({ mode: 'x', picks: [['w', 'Ana'], ['w'], 3] })).toEqual({ mode: 'change', picks: new Map([['w', 'Ana']]) })
+    const stored = M.storedPrefs({ mode: 'ask', picks: new Map(Array.from({ length: 60 }, (_, n) => [`w${n}`, 'Ana'])) })
+    expect(stored.picks).toHaveLength(50)
+    expect(stored.picks.at(-1)![0]).toBe('w59')
+    expect(M.parsePrefs(JSON.parse(JSON.stringify(stored))).mode).toBe('ask')
   })
 
   it('stores comments and marks and reads them back defensively', () => {
@@ -322,6 +396,7 @@ describe('components/git', () => {
     const step = (state: string) => M.reviewOutcome({ state }, 'Codex').step
     expect(['pending', 'sending'].map(step)).toEqual(['wait', 'wait'])
     expect(step('confirmed')).toBe('sent')
+    expect(M.reviewOutcome({ state: 'confirmed' }, 'Codex', true).text).toContain('avisar que leu')
     expect(['denied', 'expired', 'failed_unsent', 'uncertain'].map(step)).toEqual(['keep', 'keep', 'keep', 'keep'])
   })
 

@@ -60,9 +60,10 @@ Se a mudança não fizer o que eu descrevi, diga isso primeiro. Se não achar pr
       fields: [
         field('erro', 'Mensagem de erro', 'Cole inteira, com as linhas de arquivo se houver', long),
         field('passos', 'O que você fez até o erro aparecer', 'Ex.: cliquei em Salvar com o nome vazio', long),
-        field('esperado', 'O que deveria ter acontecido', 'Ex.: um aviso pedindo o nome', maybe)
+        field('esperado', 'O que deveria ter acontecido', 'Ex.: um aviso pedindo o nome', maybe),
+        field('ajuda', 'Como quer a ajuda', 'Escreva: corrigir, ou: explicar a causa e me deixar corrigir. Em branco, o agente corrige', maybe)
       ],
-      body: `Encontre a causa deste erro e corrija.
+      body: `Encontre a causa deste erro.
 
 Mensagem de erro:
 {{erro}}
@@ -71,12 +72,42 @@ O que eu fiz até ele aparecer:
 {{passos}}
 
 O que deveria ter acontecido: {{esperado}}
+Como quero a ajuda: {{ajuda}}
 
-Primeiro reproduza o erro ou, se não der, mostre no código o caminho que leva até ele. Corrija a causa, não só o sintoma: esconder a mensagem ou ignorar a exceção não resolve. Faça a menor mudança que conserta e não aproveite para reformar outras partes.
+Primeiro reproduza o erro ou, se não der, mostre no código o caminho que leva até ele.
+
+Se eu pedi acima para explicar e me deixar corrigir, não altere arquivos: mostre a causa, com arquivo e linha, e por que ela dá esse erro, sem escrever a correção. Espere eu corrigir e então confira comigo. Em qualquer outro caso, corrija você.
+
+A correção é na causa, não só no sintoma: esconder a mensagem ou ignorar a exceção não resolve. Deve ser a menor mudança que conserta, sem aproveitar para reformar outras partes.
 
 Está pronto quando os mesmos passos não dão mais o erro, os testes do projeto passam e existe um teste que falharia sem a correção, se o projeto tiver testes.
 
 No fim, conte em poucas linhas a causa, o que mudou e como você verificou. Se faltar informação para reproduzir, ou se houver mais de uma causa possível, pergunte antes de alterar o código.`
+    },
+    {
+      id: 'bug-hints', category: CODE,
+      title: 'Me dê pistas para este bug',
+      when: 'Você quer achar o bug por conta própria, com um empurrão quando travar.',
+      tip: 'Se o erro aparece num terminal do canvas, ligue esse card de terminal ao agente.',
+      fields: [
+        field('problema', 'O que está acontecendo', 'O erro ou o comportamento estranho, e quando aparece', long),
+        field('tentativas', 'O que você já tentou', 'Ex.: conferi que a lista chega cheia na função', longMaybe)
+      ],
+      body: `Me ajude a encontrar este bug com pistas, sem me dar a resposta. Não altere arquivos.
+
+O que está acontecendo:
+{{problema}}
+
+O que eu já tentei:
+{{tentativas}}
+
+Investigue o código antes, para que as pistas levem à causa de verdade. Não me conte ainda o que achou; se não achou, diga.
+
+Dê uma pista por vez e espere minha tentativa. Comece por uma pergunta ou por algo que eu possa observar, como um valor para imprimir. Só depois, se eu continuar travado, diga o arquivo e, por fim, a linha.
+
+A cada tentativa, diga o que está certo no meu raciocínio e onde ele se desvia. Só mostre a correção se eu pedir com todas as letras; "não sei" pede outra pista.
+
+Terminamos quando eu explicar a causa e a minha correção funcionar. Aí me diga como eu poderia ter chegado nela mais rápido.`
     },
     {
       id: 'write-tests', category: CODE,
@@ -145,6 +176,98 @@ Antes de alterar, veja quem usa esse trecho e quais testes o cobrem. Se nenhum t
 Mantenha nomes públicos, formatos de dados e mensagens de erro. Tire repetição, etapas sem efeito e abstrações usadas uma vez só. Não acrescente opções nem dependências. Se algo parecer estranho mas puder ser intencional, pergunte em vez de remover.
 
 Está pronto quando os testes passam antes e depois da mudança. No fim, mostre o que ficou mais simples e aponte qualquer diferença de comportamento, por menor que seja. Se o trecho já estiver bom, diga isso e não mude nada.`
+    },
+    {
+      id: 'explain-changes', category: CODE,
+      title: 'Explique o que você mudou e me teste',
+      when: 'O agente alterou o código e você quer entender a mudança antes de aceitá-la.',
+      tip: 'Entregue ao agente que fez a mudança: ele sabe por que escolheu esse caminho.',
+      fields: [
+        field('duvida', 'O que você não entendeu', 'Ex.: por que a função virou assíncrona', maybe)
+      ],
+      body: `Explique as mudanças ainda não commitadas deste projeto e depois confira se eu entendi. Não altere arquivos e não faça commit.
+
+Comece pelo que eu não entendi: {{duvida}}
+
+Leia o diff atual, com os arquivos novos, em vez de confiar na memória. Se não houver nada por commitar, pergunte qual commit explicar.
+
+Primeiro explique em palavras simples: o problema que a mudança resolve, o que mudou em cada arquivo, com a linha, por que desse jeito e o que pode dar errado. Explique cada termo técnico quando ele aparecer.
+
+Depois faça de três a cinco perguntas sobre esse código, uma por vez, e espere cada resposta. Pergunte o que acontece em um caso concreto ou o que quebraria sem certa linha, não definições.
+
+Corrija cada resposta apontando a linha que mostra o certo. No fim, diga o que eu já domino e o que devo reler antes do commit.`
+    },
+    {
+      id: 'learn-concept', category: CODE,
+      title: 'Aprender um conceito neste projeto',
+      when: 'Um conceito aparece no código e você quer entendê-lo onde ele é usado de verdade.',
+      tip: '',
+      fields: [
+        field('conceito', 'Conceito', 'Ex.: promises, injeção de dependência, índices do banco'),
+        field('base', 'O que você já sabe', 'Ex.: uso async/await, mas copio sem entender', maybe)
+      ],
+      body: `Me ensine este conceito usando o código deste projeto: {{conceito}}
+
+O que eu já sei: {{base}}
+
+Não altere arquivos. Procure onde o projeto usa o conceito e escolha de um a três trechos reais, do mais simples ao mais completo. Se ele não aparecer aqui, diga isso e use um exemplo pequeno seu, avisando que é inventado.
+
+Explique nesta ordem:
+1. Que problema o conceito resolve, em duas ou três frases.
+2. Cada trecho, com o caminho do arquivo e a linha: o que ele faz e o que aconteceria sem o conceito.
+3. Um erro comum de quem está começando.
+
+Depois proponha um exercício pequeno, de uns quinze minutos, parecido com um dos trechos, para eu escrever. Diga como vou saber que funcionou e espere, sem mostrar a solução.
+
+Quando eu mandar o que escrevi, aponte o que está certo e o que rever, e deixe a correção comigo.`
+    },
+    {
+      id: 'guide-me', category: CODE,
+      title: 'Me guie enquanto eu escrevo',
+      when: 'Você quer escrever o código com as próprias mãos e ter alguém conferindo cada passo.',
+      tip: 'Salve o arquivo antes de avisar que terminou um passo: o agente lê o que está na pasta do projeto.',
+      fields: [
+        field('tarefa', 'O que você vai escrever', 'Ex.: um filtro por data na lista de pedidos', long),
+        field('base', 'Sua experiência com isso', 'Ex.: conheço JavaScript, é meu primeiro React', maybe)
+      ],
+      body: `Me guie enquanto eu escrevo este código. Quem escreve sou eu: não altere arquivos e não escreva a solução, nem em parte, mesmo que eu trave.
+
+O que vou escrever:
+{{tarefa}}
+
+Minha experiência: {{base}}
+
+Leia o código envolvido e me pergunte como eu pretendo começar. A partir da minha resposta, combine comigo os passos, no máximo seis, cada um com um jeito de conferir que deu certo.
+
+A cada passo, espere eu avisar que terminei e leia o que mudou. Diga o que está bom e aponte um problema por vez, do mais grave ao menos grave: arquivo e linha, o que acontece de errado e em que situação, e a página da documentação oficial ou o trecho do projeto que devo ler. Não diga o que digitar.
+
+Se eu travar, faça uma pergunta menor ou mostre onde o projeto resolve algo parecido. Só siga para o próximo passo quando este funcionar.
+
+No fim, diga o que eu fiz bem e o que vale praticar.`
+    },
+    {
+      id: 'learning-log', category: CODE,
+      title: 'Registrar o que aprendi hoje',
+      when: 'O dia de trabalho acabou e você quer fixar o que entendeu antes que se perca.',
+      tip: 'Se você já tem uma nota chamada Diário, ligue-a ao agente. Senão, ele cria uma.',
+      fields: [
+        field('assunto', 'O que você viu hoje', 'Ex.: o erro de fuso horário no relatório', maybe)
+      ],
+      body: `Me ajude a registrar o que aprendi hoje na nota "Diário". Não altere arquivos do projeto.
+
+O que eu vi hoje: {{assunto}}
+
+Primeiro me pergunte o que eu entendi, com as minhas palavras, e espere. Não resuma por mim. Confira minha resposta no código: corrija o que estiver errado, mostrando a linha, e pergunte de novo se faltar algo importante.
+
+Depois acrescente ao fim da nota um registro curto para cada conceito:
+- Data
+- Conceito, com a minha explicação já corrigida
+- Arquivo e linha onde ele aparece
+- Pergunta em aberto
+
+Se eu não tiver uma pergunta em aberto, sugira uma e confirme comigo. Leia a nota antes de escrever: não apague, resuma nem reescreva o que já está nela. Se não houver uma nota "Diário" ligada a você, pergunte se eu já tenho uma antes de criar.
+
+No fim, mostre aqui o que você acrescentou.`
     },
     {
       id: 'summarize-document', category: TEXT,
@@ -240,6 +363,108 @@ Leia a nota inteira. Junte o que está repetido, separe itens que misturam duas 
 Nada pode se perder: o que não for tarefa vai para uma seção "Informações", e o que você não entender vai para "Conferir", com o texto original.
 
 Mostre primeiro a versão nova aqui na conversa, com uma linha dizendo o que você juntou ou moveu. Só escreva na nota depois que eu aprovar.`
+    },
+    {
+      id: 'understand-spreadsheet', category: TEXT,
+      title: 'Entender uma planilha',
+      when: 'Você recebeu uma planilha feita por outra pessoa e precisa saber o que há nela.',
+      tip: 'Abra a planilha num card de Arquivo e ligue esse card ao agente.',
+      fields: [
+        field('planilha', 'Nome da planilha', 'Como aparece no card de Arquivo'),
+        field('pergunta', 'O que você precisa descobrir', 'Ex.: quanto gastamos com frete em março', maybe)
+      ],
+      body: `Me explique a planilha "{{planilha}}", que está no card de Arquivo ligado a você.
+
+Responda primeiro a esta pergunta: {{pergunta}}
+
+Leia todas as abas até o fim antes de responder. Entregue:
+1. Para que a planilha serve, em duas ou três frases.
+2. O que há em cada aba: o que é cada linha, as colunas que importam e o período.
+3. Os totais principais, com a célula de cada um. Refaça a soma e diga se bate.
+4. Os valores estranhos: vazios onde não deveria, repetidos, muito fora do padrão, datas ou números escritos como texto.
+
+Cite a aba e a célula de tudo o que afirmar, como "Vendas, C14", para eu conferir. Diga que um valor é estranho, não que está errado: quem decide sou eu. Se o nome de uma coluna não deixar claro o que ela guarda, pergunte.
+
+Responda aqui na conversa e não altere a planilha. Se não conseguir ler alguma parte, diga qual.`
+    },
+    {
+      id: 'check-numbers', category: TEXT,
+      title: 'Conferir números de um documento',
+      when: 'Um relatório ou proposta vai sair e os números do texto precisam bater com os das tabelas.',
+      tip: 'Abra o documento num card de Arquivo e ligue-o ao agente. Se os números vêm de uma planilha, ligue o card dela também.',
+      fields: [
+        field('documento', 'Nome do documento', 'Como aparece no card de Arquivo'),
+        field('origem', 'De onde vêm os números', 'Ex.: a planilha Orçamento 2026, em outro card', maybe),
+        field('atencao', 'O que não pode sair errado', 'Ex.: o valor total e as datas de pagamento', maybe)
+      ],
+      body: `Confira os números do documento "{{documento}}", que está no card de Arquivo ligado a você.
+
+Compare também com: {{origem}}
+Olhe com mais cuidado: {{atencao}}
+
+Leia o documento inteiro. Refaça somas, porcentagens e diferenças, e compare cada número que aparece mais de uma vez: no texto, nas tabelas, nos gráficos e no resumo. Confira também datas, unidades e moedas.
+
+Responda aqui na conversa com uma tabela: onde está cada número, com a página ou a seção, o que está escrito, o que deveria bater com ele e a diferença. Ponha primeiro o que muda uma conclusão do documento. Deixe diferenças de arredondamento em uma lista separada.
+
+Não diga qual dos dois números é o certo se o documento não permitir saber; mostre os dois. Não altere o documento. Se tudo bater, diga o que você conferiu, e avise se não conseguiu ler alguma parte.`
+    },
+    {
+      id: 'meeting-minutes', category: TEXT,
+      title: 'Transformar anotações em ata com pendências',
+      when: 'Você precisa mandar o registro da reunião para quem participou e para quem faltou.',
+      tip: 'Se as anotações estão numa nota ou num arquivo, ligue o card ao agente e escreva o nome dele no campo.',
+      fields: [
+        field('notas', 'Anotações da reunião', 'Cole o texto ou diga em que card ele está', long),
+        field('reuniao', 'Reunião e data', 'Ex.: planejamento de vendas, 12 de março de 2026', maybe),
+        field('pessoas', 'Quem participou', 'Ex.: Ana (vendas), Rui (suporte)', maybe)
+      ],
+      body: `Transforme estas anotações em uma ata que eu possa enviar.
+
+Reunião e data: {{reuniao}}
+Participantes: {{pessoas}}
+
+Anotações:
+{{notas}}
+
+A ata deve ter:
+1. Reunião, data e participantes.
+2. Os assuntos tratados, com o que foi dito de importante em até três frases cada.
+3. As decisões.
+4. As pendências, em uma tabela: o que fazer, responsável e prazo.
+
+Escreva para quem não estava lá, em tom neutro, sem comentários pessoais. Use só o que está nas anotações: quando faltar o responsável ou o prazo, escreva "a definir", sem deduzir.
+
+Crie uma nota nova com a ata, sem mexer nas anotações originais. Aqui na conversa, diga o nome da nota e liste o que ficou "a definir" e o que você não entendeu, para eu completar antes de enviar.`
+    },
+    {
+      id: 'document-to-slides', category: TEXT,
+      title: 'Preparar uma apresentação a partir de um documento',
+      when: 'Você tem o documento pronto e precisa contar o principal em poucos slides.',
+      tip: 'Abra o documento num card de Arquivo e ligue esse card ao agente.',
+      fields: [
+        field('documento', 'Nome do documento', 'Como aparece no card de Arquivo'),
+        field('publico', 'Para quem você vai apresentar', 'Ex.: a diretoria, que decide o orçamento'),
+        field('objetivo', 'O que quer que decidam ou lembrem', 'Ex.: aprovem a contratação de duas pessoas', maybe),
+        field('tempo', 'Quanto tempo você tem', 'Ex.: 15 minutos', maybe)
+      ],
+      body: `Prepare o roteiro de uma apresentação a partir do documento "{{documento}}", que está no card de Arquivo ligado a você.
+
+Para quem: {{publico}}
+O que quero que decidam ou lembrem: {{objetivo}}
+Tempo: {{tempo}}
+
+Leia o documento inteiro e escolha o que importa para esse público; não siga a ordem dele por obrigação. Se o tempo não estiver informado, faça até dez slides.
+
+Para cada slide, escreva:
+- Um título que já diga a conclusão, não só o assunto.
+- Até três frases curtas para a tela.
+- O gráfico, a tabela ou a imagem que ajudaria, se houver.
+- O que eu falo.
+- A página ou a seção de onde saiu.
+
+Use só números e fatos do documento. No fim, liste o que ficou de fora e três perguntas que esse público pode fazer.
+
+Crie uma nota nova com o roteiro e me diga o nome dela. Depois pergunte se quero ver os slides prontos; se eu quiser, monte-os e mostre em um card Vitrine.`
     },
     {
       id: 'compare-options', category: THINK,

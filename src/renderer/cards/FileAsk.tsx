@@ -1,10 +1,15 @@
 import { useEffect, useState } from 'react'
 import type { FileAgentRequestPreviewInput, FileAgentRequestState, FileAgentTarget, FileAskAgentInput, FileSelectionInput } from '../../../packages/protocol/file'
+import type { LinkableAgent } from './context'
 import { anchorRefused, notesError, selectionLine } from './file-notes'
 
 type Ask = Omit<FileAgentRequestPreviewInput, 'workspaceId' | 'nodeId'>
 type Props = {
   targets(): Promise<FileAgentTarget[]>
+  // The project's agent cards, connecting one to this file and making a new one connected to it.
+  cards?: LinkableAgent[]
+  link?(agentId: string): void
+  create?(): void
   // The selection or the unit on screen of the original's preview (null: none, or a proposal is shown), and the unit alone.
   selection: FileSelectionInput | null
   unitOnly: FileSelectionInput | null
@@ -18,7 +23,7 @@ type Props = {
 // "Pedir ao <agente>…" (F5; plano-arquivos, Desenho 6): pick a linked agent, write the request, choose whether the
 // selected point goes with it, see main's exact message, then send it. Any change after the
 // preview needs a new one (main also refuses a send whose preview hash differs).
-export function FileAsk({ targets, selection, unitOnly, preview, send, onSent, close, message }: Props) {
+export function FileAsk({ targets, cards = [], link, create, selection, unitOnly, preview, send, onSent, close, message }: Props) {
   const [agents, setAgents] = useState<FileAgentTarget[] | null>(null)
   const [chosen, setChosen] = useState('')
   const [text, setText] = useState('')
@@ -28,12 +33,24 @@ export function FileAsk({ targets, selection, unitOnly, preview, send, onSent, c
   const [shown, setShown] = useState<{ body: string; hash: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<{ text: string; anchor: boolean } | null>(null)
+  // Read again when a connection is made or removed here, and while a connected agent is not ready yet: main lists a new
+  // one only once its access is made, moments after its card.
+  const linked = cards.filter(card => card.linked).map(card => card.id).join()
+  const [late, setLate] = useState(false)
   useEffect(() => {
-    let alive = true
-    void targets().then(list => { if (!alive) return; setAgents(list); setChosen(current => list.some(agent => key(agent) === current) ? current : list[0] ? key(list[0]) : '') },
-      failure => { if (alive) { setAgents([]); setError({ text: notesError(message(failure)), anchor: false }) } })
-    return () => { alive = false }
-  }, [])
+    let alive = true, timer: ReturnType<typeof setTimeout> | undefined
+    const since = Date.now()
+    setLate(false)
+    const load = () => void targets().then(list => {
+      if (!alive) return
+      setAgents(list); setChosen(current => keepChosen(list, current))
+      if (!linked || linked.split(',').every(id => list.some(agent => agent.nodeId === id))) return
+      const slow = Date.now() - since > READY_WAIT
+      setLate(slow); timer = setTimeout(load, slow ? 5000 : 700)
+    }, failure => { if (alive) { setAgents([]); setError({ text: notesError(message(failure)), anchor: false }) } })
+    load()
+    return () => { alive = false; clearTimeout(timer) }
+  }, [linked])
   const agent = agents?.find(item => key(item) === chosen)
   const point = withPoint ? (onlyUnit ? unitOnly : selection) : null
   // Anything that changes the message drops the preview the person saw.
@@ -63,7 +80,7 @@ export function FileAsk({ targets, selection, unitOnly, preview, send, onSent, c
     onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); close() } }}>
     <header><span>Pedir ao agente</span><button type="button" aria-label="Fechar pedido" onClick={close}>✕</button></header>
     {agents === null ? <p className="file-ask-note">Procurando agentes ligados…</p>
-      : !agents.length ? <p className="file-ask-note">Nenhum agente ativo ligado a este card. Conecte um card de agente e tente de novo.</p>
+      : !agents.length ? <NoAgent cards={cards} late={late} link={link} create={create}/>
       : <>
         <label className="file-ask-row">Agente<select value={chosen} onChange={event => setChosen(event.target.value)}>
           {agents.map(item => <option key={key(item)} value={key(item)}>{item.name}</option>)}</select></label>
@@ -78,6 +95,26 @@ export function FileAsk({ targets, selection, unitOnly, preview, send, onSent, c
         {shown && <figure className="file-ask-preview"><figcaption>Será enviado exatamente isto:</figcaption><pre tabIndex={0}>{shown.body}</pre></figure>}
       </>}
     {error && <p className="file-ask-error" role="alert">{error.text}</p>}
+    <p className="file-ask-note file-ask-limit">O agente lê e comenta o arquivo; ele ainda não altera o arquivo.</p>
   </section>
 }
 const key = (agent: FileAgentTarget) => `${agent.nodeId}:${agent.agentId}:${agent.generation}`
+// The agent chosen stays the chosen one when the list is read again, also with a new session of its card.
+export const keepChosen = (list: FileAgentTarget[], current: string) => {
+  const agent = list.find(agent => key(agent) === current) ?? list.find(agent => current.startsWith(`${agent.nodeId}:`)) ?? list[0]
+  return agent ? key(agent) : ''
+}
+const READY_WAIT = 15000, MOST_LINKS = 5
+// No agent to ask yet: make one connected to this file, connect one the project has, or wait for the one just connected.
+export function NoAgent({ cards, late, link, create }: { cards: LinkableAgent[]; late: boolean; link?(agentId: string): void; create?(): void }) {
+  const waiting = cards.filter(card => card.linked), others = cards.filter(card => !card.linked)
+  if (waiting.length && !late) return <p className="file-ask-note" role="status">Preparando {waiting.map(card => card.title).join(', ')}…</p>
+  return <>
+    <p className="file-ask-note" role="status">{waiting.length ? `Está demorando para preparar: ${waiting.map(card => card.title).join(', ')}. Veja no card do agente se falta alguma coisa ou use outro.` : 'Para pedir algo sobre este arquivo, ligue um agente a ele.'}</p>
+    <div className="file-ask-actions">
+      <button type="button" className="primary" onClick={create}>Criar agente ligado a este arquivo</button>
+      {others.slice(0, MOST_LINKS).map(card => <button key={card.id} type="button" onClick={() => link?.(card.id)}>Ligar a {card.title}</button>)}
+    </div>
+    {others.length > MOST_LINKS && <p className="file-ask-note">Para ligar a outro agente, use Conectar no menu deste card.</p>}
+  </>
+}

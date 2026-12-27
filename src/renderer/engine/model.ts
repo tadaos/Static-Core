@@ -302,7 +302,31 @@ export const subagentConversation = (state: EngineState, name: string, call: str
 export const queue = (state: EngineState, name: string): MessageRecord[] => [...state.messages.values()].filter(message => message.to === name && message.status === 'queued').sort((a, b) => (a.order ?? a.id) - (b.order ?? b.id) || a.id - b.id)
 // The message a queued one goes ahead of (message.move) to change places with its neighbour; null is the end.
 export const moveBefore = (rows: { id: number }[], index: number, step: -1 | 1): number | null => rows[step === -1 ? index - 1 : index + 2]?.id ?? null
-export const FAILURES: Record<string, string> = { usage_limit: 'limite de uso', provider: 'erro do provedor', transport: 'processo do agente', permission: 'sem permissão', interrupted: 'interrompido', output: 'saída estruturada ausente ou inválida', unknown: 'erro' }
+export const FAILURES: Record<string, string> = { usage_limit: 'limite de uso', provider: 'erro do serviço', transport: 'o programa do agente parou', permission: 'login ou acesso recusado', interrupted: 'interrompido', output: 'resposta fora do formato pedido', unknown: 'erro' }
+// How a turn failed, for the person: what happened and what to do next (between backquotes, what to type). The engine
+// gives only a kind, and the CLI's own words as the turn's text, which the card keeps at hand: a missing login or CLI is
+// told by those words, since `permission` is also the sandbox or a policy, and a CLI without a login may fail as `unknown`.
+const PRODUCTS: Record<Adapter, { name: string; cli: string; login: string }> = {
+  claude: { name: 'Claude', cli: 'Claude Code', login: 'Abra um terminal, rode `claude`, digite `/login` e siga os passos' },
+  codex: { name: 'Codex', cli: 'Codex CLI', login: 'Abra um terminal, rode `codex login` e siga os passos' }
+}
+const NO_LOGIN = /not logged in|please run \/login|codex login|(log|sign) ?in again|invalid (x-)?api[ -]key|invalid (bearer|authentication)|failed to authenticate|authentication_error|unauthorized|token (has |is )?(expired|revoked)|\b401\b/i
+const NO_CLI = /could not run:.*ENOENT|is not recognized as|não é reconhecido como|command not found/i
+export function failureText(failure: NonNullable<TurnRecord['failure']>, said: string, adapter: Adapter): string {
+  const { name, cli, login } = PRODUCTS[adapter], { kind } = failure
+  if (kind === 'interrupted') return 'Turno interrompido.'
+  if (kind === 'usage_limit') return `Você chegou ao limite de uso do ${name}. ${failure.retryAt ? 'Espere ele renovar e mande a mensagem de novo.' : 'Espere um pouco e mande a mensagem de novo.'}`
+  if (kind === 'output') return 'A resposta não veio no formato pedido. Mande a mensagem de novo.'
+  // A folder that is gone fails to start with the same words as a missing CLI.
+  if (kind !== 'provider' && NO_CLI.test(said)) return `O ${name} não foi encontrado neste computador. Instale o ${cli} e tente de novo. Se ele já está instalado, confira se a pasta do projeto ainda existe.`
+  if (NO_LOGIN.test(said)) return `Você não está conectado ao ${name}. ${login}; depois mande a mensagem de novo.`
+  if (failure.sessionReusable === false) return 'Esta conversa não pode continuar. Comece uma nova conversa.'
+  if (kind === 'permission') return `O ${name} recusou este pedido. Veja o motivo em Detalhes; se for a sua conta, confira o plano ou entre com outra.`
+  if (kind === 'provider') return `O serviço do ${name} respondeu com erro. Espere um pouco e mande a mensagem de novo; se repetir, confira o modelo escolhido.`
+  if (/^turn timed out/.test(said)) return 'O turno passou do tempo máximo e foi encerrado. Mande a mensagem de novo ou divida o pedido em partes menores.'
+  if (kind === 'transport') return `O programa do ${name} parou de responder ou fechou. Mande a mensagem de novo; se repetir, feche e abra o staticCore.`
+  return 'Algo deu errado neste turno. Veja o motivo em Detalhes e mande a mensagem de novo.'
+}
 export type AgentPhase = 'offline' | 'starting' | 'idle' | 'working' | 'waiting'
 // An agent waits for the person when it, or one of its children, has a request pending: the child's turn runs while
 // the parent's may have ended.
@@ -448,7 +472,7 @@ export function activity(state: EngineState, name: string, connected: boolean, e
   const view = currentView(state, name), last = [...state.turns.values()].filter(turn => turn.agent === name && view.turnIn(turn)).at(-1)
   if (phase === 'working') {
     const call = running.at(-1), tool = call && toolView(call.name, call.input, call.detail, agent?.cwd)
-    return { state: 'working', action: tool ? `${tool.doing} ${tool.text}` : entries.some(entry => entry.kind === 'sent' && entry.waiting && entry.question) ? 'Esperando outro agente' : 'Pensando', since: last?.startedAt, subagents }
+    return { state: 'working', action: tool ? doingLine(tool) : entries.some(entry => entry.kind === 'sent' && entry.waiting && entry.question) ? 'Esperando outro agente' : 'Pensando', since: last?.startedAt, subagents }
   }
   const own = tasks.filter(row => row.from === name)
   if (own.length) return { state: 'working', action: 'Esperando o que delegou', since: own[0].task.createdAt, subagents }
@@ -512,14 +536,50 @@ export const requestSummary = (request: RequestRecord) => (request.kind === 'app
 
 // A tool call in words: what was done (verb), what is being done (doing) and on what (text). The engine describes the
 // common ones for both CLIs (detail); the others go by the name and input of Claude's own tools. body: what a closer
-// look shows besides the output (a long command, the diffs, the steps).
-export type ToolView = { verb: string; doing: string; text: string; body?: string; diff?: boolean }
+// look shows besides the output (a long command, the diffs, the steps). where: on which card ("em Terminal"), if on one.
+export type ToolView = { verb: string; doing: string; text: string; where?: string; body?: string; diff?: boolean }
+export const doingLine = ({ doing, text, where }: ToolView) => [doing, text, where].filter(Boolean).join(' ')
 const MARKS: Record<string, string> = { pending: '·', running: '▸', completed: '✓' }
 const FILE_OPS: Record<string, [verb: string, doing: string]> = { add: ['Criou', 'Criando'], update: ['Editou', 'Editando'], delete: ['Apagou', 'Apagando'] }
 const NAMED: Record<string, [verb: string, doing: string, field: string]> = {
   Read: ['Leu', 'Lendo', 'file_path'], Glob: ['Procurou arquivos', 'Procurando arquivos', 'pattern'], Grep: ['Procurou', 'Procurando', 'pattern'],
   WebFetch: ['Abriu', 'Abrindo', 'url'], Skill: ['Usou a skill', 'Usando a skill', 'skill'], ToolSearch: ['Procurou ferramentas', 'Procurando ferramentas', 'query']
 }
+// The tools of the host's own server (src/cli/mcp.ts) as actions: on what (text: a field of the input, or made of it;
+// '': nothing to say) and on which card (on: its field, after link). agent_spawn and agent_ask show as messages (RELAY_SENDS).
+type Said = string | ((data: Record<string, unknown>) => unknown)
+const STCORE = new Map<string, [verb: string, doing: string, text: Said, on?: string, link?: string]>(Object.entries({
+  list: ['Viu os cards conectados', 'Vendo os cards conectados', ''],
+  ask: ['Rodou', 'Rodando', 'text', 'target'], send: ['Digitou', 'Digitando', 'text', 'target'], check: ['Leu a tela de', 'Lendo a tela de', 'target'],
+  agent_status: ['Conferiu os agentes que chamou', 'Conferindo os agentes que chamou', data => data.agent ?? ''], agent_cancel: ['Parou o agente', 'Parando o agente', 'agent'],
+  notify: ['Avisou você:', 'Avisando você:', 'message'],
+  note_create: ['Criou a nota', 'Criando a nota', data => data.name ?? (String(data.content ?? '').trim().split('\n', 1)[0].replace(/^#+\s*/, '') || 'Nota')],
+  note_read: ['Leu a nota', 'Lendo a nota', 'note'], note_write: ['Reescreveu a nota', 'Reescrevendo a nota', 'note'], note_edit: ['Editou a nota', 'Editando a nota', 'note'],
+  show: ['Mostrou', 'Mostrando', data => Array.isArray(data.items) ? data.items.map(item => item?.title || String(item?.path ?? '').split(/[\\/]/).at(-1)).join(', ') : undefined, 'name'],
+  component_list: ['Viu os componentes conectados', 'Vendo os componentes conectados', ''], component_read: ['Leu o componente', 'Lendo o componente', 'component'],
+  component_send: ['Enviou', 'Enviando', data => data.text ?? data.data, 'component', 'para'], component_act: ['Pediu a ação', 'Pedindo a ação', 'action', 'component'],
+  component_actions: ['Conferiu as ações que pediu', 'Conferindo as ações que pediu', ''], component_act_status: ['Conferiu uma ação que pediu', 'Conferindo uma ação que pediu', ''],
+  file_list: ['Viu os arquivos conectados', 'Vendo os arquivos conectados', ''], file_info: ['Viu as informações do arquivo', 'Vendo as informações do arquivo', 'file'], file_read: ['Leu o arquivo', 'Lendo o arquivo', 'file'],
+  file_comment_list: ['Leu os comentários do arquivo', 'Lendo os comentários do arquivo', 'file'], file_comment_add: ['Comentou', 'Comentando', 'text', 'file'],
+  portal_list: ['Viu os Portais conectados', 'Vendo os Portais conectados', ''], portal_navigate: ['Abriu', 'Abrindo', 'url', 'portal'], portal_read: ['Leu a página em', 'Lendo a página em', 'portal'],
+  portal_click: ['Clicou em', 'Clicando em', data => data.selector ?? `${data.x}, ${data.y}`, 'portal'], portal_type: ['Digitou', 'Digitando', 'text', 'portal'],
+  portal_scroll: ['Rolou a página em', 'Rolando a página em', 'portal'], portal_key: ['Apertou', 'Apertando', 'key', 'portal'], portal_screenshot: ['Capturou a imagem da página em', 'Capturando a imagem da página em', 'portal'],
+  portal_dialog: ['Respondeu ao aviso da página em', 'Respondendo ao aviso da página em', 'portal'], portal_downloads: ['Viu os downloads de', 'Vendo os downloads de', 'portal']
+}))
+// undefined: a tool, or an input, this does not know. What the line does not say of the input goes in body.
+function stcoreView(tool: string, input: unknown): ToolView | undefined {
+  const row = STCORE.get(tool)
+  if (!row || input && typeof input !== 'object') return undefined
+  const data = (input ?? {}) as Record<string, unknown>, [verb, doing, said, on, link = 'em'] = row
+  if (tool === 'send' && data.text === '' && typeof data.target === 'string') return { verb: 'Apertou Enter em', doing: 'Apertando Enter em', text: data.target }
+  const text = typeof said === 'function' ? said(data) : said && data[said], card = on && data[on]
+  if (typeof text !== 'string' || !text && typeof said === 'string' && said || card !== undefined && typeof card !== 'string') return undefined
+  const rest = Object.entries(data).filter(([key, value]) => key !== said && key !== on && value !== text)
+  const more = tool === 'note_edit' && typeof data.old_text === 'string' && typeof data.new_text === 'string' ? { body: `${signed('-', data.old_text)}\n${signed('+', data.new_text)}`, diff: true }
+    : { body: [text.length > 120 || text.includes('\n') ? text : '', rest.length === 1 && typeof rest[0][1] === 'string' ? rest[0][1] : rest.length ? JSON.stringify(Object.fromEntries(rest), null, 2) : ''].filter(Boolean).join('\n\n') }
+  return { verb, doing, text, ...(card ? { where: `${link} ${card}` } : {}), ...(more.body ? more : {}) }
+}
+const signed = (sign: string, text: string) => text ? text.split('\n').map(line => sign + line).join('\n') : ''
 // A path as the person knows it: from the agent's folder when it is inside it.
 export function shortPath(path: string, cwd?: string): string {
   const clean = path.replace(/\\/g, '/'), root = cwd?.replace(/\\/g, '/').replace(/\/+$/, '')
@@ -538,7 +598,8 @@ export function toolView(name: string, input: unknown, detail?: ToolDetail, cwd?
     case 'web_search': return { verb: 'Buscou na web', doing: 'Buscando na web', text: detail.query }
     case 'todo': return { verb: 'Atualizou as tarefas', doing: 'Atualizando as tarefas', text: `${detail.steps.filter(step => step.status === 'completed').length}/${detail.steps.length}`, body: detail.steps.map(step => `${MARKS[step.status] ?? '·'} ${step.text}`).join('\n') }
     case 'subagent': return { verb: 'Chamou um subagente', doing: 'Esperando um subagente', text: detail.description ?? detail.prompt, body: detail.prompt }
-    case 'mcp': { const server = detail.server === HOST_MCP ? 'staticCore' : detail.server === 'relay' ? 'motor' : detail.server; return { verb: `Usou ${server}`, doing: `Usando ${server}`, text: `${detail.tool} ${raw()}` } }
+    case 'mcp': { const known = detail.server === HOST_MCP && stcoreView(detail.tool, input); if (known) return known
+      const server = detail.server === HOST_MCP ? 'staticCore' : detail.server === 'relay' ? 'motor' : detail.server; return { verb: `Usou ${server}`, doing: `Usando ${server}`, text: `${detail.tool} ${raw()}` } }
   }
   const [verb, doing, field] = NAMED[name] ?? [], target = field && (input as Record<string, unknown> | null)?.[field]
   if (verb && doing && typeof target === 'string') return { verb, doing, text: field === 'file_path' ? shortPath(target, cwd) : target }
@@ -572,12 +633,11 @@ export function approvalView(tool: string, input: unknown, cwd?: string): Approv
     const rest = Object.fromEntries(Object.entries(data).filter(([key]) => !keys.includes(key)))
     return { ...shown, ...(Object.keys(rest).length ? { rest: JSON.stringify(rest) } : {}) }
   }
-  const lines = (sign: string, text: string) => text ? text.split('\n').map(line => sign + line).join('\n') : ''
   // One replacement, with what else it says (replace_all); undefined when it is not one.
   const change = (edit: unknown) => {
     const { old_string: before, new_string: after, ...more } = (edit ?? {}) as Record<string, unknown>
     if (typeof before !== 'string' || typeof after !== 'string') return undefined
-    return [Object.keys(more).length ? JSON.stringify(more) : '', lines('-', before), lines('+', after)].filter(Boolean).join('\n')
+    return [Object.keys(more).length ? JSON.stringify(more) : '', signed('-', before), signed('+', after)].filter(Boolean).join('\n')
   }
   const said = (key: string) => typeof data[key] === 'string' && data[key] ? { note: data[key] as string } : {}
   const path = typeof data.file_path === 'string' ? shortPath(data.file_path, cwd) : undefined
@@ -599,7 +659,7 @@ export function approvalView(tool: string, input: unknown, cwd?: string): Approv
       return view(['file_path', 'edits'], { path, body: edits.join('\n\n'), diff: true })
     }
     case 'Write': if (path === undefined || typeof data.content !== 'string') break
-      return view(['file_path', 'content'], { note: 'Grava o arquivo inteiro com este conteúdo', path, body: lines('+', data.content), diff: true })
+      return view(['file_path', 'content'], { note: 'Grava o arquivo inteiro com este conteúdo', path, body: signed('+', data.content), diff: true })
     case 'apply_patch': {
       const changes = Array.isArray(data.changes) ? data.changes as Record<string, unknown>[] : []
       if (!changes.length || !changes.every(each => typeof each?.path === 'string' && typeof each.diff === 'string')) break
@@ -608,6 +668,32 @@ export function approvalView(tool: string, input: unknown, cwd?: string): Approv
     }
   }
   return whole
+}
+
+// What an approval asks, as an action, with the file it is about (target). undefined: a tool, or an input, not known by
+// name. It never stands in for the call itself, which approvalView shows whole.
+export function approvalTitle(tool: string, input: unknown, cwd?: string): { text: string; target?: string } | undefined {
+  const data = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
+  const about = (text: string, path: unknown) => typeof path === 'string' && path ? { text, target: shortPath(path, cwd) } : undefined
+  switch (tool) {
+    case 'Bash': case 'PowerShell': case 'shell': return data.command ? { text: 'Quer rodar um comando no seu computador' } : undefined
+    case 'Edit': case 'MultiEdit': return about('Quer alterar o arquivo', data.file_path)
+    case 'NotebookEdit': return about('Quer alterar o arquivo', data.notebook_path)
+    // Nothing says whether the file is there already.
+    case 'Write': return about('Quer criar ou substituir o arquivo', data.file_path)
+    case 'Read': return about('Quer ler o arquivo', data.file_path)
+    case 'Glob': case 'Grep': return { text: 'Quer procurar nos arquivos do seu computador' }
+    case 'WebSearch': return { text: 'Quer buscar na internet' }
+    case 'WebFetch': return { text: 'Quer abrir uma página da internet' }
+    case 'ExitPlanMode': return { text: 'Quer começar a executar este plano' }
+    case 'permissions': return { text: 'Quer permissões extras' }
+    case 'apply_patch': {
+      const changes = Array.isArray(data.changes) ? data.changes as { path?: unknown; kind?: { type?: unknown } }[] : []
+      if (changes.length !== 1) return { text: changes.length ? `Quer alterar ${changes.length} arquivos` : 'Quer alterar arquivos' }
+      const type = changes[0]?.kind?.type
+      return about(type === 'add' ? 'Quer criar o arquivo' : type === 'delete' ? 'Quer apagar o arquivo' : 'Quer alterar o arquivo', changes[0]?.path)
+    }
+  }
 }
 
 // The commands of the agent's CLI that fit what is written in the message field: only while it is one word that starts
@@ -631,7 +717,7 @@ export function statusView(status: AgentStatus | undefined, costUsd: number | un
   return {
     model: status?.model, effort: status?.effort, permissionMode: status?.permissionMode,
     ...(context ? { context: { text: max ? `${percent(used!)} · ${tokens(context.usedTokens)} de ${tokens(max)}` : `${tokens(context.usedTokens)} tokens`, percent: used } } : {}),
-    limits: (status?.limits ?? []).map(limit => ({ text: `${limit.name} ${percent(limit.usedPercent)}`, title: limit.resetsAt ? `Franquia de ${limit.name}: renova em ${new Date(limit.resetsAt).toLocaleString('pt-BR')}` : `Franquia de ${limit.name}` })),
+    limits: (status?.limits ?? []).map(limit => ({ text: `${limit.name}: ${percent(limit.usedPercent)} usado`, title: limit.resetsAt ? `Franquia de ${limit.name}: renova em ${new Date(limit.resetsAt).toLocaleString('pt-BR')}` : `Franquia de ${limit.name}` })),
     ...(costUsd ? { cost: money(costUsd) } : {})
   }
 }
