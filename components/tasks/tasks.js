@@ -249,10 +249,12 @@ function editor(task) {
   form.addEventListener('keydown', event => {
     if (event.isComposing) return
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); render({ id: task.id, act: 'more' }) }
-    else if (event.key === 'Enter' && event.ctrlKey) done(event)
+    else if (event.key === 'Enter' && (event.ctrlKey || isText)) done(event)
   })
+  // No submit in the sandboxed iframe (no allow-forms): the button saves by its click.
   const buttons = el('div', 'acts'), submit = el('button', '', 'Salvar')
-  submit.type = 'submit'
+  submit.type = 'button'
+  submit.addEventListener('click', done)
   buttons.append(submit, button('Cancelar', 'cancel', '', () => { close(); render({ id: task.id, act: 'more' }) }))
   form.append(input, buttons)
   return form
@@ -385,7 +387,8 @@ function ask(what) {
 }
 
 function bind() {
-  $('add').addEventListener('submit', event => {
+  // The card's iframe is sandboxed without allow-forms: a submit never reaches the page, so the button and Enter add.
+  const add = event => {
     event.preventDefault()
     const text = M.cut(M.cleanText($('text').value), M.TEXT)
     if (!text) return
@@ -393,7 +396,10 @@ function bind() {
     $('text').value = ''
     if (S.filter === 'done') S.filter = 'all'
     commit(M.add(S.tasks, M.newId(S.tasks), text, Date.now()))
-  })
+  }
+  $('add').addEventListener('submit', add)
+  $('add-button').addEventListener('click', add)
+  $('text').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) add(event) })
   $('filters').addEventListener('click', event => {
     const chosen = event.target.closest('[data-filter]')
     if (chosen) { S.filter = chosen.dataset.filter; render() }
