@@ -1,24 +1,33 @@
 // A PPTX as a model of its slides, for pptx-view.ts to draw: every slide in the presentation's order (p:sldIdLst through
 // its relationships, hidden ones included and flagged, as the extractor numbers slide:N), with its shapes in place,
 // what it takes from its layout and master (background, decoration, positions and text styles of placeholders), its
-// tables, pictures and speaker notes. The drawing is approximate: preset shapes without an outline here are boxes,
-// charts and SmartArt without a saved drawing are text, animations and effects are ignored.
+// tables, pictures and speaker notes. Preset and custom shapes are drawn from their own geometry (geometry.ts, over the
+// preset definitions of preset-shapes.json, loaded when a deck first needs one), and charts from the values saved with
+// them (chart.ts). The rest is approximate: SmartArt without a saved drawing and the charts chart.ts does not read are
+// text, animations and effects are ignored.
 // Pure over a DOM parser and a part reader, so it is tested in node with xmldom. Lengths are CSS pixels.
+import { decode, evaluate, fillMode, type Definition, type DrawnPath, type Encoded, type Guide, type LineEnd, type LineEnds, type Rect } from './geometry'
 import { child, descendants, elementsOf, graphicLines, imageType, paragraphText, readRels, relId, relTarget, resolvePart, undrawable, type ParseXml, type Parts, type Rel } from './ooxml'
+import { chartOf, type Chart } from './chart'
+import { attr, colorOf, lineOf, mapOf, number, px, themeOf, type Line, type Theme } from './theme'
 
 export type Box = { x: number; y: number; width: number; height: number; rotate: number; flipX: boolean; flipY: boolean }
 // A picture of the package, or why there is none; crop is the fraction hidden on each side (left, top, right, bottom).
 export type Picture = { part: string | null; label: string; crop: [number, number, number, number] }
-export type Fill = { css: string } | { picture: Picture }
-export type Line = { color: string; width: number; dash: boolean }
-export type Outline = 'rect' | 'round' | 'ellipse' | { path: string }
+// A gradient comes also as its CSS angle and stops (at in percent), for what is not a box.
+export type Gradient = { angle: number; stops: { at: number; color: string }[] }
+export type Fill = { css: string; gradient?: Gradient } | { picture: Picture }
+// The paths are at the shape's drawn size, one over the other.
+export type Outline = 'rect' | { paths: DrawnPath[] }
 export type Run = { text: string; size: number; color: string; font?: string; bold: boolean; italic: boolean; underline: boolean; strike: boolean; shift: number }
 export type Paragraph = { align: string; level: number; left: number; indent: number; before: number; after: number; line: string; bullet?: { text: string; font?: string; color?: string }; runs: Run[] }
 export type Text = { paragraphs: Paragraph[]; anchor: string; insets: number[]; nowrap: boolean; vertical?: string }
 export type Cell = { text: Text; fill?: Fill; lines: (Line | null)[]; columns: number; rows: number }
 export type Shape = {
   box: Box; outline: Outline; fill?: Fill; line?: Line; text?: Text
-  picture?: Picture; children?: Shape[]; table?: { columns: number[]; rows: { height: number; cells: Cell[] }[] }
+  // Where the text goes when it is not the whole box (its insets count from here).
+  textBox?: Rect
+  picture?: Picture; children?: Shape[]; table?: { columns: number[]; rows: { height: number; cells: Cell[] }[] }; chart?: Chart
   // What is said in the shape's place when it is not drawn.
   label?: string[]
 }
@@ -37,47 +46,11 @@ function spend(budget: Budget, pieces: number, chars = 0): boolean {
   budget.pieces -= pieces; budget.chars -= chars
   return !spent(budget)
 }
-// A number attribute; strict files write a percentage as "90%" where the others write 90000.
-const number = (el: Element | undefined, name: string, fallback = 0) => { const text = el?.getAttribute(name) ?? '', value = Number.parseFloat(text) * (text.endsWith('%') ? 1000 : 1); return Number.isFinite(value) ? value : fallback }
-// An attribute with a value; an absent or empty one is undefined.
-const attr = (el: Element | undefined, name: string) => el?.getAttribute(name) || undefined
-const px = (emu: number) => Math.round(emu / 95.25) / 100
 const on = (value: string | null | undefined) => value === '1' || value === 'true'
-
-// ---- Colors ----
-type Theme = { colors: Map<string, string>; map: Map<string, string>; fonts: { major?: string; minor?: string } }
-const PRESET: Record<string, string> = { black: '000000', white: 'FFFFFF', red: 'FF0000', green: '008000', blue: '0000FF', yellow: 'FFFF00', gray: '808080', grey: '808080', orange: 'FFA500', purple: '800080' }
-// Lightness changed in HSL, as lumMod and lumOff ask.
-function lightness([r, g, b]: number[], change: (l: number) => number): number[] {
-  const max = Math.max(r, g, b) / 255, min = Math.min(r, g, b) / 255, l = (max + min) / 2, d = max - min
-  const next = Math.min(1, Math.max(0, change(l)))
-  if (!d) return [next * 255, next * 255, next * 255]
-  const s = d / (1 - Math.abs(2 * l - 1)), spread = s * (1 - Math.abs(2 * next - 1))
-  return [r, g, b].map(value => ((value / 255 - min) / d * spread + next - spread / 2) * 255)
-}
-// The color held by an element (solidFill, a gradient stop, fontRef...).
-export function colorOf(holder: Element | undefined, theme: Theme): string | undefined {
-  const el = holder && elementsOf(holder).find(item => /^(srgb|scheme|sys|prst|scrgb)Clr$/.test(item.localName))
-  if (!el) return undefined
-  const value = el.getAttribute('val') ?? ''
-  const hex = el.localName === 'schemeClr' ? theme.colors.get(theme.map.get(value) ?? value) : el.localName === 'sysClr' ? attr(el, 'lastClr') : el.localName === 'prstClr' ? PRESET[value] ?? '808080' : value
-  let rgb = el.localName === 'scrgbClr' ? ['r', 'g', 'b'].map(name => number(el, name) / 100000 * 255) : /^[0-9a-f]{6}$/i.test(hex ?? '') ? [0, 2, 4].map(at => Number.parseInt(hex!.slice(at, at + 2), 16)) : null
-  if (!rgb) return undefined
-  let alpha = 1
-  for (const change of elementsOf(el)) {
-    const by = number(change, 'val', 100000) / 100000
-    if (change.localName === 'lumMod') rgb = lightness(rgb, l => l * by)
-    else if (change.localName === 'lumOff') rgb = lightness(rgb, l => l + by)
-    else if (change.localName === 'shade') rgb = rgb.map(part => part * by)
-    else if (change.localName === 'tint') rgb = rgb.map(part => 255 - (255 - part) * by)
-    else if (change.localName === 'alpha') alpha = by
-  }
-  return `rgb(${rgb.map(part => Math.round(Math.min(255, Math.max(0, part)))).join(' ')}${alpha < 1 ? ` / ${alpha}` : ''})`
-}
 
 // ---- Parts a slide is made of ----
 type Layer = { path: string; root: Element; rels: Rel[]; placeholders: Element[] }
-type Context = { parts: Parts; parse: ParseXml; theme: Theme; layers: Layer[]; styles: Element | undefined; defaults: Element | undefined; tables: Map<string, Element>; size: { width: number; height: number }; slide: Slide; budget: Budget; layerOf(path: string): Promise<Layer> }
+type Context = { parts: Parts; parse: ParseXml; theme: Theme; layers: Layer[]; styles: Element | undefined; defaults: Element | undefined; tables: Map<string, Element>; size: { width: number; height: number }; slide: Slide; budget: Budget; scale: { x: number; y: number }; layerOf(path: string): Promise<Layer> }
 
 const pictureOf = (blipFill: Element | undefined, layer: Layer): Picture => {
   const blip = child(blipFill, 'blip'), crop = child(blipFill, 'srcRect')
@@ -93,72 +66,59 @@ function fillOf(props: Element | undefined, layer: Layer, theme: Theme): Fill | 
   const gradient = child(props, 'gradFill')
   if (gradient) {
     const stops = elementsOf(child(gradient, 'gsLst') ?? gradient).map(stop => [number(stop, 'pos') / 1000, colorOf(stop, theme)] as const).filter(([, color]) => color).sort((a, b) => a[0] - b[0])
-    if (stops.length > 1) return { css: `linear-gradient(${number(child(gradient, 'lin'), 'ang') / 60000 + 90}deg, ${stops.map(([at, color]) => `${color} ${at}%`).join(', ')})` }
+    const angle = number(child(gradient, 'lin'), 'ang') / 60000 + 90
+    if (stops.length > 1) return { css: `linear-gradient(${angle}deg, ${stops.map(([at, color]) => `${color} ${at}%`).join(', ')})`, gradient: { angle, stops: stops.map(([at, color]) => ({ at, color: color! })) } }
     return stops.length ? { css: stops[0][1]! } : undefined
   }
   const blip = child(props, 'blipFill')
   return blip ? { picture: pictureOf(blip, layer) } : undefined
 }
-function lineOf(ln: Element | undefined, theme: Theme, styled?: string): Line | undefined {
-  if (child(ln, 'noFill')) return undefined
-  const color = colorOf(child(ln, 'solidFill'), theme) ?? colorOf(child(ln, 'gradFill', 'gsLst', 'gs'), theme) ?? styled
-  return color ? { color, width: Math.max(0.75, px(number(ln, 'w', 9525))), dash: (attr(child(ln, 'prstDash'), 'val') ?? 'solid') !== 'solid' } : undefined
-}
 
 // ---- Outlines ----
-const polygon = (...at: number[][]) => ({ path: `M${at.map(([x, y]) => `${Math.round(x * 100) / 100},${Math.round(y * 100) / 100}`).join('L')}Z` })
-function outlineOf(props: Element | undefined, w: number, h: number): Outline {
-  const custom = child(props, 'custGeom', 'pathLst')
-  if (custom) { const path = elementsOf(custom).map(item => customPath(item, w, h)).join(''); return path && !path.includes('NaN') ? { path } : 'rect' }
-  const kind = attr(child(props, 'prstGeom'), 'prst') ?? 'rect', head = Math.min(w, h) / 2
-  switch (kind) {
-    case 'ellipse': case 'flowChartConnector': return 'ellipse'
-    case 'roundRect': case 'flowChartAlternateProcess': case 'flowChartTerminator': case 'wedgeRoundRectCallout': return 'round'
-    case 'triangle': return polygon([w / 2, 0], [w, h], [0, h])
-    case 'rtTriangle': return polygon([0, 0], [w, h], [0, h])
-    case 'diamond': case 'flowChartDecision': return polygon([w / 2, 0], [w, h / 2], [w / 2, h], [0, h / 2])
-    case 'parallelogram': case 'flowChartInputOutput': return polygon([head / 2, 0], [w, 0], [w - head / 2, h], [0, h])
-    case 'trapezoid': return polygon([head / 2, 0], [w - head / 2, 0], [w, h], [0, h])
-    case 'hexagon': return polygon([head / 2, 0], [w - head / 2, 0], [w, h / 2], [w - head / 2, h], [head / 2, h], [0, h / 2])
-    case 'homePlate': return polygon([0, 0], [w - head, 0], [w, h / 2], [w - head, h], [0, h])
-    case 'chevron': return polygon([0, 0], [w - head, 0], [w, h / 2], [w - head, h], [0, h], [head, h / 2])
-    case 'rightArrow': return polygon([0, h / 4], [w - head, h / 4], [w - head, 0], [w, h / 2], [w - head, h], [w - head, h * 3 / 4], [0, h * 3 / 4])
-    case 'leftArrow': return polygon([w, h / 4], [head, h / 4], [head, 0], [0, h / 2], [head, h], [head, h * 3 / 4], [w, h * 3 / 4])
-    case 'downArrow': return polygon([w / 4, 0], [w * 3 / 4, 0], [w * 3 / 4, h - head], [w, h - head], [w / 2, h], [0, h - head], [w / 4, h - head])
-    case 'upArrow': return polygon([w / 4, h], [w * 3 / 4, h], [w * 3 / 4, head], [w, head], [w / 2, 0], [0, head], [w / 4, head])
-    case 'line': case 'straightConnector1': return { path: `M0,0L${w},${h}` }
-    case 'bentConnector2': return { path: `M0,0H${w}V${h}` }
-    case 'bentConnector3': case 'curvedConnector3': return { path: `M0,0H${w / 2}V${h}H${w}` }
-    default: return 'rect'
+// The preset definitions are a chunk of their own, loaded by the first shape that is not a plain box.
+const presets = new Map<string, Definition>()
+async function presetOf(name: string): Promise<Definition | undefined> {
+  const all = (await import('./preset-shapes.json')).default as Record<string, Encoded>
+  if (!presets.has(name) && Object.hasOwn(all, name)) presets.set(name, decode(all[name]))
+  return presets.get(name)
+}
+const guidesOf = (list: Element | undefined) => list ? elementsOf(list).filter(el => el.localName === 'gd').map((el): Guide => [el.getAttribute('name') ?? '', el.getAttribute('fmla') ?? '']) : []
+const STEPS: Record<string, string> = { moveTo: 'M', lnTo: 'L', quadBezTo: 'Q', cubicBezTo: 'C', arcTo: 'A', close: 'Z' }
+// A custGeom in the form of the preset definitions.
+function customOf(custom: Element): Definition {
+  const rect = child(custom, 'rect'), values = (el: Element, ...names: string[]) => names.map(name => el.getAttribute(name) ?? '')
+  return {
+    adjust: guidesOf(child(custom, 'avLst')), guides: guidesOf(child(custom, 'gdLst')), rect: rect ? values(rect, 'l', 't', 'r', 'b') : null,
+    paths: elementsOf(child(custom, 'pathLst') ?? custom).filter(el => el.localName === 'path').map(path => ({
+      w: number(path, 'w'), h: number(path, 'h'), fill: fillMode(path.getAttribute('fill')), stroke: !['0', 'false'].includes(path.getAttribute('stroke') ?? ''),
+      steps: elementsOf(path).map(step => [STEPS[step.localName] ?? '', ...(step.localName === 'arcTo' ? values(step, 'wR', 'hR', 'stAng', 'swAng') : elementsOf(step).flatMap(pt => values(pt, 'x', 'y')))])
+    }))
   }
 }
-// A custom path scaled to the shape. Points given by formulas (guides) are NaN here, and the shape is drawn as a box.
-function customPath(path: Element, w: number, h: number): string {
-  const sx = w / (number(path, 'w') || w * 9525), sy = h / (number(path, 'h') || h * 9525)
-  let x = 0, y = 0
-  return elementsOf(path).map(step => {
-    const points = descendants(step, 'pt').map(pt => [Number(pt.getAttribute('x')) * sx, Number(pt.getAttribute('y')) * sy])
-    if (points.length) [x, y] = points.at(-1)!
-    const list = points.map(point => point.join(',')).join(' ')
-    switch (step.localName) {
-      case 'moveTo': return `M${list}`
-      case 'lnTo': return `L${list}`
-      case 'cubicBezTo': return `C${list}`
-      case 'quadBezTo': return `Q${list}`
-      case 'close': return 'Z'
-      case 'arcTo': {
-        const rx = Number(step.getAttribute('wR')) * sx, ry = Number(step.getAttribute('hR')) * sy
-        const start = Number(step.getAttribute('stAng')) / 60000 * Math.PI / 180, sweep = Number(step.getAttribute('swAng')) / 60000 * Math.PI / 180
-        // Two halves: a single arc cannot say a full turn.
-        return [start + sweep / 2, start + sweep].map((end, i) => {
-          const from = i ? start + sweep / 2 : start
-          x += rx * (Math.cos(end) - Math.cos(from)); y += ry * (Math.sin(end) - Math.sin(from))
-          return `A${rx},${ry} 0 0 ${sweep > 0 ? 1 : 0} ${x},${y}`
-        }).join('')
-      }
-      default: return ''
-    }
-  }).join('')
+// The ends asked for a line: how many widths of it each size takes, as LibreOffice draws them.
+function endsOf(ln: Element | undefined, width: number): LineEnds | undefined {
+  const end = (name: string): LineEnd | undefined => {
+    const el = child(ln, name), kind = attr(el, 'type')
+    if (!kind || !/^(triangle|stealth|arrow|diamond|oval)$/.test(kind)) return undefined
+    const size = (side: string) => ({ sm: 2, lg: 5 } as Record<string, number>)[attr(el, side) ?? ''] ?? 3, more = kind === 'arrow' ? 0.5 : 0
+    return { kind: kind as LineEnd['kind'], width: size('w') + more, length: size('len') + more }
+  }
+  const head = end('headEnd'), tail = end('tailEnd')
+  return head || tail ? { head, tail, width } : undefined
+}
+// The outline of a shape at its drawn size (inside a group, the group's scale is in it: corners keep their shape), and
+// where its text goes. What has no geometry to draw is a box.
+async function geometryOf(holder: Element | undefined, box: Box, ends: LineEnds | undefined, { scale, budget }: Context): Promise<Pick<Shape, 'outline' | 'textBox'>> {
+  const custom = child(holder, 'custGeom'), preset = child(holder, 'prstGeom'), kind = attr(preset, 'prst') ?? 'rect'
+  const definition = custom ? customOf(custom) : kind === 'rect' ? undefined : await presetOf(kind)
+  if (!definition) return { outline: 'rect' }
+  const width = box.width * scale.x, height = box.height * scale.y
+  const { paths, rect } = evaluate(definition, width, height, guidesOf(child(preset, 'avLst')), ends)
+  // Long paths weigh as many pieces.
+  spend(budget, Math.floor(paths.reduce((sum, path) => sum + path.d.length + (path.line?.length ?? 0) + (path.heads?.length ?? 0), 0) / 200))
+  // A flip mirrors the text's place, not the text.
+  const textBox = rect && { left: box.flipX ? width - rect.right : rect.left, right: box.flipX ? width - rect.left : rect.right, top: box.flipY ? height - rect.bottom : rect.top, bottom: box.flipY ? height - rect.top : rect.bottom }
+  return { outline: paths.length ? { paths } : 'rect', ...(textBox ? { textBox } : {}) }
 }
 
 // ---- Text ----
@@ -286,7 +246,8 @@ async function shapeOf(el: Element, layer: Layer, context: Context): Promise<Sha
     const xfrm = child(el, 'grpSpPr', 'xfrm'), start = child(xfrm, 'chOff'), span = child(xfrm, 'chExt')
     const box = boxOf(xfrm) ?? { x: 0, y: 0, ...context.size, rotate: 0, flipX: false, flipY: false }
     const x = px(number(start, 'x')), y = px(number(start, 'y')), sx = box.width / (px(number(span, 'cx')) || box.width || 1), sy = box.height / (px(number(span, 'cy')) || box.height || 1)
-    const children = (await shapesOf(el, layer, context)).map(shape => scaled(shape, x, y, sx || 1, sy || 1))
+    const inner = { ...context, scale: { x: context.scale.x * (sx || 1), y: context.scale.y * (sy || 1) } }
+    const children = (await shapesOf(el, layer, inner)).map(shape => scaled(shape, x, y, sx || 1, sy || 1))
     return { box, outline: 'rect', children }
   }
   const ph = placeholder(el), type = attr(ph, 'type'), inherited = ph && layer === context.layers[0] ? inheritedFrom(ph, context.layers) : []
@@ -296,6 +257,8 @@ async function shapeOf(el: Element, layer: Layer, context: Context): Promise<Sha
     if (table) return { box, outline: 'rect', table: await tableOf(table, layer, context) }
     const drawing = await diagramOf(el, layer, context)
     if (drawing) return { box, outline: 'rect', children: drawing }
+    const chart = await chartOf(context.parts, context.parse, layer.rels, layer.path, el, theme)
+    if (chart) { spend(context.budget, chart.weight); return { box, outline: 'rect', chart } }
     const lines = await graphicLines(context.parts, context.parse, layer.rels, layer.path, el)
     if (lines) { slide.graphics++; spend(context.budget, lines.length, lines.join('').length); return { box, outline: 'rect', label: lines } }
     // An embedded object shows the picture saved for it.
@@ -305,36 +268,29 @@ async function shapeOf(el: Element, layer: Layer, context: Context): Promise<Sha
     return { box, outline: 'rect', label: ['Objeto não desenhado na prévia'] }
   }
   const props = child(el, 'spPr'), style = child(el, 'style'), reference = (name: string) => number(child(style, name), 'idx') ? colorOf(child(style, name), theme) : undefined
-  // Long custom paths and gradients weigh as many pieces.
+  // Long custom geometries and gradients weigh as many pieces.
   spend(context.budget, Math.floor(descendants(props, '*').length / 10))
-  const line = [props, ...inherited.map(item => child(item, 'spPr'))].map(item => child(item, 'ln')).find(Boolean)
-  const base = { box, outline: outlineOf(props, box.width, box.height), line: lineOf(line, theme, reference('lnRef')) }
+  const all = [props, ...inherited.map(item => child(item, 'spPr'))], ln = all.map(item => child(item, 'ln')).find(Boolean), line = lineOf(ln, theme, reference('lnRef'))
+  const base = { box, line, ...await geometryOf(all.find(item => child(item, 'custGeom') ?? child(item, 'prstGeom')), box, line && endsOf(ln, line.width), context) }
   if (el.localName === 'pic') {
     const picture = pictureOf(child(el, 'blipFill'), layer)
     if (!picture.part) slide.pictures++
     return { ...base, picture }
   }
-  const fills = [props, ...inherited.map(item => child(item, 'spPr'))].map(item => fillOf(item, layer, theme)), styled = reference('fillRef')
+  const fills = all.map(item => fillOf(item, layer, theme)), styled = reference('fillRef')
   const fill = fills.find(item => item !== undefined) ?? (fills.every(item => item === undefined) && styled ? { css: styled } : undefined)
-  // A ring or an arc as a round outline: its box filled would cover what is inside.
-  const ring = fill && 'css' in fill && /^(donut|blockArc|circularArrow|leftCircularArrow)$/.test(attr(child(props, 'prstGeom'), 'prst') ?? '')
-    ? { outline: 'ellipse' as const, line: { color: fill.css, width: Math.min(box.width, box.height) / 20, dash: false }, fill: undefined } : null
   const kind = !ph ? 'otherStyle' : isTitle(type) ? 'titleStyle' : ['dt', 'ftr', 'sldNum'].includes(type ?? '') ? 'otherStyle' : 'bodyStyle'
   const bodies = inherited.map(item => child(item, 'txBody')), body = child(el, 'txBody')
   const text = textOf(body, bodies, { near: [body, ...bodies].map(item => child(item, 'lstStyle')), far: [child(context.styles, kind), context.defaults], color: colorOf(child(style, 'fontRef'), theme) }, context)
   if (text && layer === context.layers[0] && slide.title === null && (isTitle(type) || /^(t[ií]tulo|title)\b/i.test(nameOf(el))))
     slide.title = text.paragraphs.map(p => p.runs.map(run => run.text).join('')).join(' ').replace(/\s+/g, ' ').trim()
-  return text || fill || base.line ? { ...base, fill, ...ring, text } : null
+  return text || fill || base.line ? { ...base, fill, text } : null
 }
-// A shape of a group, from the group's coordinates to pixels inside its box.
+// A shape of a group, from the group's coordinates to pixels inside its box. Its outline is already at that size.
 function scaled(shape: Shape, x: number, y: number, sx: number, sy: number): Shape {
-  const { box, outline } = shape, width = box.width * sx, height = box.height * sy
-  const within = shape.children?.map(item => scaled(item, 0, 0, sx, sy))
-  const path = typeof outline === 'object' ? { path: scalePath(outline.path, sx, sy) } : outline
-  return { ...shape, outline: path, box: { ...box, x: (box.x - x) * sx, y: (box.y - y) * sy, width, height }, ...(within ? { children: within } : {}) }
+  const { box } = shape, within = shape.children?.map(item => scaled(item, 0, 0, sx, sy))
+  return { ...shape, box: { ...box, x: (box.x - x) * sx, y: (box.y - y) * sy, width: box.width * sx, height: box.height * sy }, ...(within ? { children: within } : {}) }
 }
-// The paths above use only absolute commands: x,y pairs, H, V and arcs (radii, flags, end).
-export const scalePath = (path: string, sx: number, sy: number) => path.replace(/([HV])(-?[\d.e-]+)|(-?[\d.e-]+),(-?[\d.e-]+)/g, (_, single, value, x, y) => single ? `${single}${value * (single === 'H' ? sx : sy)}` : `${x * sx},${y * sy}`)
 
 // SmartArt: PowerPoint saves the diagram also as plain shapes, in a part its data points to.
 async function diagramOf(frame: Element, layer: Layer, context: Context): Promise<Shape[] | null> {
@@ -383,16 +339,11 @@ export async function readDeck(parts: Parts, parse: ParseXml): Promise<Deck> {
   for (const path of paths.slice(0, MAX_SLIDES)) {
     if (spent(budget)) break
     const own = await layerOf(path), layout = await related(own, 'slideLayout'), master = await related(layout, 'slideMaster')
-    const themed = (await related(master, 'theme'))?.root, scheme = child(themed, 'themeElements', 'clrScheme'), fonts = child(themed, 'themeElements', 'fontScheme')
     const override = child(own.root, 'clrMapOvr', 'overrideClrMapping') ?? child(layout?.root, 'clrMapOvr', 'overrideClrMapping') ?? child(master?.root, 'clrMap')
-    const theme: Theme = {
-      colors: new Map(elementsOf(scheme ?? own.root).flatMap(el => { const color = elementsOf(el)[0], hex = attr(color, 'lastClr') ?? attr(color, 'val'); return hex && scheme ? [[el.localName, hex] as const] : [] })),
-      map: new Map(Array.from(override?.attributes ?? []).map(attr => [attr.localName, attr.value])),
-      fonts: { major: attr(child(fonts, 'majorFont', 'latin'), 'typeface'), minor: attr(child(fonts, 'minorFont', 'latin'), 'typeface') }
-    }
+    const theme = themeOf((await related(master, 'theme'))?.root, mapOf(override))
     const layers = [own, ...(layout ? [layout] : []), ...(master ? [master] : [])]
     const slide: Slide = { number: slides.length + 1, hidden: ['0', 'false'].includes(own.root.getAttribute('show') ?? ''), title: null, background: { css: '#ffffff' }, decoration: [], shapes: [], notes: [], pictures: 0, graphics: 0 }
-    const context: Context = { parts, parse, theme, layers, styles: child(master?.root, 'txStyles'), defaults: child(main.root, 'defaultTextStyle'), tables, size, slide, budget, layerOf }
+    const context: Context = { parts, parse, theme, layers, styles: child(master?.root, 'txStyles'), defaults: child(main.root, 'defaultTextStyle'), tables, size, slide, budget, scale: { x: 1, y: 1 }, layerOf }
     for (const layer of layers) {
       const background = child(layer.root, 'cSld', 'bg'), color = colorOf(child(background, 'bgRef'), theme)
       const fill = fillOf(child(background, 'bgPr'), layer, theme) ?? (color ? { css: color } : undefined)

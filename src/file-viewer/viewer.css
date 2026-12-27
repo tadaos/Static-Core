@@ -45,6 +45,8 @@ body{display:flex;flex-direction:column}
 .sheet.flow{margin:0;min-height:100%}
 ::highlight(stcore-hit){background-color:color-mix(in srgb,var(--sc-accent) 45%,transparent);color:inherit}
 ::highlight(stcore-current){background-color:var(--sc-accent);color:var(--sc-bg)}
+/* A chart (chart-view.ts): an SVG with its own colors and fonts, in the three Office formats. */
+.chart{display:block;overflow:hidden;user-select:text}
 .unit-target{outline:2px solid var(--sc-accent);outline-offset:2px;border-radius:2px}
 .inert-link{cursor:default;text-decoration:underline dotted}
 .sheet.docx-sheet .docx-wrapper{background:transparent;padding:12px 12px 0;align-items:safe center}
@@ -73,12 +75,13 @@ body{display:flex;flex-direction:column}
 .slide-layer,.shape-drawing,.shape-back,.shape-picture,.shape-line{position:absolute;inset:0}
 .slide-layer{pointer-events:none}
 .shape{position:absolute}
-.shape-text,.shape-table,.shape-label{pointer-events:auto}
+.shape-text,.shape-table,.shape-label,.chart{pointer-events:auto}
 .shape-back{box-sizing:border-box;overflow:hidden}
 .shape-picture{overflow:hidden}
 .shape-picture img{position:absolute;max-width:none}
-.shape-line{width:100%;height:100%;overflow:visible}
-.shape-line path{fill:none}
+/* At least 1px: an SVG without width or height is not drawn, and a straight line has none of one of them. */
+.shape-line{width:100%;height:100%;min-width:1px;min-height:1px;overflow:visible}
+.shape-line path{fill:none;stroke-linejoin:round}
 .shape-text{position:absolute;inset:0;box-sizing:border-box;display:flex;flex-direction:column}
 .shape-text p,.shape-table p{margin:0;white-space:pre-wrap;overflow-wrap:break-word}
 .shape-text.nowrap p{white-space:pre}
@@ -128,6 +131,8 @@ body{display:flex;flex-direction:column}
 .xl-cell.wrap{white-space:pre-wrap;overflow-wrap:anywhere}
 .xl-object{position:absolute;overflow:hidden;pointer-events:none;z-index:2}
 .xl-object img{width:100%;height:100%;display:block}
+.xl-object .chart{pointer-events:none}
+.xl-chart{background:#fff;box-shadow:inset 0 0 0 1px #d0d0d6}
 .xl-object .shape-label{padding:4px;font-size:1em}
 .xl-cell.no-value::after{content:'sem valor salvo';font-size:.85em;font-style:italic;color:#9a5b00}
 .xl-cell.hit{box-shadow:inset 0 0 0 999px color-mix(in srgb,var(--sc-accent) 30%,transparent)}

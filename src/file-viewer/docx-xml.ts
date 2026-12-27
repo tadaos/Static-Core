@@ -1,6 +1,7 @@
 // What docx-preview drops from a Word part, rewritten before it parses the part into elements it does draw: content
 // controls inside tables, simple fields, moved text and custom XML wrappers, embedded objects, text boxes (alone, in
-// shapes other than v:shape, in groups) and, as text in their place, charts and SmartArt. Without this their text
+// shapes other than v:shape, in groups), charts (a marked drawing, which docx-view.ts fills with the chart once the
+// page is rendered) and, as text in their place, SmartArt and the charts that are not drawn. Without this their content
 // disappears with no notice. Changes the parsed part in place; docx-preview looks only at local names.
 import { child, descendants, elementsOf } from './ooxml'
 
@@ -70,12 +71,23 @@ function lines(like: Element, text: string[]) {
   return text.flatMap((line, i) => { const t = make(like, W, 't'); t.textContent = line; return i ? [make(like, W, 'br'), t] : [t] })
 }
 
-// graphics: the text of each chart and diagram drawing of this part (graphicLines), read beforehand.
-export function rewriteWord(root: Element, graphics: Map<Element, string[]>) {
-  for (const [drawing, text] of graphics) {
-    // Inside mc:AlternateContent the whole choice gives way to the text.
-    const choice = drawing.parentNode?.parentNode as Element | null
-    replace(choice?.localName === 'AlternateContent' ? choice : drawing, lines(drawing, text))
+// A chart's drawing keeps its size and place in the line and holds, for docx-preview to parse, a picture whose
+// relationship is the mark (a string): the parsed picture is then found by it.
+function marked(drawing: Element, mark: string): Element {
+  const blip = make(drawing, W, 'blip'), data = descendants(drawing, 'graphicData')[0]
+  blip.setAttribute('embed', mark)
+  for (const item of elementsOf(data)) data.removeChild(item)
+  data.appendChild(make(drawing, W, 'pic', [make(drawing, W, 'blipFill', [blip]), make(drawing, W, 'spPr')]))
+  return drawing
+}
+// graphics: for each chart and diagram drawing of this part, read beforehand, its text (graphicLines) or the mark of a
+// chart to draw.
+export function rewriteWord(root: Element, graphics: Map<Element, string[] | string>) {
+  for (const [drawing, shown] of graphics) {
+    // Inside mc:AlternateContent the whole choice gives way to the drawing or the text.
+    const choice = drawing.parentNode?.parentNode as Element | null, place = choice?.localName === 'AlternateContent' ? choice : drawing
+    if (typeof shown !== 'string') replace(place, lines(drawing, shown))
+    else if (marked(drawing, shown) !== place) replace(place, [drawing])
   }
   for (const alternate of descendants(root, 'AlternateContent')) {
     if (child(alternate, 'Fallback') && elementsOf(child(alternate, 'Fallback')!).length) { const choice = child(alternate, 'Choice'); if (choice) alternate.removeChild(choice) }

@@ -1,7 +1,7 @@
 // What the DOCX, PPTX and XLSX previews share about an Office package: elements by local name (transitional and strict
 // files use different namespaces for the same names), relationships, picture types, and a chart or a SmartArt diagram
-// as lines of text (the previews draw neither, but show their content). Pure over a DOM parser and a part reader, so
-// it is tested in node with xmldom.
+// as lines of text, for what the previews do not draw (chart.ts reads the charts they do). Pure over a DOM parser and a
+// part reader, so it is tested in node with xmldom.
 
 export type Parts = { has(name: string): boolean; text(name: string): Promise<string> }
 export type ParseXml = (text: string) => Document

@@ -123,18 +123,16 @@ describe('XLSX sheet parts read as text (F6)', () => {
 })
 
 describe('XLSX what the grid leaves out (F6)', () => {
-  it('names charts, tables, conditional formats, validation lists and frozen panes of a sheet', () => {
+  it('names tables, conditional formats, validation lists and frozen panes of a sheet', () => {
     const rel = (id: string, type: string, target: string) => `<Relationship Id="${id}" Type="http://x/relationships/${type}" Target="${target}"/>`
     const files: Record<string, { content: string }> = {
       'xl/_rels/workbook.xml.rels': { content: `<Relationships>${rel('rId5', 'worksheet', 'worksheets/sheet1.xml')}</Relationships>` },
       'xl/worksheets/sheet1.xml': { content: '<worksheet><sheetViews><sheetView showGridLines="0"><pane ySplit="1" state="frozen"/></sheetView></sheetViews><sheetData/><conditionalFormatting sqref="A1"/><dataValidations count="1"><dataValidation type="list"/></dataValidations></worksheet>' },
-      'xl/worksheets/_rels/sheet1.xml.rels': { content: `<Relationships>${rel('rId1', 'drawing', '../drawings/drawing1.xml')}${rel('rId2', 'table', '../tables/table1.xml')}</Relationships>` },
-      'xl/drawings/drawing1.xml': { content: '<wsDr/>' },
-      'xl/drawings/_rels/drawing1.xml.rels': { content: `<Relationships>${rel('rId1', 'chart', '../charts/chart1.xml')}</Relationships>` }
+      'xl/worksheets/_rels/sheet1.xml.rels': { content: `<Relationships>${rel('rId1', 'drawing', '../drawings/drawing1.xml')}${rel('rId2', 'table', '../tables/table1.xml')}</Relationships>` }
     }
     const book = { SheetNames: ['Página1'], Sheets: { Página1: { '!ref': 'A1', '!data': [[{ t: 's', v: 'x' }]] } }, Workbook: { Sheets: [{ name: 'Página1', id: 'rId5', Hidden: 0 }] }, files }
     const [sheet] = buildBook(book as never).sheets
-    expect(sheet.leftOut).toEqual(['desenho de 1 gráfico (os dados aparecem como texto)', '1 tabela formatada (estilo e filtros)', 'formatação condicional', 'listas de validação', 'painéis congelados'])
+    expect(sheet.leftOut).toEqual(['1 tabela formatada (estilo e filtros)', 'formatação condicional', 'listas de validação', 'painéis congelados'])
     expect(sheet.gridLines).toBe(false)
   })
   it('says when the workbook asks for a full recalculation and which sheet Excel opens on', () => {

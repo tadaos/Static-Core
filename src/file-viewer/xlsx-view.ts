@@ -4,6 +4,7 @@
 // draws only the rows and columns in view; a cell shows its formatted value, and the bar above it the formula and the
 // value saved for it, separately ("sem valor salvo" when there is none). No formula runs, no link opens, nothing is
 // fetched. A selected cell is reported with its sheet and address, for Observações and Pedir ao agente.
+import { drawChart } from './chart-view'
 import { guard, parseXml, partsOf, zipError } from './docx-view'
 import { imageUrls } from './images'
 import { MAX_ZOOM, MIN_ZOOM } from './layout'
@@ -36,8 +37,10 @@ export async function openXlsx(data: ArrayBuffer, root: HTMLElement, report: Xls
       if (answer.type === 'book') { stop(); resolve(answer.book) } else if (answer.type === 'error') reject(answer.error as ViewError)
     }, late => reject((late ? 'limit_exceeded' : 'invalid_document') as ViewError))
   })
-  const parts = partsOf(zip), url = imageUrls(zip)
-  const view = new XlsxView(root, report, book, { objects: path => readObjects(parts, parseXml, path), url })
+  const parts = partsOf(zip), url = imageUrls(zip), read = new Map<string, Promise<SheetObject[]>>()
+  // Read once: coming back to a sheet takes nothing more from the charts' budget.
+  const objects = (path: string) => { let found = read.get(path); if (!found) read.set(path, found = readObjects(parts, parseXml, path)); return found }
+  const view = new XlsxView(root, report, book, { objects, url })
   const cut = book.sheets.flatMap((sheet, index) => sheet.cut ? [index] : [])
   const bytes = [...zip.names()].filter(name => /^xl\/(worksheets\/[^/]+|sharedStrings)\.xml$/.test(name)).reduce((sum, name) => sum + zip.size(name), 0)
   // rest is false when a preview of this revision went down before: the same read would take it down again.
@@ -92,6 +95,11 @@ export function mergesByRow(merges: readonly Merge[], first: number, last: numbe
     if (row) row.push(merge); else rows.set(r, [merge])
   }
   return rows
+}
+// What a sheet's note says of the charts that are not drawn; null when all of them are.
+export function chartsAsText(objects: readonly SheetObject[]): string | null {
+  const count = objects.reduce((sum, object) => sum + (object.asText ?? 0), 0)
+  return count ? `desenho de ${count} ${count === 1 ? 'gráfico' : 'gráficos'} (os dados aparecem como texto)` : null
 }
 // Where the grid gets what floats over a sheet, by the sheet's part.
 type Drawings = { objects(path: string): Promise<SheetObject[]>; url(part: string): Promise<string> }
@@ -200,10 +208,14 @@ export class XlsxView implements DocumentView {
   private async loadObjects(sheet: GridSheet) {
     const objects = sheet.path ? await this.drawings.objects(sheet.path).catch((): SheetObject[] => { const said = 'imagens e gráficos (não puderam ser lidos)'; if (!sheet.leftOut.includes(said)) sheet.leftOut.push(said); return [] }) : []
     if (sheet !== this.sheet) return
+    const texts = chartsAsText(objects.slice(0, MAX_OBJECTS))
+    if (texts && !sheet.leftOut.includes(texts)) sheet.leftOut.push(texts)
     if (objects.length > MAX_OBJECTS && !sheet.leftOut.includes(TOO_MANY)) sheet.leftOut.push(TOO_MANY)
     this.objects = objects.slice(0, MAX_OBJECTS).map(object => {
       const element = make('div', 'xl-object')
-      if (object.image) {
+      // A chart is drawn by layout(), which knows its size; Excel gives one with no fill of its own a white card.
+      if (object.chart) element.classList.toggle('xl-chart', object.chart.fill === undefined)
+      else if (object.image) {
         const image = make('img', ''); image.alt = ''
         this.drawings.url(object.image).then(src => { image.src = src }, () => { image.alt = 'Imagem não lida' })
         element.append(image)
@@ -251,6 +263,12 @@ export class XlsxView implements DocumentView {
     for (const { object, element } of this.objects) {
       const [left, top] = at(object.from), [right, bottom] = object.to ? at(object.to) : [left + object.width, top + object.height]
       Object.assign(element.style, { left: `${left * s}px`, top: `${top * s}px`, width: `${Math.max(0, right - left) * s}px`, height: `${Math.max(0, bottom - top) * s}px` })
+      // At scale 1, once; the zoom only stretches it.
+      if (object.chart && !element.childNodes.length) {
+        const drawing = drawChart(object.chart, right - left, bottom - top)
+        drawing.setAttribute('width', '100%'); drawing.setAttribute('height', '100%')
+        element.append(drawing)
+      }
     }
     this.draw()
   }

@@ -7,9 +7,9 @@ export const HIT = 'stcore-hit', CURRENT = 'stcore-current'
 
 // One unit's text and where each of its characters lives (text node and offset), for turning a hit into a Range.
 export type UnitText = { text: string; nodes: Text[]; starts: number[] }
-// Text in different blocks (table cells, paragraphs, a slide's lines) is joined with a line break that belongs to no
-// node, so words of neighbouring cells neither run together in the list nor match across the boundary.
-const BLOCK = 'p,td,th,li,h1,h2,h3,h4,h5,h6,section,header,footer,article,div'
+// Text in different blocks (table cells, paragraphs, a slide's lines, the texts of a chart) is joined with a line break
+// that belongs to no node, so words of neighbouring cells neither run together in the list nor match across the boundary.
+const BLOCK = 'p,td,th,li,h1,h2,h3,h4,h5,h6,section,header,footer,article,div,text'
 export function unitText(elements: readonly Element[]): UnitText {
   const nodes: Text[] = [], starts: number[] = []
   let text = '', block: Element | null = null

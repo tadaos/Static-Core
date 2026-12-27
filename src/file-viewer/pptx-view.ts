@@ -7,7 +7,10 @@ import { guard, parseXml, partsOf } from './docx-view'
 import { FlowView, type SearchUnit, type Unit } from './flow-view'
 import { fitWidth } from './layout'
 import { imageUrls } from './images'
-import { readDeck, type Deck, type Fill, type Line, type Paragraph, type Picture, type Shape, type Slide, type Text } from './pptx'
+import { shaded, veilOf, type FillMode, type Rect } from './geometry'
+import { drawChart } from './chart-view'
+import { readDeck, type Deck, type Fill, type Gradient, type Paragraph, type Picture, type Shape, type Slide, type Text } from './pptx'
+import type { Line } from './theme'
 import type { DocumentView, ViewError, ViewReport } from './view'
 
 export async function openPptx(data: ArrayBuffer, root: HTMLElement, report: ViewReport, say: (text: string) => void): Promise<DocumentView> {
@@ -46,28 +49,69 @@ function drawPicture(picture: Picture, into: HTMLElement, waiting: Waiting) {
   frame.append(image); into.append(frame)
   waiting.push({ image, part: picture.part })
 }
-const SVG = 'http://www.w3.org/2000/svg'
+const svgOf = <K extends keyof SVGElementTagNameMap>(tag: K, attributes: Record<string, string | number> = {}) => {
+  const element = document.createElementNS('http://www.w3.org/2000/svg', tag)
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, String(value))
+  return element
+}
+let ids = 0
+// A CSS gradient over the shape's box, for the paths of its outline.
+function gradientOf({ angle, stops }: Gradient, mode: FillMode, { width, height }: Shape['box']) {
+  const x = Math.sin(angle * Math.PI / 180), y = -Math.cos(angle * Math.PI / 180), half = (Math.abs(width * x) + Math.abs(height * y)) / 2
+  const element = svgOf('linearGradient', { id: `stcore-g${++ids}`, gradientUnits: 'userSpaceOnUse', x1: width / 2 - x * half, y1: height / 2 - y * half, x2: width / 2 + x * half, y2: height / 2 + y * half })
+  element.append(...stops.map(({ at, color }) => { const stop = svgOf('stop', { offset: `${at}%` }); stop.style.stopColor = shaded(color, mode); return stop }))
+  return element
+}
 // The fill and the outline, behind the shape's text.
 function drawBack(shape: Shape, into: HTMLElement, waiting: Waiting) {
   const { fill, line, outline, picture, box } = shape
   if (!fill && !line && !picture) return
-  const back = make('div', 'shape-back')
-  if (fill && 'css' in fill) back.style.background = fill.css
-  const drawn = picture ?? (fill && 'picture' in fill ? fill.picture : undefined)
-  if (drawn) drawPicture(drawn, back, waiting)
-  into.append(back)
-  if (typeof outline === 'object') {
-    back.style.clipPath = `path("${outline.path}")`
-    if (!line) return
-    const svg = document.createElementNS(SVG, 'svg'), path = document.createElementNS(SVG, 'path')
-    svg.classList.add('shape-line')
-    path.setAttribute('d', outline.path)
-    Object.assign(path.style, { stroke: line.color, strokeWidth: `${line.width}px`, strokeDasharray: line.dash ? `${line.width * 4} ${line.width * 3}` : '' })
-    svg.append(path); into.append(svg)
+  const drawn = picture ?? (fill && 'picture' in fill ? fill.picture : undefined), back = make('div', 'shape-back')
+  if (outline === 'rect') {
+    if (fill && 'css' in fill) back.style.background = fill.css
+    if (drawn) drawPicture(drawn, back, waiting)
+    if (line) back.style.border = border(line)
+    into.append(back)
     return
   }
-  back.style.borderRadius = outline === 'ellipse' ? '50%' : outline === 'round' ? `${Math.min(box.width, box.height) / 6}px` : ''
-  if (line) back.style.border = border(line)
+  // One SVG with the outline's paths in order; a picture is HTML behind it, clipped to the paths that take the fill.
+  const svg = svgOf('svg'), defs = svgOf('defs'), filled = outline.paths.filter(path => path.fill !== 'none')
+  svg.classList.add('shape-line')
+  if (drawn && (picture || filled.length)) {
+    drawPicture(drawn, back, waiting)
+    if (filled.length) {
+      const clip = svgOf('clipPath', { id: `stcore-c${++ids}` })
+      clip.append(...filled.map(({ d }) => svgOf('path', { d, 'clip-rule': 'evenodd' })))
+      defs.append(clip)
+      back.style.clipPath = `url("#${clip.id}")`
+    }
+    into.append(back)
+  }
+  const gradients = new Map<FillMode, string>()
+  const paint = (mode: FillMode): string => {
+    if (mode === 'none') return ''
+    if (drawn) { const veil = veilOf(mode); return veil ? `rgb(${veil[0]} ${veil[0]} ${veil[0]} / ${veil[1]})` : '' }
+    if (!fill || !('css' in fill)) return ''
+    if (!fill.gradient) return shaded(fill.css, mode)
+    if (!gradients.has(mode)) { const gradient = gradientOf(fill.gradient, mode, box); defs.append(gradient); gradients.set(mode, `url("#${gradient.id}")`) }
+    return gradients.get(mode)!
+  }
+  const add = (d: string, color: string, stroked?: Line, dash = stroked?.dash) => {
+    if (!color && !stroked) return
+    const path = svgOf('path', { d, 'fill-rule': 'evenodd' })
+    if (color) path.style.fill = color
+    if (stroked) Object.assign(path.style, { stroke: stroked.color, strokeWidth: `${stroked.width}px`, strokeDasharray: dash ? `${stroked.width * 4} ${stroked.width * 3}` : '' })
+    svg.append(path)
+  }
+  for (const path of outline.paths) {
+    const stroked = path.stroke ? line : undefined
+    if (path.line === undefined) add(path.d, paint(path.fill), stroked)
+    else { add(path.d, paint(path.fill)); add(path.line, '', stroked) }
+    if (stroked && path.heads) add(path.heads, stroked.color)
+    if (stroked && path.arrows) add(path.arrows, '', stroked, false)
+  }
+  if (defs.childNodes.length) svg.prepend(defs)
+  if (svg.childNodes.length) into.append(svg)
 }
 const border = (line: Line) => `${line.width}px ${line.dash ? 'dashed' : 'solid'} ${line.color}`
 function drawParagraph(paragraph: Paragraph): HTMLElement {
@@ -89,8 +133,9 @@ function drawParagraph(paragraph: Paragraph): HTMLElement {
   if (!paragraph.runs.some(run => run.text)) element.append(document.createElement('br'))
   return element
 }
-function drawText(text: Text): HTMLElement {
+function drawText(text: Text, { width, height }: Shape['box'], place?: Rect): HTMLElement {
   const body = make('div', `shape-text${text.nowrap ? ' nowrap' : ''}`)
+  if (place) body.style.inset = `${place.top}px ${width - place.right}px ${height - place.bottom}px ${place.left}px`
   body.style.padding = text.insets.map(inset => `${inset}px`).join(' ')
   body.style.justifyContent = text.anchor
   if (text.vertical) { body.style.writingMode = 'vertical-rl'; if (text.vertical === 'vert270') body.style.rotate = '180deg' }
@@ -125,7 +170,8 @@ function drawShapes(shapes: Shape[], into: HTMLElement, waiting: Waiting) {
     if (shape.children) drawShapes(shape.children, element, waiting)
     else { drawBack(shape, drawing, waiting); if (drawing.childNodes.length) element.append(drawing) }
     if (shape.table) element.append(drawTable(shape.table, waiting))
-    if (shape.text) element.append(drawText(shape.text))
+    if (shape.chart) element.append(drawChart(shape.chart, box.width, box.height))
+    if (shape.text) element.append(drawText(shape.text, box, shape.textBox))
     if (shape.label) { const label = make('div', 'shape-label'); label.append(...shape.label.map(line => make('p', '', line))); element.append(label) }
     into.append(element)
   }

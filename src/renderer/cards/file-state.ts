@@ -55,7 +55,7 @@ export function formatNotice(format: FileState['format']): { text: string; open?
   if (format === 'docx') return { text: 'Visualização aproximada: a paginação pode diferir do Word' }
   if (format === 'pptx') return { text: 'Visualização aproximada dos slides: fontes e efeitos podem diferir do PowerPoint', open: 'Abrir no PowerPoint' }
   // F6: the grid shows the values the file saved; fonts, borders, drawn charts and recalculation are Excel's.
-  if (format === 'xlsx') return { text: 'Grade só leitura com os valores salvos no arquivo: sem fontes nem bordas, gráficos como texto, e nenhuma fórmula é recalculada', open: 'Abrir no Excel' }
+  if (format === 'xlsx') return { text: 'Grade só leitura com os valores salvos no arquivo: sem fontes nem bordas, e nenhuma fórmula é recalculada', open: 'Abrir no Excel' }
   return null
 }
 // The statuses where main kept no preview of the file (Office checks, F3): the card shows the hint and its actions.

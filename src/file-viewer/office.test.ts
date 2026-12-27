@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DOMParser as XmlParser } from '@xmldom/xmldom'
-import { autoNumber, colorOf, readDeck, scalePath, type Shape } from './pptx'
+import { autoNumber, readDeck, type Shape } from './pptx'
+import { colorOf } from './theme'
 import { chartLines, child, graphicLines, resolvePart, type Parts } from './ooxml'
 import { rewriteWord } from './docx-xml'
 import { leftOut } from './pptx-view'
@@ -74,13 +75,36 @@ describe('PPTX slides (F3, E2)', () => {
     expect(slide.shapes[0].text!.paragraphs[0].runs[0].size).toBeCloseTo(58.67)
     expect(slide.shapes[1].children![0].box).toMatchObject({ x: 20, y: 10, width: 40, height: 20 })
   })
-  it('numbers lists, changes colors and scales outlines', () => {
+  it('numbers lists and changes colors', () => {
     expect([autoNumber('arabicPeriod', 3), autoNumber('alphaLcParenR', 27), autoNumber('romanUcPeriod', 14)]).toEqual(['3.', 'aa)', 'XIV.'])
     const theme = { colors: new Map([['accent1', '4472C4']]), map: new Map<string, string>(), fonts: {} }
     const fill = (inner: string) => parse(`<a:solidFill ${NS}>${inner}</a:solidFill>`).documentElement
     expect(colorOf(fill('<a:schemeClr val="accent1"/>'), theme)).toBe('rgb(68 114 196)')
     expect(colorOf(fill('<a:srgbClr val="000000"><a:lumMod val="50000"/><a:lumOff val="50000"/><a:alpha val="40000"/></a:srgbClr>'), theme)).toBe('rgb(128 128 128 / 0.4)')
-    expect(scalePath('M0,0H10V4A2,2 0 0 1 3,-1Z', 2, 10)).toBe('M0,0H20V40A4,20 0 0 1 6,-10Z')
+  })
+  it('draws preset and custom geometry at its drawn size, with the text place, line ends and shaded fills', async () => {
+    const sized = (props: string, w = 200, h = 100, flip = '') => `<p:spPr><a:xfrm${flip}><a:off x="0" y="0"/><a:ext cx="${w * 9525}" cy="${h * 9525}"/></a:xfrm>${props}</p:spPr>`
+    const preset = (name: string, guides = '') => `<a:prstGeom prst="${name}"><a:avLst>${guides}</a:avLst></a:prstGeom>`, red = '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>'
+    const sp = (props: string, text = '') => `<p:sp>${props}<p:txBody><a:bodyPr/>${text}</p:txBody></p:sp>`
+    const line = '<a:ln w="38100"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill><a:tailEnd type="triangle"/></a:ln>'
+    const custom = `<a:custGeom><a:avLst/><a:gdLst><a:gd name="half" fmla="*/ w 1 2"/></a:gdLst><a:rect l="0" t="0" r="half" b="b"/><a:pathLst><a:path><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="half" y="b"/></a:lnTo><a:close/></a:path><a:path w="10" h="10" fill="none"><a:moveTo><a:pt x="0" y="5"/></a:moveTo><a:lnTo><a:pt x="10" y="5"/></a:lnTo></a:path></a:pathLst></a:custGeom>`
+    const { slides: [slide] } = await readDeck(bare('<p:sldId r:id="a"/>', { 'ppt/s.xml': slideXml(
+      sp(sized(preset('rightArrow') + red, 200, 100, ' flipH="1"'), para('Seta')) + sp(sized(preset('can') + red)) + sp(sized(custom + red), para('x')) + sp(sized(preset('naoExiste') + red)) + sp(sized(preset('constructor') + red)) +
+      `<p:cxnSp>${sized(preset('bentConnector3', '<a:gd name="adj1" fmla="val 25000"/>') + line)}</p:cxnSp>` +
+      `<p:grpSp><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="3810000" cy="952500"/><a:chOff x="0" y="0"/><a:chExt cx="1905000" cy="952500"/></a:xfrm></p:grpSpPr>${sp(sized(preset('roundRect', '<a:gd name="adj" fmla="val 10000"/>') + red))}</p:grpSp>`
+    ) }, rels(['a', 'slide', 's.xml'])), parse)
+    const [arrow, can, free, unknown, hostile, connector, group] = slide.shapes, pathsOf = (shape: Shape) => shape.outline === 'rect' ? [] : shape.outline.paths
+    expect(pathsOf(arrow)).toEqual([{ d: 'M0,25L150,25L150,0L200,50L150,100L150,75L0,75Z', fill: 'norm', stroke: true }])
+    expect(arrow.textBox).toEqual({ left: 25, top: 25, right: 200, bottom: 75 })
+    expect(pathsOf(can).map(path => [path.fill, path.stroke])).toEqual([['norm', false], ['lighten', false], ['none', true]])
+    expect(pathsOf(free).map(path => path.d)).toEqual(['M0,0L100,100Z', 'M0,50L200,50'])
+    expect(free.textBox).toEqual({ left: 0, top: 0, right: 100, bottom: 100 })
+    expect([unknown.outline, hostile.outline]).toEqual(['rect', 'rect'])
+    // 4 px wide: the head is 12 by 12 and ends at the corner, the line stops inside it.
+    expect(pathsOf(connector)).toEqual([{ d: 'M0,0L50,0L50,100L200,100', line: 'M0,0L50,0L50,100L190.4,100', heads: 'M200,100L188,106L188,94Z', fill: 'none', stroke: true }])
+    // A group twice as wide: corners stay round.
+    expect(group.children![0].box.width).toBe(400)
+    expect(pathsOf(group.children![0])[0].d).toMatch(/^M0,10C0,4\.48 4\.48,0 10,0L390,0/)
   })
   it('ends for any list number and keeps its text short', () => {
     for (const type of ['alphaLcPeriod', 'romanUcPeriod', 'arabicPeriod']) for (const at of [2e9, 1e300, Infinity, NaN, -5, 0]) expect(autoNumber(type, at).length).toBeLessThan(60)
@@ -131,9 +155,16 @@ describe('DOCX units (F3)', () => {
       <w:tbl><w:sdt><w:sdtContent><w:tr><w:tc><w:sdt><w:sdtContent><w:p>controle</w:p></w:sdtContent></w:sdt></w:tc></w:tr></w:sdtContent></w:sdt></w:tbl>
       <w:p><w:fldSimple><w:r>campo</w:r></w:fldSimple><w:moveTo><w:r>movido</w:r></w:moveTo></w:p>
       <w:p><w:r><mc:AlternateContent><mc:Choice><w:drawing>descartado</w:drawing></mc:Choice><mc:Fallback><w:pict><v:group style="width:100pt;height:50pt;margin-left:10pt;position:absolute" coordsize="200,100" coordorigin="0,0"><v:roundrect style="left:20;top:10;width:100;height:40" fillcolor="#ff0000 [3204]"><v:textbox><w:txbxContent><w:p>caixa</w:p></w:txbxContent></v:textbox></v:roundrect></v:group></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>
-      <w:p><w:r><w:drawing id="g"/></w:r></w:p></w:body></w:document>`).documentElement
-    const chart = Array.from(root.getElementsByTagNameNS('*', 'drawing')).find(el => el.getAttribute('id') === 'g')!
-    rewriteWord(root, new Map([[chart, ['Gráfico: X', 'A: 1 = 2']]]))
+      <w:p><w:r><w:drawing id="g"/></w:r></w:p>
+      <w:p><w:r><mc:AlternateContent><mc:Choice><w:drawing id="d"><inline><extent cx="9525" cy="9525"/><graphic><graphicData><chart/></graphicData></graphic></inline></w:drawing></mc:Choice><mc:Fallback>sem gráfico</mc:Fallback></mc:AlternateContent></w:r></w:p></w:body></w:document>`).documentElement
+    const drawing = (id: string) => Array.from(root.getElementsByTagNameNS('*', 'drawing')).find(el => el.getAttribute('id') === id)!
+    const drawn = drawing('d')
+    rewriteWord(root, new Map<Element, string[] | string>([[drawing('g'), ['Gráfico: X', 'A: 1 = 2']], [drawn, 'stcore-chart-0']]))
+    // A chart to draw keeps its place and size, with its mark as the picture docx-preview parses.
+    expect((drawn.parentNode as Element).localName).toBe('r')
+    expect(child(drawn, 'inline', 'extent')?.getAttribute('cx')).toBe('9525')
+    expect(child(drawn, 'inline', 'graphic', 'graphicData', 'pic', 'blipFill', 'blip')?.getAttribute('embed')).toBe('stcore-chart-0')
+    expect(root.textContent).not.toContain('sem gráfico')
     const body = child(root, 'body')!
     expect(child(body, 'tbl', 'tr', 'tc', 'p')?.textContent).toBe('controle')
     expect(child(body, 'p', 'r')?.textContent).toBe('campo')

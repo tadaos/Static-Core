@@ -149,20 +149,17 @@ export function sheetHead(head: string): { defaultColumnPx: number; defaultRowPx
 }
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
-// What the grid leaves out of a sheet: charts' drawing (xlsx-drawings.ts shows their data as text), comments,
-// conditional formats, validation lists, frozen panes.
+// What the grid leaves out of a sheet: comments, conditional formats, validation lists, frozen panes. The charts shown as
+// text are known only when the sheet's drawings are read (chartsAsText, xlsx-view.ts).
 function leftOutOf(book: WorkBook, path: string, frozen: boolean): string[] {
   const out: string[] = []
   const rels = path ? relationships(partText(book, relsOf(path)), folderOf(path)) : new Map()
-  let charts = 0, tables = 0, comments = false
+  let tables = 0, comments = false
   for (const rel of rels.values()) {
     if (rel.external) continue
-    if (/\/drawing$/.test(rel.type)) {
-      for (const inner of relationships(partText(book, relsOf(rel.target)), folderOf(rel.target)).values()) if (/\/chart$/.test(inner.type)) charts++
-    } else if (/\/comments$/.test(rel.type) || /\/threadedComment$/.test(rel.type)) comments = true
+    if (/\/comments$/.test(rel.type) || /\/threadedComment$/.test(rel.type)) comments = true
     else if (/\/table$/.test(rel.type)) tables++
   }
-  if (charts) out.push(`desenho de ${plural(charts, 'gráfico', 'gráficos')} (os dados aparecem como texto)`)
   if (tables) out.push(`${plural(tables, 'tabela formatada', 'tabelas formatadas')} (estilo e filtros)`)
   if (comments) out.push('comentários do Excel')
   if (path && partHas(book, path, 'conditionalFormatting')) out.push('formatação condicional')

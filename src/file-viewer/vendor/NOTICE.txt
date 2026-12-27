@@ -1,0 +1,13 @@
+presetShapeDefinitions.xml: the DrawingML (ECMA-376) preset shape definitions as distributed by LibreOffice.
+
+Origin:   LibreOffice core, oox/source/drawingml/customshapes/presetShapeDefinitions.xml, unmodified
+Fetched:  2026-12-26, https://raw.githubusercontent.com/LibreOffice/core/master/oox/source/drawingml/customshapes/presetShapeDefinitions.xml
+SHA-256:  ee9865534af6979063a565b6c784b26f7a799957fc5fa9bfe6adcaae62c3893e
+License:  Mozilla Public License 2.0
+
+This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+preset-shapes.json, which the File card's preview loads, is generated from that file by scripts/preset-shapes.mjs
+(adjust values, guides, text rectangles and paths only) and is under the same license. The source form is the XML above,
+available at the address given.

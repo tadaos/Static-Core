@@ -33,6 +33,9 @@ copyFileSync(`${pdfjs}/LICENSE`, 'out/file-viewer/pdfjs/LICENSE')
 // SheetJS Community Edition (F6, XLSX grid; Apache 2.0): bundled in the viewer's worker only, its license beside it.
 mkdirSync('out/file-viewer/sheetjs', { recursive: true })
 copyFileSync('node_modules/xlsx/LICENSE', 'out/file-viewer/sheetjs/LICENSE')
+// LibreOffice's preset shape definitions (PPTX preview; MPL-2.0): bundled as preset-shapes.json, their notice beside it.
+mkdirSync('out/file-viewer/preset-shapes', { recursive: true })
+copyFileSync('src/file-viewer/vendor/NOTICE.txt', 'out/file-viewer/preset-shapes/NOTICE.txt')
 // Hidden text-only extractor. It needs the worker, CMaps and standard fonts.
 await build({ configFile: false, root: 'src/file-extractor', base: './', build: { outDir: '../../out/file-extractor', emptyOutDir: true, target: 'chrome140', assetsInlineLimit: 0 } })
 for (const folder of ['cmaps', 'standard_fonts']) cpSync(`${pdfjs}/${folder}`, `out/file-extractor/pdfjs/${folder}`, { recursive: true })
