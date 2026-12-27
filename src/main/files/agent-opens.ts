@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises'
 import { FILE_MAX_BYTES, FILE_OPENS_PER_MINUTE, FILE_OPEN_CARDS, FileCliOpen, fileCliError, type FileCliError, type FileCliResult } from '../../../packages/protocol/file'
 import type { CanvasNode } from '../../../packages/protocol'
 import type { Requests } from '../requests'
@@ -32,7 +33,6 @@ const HINTS: Partial<Record<FileCliError, string>> = {
   file_unauthorized: 'Your card is not on the canvas of an open project.'
 }
 const refused = (error: FileCliError): FileCliResult => ({ ...fileCliError(error), ...(HINTS[error] ? { hint: HINTS[error] } : {}) })
-const samePath = (a: string, b: string) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
 
 // Contrato 6.6, file.open: an agent puts a file of its folder on the canvas, in a File card linked to its own.
 export class FileAgentOpens {
@@ -59,13 +59,19 @@ export class FileAgentOpens {
     if (!this.placed(actor)) return refused('file_unauthorized')
     const folder = this.deps.folder(registry.get(actor.agentId))
     const source = await agentSelection(parsed.data.path, folder, [folder, store.workspace(workspaceId).cwd])
+    // A card the person opened keeps the case they gave: its real path says whether it is this file, or another one in a
+    // case-sensitive folder.
+    const respelled = new Set<string>()
+    for (const { source_path } of records.list(workspaceId))
+      if (source_path !== source.source_path && source_path.toLowerCase() === source.source_path.toLowerCase() &&
+        await realpath(source_path).catch(() => undefined) === source.source_path) respelled.add(source_path)
     // From here on nothing waits: what is linked now is counted, and the card and its edge are written, together.
     if (!this.deps.live(actor)) return refused('file_unauthorized')
     const placed = this.placed(actor)
     if (!placed) return refused('file_unauthorized')
     const { layout, caller } = placed
     const linked = layout.nodes.filter(node => node.type === 'file' && requests.connected(actor.agentId, node.id))
-    const known = new Set(records.list(workspaceId).filter(row => samePath(row.source_path, source.source_path)).map(row => row.node_id))
+    const known = new Set(records.list(workspaceId).filter(row => row.source_path === source.source_path || respelled.has(row.source_path)).map(row => row.node_id))
     const existing = linked.find(node => known.has(node.id))
     if (!existing && (linked.length >= FILE_OPEN_CARDS || layout.nodes.length >= 100)) return refused('file_card_limit')
     const node = existing ?? cards.create({ workspaceId, position: beside(caller, layout.nodes), width: WIDTH, height: HEIGHT }, source, caller.id).node

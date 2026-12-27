@@ -37,11 +37,36 @@ export function grantFailure(message: string): { text: string, stale: boolean } 
 }
 // The HTTP method of an action, so a package cannot hide a DELETE behind a "write" label (review finding 1).
 export const methodOf = (action: ActionGrantView['actions'][number]) => action.method
-// W3 (decision 7): the factory preset, in one sentence, and what it did.
-export const PRESET_NOTE = 'Concede rede, chave, armazenamento e abrir links, e deixa este card e os agentes ligados a ele escreverem sem perguntar; excluir continua pedindo. Entregar a agentes e anexar a notas ficam à parte.'
-export function presetDone(result: ComponentPresetResult) {
-  const waiting = result.intended - result.granted
-  return 'Pronto: ' + result.decisions.length + ' permissões e ' + result.granted + ' ações liberadas' + (waiting > 0 ? '; ' + waiting + ' ficam para quando você escolher o quadro no card.' : '.')
+// W3 (decision 7): the factory preset, said for what this component asks for. Main's applyPreset grants storage, network,
+// keys and links and the non destructive actions; dispatch and notes stay a decision of their own, on purpose.
+type Label = (capability: string) => string
+const inPreset = (capability: string) => capability === 'storage' || /^(http|open|secret):/.test(capability)
+const proposes = (capability: string) => capability === 'dispatch' || capability === 'notes'
+const apart = (capability: string) => !inPreset(capability) && !capability.startsWith('action:')
+const listed = (names: string[]) => names.length < 2 ? names.join('') : names.slice(0, -1).join(', ') + ' e ' + names[names.length - 1]
+// null: the shortcut would grant nothing this component asks for, so it is not offered.
+export function presetNote(grants: readonly ComponentGrant[], label: Label): string | null {
+  const asked = grants.map(grant => grant.capability), given = asked.filter(inPreset), left = asked.filter(apart)
+  if (!given.length) return null
+  return `Permite ${listed(given.map(label))}.`
+    + (asked.some(each => each.startsWith('action:')) ? ' Este card e os agentes ligados a ele passam a escrever sem perguntar; excluir continua pedindo.' : '')
+    + (left.length ? ` Fica à parte, para você decidir na lista abaixo: ${listed(left.map(label))}.` : '')
+    + (left.some(proposes) ? ' Mesmo permitido, cada envio ainda pede o seu OK na faixa sobre o card.' : '')
+}
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+// after: the permissions as they are once the preset ran.
+export function presetDone(result: ComponentPresetResult, after: readonly ComponentGrant[], label: Label) {
+  const waiting = result.intended, actions = result.granted + waiting > 0
+  const left = after.filter(grant => apart(grant.capability) && grant.decision === 'undecided').map(grant => label(grant.capability))
+  return 'Pronto: ' + count(result.decisions.length, 'permissão', 'permissões') + (actions ? ' e ' + count(result.granted, 'ação liberada', 'ações liberadas') : '')
+    + (waiting > 0 ? `; ${count(waiting, 'fica', 'ficam')} para quando você escolher o quadro no card.` : '.')
+    + (left.length ? ` Falta você decidir abaixo: ${listed(left)}.` : '')
+}
+// The card's band: what was never decided. With only sending left, why the shortcut did not take it.
+export function askText(grants: readonly ComponentGrant[], label: Label) {
+  const open = grants.filter(grant => grant.decision === 'undecided').map(grant => grant.capability)
+  return `Este componente ${open.length < grants.length ? 'ainda ' : ''}pede acesso a: ${open.map(label).join(', ')}.`
+    + (open.length && open.every(proposes) ? ' É uma decisão à parte: mesmo permitido, cada envio pede o seu OK.' : '')
 }
 export function presetFailure(message: string) {
   if (/component_permission_denied/.test(message)) return 'Só componentes de fábrica num card aberto têm esse atalho; conceda item por item abaixo.'

@@ -10,7 +10,8 @@ type Status = { revision: string, root: string, linked: boolean, truncated: bool
 type Diff = { id: string, path: string, kind: string, truncated: boolean, hunks: { hunkId: string, header: string, section: string, lines: Line[] }[] }
 type Anchor = { path: string, side: string, line: number, key: string, excerpt: string[] }
 type Stored = { comments: { id: string, at: number, text: string }[], seen: Map<string, string> }
-type Named = { id: string, label: string }
+type Hint = { short: string, next: string }
+type Named ={ id: string, label: string }
 type Prefs = { mode: string, picks: Map<string, string> }
 type Model = {
   BUDGET: Record<string, number>, MAX_DIFFS: number, ROW: number, FOLD_LINES: number
@@ -49,6 +50,11 @@ type Model = {
   branchText(status: Status): string
   syncText(status: Status): string
   operationText(status: Status): string
+  GROUPS: { key: string, label: string, short: string, hint: string }[]
+  syncHint(status: Status): Hint | null
+  operationHint(status: Status): Hint | null
+  hintText(hint: Hint | null): string
+  headerHint(status: Status): string
   totalCount(status: Status): number
   sideFor(status: Status, id: string): string | null
   hasSide(status: Status, id: string, side: string): boolean
@@ -143,6 +149,28 @@ describe('components/git', () => {
     expect(M.syncText(M.parseStatus(status({ upstream: null }))!)).toBe('sem upstream')
     expect(M.entryLabel({ ...entry(1), origPath: 'old.ts', status: 'renamed' })).toBe('old.ts → src/f1.ts')
     expect(M.entryLabel(entry(1, { path: 'dir', kind: 'directory' }))).toBe('dir/')
+  })
+
+  it('explains the server, the operation and the groups in plain words, with the usual command', () => {
+    const at = (extra: Record<string, unknown>) => M.parseStatus(status(extra))!
+    const sync = (ahead: number | null, behind: number | null) => M.syncHint(at({ upstream: { ref: 'origin/main', ahead, behind } }))!
+    expect(sync(1, 2)).toMatchObject({ short: '1 commit seu ainda não enviado; 2 do servidor que você ainda não tem.' })
+    expect(sync(1, 2).next).toMatch(/git pull.*git push.*git fetch/)
+    expect(sync(3, 0).short).toBe('3 commits seus ainda não enviados.')
+    expect(sync(0, 1).short).toBe('1 commit do servidor que você ainda não tem.')
+    expect(sync(0, 0)).toMatchObject({ short: '', next: expect.stringContaining('Em dia com origin/main') })
+    expect(sync(null, null).short).toContain('não foi encontrada')
+    expect(M.syncHint(at({ upstream: null }))!.next).toContain('git push -u origin main')
+    expect(M.syncHint(at({ upstream: null, head: { ref: null, oid: null, detached: true, unborn: false } }))).toBeNull()
+    // Every operation has a next step; conflicts come first, and the operation wins the visible line.
+    for (const operation of ['merge', 'rebase', 'am', 'cherry-pick', 'revert', 'bisect']) expect(M.hintText(M.operationHint(at({ operation })))).toMatch(new RegExp(`\\(${operation}\\).*git `))
+    const stuck = at({ operation: 'rebase', conflicted: [entry(4)], counts: { conflicted: 1 } })
+    expect(M.headerHint(stuck)).toMatch(/Resolva os conflitos.*git add <arquivo>.*git rebase --continue.*git rebase --abort/)
+    expect(M.headerHint(at({ operation: 'merge' }))).toContain('Para continuar: git commit.')
+    expect(M.operationHint(at({}))).toBeNull()
+    expect(M.headerHint(at({ upstream: { ref: 'origin/main', ahead: 0, behind: 0 } }))).toBe('')
+    expect(M.GROUPS.find(group => group.key === 'staged')).toMatchObject({ label: 'Preparados (staged)', short: 'entra no próximo commit' })
+    expect(M.GROUPS.every(group => group.short && group.hint)).toBe(true)
   })
 
   it('picks the side of a file for an agent: work tree first, index only when only staged', () => {

@@ -164,6 +164,20 @@ it('returns the card already linked to the agent, also to calls made at once, an
   expect(t.layout().edges.map(edge => [edge.source, edge.target])).toEqual([[t.ANA, a.file.nodeId], [t.BIA, other.file.nodeId]])
 })
 
+it.runIf(process.platform === 'win32')('knows a card the person opened with another case, but not another file whose name differs only by case', async () => {
+  const t = setup()
+  const { node } = t.cards.create({ workspaceId: t.W, position: { x: 0, y: 900 } }, await validateSelection(join(t.worktree, 'PLANO.TXT')), t.ANA)
+  expect(await t.opened('plano.txt')).toMatchObject({ created: false, file: { nodeId: node.id } })
+  const folder = join(t.worktree, 'sensivel')
+  mkdirSync(folder)
+  try { execFileSync('fsutil.exe', ['file', 'setCaseSensitiveInfo', folder, 'enable'], { stdio: 'ignore', windowsHide: true }) } catch { return }
+  for (const name of ['A.txt', 'a.txt']) writeFileSync(join(folder, name), name)
+  const upper = await t.opened(join(folder, 'A.txt')), lower = await t.opened(join(folder, 'a.txt'))
+  expect([upper.created, lower.created]).toEqual([true, true])
+  expect(lower.file.nodeId).not.toBe(upper.file.nodeId)
+  expect(await t.opened(join(folder, 'a.txt'))).toMatchObject({ created: false, file: { nodeId: lower.file.nodeId } })
+})
+
 it('holds how many File cards an agent has and how often it asks', async () => {
   const t = setup()
   for (let index = 0; index <= FILE_OPEN_CARDS; index++) writeFileSync(join(t.worktree, `${index}.txt`), 'x')

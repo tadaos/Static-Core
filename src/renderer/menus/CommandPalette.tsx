@@ -34,13 +34,13 @@ export function CommandPalette({ workspaces, onSelect, onCreate, onThemeEditor, 
       for (const command of canvas.tidyCommands()) list.push({ ...command, group: 'No canvas' })
       if (!canvas.grid) for (const card of canvas.cards()) list.push({ id: `focus:${card.id}`, group: 'No canvas', label: `Ir para card: ${card.title}`, run: () => canvas.focus(card.id) })
     }
-    for (const workspace of workspaces) list.push({ id: `ws:${workspace.id}`, group: 'Workspaces', label: `Ir para ${workspace.name}`, run: () => onSelect(workspace.id) })
+    for (const workspace of workspaces) list.push({ id: `ws:${workspace.id}`, group: 'Projetos', label: `Ir para ${workspace.name}`, run: () => onSelect(workspace.id) })
     // The topbar's inbox answers these two (Inbox).
     list.push({ id: 'inbox', group: 'Ações', label: 'Abrir a Caixa de entrada', run: () => window.dispatchEvent(new Event('stcore:inbox')) })
     list.push({ id: 'inbox:next', group: 'Ações', label: 'Ir para o próximo pedido de aprovação', run: () => window.dispatchEvent(new Event('stcore:next-request')) })
     if (onWorktrees) list.push({ id: 'worktrees', group: 'Ações', label: 'Worktrees…', run: onWorktrees })
     if (onConversations) list.push({ id: 'conversations', group: 'Ações', label: 'Histórico de conversas…', run: onConversations })
-    list.push({ id: 'ws:new', group: 'Ações', label: 'Novo workspace', run: onCreate })
+    list.push({ id: 'ws:new', group: 'Ações', label: 'Abrir outro projeto…', run: onCreate })
     if (canvas) {
       // Maximizar (plano-maximizar-card): the active card, or the maximized one, toggles.
       const target = canvas.maximizable()

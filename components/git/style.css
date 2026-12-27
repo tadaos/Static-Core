@@ -35,6 +35,8 @@ button { font: inherit; color: inherit }
 .btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent) }
 .btn:disabled { opacity: .5; cursor: default }
 .path { padding: 2px 10px; color: var(--muted); font-size: 11px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left }
+.hint { padding: 2px 10px; color: var(--muted); font-size: 11px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere }
+.hint.op { color: var(--warn) }
 .tabs { display: flex; gap: 2px; padding: 4px 8px 0; border-bottom: 1px solid var(--line) }
 .tab { height: 22px; padding: 0 10px; background: none; border: 1px solid transparent; border-bottom: 0; border-radius: var(--r) var(--r) 0 0; cursor: pointer; color: var(--muted) }
 .tab[aria-selected="true"] { color: var(--text); border-color: var(--line); background: var(--surface); margin-bottom: -1px; border-bottom: 1px solid var(--surface) }

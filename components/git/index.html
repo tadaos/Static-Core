@@ -19,6 +19,7 @@
       <button class="btn" id="refresh" type="button" title="Atualizar agora" disabled>↻<span class="lbl"> atualizar</span></button>
     </div>
     <div class="path" id="root" hidden></div>
+    <div class="hint" id="hint" hidden></div>
     <div class="tabs" id="tabs" role="tablist" aria-label="Seções" hidden>
       <button class="tab" id="tab-changes" type="button" role="tab" aria-selected="true">Alterações <span class="n" id="n-changes"></span></button>
       <button class="tab" id="tab-log" type="button" role="tab" aria-selected="false">Histórico</button>
@@ -29,7 +30,7 @@
       <select class="target" id="scope-base" aria-label="Branch de base" title="A árvore de trabalho contra o ponto em que a branch atual saiu da base: commits e mudanças não commitadas. Arquivos não rastreados ficam em Não commitadas." hidden></select>
     </div>
     <div class="bd" id="body"></div>
-    <div class="ft"><span id="foot-left"></span><span class="sp2"></span><span class="mu" id="note"></span><span class="tag" id="watch" hidden>atualizar manual</span><span class="tag">somente leitura</span></div>
+    <div class="ft"><span id="foot-left"></span><span class="sp2"></span><span class="mu" id="note"></span><span class="tag" id="watch" hidden>atualizar manual</span><span class="tag" title="Este card só mostra. Para commitar, use um terminal: git add &lt;arquivo&gt;, depois git commit.">somente leitura · commit no terminal</span></div>
   </main>
 </body>
 </html>

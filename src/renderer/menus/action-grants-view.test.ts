@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { ActionGrantView } from '../../../packages/protocol/components'
-import { allowAllFailure, grantRows, methodOf, presetDone, presetFailure, actionState, batchKeys, grantFailure, hasDestructive, revokeKeys } from './action-grants-view'
+import { allowAllFailure, askText, grantRows, methodOf, presetDone, presetFailure, presetNote, actionState, batchKeys, grantFailure, hasDestructive, revokeKeys } from './action-grants-view'
 
+const label = (capability: string) => ({ storage: 'Armazenamento', dispatch: 'Entregar a agentes', notes: 'Anexar a notas' })[capability] ?? capability
+const grants = (allowed: string[], undecided: string[]) => [...allowed.map(capability => ({ capability, decision: 'allowed' as const })), ...undecided.map(capability => ({ capability, decision: 'undecided' as const }))]
 const flags = (component: boolean, agent: boolean) => ({ component, agent })
 const view = (): ActionGrantView => ({
   revision: 'a'.repeat(64), destructive: flags(false, true),
@@ -42,8 +44,22 @@ describe('Agir sem perguntar (v3 W2)', () => {
   })
   it('W3: the preset says what it did and why it was refused; the method is shown', () => {
     expect(methodOf(view().actions[3])).toBe('DELETE')
-    expect(presetDone({ decisions: ['a', 'b'], intended: 6, granted: 4, grants: view() })).toBe('Pronto: 2 permissões e 4 ações liberadas; 2 ficam para quando você escolher o quadro no card.')
-    expect(presetDone({ decisions: [], intended: 0, granted: 0, grants: view() })).toBe('Pronto: 0 permissões e 0 ações liberadas.')
+    // intended is what still waits for its scope, apart from granted (action-grants.ts intend).
+    expect(presetDone({ decisions: ['a', 'b'], intended: 2, granted: 4, grants: view() }, [], label)).toBe('Pronto: 2 permissões e 4 ações liberadas; 2 ficam para quando você escolher o quadro no card.')
+    expect(presetDone({ decisions: ['storage'], intended: 0, granted: 1, grants: view() }, [], label)).toBe('Pronto: 1 permissão e 1 ação liberada.')
+    expect(presetDone({ decisions: ['storage'], intended: 0, granted: 0, grants: view() }, grants(['storage'], ['dispatch']), label)).toBe('Pronto: 1 permissão. Falta você decidir abaixo: Entregar a agentes.')
     expect(presetFailure('component_permission_denied')).toContain('fábrica')
+  })
+  it('the preset note says what this component asks for and what stays apart; nothing to grant, no shortcut', () => {
+    expect(presetNote(grants([], ['storage', 'dispatch']), label)).toBe('Permite Armazenamento. Fica à parte, para você decidir na lista abaixo: Entregar a agentes. Mesmo permitido, cada envio ainda pede o seu OK na faixa sobre o card.')
+    const trello = presetNote(grants([], ['storage', 'dispatch', 'notes', 'http:https://api.trello.com', 'secret:trello', 'action:create']), label)!
+    expect(trello).toContain('Permite Armazenamento, http:https://api.trello.com e secret:trello.')
+    expect(trello).toContain('escrever sem perguntar; excluir continua pedindo')
+    expect(trello).not.toContain('action:create')
+    expect(presetNote(grants([], ['usage']), label)).toBeNull()
+  })
+  it('the band lists what was never decided and, with only sending left, says why', () => {
+    expect(askText(grants([], ['storage', 'dispatch']), label)).toBe('Este componente pede acesso a: Armazenamento, Entregar a agentes.')
+    expect(askText(grants(['storage'], ['dispatch']), label)).toBe('Este componente ainda pede acesso a: Entregar a agentes. É uma decisão à parte: mesmo permitido, cada envio pede o seu OK.')
   })
 })

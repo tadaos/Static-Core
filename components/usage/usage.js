@@ -47,22 +47,22 @@ function buildRing() {
     circle.setAttribute('class', name); circle.setAttribute('cx', '50'); circle.setAttribute('cy', '50'); circle.setAttribute('r', '42')
     svg.appendChild(circle)
   }
-  const value = el('div', 'rv'), number = el('b', '', '0%'), label = el('i')
-  value.append(number, el('i', '', 'restante'), label)
+  const value = el('div', 'rv'), number = el('b', '', '0%'), label = el('span', 'lb')
+  value.append(number, el('i', '', 'usado'))
   box.append(svg, value)
   const sub = el('span', 'sb'), when = el('em')
   sub.append(when)
-  wrap.append(box, sub)
+  wrap.append(box, label, sub)
   const progress = svg.lastChild
   progress.style.strokeDashoffset = offset(0)
   if (REDUCE) progress.style.transition = 'none'
   return { wrap, box, progress, label, when, number: { node: number, value: 0, run: 0 }, target: null }
 }
 function updateRing(ref, provider, window) {
-  const label = F.ringLabel(window), p = F.remaining(window.usedPercent)
+  const label = F.ringLabel(window), p = F.used(window.usedPercent)
   setClass(ref.wrap, 'rw' + (window.kind === 'extra' ? ' ex' : ''))
   setClass(ref.box, ('rg ' + F.level(window.usedPercent)).trim())
-  ref.box.setAttribute('aria-label', label + ' ' + p + '% restante')
+  ref.box.setAttribute('aria-label', label + ' ' + p + '% usado')
   ref.box.dataset.key = provider.id + '.' + window.id
   setText(ref.label, label)
   ref.when.dataset.reset = window.resetsAt || ''
@@ -70,19 +70,19 @@ function updateRing(ref, provider, window) {
   if (ref.target === p) return
   const first = ref.target === null
   ref.target = p
-  // The ring empties as the window is used. A new one fills from zero once it is on screen; one already there turns from where it is.
+  // The ring fills as the window is used. A new one fills from zero once it is on screen; one already there turns from where it is.
   const move = () => { if (ref.target !== p) return; ref.progress.style.strokeDashoffset = offset(p); count(ref, p) }
   if (first) later(move); else move()
 }
 function updateHead(ref, provider) {
   const plan = !provider.limitsApply ? 'API' : provider.plan || ''
-  const signature = JSON.stringify([provider.id, provider.name, provider.version || '', F.near(provider), plan])
+  const alert = F.alert(provider), signature = JSON.stringify([provider.id, provider.name, provider.version || '', alert, plan])
   if (ref.headSignature === signature) return
   ref.headSignature = signature
   ref.head.textContent = ''
   ref.head.append(el('span', 'gl', GLYPHS[provider.id] || '◇'), el('b', '', provider.name))
   if (provider.version) ref.head.append(el('span', 'v', 'v' + provider.version))
-  if (F.near(provider)) ref.head.append(el('span', 'alert', '⚠ perto do limite'))
+  if (alert) ref.head.append(el('span', 'alert', '⚠ ' + alert))
   if (plan) ref.head.append(el('span', 'plan', plan))
 }
 function updateRings(ref, provider) {
@@ -168,7 +168,7 @@ function updateHistory(ref, provider) {
   } else if (ref.history.first) { ref.history.first.remove(); ref.history.first = null }
 }
 function updateNote(ref, provider) {
-  const note = F.notice(provider)
+  const note = F.notice(provider, Date.now())
   if (!note) { ref.note.hidden = true; return }
   setClass(ref.note, ('note ' + note.tone).trim())
   setText(ref.note, note.text)
@@ -227,6 +227,7 @@ function render() {
   header()
   scanLine()
   const grid = $('grid')
+  $('hint').hidden = !!problem || !state || !state.providers.some(p => p.limitsApply && p.windows.length)
   if (problem === 'denied') return message('denied', 'Sem permissão para ver o uso das IAs. Permita "Uso das IAs" em Permissões, no card.')
   if (problem) return message('error', 'Não foi possível ler o uso das IAs agora.')
   if (!state) return
@@ -245,9 +246,10 @@ function render() {
   })
   tick()
 }
-// Every second: the reset countdowns and "atualizado há" move without a new reading.
+// Every second: the reset countdowns, "atualizado há" and the time in a note move without a new reading.
 function tick() {
   const now = Date.now()
+  if (state) for (const provider of state.providers) { const ref = sections.get(provider.id); if (ref) updateNote(ref, provider) }
   for (const node of document.querySelectorAll('em[data-reset]')) setText(node, F.reset(node.dataset.reset || null, now))
   setText($('upd'), state ? F.ago(F.latest(state.providers), now) : '')
 }

@@ -3,7 +3,7 @@
 .worktrees li{padding:8px 0;border-top:1px solid var(--sc-line)}
 .worktrees small{color:var(--sc-muted)}
 .worktree-path{font-family:var(--sc-mono);font-size:11px;overflow-wrap:anywhere}
-.worktrees .worktree-path{display:block}
+.worktrees :is(.worktree-path,.worktree-commits){display:block;overflow-wrap:anywhere}
 .worktree-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .modal .worktree-actions button{font-size:11px;padding:2px 8px}
 .worktree-badge{overflow:hidden;text-overflow:ellipsis;max-width:180px}

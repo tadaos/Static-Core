@@ -1,7 +1,7 @@
 import { open, realpath, type FileHandle } from 'node:fs/promises'
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { SHOWCASE_MAX_ITEMS, type ShowcaseKind } from '../../../packages/protocol/showcase'
-import { localPath } from '../files/paths'
+import { localPath, realInside, within } from '../files/paths'
 
 const MiB = 1024 * 1024
 export const MAX_BYTES: Record<ShowcaseKind, number> = { html: 32 * MiB, image: 32 * MiB, media: 512 * MiB, markdown: MiB, text: MiB }
@@ -23,10 +23,6 @@ export function kindOf(path: string): ShowcaseKind {
   return ext === '.html' || ext === '.htm' ? 'html' : ext in IMAGES ? 'image' : ext in MEDIA ? 'media' : ext === '.md' || ext === '.markdown' ? 'markdown' : 'text'
 }
 
-const inside = (root: string, path: string) => {
-  const rest = relative(root, path)
-  return rest !== '' && !isAbsolute(rest) && rest.split(sep)[0] !== '..'
-}
 const same = (a: string, b: string) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
 
 // Opens a file main already resolved. One that became a link to somewhere else since is refused, not followed.
@@ -65,9 +61,10 @@ export async function inspectItem(raw: string, folder: string, roots: string[]):
   let path: string
   // Before the file system sees it: a network or device path would be reached just by looking at it.
   try { path = localPath(resolve(folder, raw)) } catch { throw new Error('Not a plain local path: use the absolute path of a file in the project') }
-  try { path = await realpath(path) } catch { throw new Error('File not found: check the path, or save the file first') }
-  const real = (await Promise.all(roots.map(root => realpath(root).catch(() => undefined)))).filter(root => root !== undefined)
-  if (!real.some(root => inside(root, path))) throw new Error(`Outside the project: save the file inside ${folder} and show it from there`)
+  try { path = await realInside(path, roots) } catch (error) {
+    throw new Error((error as Error).message === 'file_path_not_found' ? 'File not found: check the path, or save the file first'
+      : `Outside the project: save the file inside ${folder} and show it from there`)
+  }
   const kind = kindOf(path)
   try {
     if (kind === 'markdown' || kind === 'text') await readText(path)
@@ -92,7 +89,7 @@ export async function resolveAsset(page: string, urlPath: string): Promise<{ pat
   if (parts.length === 1 && parts[0] === basename(page)) return { path: page, type: contentType(page)! }
   if (!parts.every(plain) || !contentType(parts.at(-1)!)) return undefined
   const path = await realpath(join(root, ...parts)).catch(() => undefined)
-  if (!path || !inside(root, path) || !relative(root, path).split(sep).every(plain)) return undefined
+  if (!path || !within(root, path) || !relative(root, path).split(sep).every(plain)) return undefined
   const type = contentType(path)
   return type ? { path, type } : undefined
 }

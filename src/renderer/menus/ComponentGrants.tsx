@@ -9,7 +9,7 @@ import { ExposedTable } from './ExposedTable'
 import { settingDefaultLabel, settingDraft, settingsValues, type SettingDraft } from './component-settings'
 import { Modal } from './Modal'
 import { ActionGrantsSection } from './ActionGrants'
-import { PRESET_NOTE, allowAllFailure, grantRows, helpOpenFailure, presetDone, presetFailure } from './action-grants-view'
+import { allowAllFailure, grantRows, helpOpenFailure, presetDone, presetFailure, presetNote } from './action-grants-view'
 
 const clean = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 const failure = (error: unknown) => {
@@ -119,12 +119,15 @@ function GrantsTab({ workspaceId, nodeId, initial, labels }: { workspaceId: stri
   const [factory, setFactory] = useState(false)
   const [preset, setPreset] = useState('')
   const [grantsKey, setGrantsKey] = useState(0)
+  const label = (capability: string) => capabilityLabel(capability, labels), note = presetNote(status.grants, label)
   useEffect(() => { void api.componentsList().then(list => setFactory(!!list.find(each => each.id === proof.componentId)?.factory), () => {}) }, [proof.componentId])
   const applyPreset = () => run(async () => {
     try {
       const result = await api.componentPresetApply(workspaceId, nodeId, proof)
-      setPreset(presetDone(result)); setGrantsKey(value => value + 1)
-      return await api.componentStatus(workspaceId, nodeId, proof.instance)
+      setGrantsKey(value => value + 1)
+      const next = await api.componentStatus(workspaceId, nodeId, proof.instance)
+      setPreset(presetDone(result, next.grants, label))
+      return next
     } catch (error) { setPreset(presetFailure(clean(error))) }
   })
   // Permitir tudo: the confirmation lists every capability asked for; only on its button is each one still not allowed
@@ -149,9 +152,9 @@ function GrantsTab({ workspaceId, nodeId, initial, labels }: { workspaceId: stri
   }
   const rows = grantRows(status.grants, actions)
   return <>
-    {factory && <div className="component-preset">
+    {factory && note && <div className="component-preset">
       <button type="button" disabled={busy || stale} onClick={() => void applyPreset()}>Permitir o que o {status.name} precisa</button>
-      <small>{PRESET_NOTE}</small>
+      <small>{note}</small>
       {preset && <small role="status">{preset}</small>}
     </div>}
     <p className="modal-note">Vale para esta versão do componente neste projeto; um manifesto novo pede de novo. Negar ou revogar corta na hora o que estiver em andamento.</p>

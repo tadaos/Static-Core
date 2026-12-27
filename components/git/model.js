@@ -7,10 +7,10 @@
   const BUDGET = { status: 12288, changes: 32768, log: 24576, requests: 8192, diff: 40960, review: 28672 }
   const MAX_DIFFS = 3, MAX_REVIEWS = 2, COMMENT_CHARS = 2000
   const GROUPS = [
-    { key: 'conflicted', label: 'Conflitos' },
-    { key: 'staged', label: 'Preparados (staged)' },
-    { key: 'modified', label: 'Modificados' },
-    { key: 'untracked', label: 'Não rastreados' }
+    { key: 'conflicted', label: 'Conflitos', short: 'resolva antes do commit', hint: 'O Git não conseguiu juntar duas versões destes arquivos. Edite as partes entre <<<<<<< e >>>>>>>, salve e marque como resolvido com git add <arquivo>.' },
+    { key: 'staged', label: 'Preparados (staged)', short: 'entra no próximo commit', hint: 'O que já passou por git add e entra no próximo git commit. Para tirar daqui sem perder a mudança: git restore --staged <arquivo>.' },
+    { key: 'modified', label: 'Modificados', short: 'ainda fora do commit', hint: 'Mudanças que ainda não entram no próximo commit. Para preparar: git add <arquivo>.' },
+    { key: 'untracked', label: 'Não rastreados (untracked)', short: 'novos para o Git', hint: 'Arquivos que o Git ainda não acompanha. Para incluir no próximo commit: git add <arquivo>.' }
   ]
   const STATUS_LETTER = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R', copied: 'C', typechange: 'T', unmerged: 'U', untracked: '?' }
   const OPERATIONS = { merge: 'merge', rebase: 'rebase', am: 'am', 'cherry-pick': 'cherry-pick', revert: 'revert', bisect: 'bisect' }
@@ -109,6 +109,40 @@
   }
   const OPERATION_LABEL = { merge: 'merge em andamento', rebase: 'rebase em andamento', am: 'am em andamento', 'cherry-pick': 'cherry-pick em andamento', revert: 'revert em andamento', bisect: 'bisect em andamento' }
   const operationText = status => (status.operation ? OPERATION_LABEL[status.operation] : '')
+  // The same facts in plain words, beside the Git terms: { short, next }. short may be a visible line; next is the usual
+  // command. The counts are as of the last fetch: this card never talks to the server. Null: nothing to explain.
+  function syncHint(status) {
+    const up = status.upstream
+    if (!up) return syncText(status) ? { short: 'Esta branch ainda não está ligada a uma do servidor.', next: 'Upstream é a branch do servidor que esta acompanha. Para criar e enviar: git push -u origin ' + (status.head.ref || '<branch>') + '.' } : null
+    if (up.ahead === null || up.behind === null) return { short: 'A branch ' + up.ref + ' não foi encontrada: pode ter sido apagada no servidor.', next: 'Isso é comum depois que um pull request é aceito. Seus commits continuam aqui.' }
+    const seen = ' Conta feita na última vez que o Git falou com o servidor (git fetch atualiza).'
+    const mine = up.ahead + (up.ahead === 1 ? ' commit seu ainda não enviado' : ' commits seus ainda não enviados')
+    const theirs = up.behind + (up.ahead ? '' : up.behind === 1 ? ' commit' : ' commits') + ' do servidor que você ainda não tem'
+    if (!up.ahead && !up.behind) return { short: '', next: 'Em dia com ' + up.ref + ': nada a enviar (↑) nem a receber (↓).' + seen }
+    return {
+      short: [up.ahead ? mine : '', up.behind ? theirs : ''].filter(Boolean).join('; ') + '.',
+      next: (up.ahead && up.behind ? 'Para receber: git pull. Depois, para enviar: git push.' : up.ahead ? 'Para enviar: git push.' : 'Para receber: git pull.') + seen
+    }
+  }
+  const OPERATION_HINT = {
+    merge: { what: 'O Git está juntando outra branch nesta (merge) e ainda não terminou.', go: 'git commit', quit: 'git merge --abort' },
+    rebase: { what: 'O Git está reaplicando commits sobre outra base (rebase) e parou no meio.', go: 'git rebase --continue', quit: 'git rebase --abort' },
+    am: { what: 'O Git está aplicando patches (am) e parou no meio.', go: 'git am --continue', quit: 'git am --abort' },
+    'cherry-pick': { what: 'O Git está copiando um commit para esta branch (cherry-pick) e parou no meio.', go: 'git cherry-pick --continue', quit: 'git cherry-pick --abort' },
+    revert: { what: 'O Git está desfazendo um commit com outro commit (revert) e parou no meio.', go: 'git revert --continue', quit: 'git revert --abort' }
+  }
+  function operationHint(status) {
+    if (!status.operation) return null
+    if (status.operation === 'bisect') return { short: 'O Git está procurando o commit que causou um problema (bisect).', next: 'Teste e diga git bisect good ou git bisect bad. Para sair: git bisect reset.' }
+    const { what, go, quit } = OPERATION_HINT[status.operation]
+    return { short: what, next: (status.counts.conflicted ? 'Resolva os conflitos no editor, use git add <arquivo> em cada um e depois ' : 'Para continuar: ') + go + '. Para desistir: ' + quit + '.' }
+  }
+  const hintText = hint => (hint ? [hint.short, hint.next].filter(Boolean).join(' ') : '')
+  // The visible line under the header: what is in progress first, else the server; '' when there is nothing to do.
+  function headerHint(status) {
+    const operation = operationHint(status), sync = syncHint(status)
+    return operation ? hintText(operation) : sync ? sync.short : ''
+  }
   function totalCount(status) {
     return GROUPS.reduce((sum, group) => sum + status.counts[group.key], 0)
   }
@@ -371,7 +405,7 @@
   }
   const diffNote = diff => ({
     binary: 'Arquivo binário: sem diff.', large: 'Arquivo grande demais para mostrar o diff.', directory: 'Diretório não rastreado: veja os arquivos dentro dele no Git.',
-    submodule: 'Submódulo: só a mudança de commit é mostrada.', conflict: 'Arquivo em conflito: o diff não é mostrado aqui; resolva no editor.', missing: 'O arquivo não está mais na árvore de trabalho.'
+    submodule: 'Submódulo: só a mudança de commit é mostrada.', conflict: 'Arquivo em conflito: o diff não é mostrado aqui. Abra no editor, escolha o que fica entre <<<<<<< e >>>>>>>, apague essas marcas, salve e use git add <arquivo> no terminal.', missing: 'O arquivo não está mais na árvore de trabalho.'
   })[diff.kind] || ''
 
   // requests: each message by id with pending|done|error, newest first, as many as fit.
@@ -401,7 +435,7 @@
     bindProblem, targetLabel, parseTargets, parseGitEvent, ID, BUDGET, MAX_DIFFS, GROUPS, STATUS_LETTER, ROW, FOLD_LINES, bytes, parseRequest, code, problem, parseStatus, parseEntry, branchText, syncText, operationText,
     totalCount, sideFor, hasSide, entryFor, entryLabel, statusValue, problemValue, changesValue, parseLog, parseCommitFiles, logValue, parseDiff, diffValue, initialFolded, flatten,
     parseBases, parseBaseFiles, baseLabel, MAX_REVIEWS, COMMENT_CHARS, lineKey, anchorFor, anchorLabel, storedReview, parseReview, mergeReview, outdated, reviewValue, reviewInline, reviewText, reviewOutcome,
-    DISPATCH, MODES, editComment, readerOf, isReader,ownerAgent, pickAgent, recipientNote, parsePrefs, storedPrefs,
+    syncHint, operationHint, hintText, headerHint, DISPATCH, MODES, editComment, readerOf, isReader, ownerAgent, pickAgent, recipientNote, parsePrefs, storedPrefs,
     windowFor, diffNote, requestsValue, evictDiffs, ago, when
   })
 })()

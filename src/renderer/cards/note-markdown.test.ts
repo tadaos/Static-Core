@@ -23,6 +23,13 @@ describe('renderNoteMarkdown', () => {
     expect(out).toContain('<blockquote>')
     expect(out).toContain('<hr/>')
   })
+  it('hands a code block, as written, to who draws it, and only the blocks', () => {
+    const seen: string[] = []
+    const out = renderToStaticMarkup(createElement(Fragment, null, renderNoteMarkdown('`a`\n\n```js\nx &amp; "y"\n```\n\n- i\n\n      z', undefined, undefined, undefined, text => { seen.push(text); return createElement('div', null, text) })))
+    expect(seen[0]).toBe('x &amp; "y"')
+    expect(out).toContain('<code>a</code>')
+    expect(out).not.toContain('<pre>')
+  })
   it('shows raw HTML, event attributes, SVG, iframe and webview as text', () => {
     const out = html('<script>alert(1)</script>\n\n<img src=x onerror=alert(1)> <svg onload=alert(1)></svg>\n\n<iframe src="https://x"></iframe><webview src="https://x"></webview>\n\nok <b onclick="x">b</b>')
     for (const tag of tags(out)) expect(ALLOWED.has(tag)).toBe(true)

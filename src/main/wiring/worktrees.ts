@@ -1,7 +1,7 @@
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
 import { effectiveCwd, isDirectory } from '../terminal-options'
-import { Worktrees } from '../worktrees'
+import { Worktrees, insideFolder } from '../worktrees'
 import { agentHolds, type EngineLink } from '../engine-client'
 import type { Core } from './core'
 
@@ -36,8 +36,14 @@ export function wireWorktrees({ store, conversations, registry, shellCwds, id, h
   handle('worktree:remove', async (workspace, target) => {
     const root = folder(workspace, undefined), path = Text.parse(target)
     // What a conversation without a card still has to do is known only by the engine, which may not run yet.
-    const loose = conversations.list().filter(each => each.nodeId === null && each.cwd)
-    if (loose.length && !await engine.connect(true).catch(() => false)) throw new Error(`O motor de agentes não respondeu, e sem ele não dá para saber se uma conversa sem card ainda usa a pasta: ${loose.map(each => `“${each.title ?? 'sem título'}”`).slice(0, 5).join(', ')}. Tente de novo.`)
+    // Only those that work inside this folder: the others, of this repository or another, have no say.
+    const own = conversations.list().filter(each => each.nodeId === null && each.cwd), inside = await Promise.all(own.map(each => insideFolder(path, each.cwd!)))
+    const loose = own.filter((_, index) => inside[index])
+    if (loose.length && !await engine.connect(true).catch(() => false)) {
+      const projects = new Map(store.list().map(each => [each.id, each.closed ? `${each.name}, fechado` : each.name]))
+      const names = loose.map(each => `“${each.title ?? 'Conversa sem título'}” (projeto ${projects.get(each.workspaceId)})`)
+      throw new Error(`O motor de agentes não respondeu, e sem ele não dá para saber se ainda usa esta pasta: ${names.slice(0, 5).join(', ')}${names.length > 5 ? ` e mais ${names.length - 5}` : ''}. Tente de novo, ou apague a conversa em Histórico, no projeto dela.`)
+    }
     return worktrees.remove(root, path)
   })
 }

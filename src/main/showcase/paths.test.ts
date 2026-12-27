@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it } from 'vitest'
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -33,6 +34,29 @@ it('takes only files whose real path is in the folders of the work', async () =>
   await expect(inspect('site')).rejects.toThrow('Not a readable file')
   await expect(inspect('a\0b')).rejects.toThrow('Not a plain local path')
   if (process.platform === 'win32') for (const path of ['\\\\server\\share\\a.html', '//server/share/a.html', '\\\\?\\C:\\a.html', 'site\\index.html:x']) await expect(inspect(path)).rejects.toThrow('Not a plain local path')
+})
+
+it('says the same of what is and is not there outside, also behind a link', async () => {
+  symlinkSync(join(outside, 'nada'), join(project, 'quebrado'), 'junction')
+  const said = (path: string) => inspectItem(path, project, [project]).then(() => 'shown', (error: Error) => error.message)
+  const existing = await said('site/link/secret.json')
+  expect(existing).toContain('Outside the project')
+  for (const path of ['site/link/nada.json', 'site/link/nada/x.json', 'quebrado', 'quebrado/x.json', join(outside, 'nada.json')]) expect(await said(path), path).toBe(existing)
+  expect(await said('site/nova/x.json')).toContain('File not found')
+})
+
+it.runIf(process.platform === 'win32')('tells a folder from its sibling that differs only by case', async context => {
+  await expect(inspectItem('SITE/INDEX.HTML', project, [project])).resolves.toMatchObject({ path: join(project, 'site', 'index.html') })
+  const folder = join(base, 'sensivel'), upper = join(folder, 'Work'), lower = join(folder, 'work')
+  mkdirSync(folder)
+  try { execFileSync('fsutil.exe', ['file', 'setCaseSensitiveInfo', folder, 'enable'], { stdio: 'ignore', windowsHide: true }) } catch { return context.skip() }
+  for (const each of [upper, lower]) { mkdirSync(each); writeFileSync(join(each, 'a.html'), 'x') }
+  writeFileSync(join(lower, 'secret.json'), 'segredo')
+  await expect(inspectItem(join(upper, 'a.html'), upper, [upper])).resolves.toMatchObject({ kind: 'html' })
+  await expect(inspectItem(join(lower, 'a.html'), upper, [upper])).rejects.toThrow('Outside the project')
+  // Nor does a page reach the sibling through a link of its folder.
+  symlinkSync(lower, join(upper, 'link'), 'junction')
+  expect(await resolveAsset(join(upper, 'a.html'), 'link/secret.json')).toBeUndefined()
 })
 
 it('holds the size limits and takes as text only UTF-8', async () => {

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { COMPONENT_DISPATCH_BYTES, COMPONENT_EXPOSE_VALUE_BYTES, ComponentManifest } from '../../../packages/protocol/components'
 
 // The Tarefas factory component's pure rules (components/tasks/model.js, a classic script setting globalThis.TasksModel).
-type Task = { id: string, text: string, state: string, note: string, by: string, createdAt: number, stateAt: number, updatedAt: number }
+type Task = { id: string, text: string, state: string, note: string, by: string, owner: string, createdAt: number, stateAt: number, updatedAt: number }
 type Request = { op: string, id?: string, text?: string, note?: string }
 type Packed = { head: { v: number, tasks: Task[], parts: string[] }, parts: { key: string, value: Task[] }[] }
 type Model = {
@@ -16,7 +16,10 @@ type Model = {
   move(tasks: Task[], id: string, step: number, filter: string): Task[]
   newId(tasks: Task[]): string
   parseRequest(payload: unknown): { request?: Request, code?: string }
-  apply(tasks: Task[], request: Request, by: string, now: number, freshId: string): { tasks?: Task[], id: string | null, code?: string }
+  apply(tasks: Task[], request: Request, from: { id: string, name: string }, now: number, freshId: string): { tasks?: Task[], id: string | null, code?: string }
+  setState(tasks: Task[], id: string, state: string, by: string, now: number): Task[]
+  refusal(code: string): string
+  standing(task: Task, now: number): string
   statusValue(tasks: Task[], storage: string): Record<string, unknown>
   tasksValue(tasks: Task[]): { total: number, truncated: boolean, tasks: { id: string, state: string, note?: string, by?: string }[] }
   nextValue(tasks: Task[]): { id: string } | null
@@ -33,7 +36,8 @@ beforeAll(() => {
   new Function(readFileSync(join(folder, 'model.js'), 'utf8'))()
   M = (globalThis as unknown as { TasksModel: Model }).TasksModel
 })
-const task = (id: string, more: Partial<Task> = {}): Task => ({ id, text: 'Tarefa ' + id, state: 'todo', note: '', by: '', createdAt: 1, stateAt: 1, updatedAt: 1, ...more })
+const task = (id: string, more: Partial<Task> = {}): Task => ({ id, text: 'Tarefa ' + id, state: 'todo', note: '', by: '', owner: '', createdAt: 1, stateAt: 1, updatedAt: 1, ...more })
+const claude = { id: 'agent-claude', name: 'Claude' }, codex = { id: 'agent-codex', name: 'Codex' }
 const ids = (tasks: { id: string }[]) => tasks.map(each => each.id).join('')
 
 describe('Tarefas: manifest', () => {
@@ -110,23 +114,64 @@ describe('Tarefas: operations', () => {
   })
   it('takes a task from start to done and back, signing the changes', () => {
     const list = [task('a')]
-    const started = M.apply(list, { op: 'start', id: 'a' }, 'Claude', 10, 'x').tasks!
-    expect(started[0]).toMatchObject({ state: 'doing', by: 'Claude', stateAt: 10 })
+    const started = M.apply(list, { op: 'start', id: 'a' }, claude, 10, 'x').tasks!
+    expect(started[0]).toMatchObject({ state: 'doing', by: 'Claude', owner: claude.id, stateAt: 10 })
     expect(list[0].state).toBe('todo')
-    expect(M.apply(started, { op: 'start', id: 'a' }, 'Claude', 11, 'x').tasks).toBe(started)
-    expect(M.apply(started, { op: 'start', id: 'a' }, 'Codex', 11, 'x')).toEqual({ code: 'tasks_already_started', id: 'a' })
-    const done = M.apply(started, { op: 'done', id: 'a', note: 'feito' }, 'Claude', 12, 'x').tasks!
+    expect(M.apply(started, { op: 'start', id: 'a' }, claude, 11, 'x').tasks).toBe(started)
+    expect(M.apply(started, { op: 'start', id: 'a' }, codex, 11, 'x')).toEqual({ code: 'tasks_already_started', id: 'a' })
+    const done = M.apply(started, { op: 'done', id: 'a', note: 'feito' }, claude, 12, 'x').tasks!
     expect(done[0]).toMatchObject({ state: 'done', note: 'feito', by: 'Claude' })
-    expect(M.apply(done, { op: 'done', id: 'a' }, 'Claude', 13, 'x').code).toBe('tasks_already_done')
-    expect(M.apply(done, { op: 'start', id: 'a' }, 'Claude', 13, 'x').code).toBe('tasks_already_done')
-    expect(M.apply(done, { op: 'note', id: 'a', note: 'outra' }, 'Codex', 13, 'x').tasks![0]).toMatchObject({ note: 'outra', by: 'Claude' })
-    expect(M.apply(done, { op: 'reopen', id: 'a' }, 'Codex', 14, 'x').tasks![0]).toMatchObject({ state: 'todo', note: 'feito', by: 'Codex' })
-    expect(M.apply(done, { op: 'note', id: 'zz', note: '' }, 'Codex', 14, 'x').code).toBe('tasks_not_found')
+    expect(M.apply(done, { op: 'done', id: 'a' }, claude, 13, 'x').code).toBe('tasks_already_done')
+    expect(M.apply(done, { op: 'start', id: 'a' }, claude, 13, 'x').code).toBe('tasks_already_done')
+    expect(M.apply(done, { op: 'note', id: 'a', note: 'outra' }, codex, 13, 'x').tasks![0]).toMatchObject({ note: 'outra', by: 'Claude' })
+    expect(M.apply(done, { op: 'reopen', id: 'a' }, codex, 14, 'x').tasks![0]).toMatchObject({ state: 'todo', note: 'feito', by: 'Codex', owner: '' })
+    expect(M.apply(done, { op: 'note', id: 'zz', note: '' }, codex, 14, 'x').code).toBe('tasks_not_found')
+    // A task nobody ever took may still be reported done without a start.
+    expect(M.apply(list, { op: 'done', id: 'a' }, claude, 15, 'x').tasks![0]).toMatchObject({ state: 'done', owner: claude.id })
+  })
+  it('knows who is doing a task by the conversation, not by the name of its card', () => {
+    const started = M.apply([task('a')], { op: 'start', id: 'a' }, claude, 10, 'x').tasks!
+    // Another conversation of the same card has the same name.
+    expect(M.apply(started, { op: 'start', id: 'a' }, { id: 'other', name: 'Claude' }, 11, 'x')).toEqual({ code: 'tasks_already_started', id: 'a' })
+    // The card was renamed: still the same conversation, also after the list was stored and read back.
+    const renamed = { id: claude.id, name: 'Revisor' }, stored = M.parseTasks(M.pack(started, 'x').head)
+    expect(stored).toEqual(started)
+    expect(M.apply(stored, { op: 'start', id: 'a' }, renamed, 11, 'x').tasks).toBe(stored)
+    expect(M.apply(stored, { op: 'done', id: 'a' }, renamed, 12, 'x').tasks![0]).toMatchObject({ state: 'done', by: 'Revisor' })
+  })
+  it('refuses done, note and reopen of a task that is with another agent or with the person', () => {
+    const started = M.apply([task('a')], { op: 'start', id: 'a' }, claude, 10, 'x').tasks!
+    const cancelled = M.setState(started, 'a', 'todo', 'você', 11)
+    expect(cancelled[0].owner).toBe('')
+    // Handed to another agent that has not started yet: the late done is refused already.
+    expect(M.apply(cancelled, { op: 'done', id: 'a', note: 'tarde' }, claude, 12, 'x')).toEqual({ code: 'tasks_not_owner', id: 'a' })
+    const again = M.apply(cancelled, { op: 'start', id: 'a' }, codex, 13, 'x').tasks!
+    for (const list of [again, M.setState(cancelled, 'a', 'doing', 'você', 13)]) {
+      for (const request of [{ op: 'done', id: 'a', note: 'tarde' }, { op: 'done', id: 'a' }, { op: 'note', id: 'a', note: 'x' }, { op: 'reopen', id: 'a' }]) {
+        expect(M.apply(list, request, claude, 14, 'x')).toEqual({ code: 'tasks_not_owner', id: 'a' })
+      }
+    }
+    expect(M.apply(again, { op: 'note', id: 'a', note: 'x' }, codex, 14, 'x').tasks![0]).toMatchObject({ note: 'x', state: 'doing', stateAt: 13 })
+    expect(M.apply(again, { op: 'reopen', id: 'a' }, codex, 14, 'x').tasks![0]).toMatchObject({ state: 'todo', owner: '' })
+    expect(M.apply(again, { op: 'done', id: 'a' }, codex, 14, 'x').tasks![0].state).toBe('done')
+    for (const code of ['tasks_not_owner', 'tasks_already_started']) expect(M.refusal(code)).not.toBe('')
+    expect(M.refusal('tasks_not_found')).toBe('')
+  })
+  it('a task stored before owners existed goes by the name and gets its owner at the first change', () => {
+    const { owner: _, ...old } = task('a', { state: 'doing', by: 'Claude' })
+    const list = M.parseTasks({ v: 2, tasks: [old, { ...task('b'), owner: { x: 1 } }] })
+    expect(list.map(each => each.owner)).toEqual(['', ''])
+    expect(M.apply(list, { op: 'done', id: 'a' }, codex, 5, 'x').code).toBe('tasks_not_owner')
+    for (const request of [{ op: 'start', id: 'a' }, { op: 'note', id: 'a', note: 'n' }]) {
+      const taken = M.apply(list, request, claude, 5, 'x').tasks!
+      expect(taken[0]).toMatchObject({ state: 'doing', owner: claude.id, stateAt: 1, updatedAt: 5 })
+      expect(M.apply(taken, { op: 'done', id: 'a' }, { id: 'other', name: 'Claude' }, 6, 'x').code).toBe('tasks_not_owner')
+    }
   })
   it('adds up to the cap and answers the new id', () => {
     const full = Array.from({ length: 200 }, (_, i) => task('t' + i))
-    expect(M.apply(full, { op: 'add', text: 'x' }, 'Claude', 1, 'new')).toEqual({ code: 'tasks_full', id: null })
-    const added = M.apply(full.slice(1), { op: 'add', text: 'x' }, 'Claude', 1, 'new')
+    expect(M.apply(full, { op: 'add', text: 'x' }, claude, 1, 'new')).toEqual({ code: 'tasks_full', id: null })
+    const added = M.apply(full.slice(1), { op: 'add', text: 'x' }, claude, 1, 'new')
     expect(added.id).toBe('new')
     expect(added.tasks).toHaveLength(200)
     expect(M.newId(full)).toMatch(/^[a-z0-9]{8}$/)
@@ -173,5 +218,11 @@ describe('Tarefas: what agents read and receive', () => {
     expect(M.changedBy(task('a'), now)).toBe('')
     expect(M.changedBy(task('a', { state: 'done', by: 'você', stateAt: new Date(2026, 11, 25, 9, 5).getTime() }), now)).toBe('Feita por você · 09:05')
     expect(M.changedBy(task('a', { state: 'doing', by: 'Claude', stateAt: new Date(2026, 11, 24, 9, 5).getTime() }), now)).toBe('Iniciada por Claude · 24/12 09:05')
+  })
+  it('says how long a task has been in progress', () => {
+    const now = 1e12, since = (minutes: number) => M.standing(task('a', { state: 'doing', stateAt: now - minutes * 60000 }), now)
+    expect([0.5, 5, 125, 47 * 60, 72 * 60].map(since)).toEqual(['menos de 1 min', '5 min', '2 h', '47 h', '3 dias'].map(each => 'em andamento há ' + each))
+    expect(M.standing(task('a'), now)).toBe('')
+    expect(M.standing(task('a', { state: 'doing', stateAt: 0 }), now)).toBe('')
   })
 })

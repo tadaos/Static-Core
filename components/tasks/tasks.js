@@ -129,11 +129,12 @@ function onMessage(envelope) {
   // "você" is how the list names the person: no agent signs with it.
   const by = !name || name.toLowerCase() === M.ME ? 'agente' : name
   const parsed = M.parseRequest(envelope && envelope.payload)
-  const result = parsed.request ? M.apply(S.tasks, parsed.request, by, Date.now(), M.newId(S.tasks)) : { code: parsed.code, id: null }
+  const result = parsed.request ? M.apply(S.tasks, parsed.request, { id: M.agentId(from.agentId), name: by }, Date.now(), M.newId(S.tasks)) : { code: parsed.code, id: null }
+  const why = result.code ? M.refusal(result.code) : ''
   if (result.tasks) commit(result.tasks, SAVE_MS)
   requests = [{
     requestId: String(envelope && envelope.id || '').slice(0, 64), agent: by, op: parsed.request ? parsed.request.op : 'invalid', id: result.id,
-    state: result.code ? 'error' : 'done', ...(result.code ? { code: result.code } : {}), at: new Date().toISOString()
+    state: result.code ? 'error' : 'done', ...(result.code ? { code: result.code } : {}), ...(why ? { message: why } : {}), at: new Date().toISOString()
   }, ...requests].slice(0, M.MAX_REQUESTS)
   // After the list: who reads the answer finds the list already changed.
   publish('requests', M.requestsValue(requests))
@@ -298,8 +299,9 @@ function draw(task, place) {
   row.append(stateControl(task), el('span', 'text', task.text), more)
   item.append(row)
   if (task.note) item.append(el('p', 'note', task.note))
-  const by = M.changedBy(task, Date.now()), sent = S.sent.get(task.id)
+  const by = M.changedBy(task, Date.now()), standing = M.standing(task, Date.now()), sent = S.sent.get(task.id)
   if (by) item.append(el('p', 'meta', by))
+  if (standing) item.append(el('p', 'meta standing', standing))
   if (sent) item.append(el('p', 'meta sent', sent.text))
   if (open) item.append(actions(task, place))
   // With no agent connected there is nobody to hand to; an older host that cannot count still offers it.
@@ -415,6 +417,11 @@ async function loadReaders() {
 let askedAt = 0
 function tick() {
   if (S.storage !== 'ok') void sync()
+  // Only the words change: drawing the task again could take a click or the focus away.
+  for (const task of S.tasks) {
+    const node = task.state === 'doing' && drawn.get(task.id)?.node.querySelector('.standing')
+    if (node) setText(node, M.standing(task, Date.now()))
+  }
   // An approval expires after 5 min, but the host only notices when asked.
   const now = Date.now()
   if (now - askedAt > 30000 && [...S.sent.values()].some(each => each.requestId && !each.final && now - each.at > APPROVAL_MS)) {

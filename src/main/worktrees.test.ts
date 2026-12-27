@@ -8,7 +8,7 @@ import { appendFile, cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeF
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { featureSlug } from '../../packages/protocol/worktrees'
+import { featureSlug, mergeCommand } from '../../packages/protocol/worktrees'
 import { removeTemp } from './test-temp'
 import { EXECUTES, OFFLINE, Worktrees, parseWorktrees, userGit } from './worktrees'
 
@@ -51,6 +51,12 @@ describe('featureSlug', () => {
   it('refuses what leaves nothing usable or is reserved', () => {
     for (const name of ['', '...', '--', '登录', 'HEAD', 'con', 'NUL', 'com1']) expect(featureSlug(name), name).toBeNull()
   })
+})
+
+it('gives a merge command only for names that are plain text in any shell', () => {
+  expect(mergeCommand('C:\\Meus projetos\\ação (1)', 'feature/login-2')).toBe('git -C "C:/Meus projetos/ação (1)" merge feature/login-2')
+  for (const branch of ['x;calc', 'x$(calc)', 'x`calc`', 'x&calc', 'x|y', '-x', '%PATH%', "x'y", 'x”y', '']) expect(mergeCommand('C:\\r', branch), branch).toBeNull()
+  for (const folder of ['C:\\$x', 'C:\\`x', 'C:\\%PATH%', 'C:\\a”;calc', 'C:\\a"b', 'C:\\a\nb', 'C:\\a!b']) expect(mergeCommand(folder, 'x'), folder).toBeNull()
 })
 
 it('reads the porcelain list', () => {
@@ -212,9 +218,30 @@ describe('Worktrees', { timeout: 120000 }, () => {
     await writeFile(path.join(made.path, 'new.txt'), 'x')
     uses.push({ label: 'P', cwd: root }, { label: 'Claude', cwd: path.join(made.path, 'app') })
     expect(await worktrees.list(root)).toEqual([
-      { path: root, cwd: root, branch: 'main', main: true, missing: false, locked: false, changed: false, uses: ['P'] },
-      { path: made.path, cwd: made.path, branch: 'n', main: false, missing: false, locked: false, changed: true, uses: ['Claude'] }
+      { path: root, cwd: root, branch: 'main', main: true, missing: false, locked: false, changed: false, commits: { base: 'main', ahead: 0, behind: 0, last: 'one' }, uses: ['P'] },
+      { path: made.path, cwd: made.path, branch: 'n', main: false, missing: false, locked: false, changed: true, commits: { base: 'main', ahead: 0, behind: 0, last: 'one' }, uses: ['Claude'] }
     ])
+  })
+  it('counts the commits not yet in the main branch, whatever is checked out in the repository\'s folder', async () => {
+    const { root, git, worktrees } = await fixture()
+    const { path: made } = await worktrees.create(root, { name: 'n' })
+    const commit = (cwd: string, message: string) => git(cwd, 'commit', '--allow-empty', '-m', message)
+    await commit(made, 'dois'); await commit(made, 'três: ação')
+    await commit(root, 'na main')
+    const of = async () => (await worktrees.list(root)).find(each => each.path === made)!.commits
+    expect(await of()).toEqual({ base: 'main', ahead: 2, behind: 1, last: 'três: ação' })
+    await git(root, 'checkout', '-b', 'dev')
+    expect((await of())?.base).toBe('main')
+    // What origin calls its default goes first, when there is a local branch of that name.
+    await git(root, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/dev')
+    expect((await of())?.base).toBe('dev')
+    await git(root, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/gone')
+    expect((await of())?.base).toBe('main')
+    // Neither: the branch of the repository's own folder.
+    await git(root, 'branch', '-m', 'main', 'tronco')
+    expect((await of())?.base).toBe('dev')
+    await git(made, 'checkout', '--detach')
+    expect(await of()).toBeNull()
   })
   it('removes a clean worktree nobody uses and keeps its branch', async () => {
     const { root, git, worktrees } = await fixture()

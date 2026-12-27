@@ -33,6 +33,7 @@ li[data-state=done] .text { color: var(--stcore-muted); text-decoration: line-th
 .more { padding: 0 7px; border-color: transparent; background: none; color: var(--stcore-muted) }
 .note { width: 100%; padding-left: 8px; border-left: 1px solid var(--stcore-border); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px }
 .meta { color: var(--stcore-muted); font-size: 11px; overflow-wrap: anywhere }
+.standing { color: var(--stcore-fg) }
 .sent { color: var(--stcore-accent) }
 .acts { display: flex; flex-wrap: wrap; gap: 4px }
 .acts button, .give { padding: 2px 8px; font-size: 11px; max-width: 100%; overflow-wrap: anywhere }

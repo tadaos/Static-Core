@@ -1,3 +1,4 @@
+import { MAX_WORKSPACE_CONVERSATIONS } from '../../../packages/protocol/conversations'
 import type { ConversationView } from '../engine/conversations'
 import { cardAgent, type ConversationState, type EngineState } from '../engine/model'
 import { ago } from '../inbox/model'
@@ -13,11 +14,23 @@ const rank = ({ state }: ConversationView) => RANK[state] ?? 2
 const used = ({ usedAt, createdAt }: ConversationView) => usedAt ?? createdAt
 // One never used, named nor at work has nothing to go back to: a closed card's empty conversation is not history.
 const worthKeeping = ({ usedAt, title, state }: ConversationView) => usedAt !== null || title !== null || atWork(state)
-// Working first, then waiting for the person, then by last use; the ones on no card apart from the ones on a card.
-export function historyOf(list: ConversationView[]): { cardless: ConversationView[]; attached: ConversationView[] } {
-  const sorted = [...list].sort((a, b) => rank(a) - rank(b) || used(b) - used(a))
-  return { cardless: sorted.filter(each => each.nodeId === null && worthKeeping(each)), attached: sorted.filter(each => each.nodeId !== null) }
+// The agents that have something the records do not say yet: a session, or a message that waits in the queue.
+export function begunAgents(state: EngineState, names: ReadonlySet<string>): string[] {
+  const begun = new Set([...state.agents.values()].filter(agent => agent.sessionId || agent.busy).map(agent => agent.name))
+  for (const message of state.messages.values()) if (message.status === 'queued') begun.add(message.to)
+  return [...names].filter(name => begun.has(name)).sort()
 }
+// On no card, never used, named nor begun: nothing in it, but it counts towards the project's limit.
+export const neverUsed = (each: ConversationView, begun: readonly string[] = []) => each.nodeId === null && !worthKeeping(each) && !begun.includes(each.engineAgent)
+// Working first, then waiting for the person, then by last use; the ones on no card apart from the ones on a card, and
+// the empty ones apart from both.
+export function historyOf(list: ConversationView[], begun: readonly string[] = []): { cardless: ConversationView[]; unused: ConversationView[]; attached: ConversationView[] } {
+  const sorted = [...list].sort((a, b) => rank(a) - rank(b) || used(b) - used(a)), loose = sorted.filter(each => each.nodeId === null)
+  return { cardless: loose.filter(each => !neverUsed(each, begun)), unused: loose.filter(each => neverUsed(each, begun)), attached: sorted.filter(each => each.nodeId !== null) }
+}
+// In a full project a new card has no conversation until there is room (contrato 6.10).
+export const waitingCards = <T extends { id: string }>(list: ConversationView[], cards: T[]): T[] =>
+  list.length < MAX_WORKSPACE_CONVERSATIONS ? [] : cards.filter(card => !list.some(each => each.nodeId === card.id))
 
 export const invokedText = (count: number) => count === 1 ? '1 agente invocado' : `${count} agentes invocados`
 export const conversationDetail = ({ state, adapter, usedAt }: ConversationView, invoked: number, now: number) =>

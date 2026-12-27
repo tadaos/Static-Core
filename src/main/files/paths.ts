@@ -75,6 +75,16 @@ async function nearestReal(path: string): Promise<string | undefined> {
     if (dirname(current) === current || await lstat(current).then(() => true, () => false)) return undefined
   }
 }
+// The real path of what an agent named (file_open, show), inside one of the folders of its work. What is outside is refused
+// the same way whether it exists or not.
+export async function realInside(path: string, roots: string[]): Promise<string> {
+  const real = (await Promise.all(roots.map(root => realpath(root).catch(() => undefined)))).filter(root => root !== undefined)
+  const found = await realpath(path).catch(() => undefined)
+  const place = found ?? await nearestReal(path)
+  if (place === undefined || !real.some(root => within(root, place))) throw new Error('file_outside_project')
+  if (found === undefined) throw new Error('file_path_not_found')
+  return found
+}
 // A name with these could show the person another extension than the file's.
 const DIRECTION = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
 
@@ -85,12 +95,7 @@ export async function agentSelection(raw: string, folder: string, roots: string[
   let path: string
   // Before the file system sees it: a network or device path would be reached just by looking at it.
   try { path = localPath(resolve(folder, raw)) } catch { throw new Error('file_invalid_path') }
-  const real = (await Promise.all(roots.map(root => realpath(root).catch(() => undefined)))).filter(root => root !== undefined)
-  const found = await realpath(path).catch(() => undefined)
-  const place = found ?? await nearestReal(path)
-  if (place === undefined || !real.some(root => within(root, place))) throw new Error('file_outside_project')
-  if (found === undefined) throw new Error('file_path_not_found')
-  const source = await validateSelection(found)
+  const source = await validateSelection(await realInside(path, roots))
   if (DIRECTION.test(basename(source.source_path))) throw new Error('file_invalid_path')
   try { await inspectSource(source.source_path) }
   catch (error) { throw new Error(fileProblem(error).status === 'too_large' ? 'file_limit_exceeded' : 'file_invalid_path') }

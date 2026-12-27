@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { agentData } from './model'
-import { TEACH, changeStart, effortsOf, formatStarts, modelsNote, parseStarts, startData, teaches, typesUnasked, validStart, withTeaching, withoutTeaching, type AgentStart } from './agent-start'
+import { OLD_TEACH, TEACH, changeStart, effortsOf, formatStarts, modelsNote, parseStarts, startData, teaches, typesUnasked, validStart, withTeaching, withoutTeaching, type AgentStart } from './agent-start'
 
 const models = [{ id: 'default', default: true, efforts: ['low', 'high'] }, { id: 'opus', aliases: ['claude-opus'], efforts: ['low', 'max'] }, { id: 'haiku', efforts: [] }]
 
@@ -43,6 +43,8 @@ it('teaches by a text of the role that never takes the place of the person\'s ow
   const both = withTeaching('Revisa contratos. ')
   expect([both.startsWith('Revisa contratos.\n\n'), teaches(both), withoutTeaching(both)]).toEqual([true, true, 'Revisa contratos.'])
   expect(withoutTeaching(TEACH)).toBe('')
+  // The text of a card made by an earlier version.
+  for (const old of OLD_TEACH) expect([teaches(old), withoutTeaching(old), withoutTeaching(`Revisa contratos.\n\n${old}`)]).toEqual([true, '', 'Revisa contratos.'])
   // Changed by the person: still teaches, and is not taken out by itself.
   const edited = TEACH.replace('uma pista', 'duas pistas')
   expect([teaches(edited), withoutTeaching(edited)]).toEqual([true, undefined])

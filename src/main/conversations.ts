@@ -71,7 +71,7 @@ export class Conversations {
     if (this.rows('workspace_id=? AND node_id=?', workspaceId, nodeId).length >= MAX_CARD_CONVERSATIONS) throw new Error(`Este card já tem ${MAX_CARD_CONVERSATIONS} conversas, o máximo`)
   }
   private full(workspaceId: string) {
-    if (this.rows('workspace_id=?', workspaceId).length >= MAX_WORKSPACE_CONVERSATIONS) throw new Error(`Este projeto já tem ${MAX_WORKSPACE_CONVERSATIONS} conversas, o máximo: exclua as que não usa mais`)
+    if (this.rows('workspace_id=?', workspaceId).length >= MAX_WORKSPACE_CONVERSATIONS) throw new Error(`Este projeto já tem ${MAX_WORKSPACE_CONVERSATIONS} conversas, o máximo: apague em Histórico as que não usa mais (as nunca usadas saem de uma vez)`)
   }
   // Several writes that hold together, also inside a transaction of the store's (a layout saved in one).
   private atomic<T>(work: () => T): T {
@@ -80,14 +80,18 @@ export class Conversations {
     catch (error) { this.store.db.exec('ROLLBACK TO conversations; RELEASE conversations'); throw error }
   }
 
-  // The saved layout is what says which cards exist.
-  private follow(workspaceId: string) {
+  private follow(workspaceId: string) { if (this.settle(workspaceId)) this.changed(workspaceId) }
+  // The saved layout is what says which cards exist. In a full project a new card stays without a conversation, and gets
+  // its first here once there is room: a saved card is never refused nor lost, and nothing is deleted to make room.
+  private settle(workspaceId: string): boolean {
     const nodes = this.store.workspace(workspaceId).layout.nodes.filter(node => node.type === 'agent'), ids = new Set(nodes.map(node => node.id))
-    const changed = this.atomic(() => {
+    return this.atomic(() => {
       let changed = false
-      const held = new Set<string>()
-      for (const row of this.rows('workspace_id=? AND node_id IS NOT NULL', workspaceId)) {
-        if (ids.has(row.node_id!)) { held.add(row.node_id!); continue }
+      const held = new Set<string>(), rows = this.rows('workspace_id=?', workspaceId)
+      let room = MAX_WORKSPACE_CONVERSATIONS - rows.length
+      for (const row of rows) {
+        if (!row.node_id) continue
+        if (ids.has(row.node_id)) { held.add(row.node_id); continue }
         this.store.db.prepare('UPDATE agent_conversations SET node_id=NULL,current=0 WHERE id=?').run(row.id)
         changed = true
       }
@@ -97,12 +101,12 @@ export class Conversations {
         // The card came back (an older save of the layout): so does its first conversation.
         const known = name ? this.rows('engine_agent=? AND workspace_id=? AND node_id IS NULL', name, workspaceId)[0] : undefined
         if (known) { this.store.db.prepare('UPDATE agent_conversations SET node_id=? WHERE id=?').run(node.id, known.id); this.show(workspaceId, node.id, known.id) }
-        else this.insert(workspaceId, node, pick(node.data), name)
+        else if (room > 0) { this.insert(workspaceId, node, pick(node.data), name); room-- }
+        else continue
         changed = true
       }
       return changed
     })
-    if (changed) this.changed(workspaceId)
   }
 
   // A conversation leaves its card, for another one or for none. A card is never without: the last one to leave leaves a
@@ -169,10 +173,11 @@ export class Conversations {
     this.changed(row.workspace_id)
     return this.get(id)
   }
-  // Gone from the app for good. The row stays, so that its name is never used again.
+  // Gone from the app for good. The row stays, so that its name is never used again. The room it leaves goes to a card
+  // that waits for its first conversation.
   remove(id: string): Conversation {
     const row = this.row(id), before = this.view(row)
-    this.atomic(() => { this.store.db.prepare('UPDATE agent_conversations SET deleted_at=? WHERE id=?').run(Date.now(), id); this.leave(row, null, true) })
+    this.atomic(() => { this.store.db.prepare('UPDATE agent_conversations SET deleted_at=? WHERE id=?').run(Date.now(), id); this.leave(row, null, true); this.settle(row.workspace_id) })
     this.changed(row.workspace_id)
     return before
   }

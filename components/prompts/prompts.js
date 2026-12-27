@@ -5,16 +5,17 @@
 // under a key of its own (delivery.<id>, never rewritten) and the line points at it, like the Git card's comments.
 // Agents read the index and may save a recipe by message. Their text goes in by textContent and .value only.
 const M = globalThis.PromptsModel, BUILT_IN = globalThis.PromptRecipes
-const KEY = 'library', RECEIPTS_MS = 30000, CONFIRM_MS = 5000
+const KEY = 'library', RECEIPTS_MS = 30000, CONFIRM_MS = 5000, RETRY_MS = 5000
 const $ = id => document.getElementById(id)
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 const S = {
   library: M.emptyLibrary(), saving: false, // saving: the storage answered, so Minhas and favorites can change
+  problem: '', // why it did not: 'denied' or 'error'
   recipe: null, // the one open in the recipe view
   draft: null, // the one open in the editor: { id, by, from, fields: Map }
   values: new Map(), // recipe id → Map(field → text): only for this session
-  agents: [], delivering: false
+  agents: [], agentsDenied: false, delivering: false
 }
 
 function el(tag, className, text) {
@@ -59,7 +60,7 @@ async function read() {
 }
 function adopt(library) {
   const changed = !S.saving || JSON.stringify(library) !== JSON.stringify(S.library)
-  S.library = library; S.saving = true
+  S.library = library; S.saving = true; S.problem = ''
   if (!changed) return
   const mine = library.recipes.length
   $('state').textContent = mine ? mine + (mine === 1 ? ' receita sua' : ' receitas suas') : 'Suas receitas e favoritas ficam guardadas neste projeto.'
@@ -68,7 +69,10 @@ function adopt(library) {
   renderList(); renderTools()
 }
 function unavailable(error) {
-  S.saving = false
+  // The same answer to the retry of every few seconds: nothing on screen is rebuilt nor announced again.
+  const problem = M.code(error) === 'component_permission_denied' ? 'denied' : 'error'
+  if (!S.saving && S.problem === problem) return
+  S.saving = false; S.problem = problem
   if (M.code(error) === 'component_permission_denied') S.library = M.emptyLibrary()
   $('state').textContent = M.code(error) === 'component_permission_denied'
     ? 'Sem permissão de Armazenamento: só as receitas prontas, sem Minhas nem favoritas. Permita em Permissões, no card.'
@@ -255,15 +259,16 @@ function cancel() { const { from } = S.draft; if (from) openRecipe(from); else t
 
 // ---- Delivering to a linked agent ---------------------------------------------------------------------------------------------
 async function loadAgents() {
-  let problem = '', agents = []
+  let problem = '', agents = [], denied = false
   try {
     agents = await window.staticcore.agents.targets()
     if (!agents.length) problem = 'Nenhum agente ligado: selecione este card, clique em Conectar no cabeçalho e escolha o card do agente.'
   } catch (error) {
-    problem = M.code(error) === 'component_permission_denied' ? 'Para entregar daqui, permita “Entregar a agentes” em Permissões, no card.' : 'Não deu para listar os agentes ligados.'
+    denied = M.code(error) === 'component_permission_denied'
+    problem = denied ? 'Para entregar daqui, permita “Entregar a agentes” em Permissões, no card.' : 'Não deu para listar os agentes ligados.'
   }
-  S.agents = agents
-  $('agents-problem').textContent = problem
+  S.agents = agents; S.agentsDenied = denied
+  if ($('agents-problem').textContent !== problem) $('agents-problem').textContent = problem
   $('agents-again').hidden = !problem
   renderAgents()
 }
@@ -392,6 +397,11 @@ addEventListener('DOMContentLoaded', () => {
     window.staticcore.on('actions', settle)
     window.staticcore.on('readers', () => { if (S.recipe) void loadAgents() })
     void load()
+    // Nothing tells the page that a permission was given: while one is missing it asks again, like Tarefas.
+    setInterval(() => {
+      if (!S.saving) void load()
+      if (S.recipe && S.agentsDenied && !S.delivering) void loadAgents()
+    }, RETRY_MS)
     // An approval expires after 5 min, but the host only notices when asked.
     setInterval(() => { if (deliveries.some(each => each.waiting && each.requestId)) window.staticcore.actions.receipts().then(settle, () => {}) }, RECEIPTS_MS)
   }, 50)

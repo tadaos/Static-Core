@@ -1,6 +1,6 @@
 import { lstat, mkdir, readdir, realpath } from 'node:fs/promises'
 import path from 'node:path'
-import { featureSlug, type WorktreeCreated, type WorktreeEntry, type WorktreeInfo } from '../../packages/protocol/worktrees'
+import { featureSlug, type WorktreeCommits, type WorktreeCreated, type WorktreeEntry, type WorktreeInfo } from '../../packages/protocol/worktrees'
 import { ComponentGit, type Repo } from './components/git'
 import { GitExecutor, GitFailure, gitEnvironment, within } from './components/git-exec'
 import { isDirectory } from './terminal-options'
@@ -29,6 +29,8 @@ export const OFFLINE = ['-c', 'credential.helper=', '-c', 'core.sshCommand=', '-
 export const EXECUTES = /^(?:hook\..*\.command|includeif\..*|lfs\.(?:extension|customtransfer)\..*|lfs\.(?:.*\.)?standalonetransferagent|credential\.(?:.*\.)?helper|core\.(?:sshcommand|askpass|gitproxy))$/is
 const same = (a: string, b: string) => within(a, b) && within(b, a)
 const canonical = (folder: string) => realpath(folder).catch(() => path.resolve(folder))
+// Whether `cwd` is inside the folder: where both really are, and as written (a folder already gone has no real path).
+export const insideFolder = async (folder: string, cwd: string) => within(path.resolve(folder), path.resolve(cwd)) || within(await canonical(folder), await canonical(cwd))
 const exists = (file: string) => lstat(file).then(() => true, () => false)
 // The folder of another worktree that corresponds to `cwd` in this one.
 const counterpart = async (root: string, cwd: string, target: string) => {
@@ -152,11 +154,33 @@ export class Worktrees {
     }
     return found
   }
+  // The repository's main branch, a local one: the one origin calls its default (as last fetched: nothing here reaches
+  // the network), else main or master, as the Git component picks a base; else the one in the repository's own folder.
+  private async base(repo: Repo, worktrees: Listed[]): Promise<string | null> {
+    try {
+      const branches = await this.branches(repo), remote = await this.run(repo, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'], READ_MS, this.reader.exec)
+      return [remote.ok ? remote.text.trim().replace(/^refs\/remotes\/origin\//, '') : null, 'main', 'master', worktrees.find(each => each.main)?.branch].find(branch => !!branch && branches.includes(branch)) ?? null
+    } catch { return null }
+  }
+  // Read in the isolated profile: it needs nothing of the person's config.
+  private async commits(repo: Repo, base: string | null, branch: string | null): Promise<WorktreeCommits | null> {
+    if (!base || !branch) return null
+    try {
+      const ref = `refs/heads/${branch}`
+      const [counted, last] = await Promise.all([
+        this.run(repo, ['rev-list', '--left-right', '--count', '--end-of-options', `refs/heads/${base}...${ref}`, '--'], READ_MS, this.reader.exec),
+        this.run(repo, ['log', '-1', '--no-patch', '--encoding=UTF-8', '--format=%s', '--end-of-options', ref, '--'], READ_MS, this.reader.exec)
+      ])
+      const counts = /^(\d+)\s+(\d+)\s*$/.exec(counted.text)
+      if (!counted.ok || !counts || !last.ok) return null
+      return { base, ahead: Number(counts[2]), behind: Number(counts[1]), last: [...last.text.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim()].slice(0, 200).join('') }
+    } catch { return null }
+  }
   async list(cwd: string): Promise<WorktreeEntry[]> {
-    const repo = await this.safe(cwd), worktrees = (await this.listed(repo)).filter(each => !each.bare), users = await this.users(worktrees)
+    const repo = await this.safe(cwd), worktrees = (await this.listed(repo)).filter(each => !each.bare), users = await this.users(worktrees), base = await this.base(repo, worktrees)
     return Promise.all(worktrees.map(async each => ({
       path: each.path, cwd: await counterpart(repo.root, cwd, each.path), branch: each.branch, main: each.main, missing: each.missing, locked: each.locked,
-      changed: each.missing ? null : await this.changed(repo, each), uses: users.get(each)!
+      changed: each.missing ? null : await this.changed(repo, each), commits: await this.commits(repo, base, each.branch), uses: users.get(each)!
     })))
   }
 
@@ -178,7 +202,7 @@ export class Worktrees {
         if (await this.submodules(found)) throw new Error('Este worktree tem submódulos em uso, e o app não confere as mudanças deles. Remova-o pelo Git no terminal.')
       }
       const users = (await this.users(worktrees)).get(found)!
-      if (users.length) throw new Error(`Esta pasta está em uso por: ${users.join(', ')}. Remova esses cards (ou mude a pasta deles) antes.`)
+      if (users.length) throw new Error(`Esta pasta está em uso por: ${users.join(', ')}. Remova esses cards (ou mude a pasta deles) antes.${users.some(label => label.startsWith('conversa sem card')) ? ' Uma conversa sem card está em Histórico, no projeto dela: abra-a, pare-a ou apague-a lá.' : ''}`)
       // git checks for changes by itself too; the repository's config must not hide the untracked files from it.
       const removed = await this.run(repo, ['-c', 'status.showUntrackedFiles=normal', 'worktree', 'remove', '--', found.path], WRITE_MS)
       if (!removed.ok) throw new Error(`O Git não conseguiu remover ${found.path} por completo. Algum programa pode estar usando a pasta.`)

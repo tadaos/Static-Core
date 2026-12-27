@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { carryDraft, endLostEdits, giveBack, keys, settingsPatch, typed } from './typed'
+import { addDraft, carryDraft, endLostEdits, giveBack, keys, settingsPatch, typed } from './typed'
 
 const draft = (owner: string) => typed.get(keys.draft(owner))
 
@@ -15,6 +15,12 @@ it('gives a text back to its own conversation, before what was typed since, and 
   typed.set(keys.draft('ana'), ''); typed.set(keys.draft('ana'), '')
   expect([draft('ana'), heard.mock.calls.length]).toEqual([undefined, 1])
   stop()
+})
+
+it('puts a text in a field after what was typed there', () => {
+  addDraft('gil', 'um')
+  addDraft('gil', 'dois')
+  expect(draft('gil')).toBe('um\n\ndois')
 })
 
 it('carries what was typed in a card being prepared to its conversation, and to no other card', () => {

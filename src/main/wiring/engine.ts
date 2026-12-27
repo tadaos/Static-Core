@@ -30,7 +30,7 @@ export function wireEngine(core: Core, dispatcher: Dispatcher, push: Push) {
     const cli = source ? join(resolve(source), 'src', 'cli.ts') : app.isPackaged ? join(process.resourcesPath, 'engine', 'index.mjs') : join(__dirname, '../engine/index.mjs')
     const node = core.env.externalNode()
     if (!existsSync(cli)) throw new Error(source ? `O motor de agentes não foi encontrado em ${source} (STCORE_RELAY_DIR).` : 'Esta cópia do app foi montada sem o motor de agentes. Rode npm install e monte-a de novo.')
-    if (!node) throw new Error('O motor de agentes precisa do Node 24 no PATH.')
+    if (!node) throw new Error('Falta um programa para a IA funcionar: instale o Node.js 24 (nodejs.org), feche e abra o staticCore e tente de novo.')
     const directory = join(app.getPath('userData'), 'engine')
     mkdirSync(directory, { recursive: true })
     const token = randomBytes(24).toString('hex')

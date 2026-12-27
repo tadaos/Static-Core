@@ -64,7 +64,12 @@ async function runInTerminal(context: Context, target: string, line: string, sec
 async function putToWork(context: Context, method: string, params: unknown): Promise<ToolResult> {
   try {
     const row = await context.call<InvokedView>(context.credentials, method, params)
-    return text(`Agent "${row.agent}" (${row.provider}) is working on it. Its answer comes to you by itself, in a message of kind task_result, when it ends: do not poll or wait for it. Go on with your other work, and end your turn when none is left.`)
+    const agent = `Agent "${row.agent}" (${row.provider})`
+    if (row.state === 'running') return text(`${agent} is working on it. Its answer comes to you by itself, in a message of kind task_result, when it ends: do not poll or wait for it. Go on with your other work, and end your turn when none is left.`)
+    if (row.state === 'waiting') return text(`${agent} is waiting for the user to respond in your card. Do not poll. Continue your other work.`)
+    const result = row.result && row.result.length > 4096 ? row.result.slice(0, 4096) + '\n[truncated, call agent_status for more]' : row.result
+    const next = row.state === 'completed' ? 'Continue with the result.' : 'Review the outcome before retrying or taking over.'
+    return text(`${agent} ended with state ${row.state}. Do not wait. ${next}\n\n${result || 'No result returned.'}`)
   } catch (error) {
     if (error instanceof RpcTransportError && error.mayHaveBeenSent) throw new Error(`unconfirmed (${error.message}): the agent may be working on it; check agent_status before any retry`)
     throw error

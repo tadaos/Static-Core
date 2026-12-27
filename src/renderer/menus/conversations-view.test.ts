@@ -2,7 +2,8 @@ import { expect, it } from 'vitest'
 import type { ConversationView } from '../engine/conversations'
 import { fromSnapshot } from '../engine/model'
 import type { Snapshot } from '../engine/protocol'
-import { closingText, conversationDetail, historyOf, invokedCounts } from './conversations-view'
+import { MAX_WORKSPACE_CONVERSATIONS } from '../../../packages/protocol/conversations'
+import { begunAgents, closingText, conversationDetail, historyOf, invokedCounts, waitingCards } from './conversations-view'
 
 const view = (id: string, more: Partial<ConversationView> = {}): ConversationView => ({ id, workspaceId: 'w', nodeId: null, current: false, engineAgent: id, adapter: 'claude', title: null, createdAt: 1, usedAt: 1, state: 'idle', ...more })
 
@@ -15,6 +16,22 @@ it('puts working first, then waiting, then the last used, with the ones on cards
 it('leaves out a cardless conversation never used, unless it has a name or is at work', () => {
   const never = { usedAt: null }
   expect(historyOf([view('empty', never), view('named', { ...never, title: 'Plano' }), view('works', { ...never, state: 'working' })]).cardless.map(each => each.id)).toEqual(['works', 'named'])
+})
+
+it('sets the empty ones apart, but not one with a queued message or a session', () => {
+  const never = { usedAt: null }
+  const state = fromSnapshot({ seq: 1, agents: [{ name: 'queued' }, { name: 'session', sessionId: 's' }, { name: 'empty' }], messages: [{ id: 1, to: 'queued', status: 'queued' }, { id: 2, to: 'empty', status: 'cancelled' }], turns: [], requests: [], items: [], commands: [], conversations: [], tasks: [], models: [] } as unknown as Snapshot)
+  const list = [view('empty', never), view('queued', never), view('session', never), view('card', { ...never, nodeId: 'n' }), view('named', { ...never, title: 'Plano' })], begun = begunAgents(state, new Set(list.map(each => each.id)))
+  expect(begun).toEqual(['queued', 'session'])
+  const { cardless, unused } = historyOf(list, begun)
+  expect(unused.map(each => each.id)).toEqual(['empty'])
+  expect(cardless.map(each => each.id)).toEqual(['queued', 'session', 'named'])
+})
+
+it('says which cards wait for room, only in a full project', () => {
+  const cards = [{ id: 'n' }, { id: 'late' }], full = Array.from({ length: MAX_WORKSPACE_CONVERSATIONS }, (_, index) => view(`c${index}`, index ? {} : { nodeId: 'n' }))
+  expect(waitingCards(full, cards)).toEqual([{ id: 'late' }])
+  expect(waitingCards(full.slice(1), cards)).toEqual([])
 })
 
 it('says what closing a card leaves going on', () => {

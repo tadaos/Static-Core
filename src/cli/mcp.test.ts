@@ -137,6 +137,28 @@ it('shows files in a showcase, with what went in and what did not', async () => 
   await c.close()
 })
 
+it.each(['running', 'waiting', 'failed', 'completed', 'interrupted', 'cancelled'])('reports the immediate %s state for both agent tools', async state => {
+  const agent = 'ana-1--sub-1'
+  const result = state === 'failed' ? 'Not logged in' : 'Review complete'
+  const c = client(() => ({ agent, provider: 'codex', state, task: 'review', result: result + ' '.repeat(5000) + 'tail' }))
+  await c.ready
+  for (const reply of [await c.tool('agent_spawn', { provider: 'codex', task: 'review' }), await c.tool('agent_ask', { agent, text: 'review' })]) {
+    const message = reply.content[0].text
+    if (state === 'running') {
+      expect(message).toMatch(/is working on it.*task_result/)
+      continue
+    }
+    expect(message).not.toMatch(/is working on it|task_result/)
+    expect(message).toContain(state)
+    if (state === 'waiting') continue
+    expect(message).toContain('Do not wait')
+    expect(message).toContain(result)
+    expect(message).toContain('agent_status')
+    expect(message).not.toContain('tail')
+  }
+  await c.close()
+})
+
 it('puts an agent to work at once, saying that its answer comes by itself', async () => {
   const row = { agent: 'ana-1--sub-1', provider: 'codex', state: 'running', task: 'revise' }
   const c = client((method, params) => method !== 'agent.status' ? row : params.agent ? { ...row, state: 'completed', result: 'tudo certo' } : [row])

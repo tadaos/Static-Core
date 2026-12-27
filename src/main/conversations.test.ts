@@ -149,3 +149,26 @@ it('refuses to take a card\'s only conversation off it in a full project, and ne
   expect(t.conversations.current(t.W, t.A)).toBeDefined()
   expect(t.conversations.list(t.W)).toHaveLength(MAX_WORKSPACE_CONVERSATIONS)
 })
+
+it('keeps a card created in a full project, which gets its first conversation once there is room', () => {
+  const t = setup(), add = t.store.db.prepare('INSERT INTO agent_conversations(id,workspace_id,engine_agent,settings,created_at) VALUES(?,?,?,?,1)'), C = randomUUID(), D = randomUUID()
+  for (let n = t.conversations.list(t.W).length; n < MAX_WORKSPACE_CONVERSATIONS; n++) add.run(randomUUID(), t.W, `x-${n}`, '{}')
+  const { layout } = t.store.workspace(t.W)
+  t.changes.length = 0
+  t.store.saveLayout(t.W, { ...layout, nodes: [...layout.nodes, agent(C, { engineAgent: 'caio-1', adapter: 'codex' }), agent(D, { engineAgent: 'dora-1' })] })
+  expect(t.store.workspace(t.W).layout.nodes.map(node => node.id)).toContain(C)
+  expect(t.conversations.current(t.W, C)).toBeUndefined()
+  expect(t.conversations.list(t.W)).toHaveLength(MAX_WORKSPACE_CONVERSATIONS)
+  expect(t.changes).toEqual([])
+  expect(() => t.conversations.create(t.W, C)).toThrow('o máximo')
+  // One leaves: the first card waiting takes its place, set as its form said; the other goes on waiting.
+  const loose = t.conversations.list(t.W).filter(each => each.nodeId === null)
+  t.conversations.remove(loose[0].id)
+  expect(t.conversations.current(t.W, C)).toMatchObject({ engineAgent: 'caio-1', adapter: 'codex', current: true })
+  expect(t.conversations.current(t.W, D)).toBeUndefined()
+  expect(t.changes).toEqual([t.W])
+  // A card that comes back to its own conversation takes no room.
+  t.store.saveLayout(t.W, { ...layout, nodes: [...layout.nodes, agent(D, { engineAgent: loose[1].engineAgent })] })
+  expect(t.conversations.current(t.W, D)?.id).toBe(loose[1].id)
+  expect(t.conversations.list(t.W)).toHaveLength(MAX_WORKSPACE_CONVERSATIONS)
+})

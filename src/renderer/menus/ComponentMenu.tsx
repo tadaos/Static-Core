@@ -20,30 +20,33 @@ export function ComponentMenu({ tool, disabled, choose }: { tool: ToolKind | nul
     setOpen(true); setCustom(null)
     void api.componentsList().then(setCustom, () => setCustom([]))
   }
-  // The prototype's dock (top centre of the canvas): one icon per built-in kind, then, past a rule, the full menu.
+  const row = (item: ComponentListing) => <div className="component-menu-row" key={item.id}>
+    <button role="menuitem" disabled={Boolean(item.error)} title={item.error ? 'Pacote recusado: manifesto inválido ou id repetido' : undefined}
+      onClick={() => pick(`component:${item.id}`)}>{item.name}{item.error && <small>indisponível</small>}</button>
+    {!item.error && <button role="menuitem" className="component-menu-edit" aria-label={`Editar ${item.name}`} title={item.factory ? 'De fábrica: edita uma cópia' : 'Abrir no estúdio'}
+      onClick={() => { setOpen(false); openStudio({ kind: 'edit', component: item }) }}>Editar</button>}
+    {!item.factory && <button role="menuitem" className="component-menu-edit" aria-label={`Excluir ${item.name}`} title="Excluir este componente seu (pede confirmação)"
+      onClick={() => { setOpen(false); setDeleting(item) }}>Excluir</button>}
+  </div>
+  const ready = custom?.filter(item => item.factory).sort((a, b) => rank(a) - rank(b)) ?? [], own = custom?.filter(item => !item.factory) ?? []
+  // The dock (top centre of the canvas): icon and name of each built-in kind, then, past a rule, the full menu.
   return <nav className="component-dock" aria-label="Adicionar componente">
-    {QUICK.map(([kind, icon, name]) => <button key={kind} aria-label={`Adicionar ${name}`} title={`Adicionar ${name}: desenhe sua área no canvas`} aria-pressed={tool === kind} disabled={disabled}
-      onClick={() => { setOpen(false); choose(tool === kind ? null : kind) }}>{icon}</button>)}
+    {QUICK.map(([kind, icon, name, hint]) => <button key={kind} aria-label={`Adicionar ${name}`} title={`${hint}. Clique e desenhe a área no canvas`} aria-pressed={tool === kind} disabled={disabled}
+      onClick={() => { setOpen(false); choose(tool === kind ? null : kind) }}><span aria-hidden>{icon}</span>{name}</button>)}
     <div className="component-menu card-menu" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false) }} onKeyDown={event => { if (event.key === 'Escape') setOpen(false) }}>
-    <button aria-label="Componentes" title={tool ? 'Cancelar desenho' : 'Todos os componentes: escolha um e desenhe sua área no canvas'} aria-haspopup="menu" aria-expanded={open} aria-pressed={Boolean(tool)} disabled={disabled}
-      onClick={() => tool ? choose(null) : toggle()}>{tool ? '✕' : '▥ +'}</button>
+    <button aria-label="Componentes" title={tool ? 'Cancelar desenho' : 'Tarefas, Receitas e outros componentes: escolha um e desenhe sua área no canvas'} aria-haspopup="menu" aria-expanded={open} aria-pressed={Boolean(tool)} disabled={disabled}
+      onClick={() => tool ? choose(null) : toggle()}>{tool ? <><span aria-hidden>✕</span>Cancelar</> : <><span aria-hidden>▥</span>Componentes</>}</button>
+    {/* The accessible names Agente and Portal are what scripts/smoke.mjs clicks. */}
     {open && <div role="menu" aria-label="Componentes">
-      <button role="menuitem" onClick={() => pick('terminal')}>Terminal</button>
-      <button role="menuitem" onClick={() => pick('note')}>Nota</button>
-      <button role="menuitem" onClick={() => pick('portal')}>Portal</button>
-      <button role="menuitem" onClick={() => pick('agent')}>Agente</button>
       <button role="menuitem" onClick={() => pick('file')}>Arquivo (PDF, Word, Excel, PowerPoint, TXT)</button>
-      <p>Customizados</p>
-      {custom === null ? <p className="component-menu-empty">Lendo…</p>
-        : !custom.length ? <p className="component-menu-empty">Nenhum instalado</p>
-        : custom.map(item => <div className="component-menu-row" key={item.id}>
-          <button role="menuitem" disabled={Boolean(item.error)} title={item.error ? 'Pacote recusado: manifesto inválido ou id repetido' : undefined}
-            onClick={() => pick(`component:${item.id}`)}>{item.name}{item.error && <small>indisponível</small>}</button>
-          {!item.error && <button role="menuitem" className="component-menu-edit" aria-label={`Editar ${item.name}`} title={item.factory ? 'De fábrica: edita uma cópia' : 'Abrir no estúdio'}
-            onClick={() => { setOpen(false); openStudio({ kind: 'edit', component: item }) }}>Editar</button>}
-          {!item.factory && <button role="menuitem" className="component-menu-edit" aria-label={`Excluir ${item.name}`} title="Excluir este componente seu (pede confirmação)"
-            onClick={() => { setOpen(false); setDeleting(item) }}>Excluir</button>}
-        </div>)}
+      <button role="menuitem" aria-label="Agente" onClick={() => pick('agent')}>Agente de IA</button>
+      <button role="menuitem" onClick={() => pick('note')}>Nota</button>
+      <button role="menuitem" aria-label="Portal" onClick={() => pick('portal')}>Site (Portal)</button>
+      <button role="menuitem" onClick={() => pick('terminal')}>Terminal</button>
+      <p>Prontos para usar</p>
+      {custom === null ? <p className="component-menu-empty">Lendo…</p> : ready.length ? ready.map(row) : <p className="component-menu-empty">Nenhum instalado</p>}
+      <p>Criados por você</p>
+      {custom !== null && (own.length ? own.map(row) : <p className="component-menu-empty">Nenhum ainda</p>)}
       <button role="menuitem" onClick={() => { setOpen(false); openStudio({ kind: 'new' }) }}>Novo componente…</button>
       <button role="menuitem" onClick={() => { setOpen(false); openImport() }}>Importar componente…</button>
     </div>}
@@ -66,4 +69,13 @@ function DeleteComponent({ component, onClose }: { component: ComponentListing; 
     <div className="modal-actions"><button type="button" onClick={onClose}>Cancelar</button><button type="submit" disabled={busy}>Excluir</button></div>
   </Modal>
 }
-const QUICK: [ToolKind, string, string][] = [['terminal', '>_', 'Terminal'], ['note', '≡', 'Nota'], ['portal', '◎', 'Portal'], ['file', '▤', 'Arquivo'], ['agent', '✦', 'Agente']]
+const QUICK: [ToolKind, string, string, string][] = [
+  ['file', '▤', 'Arquivo', 'Abre um PDF, Word, Excel, PowerPoint ou TXT'],
+  ['agent', '✦', 'Agente de IA', 'Uma conversa com a IA'],
+  ['note', '≡', 'Nota', 'Um texto seu, que os agentes ligados a ela leem'],
+  ['portal', '◎', 'Site', 'Um site dentro do canvas (Portal)'],
+  ['terminal', '>_', 'Terminal', 'Uma linha de comando na pasta do projeto']
+]
+// The factory components in the menu's order; one not listed here goes last.
+const READY = ['tasks', 'prompts', 'trello', 'git', 'usage', 'hello']
+const rank = (item: ComponentListing) => { const at = READY.indexOf(item.id); return at < 0 ? READY.length : at }

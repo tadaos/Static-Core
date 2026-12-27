@@ -37,6 +37,11 @@ export function giveBack(owner: string, text: string, why: string) {
   typed.set(keys.draft(owner), before(text, typed.get(keys.draft(owner))))
   typed.set(keys.notice(owner), why)
 }
+// A text put in a conversation's field for the person to send, after what they already typed there.
+export function addDraft(owner: string, text: string) {
+  const current = typed.get<string>(keys.draft(owner))?.trimEnd()
+  typed.set(keys.draft(owner), current ? `${current}\n\n${text}` : text)
+}
 // What was typed while the card's conversation was being prepared goes to it.
 export function carryDraft(nodeId: string, owner: string) {
   const from = keys.draft(keys.preparing(nodeId)), text = typed.get<string>(from)

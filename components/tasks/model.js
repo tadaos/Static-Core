@@ -1,7 +1,8 @@
 // Tarefas (factory component): the pure rules, no DOM. Loaded before tasks.js and tested in
-// src/main/components/tasks-model.test.ts. A task is { id, text, state, note, by, createdAt, stateAt, updatedAt } and is
-// never changed in place: every operation returns a new list. What agents write is untrusted data; tasks.js draws it with
-// textContent.
+// src/main/components/tasks-model.test.ts. A task is { id, text, state, note, by, owner, createdAt, stateAt, updatedAt }
+// and is never changed in place: every operation returns a new list. What agents write is untrusted data; tasks.js draws
+// it with textContent. `by` is a name to show; `owner` is the agentId (one per conversation) of the agent that is doing
+// it or did it, '' when that is the person, when nobody is, or when it was stored before owners existed.
 ;(() => {
   const STATES = ['todo', 'doing', 'done'], ME = 'você'
   const MAX_TASKS = 200, TEXT = 200, NOTE = 500
@@ -19,6 +20,7 @@
   const cleanText = value => value.replace(BIDI, '').replace(/[\s\x00-\x1f\x7f-\x9f]+/g, ' ').trim()
   const cleanNote = value => value.replace(BIDI, '').replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, ' ').trim()
   const time = value => Number.isFinite(value) && value > 0 ? value : 0
+  const agentId = value => typeof value === 'string' && /^[\x21-\x7e]{1,64}$/.test(value) ? value : ''
 
   // ---- Stored list ----------------------------------------------------------------------------------------------------
   // The first version stored [{ text, done }]. Its ids come from the position, so two cards that migrate the same list
@@ -32,7 +34,7 @@
       seen.add(id)
       tasks.push({
         id, text, state: old ? (each.done === true ? 'done' : 'todo') : STATES.includes(each.state) ? each.state : 'todo',
-        note: typeof each.note === 'string' ? cut(cleanNote(each.note), NOTE) : '', by: typeof each.by === 'string' ? cut(cleanText(each.by), 80) : '',
+        note: typeof each.note === 'string' ? cut(cleanNote(each.note), NOTE) : '', by: typeof each.by === 'string' ? cut(cleanText(each.by), 80) : '', owner: agentId(each.owner),
         createdAt: time(each.createdAt), stateAt: time(each.stateAt), updatedAt: time(each.updatedAt)
       })
     }
@@ -70,8 +72,8 @@
   // ---- Operations -----------------------------------------------------------------------------------------------------
   const find = (tasks, id) => tasks.find(each => each.id === id)
   const patch = (tasks, id, change) => tasks.map(each => each.id === id ? { ...each, ...change } : each)
-  const add = (tasks, id, text, now) => [...tasks, { id, text, state: 'todo', note: '', by: '', createdAt: now, stateAt: now, updatedAt: now }]
-  const setState = (tasks, id, state, by, now) => patch(tasks, id, { state, by, stateAt: now, updatedAt: now })
+  const add = (tasks, id, text, now) => [...tasks, { id, text, state: 'todo', note: '', by: '', owner: '', createdAt: now, stateAt: now, updatedAt: now }]
+  const setState = (tasks, id, state, by, now, owner = '') => patch(tasks, id, { state, by, owner, stateAt: now, updatedAt: now })
   const setText = (tasks, id, text, now) => patch(tasks, id, { text, updatedAt: now })
   const setNote = (tasks, id, note, now) => patch(tasks, id, { note, updatedAt: now })
   const matches = (task, filter) => filter === 'all' || (filter === 'done') === (task.state === 'done')
@@ -109,23 +111,39 @@
     if (typeof note !== 'string') return bad
     return note.length > NOTE ? { code: 'tasks_note_too_long' } : { request: { op, id, note: cleanNote(note) } }
   }
-  // { tasks, id } or { code, id }. Starting what another one is already doing is refused: two agents that read the same
-  // `next` must not both take it.
-  function apply(tasks, request, by, now, freshId) {
+  // Is this task in progress with this agent? By id: conversations of one card share its name, and a card can be renamed.
+  // A task stored without an owner goes by the name, and who matches becomes the owner in the same change; one the person
+  // started has no owner either and matches no agent, as none signs "você".
+  const holds = (task, from) => task.owner ? task.owner === from.id : task.by === from.name
+  // { tasks, id } or { code, id }, for a message of the agent `from` { id, name }. Only who is doing a task changes it
+  // while it is in progress: two agents that read the same `next` must not both take it, and one that lost the task must
+  // not finish it for the next one.
+  function apply(tasks, request, from, now, freshId) {
     const { op, id } = request
     if (op === 'add') return tasks.length >= MAX_TASKS ? { code: 'tasks_full', id: null } : { tasks: add(tasks, freshId, request.text, now), id: freshId }
     const task = find(tasks, id)
     if (!task) return { code: 'tasks_not_found', id }
-    if (op === 'note') return { tasks: setNote(tasks, id, request.note, now), id }
-    if (op === 'reopen') return { tasks: task.state === 'todo' ? tasks : setState(tasks, id, 'todo', by, now), id }
+    const doing = task.state === 'doing'
+    if (doing && !holds(task, from)) return { code: op === 'start' ? 'tasks_already_started' : 'tasks_not_owner', id }
+    if (op === 'note') return { tasks: setNote(doing ? patch(tasks, id, { owner: from.id }) : tasks, id, request.note, now), id }
+    if (op === 'reopen') return { tasks: task.state === 'todo' ? tasks : setState(tasks, id, 'todo', from.name, now), id }
     if (task.state === 'done') return { code: 'tasks_already_done', id }
     if (op === 'start') {
-      if (task.state === 'doing') return task.by === by ? { tasks, id } : { code: 'tasks_already_started', id }
-      return { tasks: setState(tasks, id, 'doing', by, now), id }
+      if (doing) return { tasks: task.owner ? tasks : patch(tasks, id, { owner: from.id, updatedAt: now }), id }
+      return { tasks: setState(tasks, id, 'doing', from.name, now, from.id), id }
     }
-    const done = setState(tasks, id, 'done', by, now)
+    // To do but signed: it was given back, and may already be promised to another agent. A done that comes now can be a
+    // late one of the round that was cancelled, so it takes a new start first.
+    if (!doing && task.by) return { code: 'tasks_not_owner', id }
+    const done = setState(tasks, id, 'done', from.name, now, from.id)
     return { tasks: request.note ? setNote(done, id, request.note, now) : done, id }
   }
+  // What a refused agent reads beside the code, when the code alone does not say what to do next.
+  const REFUSALS = {
+    tasks_already_started: 'Outro agente, outra conversa ou a pessoa já está com esta tarefa. Não a faça: leia next de novo.',
+    tasks_not_owner: 'Esta tarefa não está mais com você: foi devolvida à lista ou está com outro. Nada mudou. Não repita o pedido; leia tasks e só continue se a pessoa pedir e o seu start for aceito.'
+  }
+  const refusal = code => REFUSALS[code] || ''
 
   // ---- What agents read -----------------------------------------------------------------------------------------------
   const iso = at => at ? new Date(at).toISOString() : null
@@ -190,10 +208,16 @@
     const day = at.toDateString() === new Date(now).toDateString() ? '' : p(at.getDate()) + '/' + p(at.getMonth() + 1) + ' '
     return verb + ' por ' + task.by + ' · ' + day + p(at.getHours()) + ':' + p(at.getMinutes())
   }
+  // How long a task has been in progress, so one that was left behind shows.
+  function standing(task, now) {
+    if (task.state !== 'doing' || !task.stateAt) return ''
+    const minutes = Math.floor(Math.max(0, now - task.stateAt) / 60000), hours = Math.floor(minutes / 60)
+    return 'em andamento há ' + (minutes < 1 ? 'menos de 1 min' : hours < 1 ? minutes + ' min' : hours < 48 ? hours + ' h' : Math.floor(hours / 24) + ' dias')
+  }
   const code = error => String(error && error.message || error).match(/component_[a-z_]+/)?.[0] || ''
 
   globalThis.TasksModel = Object.freeze({
     STATES, ME, MAX_TASKS, TEXT, NOTE, BUDGET, MAX_REQUESTS, DISPATCH_BYTES, bytes, cut, cleanText, cleanNote, parseTasks, pack, partKeys, merge, find, add, setState, setText, setNote,
-    matches, move, newId, parseRequest, apply, counts, statusValue, tasksValue, nextValue, requestsValue, dispatchText, dispatchOutcome, summary, changedBy, code
+    matches, move, newId, parseRequest, apply, refusal, agentId, counts, statusValue, tasksValue, nextValue, requestsValue, dispatchText, dispatchOutcome, summary, changedBy, standing, code
   })
 })()

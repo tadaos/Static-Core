@@ -6,6 +6,7 @@ import { missingSummary, takeFreshComponent } from './component-fresh'
 import type { ComponentStatus } from '../../../packages/protocol'
 import { api } from '../api'
 import { ComponentDialog, capabilityLabel, type ComponentDialogTab } from '../menus/ComponentGrants'
+import { askText } from '../menus/action-grants-view'
 import { studioErrorMessage } from '../studio/files'
 import { cardIndicators } from '../menus/component-exposed'
 import { CardTitle } from '../card-title'
@@ -36,7 +37,8 @@ const SWITCH_ERRORS: Record<string, string> = {
 }
 const switchError = (error: unknown) => SWITCH_ERRORS[clean(error).match(/\bcomponent_[a-z_]+/)?.[0] ?? ''] ?? 'A troca falhou; o card continua como estava.'
 type Phase = 'reserving' | 'loading' | 'connected' | 'error' | 'manifest' | 'disconnected'
-const PHASES: Record<Phase, string> = { reserving: 'Abrindo…', loading: 'Conectando…', connected: 'Conectado', error: 'Falhou', manifest: 'Manifesto mudou', disconnected: 'Desconectado' }
+// The page's state, never a link to an agent: Conectado would read as connected to the AI.
+const PHASES: Record<Phase, string> = { reserving: 'Abrindo…', loading: 'Carregando…', connected: 'Pronto', error: 'Falhou', manifest: 'Manifesto mudou', disconnected: 'Desconectado' }
 const TONES: Record<Phase, string> = { reserving: 'progress', loading: 'progress', connected: 'ok', error: 'error', manifest: 'warn', disconnected: 'muted' }
 
 // A custom component (§6.4, B2 part 1): its package's page in a sandboxed iframe (scripts only, an opaque origin), from
@@ -201,7 +203,7 @@ export function ComponentBody({ id, data, dropTarget, ports, active = true }: Ca
     {problem && <p className="card-hint" role="status">{problem}<button className="nodrag" onClick={() => setAttempt(value => value + 1)}>Recarregar</button>
       {phase === 'error' && recordedOrigin && context.switchComponent && <button className="nodrag" title={`Volta a usar ${recordedOrigin}`} onClick={() => ask({ id: recordedOrigin, name: recordedOrigin }, true)}>Voltar ao original</button>}</p>}
     {lacking && <p className="card-hint" role="status">{lacking.text}<button className="nodrag" onClick={() => openDialog(lacking.tab)}>Configurar</button></p>}
-    {!problem && status && undecided.length > 0 && <p className="card-hint" role="status">Este componente pede acesso a: {undecided.map(grant => capabilityLabel(grant.capability)).join(', ')}.<button className="nodrag" onClick={() => openDialog('grants')}>Revisar</button></p>}
+    {!problem && status && undecided.length > 0 && <p className="card-hint" role="status">{askText(status.grants, capabilityLabel)}<button className="nodrag" onClick={() => openDialog('grants')}>Revisar</button></p>}
     {dialog && componentId && createPortal(<div className="nokey nodrag nowheel"><ComponentDialog workspaceId={workspaceId} componentId={componentId} name={dialog.status?.name ?? title} tab={dialog.tab}
       card={dialog.status ? { nodeId: id, initial: dialog.status } : undefined} node={id} onClose={() => { setDialog(null); readStatus(); setMissingRead(value => value + 1) }}/></div>, document.body)}
     {switching && createPortal(<div className="nokey nodrag nowheel"><Modal label={switching.back ? 'Voltar ao original' : 'Usar cópia'} onClose={() => setSwitching(null)} onSubmit={confirmSwitch}>

@@ -5,6 +5,8 @@ import { api } from '../api'
 import { ipcMessage } from '../card-title'
 import { engine } from './client'
 import { conversationStates, type ConversationState } from './model'
+import { stillRunning, terminalsInUse } from './terminal-text'
+import { keys, typed } from './typed'
 
 // Contrato 6.10: the conversations as the interface uses them. The records are main's (api.conversations and what it
 // sends on each change); what each one is doing comes from the engine's state (engine/client).
@@ -26,8 +28,9 @@ const views = (rows: Conversation[]): ConversationView[] => {
 async function interrupt(id: string) {
   const { engineAgent: agent } = find(id)
   if (!['working', 'waiting'].includes(views([find(id)])[0].state)) return
-  const stop = () => engine.command({ type: 'turn.interrupt', agent, hold: true, tasks: true })
+  const stop = () => engine.command({ type: 'turn.interrupt', agent, hold: true, tasks: true }), left = stillRunning(terminalsInUse(engine.view().state, agent))
   await stop()
+  if (left) typed.set(keys.notice(agent), left)
   const tasks = [...engine.view().state.tasks.values()].filter(task => task.from === agent && task.status === 'running')
   // One that ended meanwhile is refused. The end of a task wakes who asked for it: that turn is stopped too.
   if (tasks.length) { await Promise.allSettled(tasks.map(task => engine.command({ type: 'task.cancel', taskId: task.id }))); await stop() }

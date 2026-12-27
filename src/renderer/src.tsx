@@ -385,7 +385,18 @@ function App() {
         const layout = layouts.get(workspaceId)
         return layout ? layout.nodes.filter(node => node.type === 'agent').map(node => ({ id: node.id, title: String(node.data.title), linked: connected(layout, nodeId, node.id) })) : []
       },
-      linkAgent: connect, createAgent: addLinkedAgent
+      linkAgent: connect, createAgent: addLinkedAgent,
+      // The text first, in its own record (a layout save never carries it): a refused one leaves no empty card. Named by its
+      // first line, as main names a note an agent creates.
+      saveAsNote: async (nodeId, text) => {
+        const id = crypto.randomUUID(), { revision } = await api.saveNote(workspaceId, id, text, 0).catch(error => { throw new Error(ipcMessage(error)) })
+        const layout = layouts.get(workspaceId)
+        if (!layout) return
+        const { x, y, width, height } = besideCard(layout, nodeId, { width: 320, height: 240 })
+        const name = (text.split('\n').find(line => /[\p{L}\p{N}]/u.test(line)) ?? '').replace(/^[\s#>*+-]+/, '').replace(/[*_`]/g, '').trim().slice(0, 60) || 'Nota'
+        const node: CanvasNode = { id, type: 'note', schemaVersion: 1, position: { x, y }, width, height, data: { title: freeName(layout, name), content: text, revision } }
+        updateIn(workspaceId, { ...layout, nodes: [...layout.nodes, node] })
+      }
     }
     const create = (tool: string, area: Area, cancelled?: () => void) => {
       if (tool.startsWith('component:')) return void addComponent(tool.slice('component:'.length), area)
@@ -425,7 +436,7 @@ function App() {
           <Canvas workspace={workspace.id} layout={workspace.layout} onChange={change} connect={connect} create={create} startWithFile={startWithFile}/>
           {options?.workspaceId === workspace.id && workspace.id === active && <CardOptions target={options} workspaceCwd={workspace.cwd} layouts={layouts} warn={setError} addAgent={addAgent} onCreated={node => { made.current = options; if (options.linkTo) connect(options.linkTo, node); if ('cwd' in options) reveal(workspace.id, node) }}
             onClose={() => { if ('area' in options && made.current !== options) options.cancelled?.(); setOptions(null) }}/>}
-          <div className="canvas-hint">Cards conectados interagem livremente; remova a conexão em Conexões, no menu do card · Ctrl+clique ou Shift+arrastar seleciona vários</div>
+          <div className="canvas-hint">Arraste da bolinha na lateral de um card até outro para conectá-los: a IA só enxerga os cards ligados ao dela · Ctrl+clique ou Shift+arrastar seleciona vários</div>
         </Context.Provider>
       </div>
     }) : <div className="empty"><h2>Peça à IA para trabalhar com os seus arquivos</h2><p>Abra planilhas e documentos ao lado da IA e peça para ela ler, resumir ou comentar.</p>

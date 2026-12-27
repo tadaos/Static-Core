@@ -5,9 +5,9 @@ import { ComponentManifest } from '../../../packages/protocol/components'
 
 // The factory component's pure rules (components/usage/format.js, a classic script that sets globalThis.UsageFormat).
 type Format = {
-  level(p: number): string; remaining(p: number): number; near(p: unknown): boolean; ringLabel(w: unknown): string
+  level(p: number): string; used(p: number): number; alert(p: unknown): string; ringLabel(w: unknown): string
   reset(at: string | null, now: number): string; ago(at: string | null, now: number): string
-  notice(p: unknown): { tone: string; text: string } | null; latest(ps: unknown[]): string | null
+  notice(p: unknown, now?: number): { tone: string; text: string } | null; latest(ps: unknown[]): string | null
   sparkPaths(points: unknown[]): string[]; bars(items: unknown[]): { absent: boolean; partial: boolean; height: number }[]
   collecting(history: unknown): string; dayLabel(day: unknown): string
 }
@@ -33,15 +33,33 @@ describe('components/usage', () => {
   })
   it('thresholds 60/85 and "perto do limite" only where plan limits apply', () => {
     expect([F.level(59), F.level(60), F.level(84), F.level(85)]).toEqual(['', 'mid', 'mid', 'hi'])
-    const hot = [{ id: 'w', kind: 'session', usedPercent: 90, resetsAt: null, durationSeconds: null }]
-    expect(F.near(provider({ windows: hot }))).toBe(true)
-    expect(F.near(provider({ windows: hot, limitsApply: false }))).toBe(false)
+    const at = (usedPercent: number) => [{ id: 'w', kind: 'session', usedPercent, resetsAt: null, durationSeconds: null }]
+    expect([84, 85, 99, 100, 120].map(p => F.alert(provider({ windows: at(p) })))).toEqual(['', 'perto do limite', 'perto do limite', 'limite atingido', 'limite atingido'])
+    expect(F.alert(provider({ windows: at(100), limitsApply: false }))).toBe('')
   })
-  it('the ring shows what is left, never below zero', () => {
-    expect([0, 20, 99.6, 100, 130].map(F.remaining)).toEqual([100, 80, 0, 0, 0])
+  it('the ring shows what was used, from 0 to 100', () => {
+    expect([-1, 0, 20.4, 100, 130].map(F.used)).toEqual([0, 0, 20, 100, 100])
   })
-  it('ring labels come from the kind, an extra one from the source', () => {
-    expect([F.ringLabel({ kind: 'session' }), F.ringLabel({ kind: 'weekly' }), F.ringLabel({ kind: 'extra', label: 'Fable' })]).toEqual(['sessão', 'semana', 'Fable'])
+  it('ring labels say how long the window is, an extra one comes from the source', () => {
+    const label = (kind: string, durationSeconds: number | null) => F.ringLabel({ kind, durationSeconds })
+    expect([label('session', 18000), label('session', 3600), label('session', null)]).toEqual(['5 horas (sessão)', '1 hora (sessão)', 'sessão'])
+    expect([label('weekly', 604800), label('weekly', 30 * 86400), label('weekly', null)]).toEqual(['7 dias (semana)', '30 dias', 'semana'])
+    expect(F.ringLabel({ kind: 'extra', label: 'Fable' })).toBe('Fable')
+  })
+  it('at the limit the notice says which window and when the agent answers again', () => {
+    const day = new Date(2026, 10, 15, 10, 0).getTime(), iso = (hours: number) => new Date(day + hours * 3600e3).toISOString()
+    const session = (resetsAt: string | null) => ({ kind: 'session', usedPercent: 100, resetsAt, durationSeconds: 18000 })
+    const week = { kind: 'weekly', usedPercent: 100, resetsAt: iso(48), durationSeconds: 604800 }, extra = { kind: 'extra', label: 'Fable', usedPercent: 100, resetsAt: null }
+    const text = (windows: unknown[], over = {}) => F.notice(provider({ windows, ...over }), day)?.text
+    expect(text([session(iso(2))])).toBe('Limite atingido: 5 horas (sessão). O agente volta a responder às 12:00.')
+    expect(text([session(iso(2)), week, extra])).toBe('Limite atingido: 5 horas (sessão) e 7 dias (semana). O agente volta a responder ter 10:00.')
+    expect(text([{ ...week, resetsAt: iso(24 * 9) }])).toMatch(/ 24\/11 às 10:00\.$/)
+    expect(text([session(null), week])).toMatch(/quando a janela renovar\.$/)
+    expect(text([session(iso(-1))])).toMatch(/já passou: use varrer para conferir\.$/)
+    expect(text([extra])).toBe('Limite atingido: Fable. Volta a responder quando a janela renovar.')
+    expect(text([session(iso(2))], { state: 'stale', error: 'timeout' })).toMatch(/às 12:00\. Desatualizado: /)
+    expect(text([session(iso(2))], { limitsApply: false })).toBe('API, sem limite de plano.')
+    expect(text([{ ...session(iso(2)), usedPercent: 99 }])).toBeUndefined()
   })
   it('reset countdown under a day, weekday and time beyond; "atualizado há" from sampledAt', () => {
     expect(F.reset(new Date(now + 2 * 3600e3 + 5 * 60e3).toISOString(), now)).toBe('reseta em 2h 05m')

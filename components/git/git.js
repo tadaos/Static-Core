@@ -365,6 +365,8 @@ function fileList(host, groups, selected, onPick, keyOf, seen = () => false) {
     if (!group.entries.length && !group.total) continue
     const head = el('div', 'gh', group.label + ' ')
     head.append(el('span', 'c', '(' + group.total + ')'))
+    if (group.short) head.append(' · ' + group.short)
+    if (group.hint) head.title = group.hint
     host.append(head)
     for (const entry of group.entries) {
       const key = keyOf(group.key, entry)
@@ -384,7 +386,7 @@ function fileList(host, groups, selected, onPick, keyOf, seen = () => false) {
 const changeKey = (group, entry) => group + ':' + entry.id
 // The groups of the current scope, and the entry a selection names in them.
 function groupsNow() {
-  if (S.scope === 'work') return M.GROUPS.map(group => ({ key: group.key, label: group.label, entries: S.status[group.key], total: S.status.counts[group.key] }))
+  if (S.scope === 'work') return M.GROUPS.map(group => ({ ...group, entries: S.status[group.key], total: S.status.counts[group.key] }))
   const files = S.base.files || []
   return [{ key: 'base', label: 'Desde ' + M.baseLabel(S.base.ref), entries: files, total: files.length + (S.base.truncated ? 1 : 0) }]
 }
@@ -933,6 +935,10 @@ function render() {
   const ok = S.phase === 'ok' && S.status
   $('branch').textContent = ok ? M.branchText(S.status) : 'Git'
   $('sync').textContent = ok ? M.syncText(S.status) : ''
+  $('sync').title = ok ? M.hintText(M.syncHint(S.status)) : ''
+  $('op').title = ok ? M.hintText(M.operationHint(S.status)) : ''
+  const hint = ok ? M.headerHint(S.status) : ''
+  $('hint').hidden = !hint; $('hint').textContent = hint; $('hint').className = 'hint' + (ok && S.status.operation ? ' op' : '')
   const op = ok ? M.operationText(S.status) : ''
   $('op').hidden = !op; $('op').textContent = op
   $('status').textContent = statusText()

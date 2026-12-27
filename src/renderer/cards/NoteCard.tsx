@@ -4,7 +4,8 @@ import type { NodeProps } from '@xyflow/react'
 import type { DesktopApi } from '../../../packages/protocol'
 import { api } from '../api'
 import { beforeClose } from '../before-close'
-import { CardTitle } from '../card-title'
+import { CardTitle, ipcMessage } from '../card-title'
+import { mergeNote, NOTE_LIMIT, noteChange, type NoteChoice, type NoteVersion } from '../note-layout'
 import { useCardMenu } from '../menus/CardToolbar'
 import type { MenuEntry } from '../menus/ContextMenu'
 import { CardHeader, Context, Ports, Shield, useDropTarget, type CardBodyProps } from './context'
@@ -15,7 +16,8 @@ export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBod
   const [revision, setRevision] = useState(Number(data.revision ?? 0))
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
-  const [conflict, setConflict] = useState(false)
+  const [failed, setFailed] = useState('')
+  const [changed, setChanged] = useState<NoteVersion | null>(null)
   const [renaming, setRenaming] = useState(false)
   // K1: Ler (rendered Markdown) or Editar (the textarea). A note with text opens in Ler, an empty one in Editar; the
   // choice is the note's own (data.mode). The first click only activates the card (A2a), never changes the mode.
@@ -33,28 +35,64 @@ export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBod
     else if (!field.current.closest('.card')?.contains(document.activeElement)) field.current.focus()
   }, [active, mode])
   // Saved by itself (D21, like the Maestri): 500 ms after the last key and when the note loses the focus; one save at a
-  // time, the last text wins. A revision conflict stops it until Ler revisão atual.
+  // time, the last text wins. A version from outside over unsaved text (`changed`) stops it until the person chooses.
   const textRef = useRef(text); textRef.current = text
   const revisionRef = useRef(revision); revisionRef.current = revision
   const savedText = useRef(text), chain = useRef(Promise.resolve()), timer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const conflictRef = useRef(false); conflictRef.current = conflict
+  const changedRef = useRef<NoteVersion | null>(null), sent = useRef<NoteVersion | null>(null)
+  const putChanged = (next: NoteVersion | null) => { changedRef.current = next; setChanged(next) }
   const savingRef = useRef(false)
   const save = () => { clearTimeout(timer.current); chain.current = chain.current.then(async () => {
-    const content = textRef.current
-    if (content === savedText.current || conflictRef.current) return
-    savingRef.current = true; setSaving(true)
-    try { const result = await api.saveNote(context.workspace, id, content, revisionRef.current); savedText.current = content; revisionRef.current = result.revision; setRevision(result.revision); context.noteSaved(id, content, result.revision); setMessage(''); setConflict(false) }
-    catch (error) { setMessage(String(error)); conflictRef.current = true; setConflict(true) }
-    finally { savingRef.current = false; setSaving(false) }
+    const content = textRef.current, base = revisionRef.current
+    if (changedRef.current) return
+    if (content === savedText.current) { setFailed(''); return }
+    if (content.length > NOTE_LIMIT) { setFailed('A nota passou de 65.536 caracteres e não foi salva. Apague um trecho.'); return }
+    savingRef.current = true; setSaving(true); sent.current = { content, revision: base }
+    try {
+      const result = await api.saveNote(context.workspace, id, content, base)
+      setMessage(''); setFailed('')
+      if (result.revision > revisionRef.current) { savedText.current = content; revisionRef.current = result.revision; setRevision(result.revision); context.noteSaved(id, content, result.revision) }
+    } catch (error) {
+      // Written by someone else meanwhile: that version is read (its event may still be on its way) and offered.
+      if (/Conflito de revisão/.test(String(error))) await readSaved(base)
+      else setFailed(`A nota não foi salva: ${ipcMessage(error)}`)
+    } finally {
+      savingRef.current = false; setSaving(false); sent.current = null
+      // What this save settled may leave nothing to choose.
+      const waiting = changedRef.current
+      if (waiting) { putChanged(null); receive(waiting) }
+    }
   }) }
+  const readSaved = async (base: number) => {
+    try {
+      const saved = (await api.workspaces()).find(w => w.id === context.workspace)?.layout.nodes.find(n => n.id === id)
+      if (!saved) throw new Error('a nota não existe mais neste projeto')
+      sent.current = null
+      receive({ content: String(saved.data.content ?? ''), revision: Number(saved.data.revision ?? 0) })
+      if (!changedRef.current && revisionRef.current === base) throw new Error('não foi possível ler a versão atual')
+      setMessage(''); setFailed('')
+      if (!changedRef.current) save()
+    } catch (error) { setFailed(`A nota não foi salva: ${ipcMessage(error)}`) }
+  }
   const edit = (value: string) => { setText(value); clearTimeout(timer.current); timer.current = setTimeout(save, 500) }
-  // The app closing waits for what was typed and for a save on its way, also of a note that just left the screen.
+  // The person's choice, over the newest version seen: it becomes the base and the text goes through the same save.
+  const choose = (choice: NoteChoice) => {
+    const theirs = changedRef.current, next = theirs && mergeNote(choice, textRef.current, theirs.content)
+    if (!theirs || next === null) return
+    putChanged(null); savedText.current = theirs.content; revisionRef.current = theirs.revision; setRevision(theirs.revision)
+    textRef.current = next; setText(next); setMessage(''); setFailed(''); save()
+  }
+  // The app closing waits for what was typed and for a save on its way, also of a note that just left the screen. A
+  // choice still open then keeps both texts (when they fit).
   useEffect(() => {
-    const forget = beforeClose(() => { save(); return chain.current })
-    return () => { clearTimeout(timer.current); if (textRef.current !== savedText.current) save(); void chain.current.finally(forget) }
+    const settle = async () => { let last; do { last = chain.current; await last } while (last !== chain.current) }
+    const flush = async () => { save(); await settle(); if (changedRef.current) { choose('both'); await settle() } }
+    const forget = beforeClose(flush)
+    return () => { clearTimeout(timer.current); void flush().finally(forget) }
   }, [])
-  // A write from outside (the note_write tool, D22) replaces the text when nothing here is waiting to be saved. The main
-  // process announces it on note:changed (onNoteChanged); a newer revision in the card's data is taken the same way.
+  // A write from outside (the note_write tool, D22) replaces the text when nothing here is waiting to be saved; else the
+  // band offers it (noteChange). The main process announces it on note:changed (onNoteChanged); a newer revision in the
+  // card's data is taken the same way.
   const scroll = useRef<{ top: number; atEnd: boolean } | null>(null)
   useLayoutEffect(() => {
     const body = reader.current, kept = scroll.current
@@ -64,7 +102,8 @@ export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBod
   // K3: a click on a task box flips only that marker of the text it was rendered from, through edit() and the same save
   // (revision CAS); refused in a conflict, while saving, or when the text or the revision changed since that render.
   const toggle = (shown: string, shownRevision: number, offset: number) => {
-    if (conflictRef.current || savingRef.current) { setMessage('Marcação recusada: a nota está salvando ou em conflito.'); return }
+    if (changedRef.current) { setMessage('Marcação recusada: escolha antes qual versão da nota fica.'); return }
+    if (savingRef.current) { setMessage('Marcação recusada: a nota está salvando; tente de novo.'); return }
     if (textRef.current !== shown || revisionRef.current !== shownRevision) { setMessage('Marcação recusada: a nota mudou; tente de novo.'); return }
     const next = toggleTask(shown, offset)
     if (next === null) { setMessage('Marcação recusada: o item não está mais nessa posição.'); return }
@@ -96,24 +135,23 @@ export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBod
   const rendered = useMemo(() => mode === 'read' ? renderNoteMarkdown(text, offset => toggle(text, revision, offset), openLink, noteImages) : null, [mode, text, revision, images])
   const toRead = () => { save(); setMode('read') }
   const toEdit = () => { caretToEnd.current = true; setMode('edit') }
-  const adopt = (content: string, next: number) => {
-    if (next <= revisionRef.current || textRef.current !== savedText.current) return
+  const receive = (version: NoteVersion) => {
+    if (changedRef.current && version.revision <= changedRef.current.revision) return
+    const { content, revision: next } = version
+    const verdict = noteChange({ text: textRef.current, saved: savedText.current, revision: revisionRef.current, sent: sent.current }, version)
+    if (verdict === 'ignore') return
+    if (verdict === 'ask') { putChanged(version); return }
+    putChanged(null)
     // In Ler the reading position survives the new text; at the end it stays at the end (a note agents append to).
     const body = reader.current
     if (body) scroll.current = { top: body.scrollTop, atEnd: body.scrollTop + body.clientHeight >= body.scrollHeight - 4 }
-    savedText.current = content; textRef.current = content; revisionRef.current = next; setText(content); setRevision(next); setConflict(false); setMessage('')
+    savedText.current = content; textRef.current = content; revisionRef.current = next; setText(content); setRevision(next); setFailed(''); setMessage('')
   }
-  useEffect(() => adopt(String(data.content ?? ''), Number(data.revision ?? 0)), [data.content, data.revision])
+  useEffect(() => receive({ content: String(data.content ?? ''), revision: Number(data.revision ?? 0) }), [data.content, data.revision])
   useEffect(() => (api as DesktopApi & { onNoteChanged?(callback: (change: { workspaceId: string; nodeId: string; content: string; revision: number }) => void): () => void }).onNoteChanged?.(change => {
-    if (change.workspaceId === context.workspace && change.nodeId === id) adopt(change.content, change.revision)
+    if (change.workspaceId === context.workspace && change.nodeId === id) receive({ content: change.content, revision: change.revision })
   }), [context.workspace, id])
-  const readCurrent = async () => {
-    try {
-      const rows = await api.workspaces()
-      const saved = rows.find(w => w.id === context.workspace)?.layout.nodes.find(n => n.id === id)
-      if (saved) { revisionRef.current = Number(saved.data.revision ?? 0); setRevision(revisionRef.current); conflictRef.current = false; setConflict(false); setMessage(`Salva no servidor: ${String(saved.data.content ?? '')}. Seu rascunho foi preservado; a próxima edição o salva por cima.`) }
-    } catch (error) { setMessage(String(error)) }
-  }
+  const joinable = changed !== null && mergeNote('both', text, changed.content) !== null
   const end = { label: 'Remover' as const, confirm: true, run: () => void context.remove(id) }
   // The right-click menu: the note's text first (Copiar conteúdo, as in the Maestri), then the card's actions.
   const textEntries = (): MenuEntry[] => [{ label: 'Copiar conteúdo', disabled: !text, onSelect: () => void navigator.clipboard.writeText(text).catch(() => {}) }]
@@ -121,14 +159,23 @@ export function NoteBody({ id, data, dropTarget, ports, active = true }: CardBod
   return <article className={`card note${dropTarget ? ' drop-target' : ''}`} data-color={typeof data.color === 'string' && data.color ? data.color : undefined}
     onContextMenu={event => menu.show(event, textEntries())}>
     {menu.element}
-    <CardHeader id={id} title={String(data.title)} actions={menu.actions}><span className="card-icon" aria-hidden>≡</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/> <button type="button" className="nodrag note-mode" aria-pressed={mode === 'edit'} title={mode === 'edit' ? 'Voltar a Ler (Esc)' : 'Editar (duplo clique no texto)'} onClick={() => mode === 'edit' ? toRead() : toEdit()}>{mode === 'edit' ? 'Ler' : 'Editar'}</button> <small className="card-state" title={conflict ? 'Conflito de revisão' : saving ? 'Salvando' : 'Salvo'}><i className={`state-dot tone-${conflict ? 'error' : saving ? 'progress' : 'ok'}`} aria-hidden/>r{revision}</small></CardHeader>{ports}
+    <CardHeader id={id} title={String(data.title)} actions={menu.actions}><span className="card-icon" aria-hidden>≡</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/> <button type="button" className="nodrag note-mode" aria-pressed={mode === 'edit'} title={mode === 'edit' ? 'Voltar a Ler (Esc)' : 'Editar (duplo clique no texto)'} onClick={() => mode === 'edit' ? toRead() : toEdit()}>{mode === 'edit' ? 'Ler' : 'Editar'}</button> <small className="card-state" title={changed ? 'Mudou enquanto você escrevia' : failed ? 'Não salva' : saving ? 'Salvando' : 'Salvo'}><i className={`state-dot tone-${changed || failed ? 'error' : saving ? 'progress' : 'ok'}`} aria-hidden/>r{revision}</small></CardHeader>{ports}
+    {changed && <div className="note-changed nodrag nowheel" role="alert">
+      <p><strong>Esta nota mudou enquanto você escrevia.</strong> O seu texto ainda não foi salvo.</p>
+      <details><summary>Ver a versão nova</summary><pre>{changed.content || '(vazia)'}</pre></details>
+      <div>
+        <button type="button" title="O seu texto não salvo é descartado" onClick={() => choose('theirs')}>Usar a versão nova</button>
+        <button type="button" title="O seu texto substitui a versão nova" onClick={() => choose('mine')}>Manter a minha</button>
+        <button type="button" disabled={!joinable} title={joinable ? 'A versão nova e, abaixo dela, o seu texto' : 'As duas juntas passam de 65.536 caracteres'} onClick={() => choose('both')}>Juntar as duas</button>
+      </div>
+    </div>}
     <div className="card-body">{mode === 'edit'
-      ? <textarea ref={field} className="nodrag nowheel" value={text} onChange={e => edit(e.target.value)} onBlur={save} placeholder="Nota em Markdown" aria-label="Conteúdo da nota"
+      ? <textarea ref={field} className="nodrag nowheel" value={text} onChange={e => edit(e.target.value)} onBlur={save} placeholder="Escreva aqui. Ligada a um agente de IA, ele também pode ler e escrever nesta nota." aria-label="Conteúdo da nota"
           onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); toRead() } }}/>
       : <div ref={reader} className="note-md nodrag nowheel" tabIndex={0} aria-label="Nota (leitura)" onDoubleClick={event => { event.stopPropagation(); toEdit() }}>
           {text ? rendered : <p className="note-md-empty">Nota vazia. Duplo clique para editar.</p>}
         </div>}<Shield active={active}/></div>
-    {(message || conflict) && <footer><small>{message}</small>{conflict && <button className="nodrag" onClick={() => void readCurrent()}>Ler revisão atual</button>}</footer>}
+    {(failed || message) && <footer><small>{failed || message}</small>{failed && <button className="nodrag" onClick={save}>Tentar de novo</button>}</footer>}
   </article>
 }
 export function NoteNode({ id, data, selected }: NodeProps) {

@@ -14,12 +14,13 @@ import { CardHeader, Context, Ports, Shield, useDropTarget, useVisible, type Car
 import type { Conversation, ConversationPatch } from '../../../packages/protocol/conversations'
 import { WorktreeBadge } from '../worktrees'
 import { teaches } from '../engine/agent-start'
+import { stillRunning, terminalsInUse } from '../engine/terminal-text'
 import { AgentChoices, AgentRole } from './AgentChoices'
 import { useOnScreen } from './on-screen'
 import { renderNoteMarkdown } from './note-markdown'
 import { api } from '../api'
 
-const STATES: Record<ActivityState, [tone: string, label: string]> = { unknown: ['muted', 'Desconhecido'], starting: ['progress', 'Preparando'], ready: ['ok', 'Pronto'], working: ['progress', 'Trabalhando'], waiting: ['warn', 'Esperando você'], done: ['ok', 'Terminou'], failed: ['error', 'Falhou'], interrupted: ['error', 'Interrompido'] }
+const STATES: Record<ActivityState, [tone: string, label: string]> = { unknown: ['muted', 'Sem conexão'], starting: ['progress', 'Preparando'], ready: ['ok', 'Pronto'], working: ['progress', 'Trabalhando'], waiting: ['warn', 'Esperando você'], done: ['ok', 'Terminou'], failed: ['error', 'Falhou'], interrupted: ['error', 'Interrompido'] }
 const TONES: Record<DelegationState, string> = { queued: 'progress', working: 'progress', waiting: 'warn', completed: 'ok', failed: 'error', interrupted: 'error', cancelled: 'error' }
 const LINEAGE_TONES: Record<LineageState, string> = { ...TONES, removed: 'muted' }
 const DECISIONS: Record<ApprovalDecision['type'], string> = { accept: 'permitido', acceptForSession: 'permitido nesta sessão', decline: 'negado', cancel: 'negado, agente parado' }
@@ -39,9 +40,19 @@ const Markdown = memo(function Markdown({ text }: { text: string }) {
   const drawn = useMemo(() => renderNoteMarkdown(text, undefined, url => {
     const fail = (why: string) => report.current(`Link não aberto: ${why}`)
     api.openNoteLink(url).then(result => { if (!result.ok) fail(result.reason) }, problem => fail(String(problem)))
-  }), [text])
+  }, undefined, code => <CodeBlock text={code}/>), [text])
   return <div className="note-md agent-md">{drawn}</div>
 })
+function CodeBlock({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false)
+  useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 2000); return () => clearTimeout(timer) }, [copied])
+  return <div className="agent-code-block"><pre><code>{text}</code></pre><button type="button" className="nodrag" onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true), () => {})}>{copied ? 'Copiado' : 'Copiar'}</button></div>
+}
+// Keeps what the agent said in a note beside the card.
+function SaveNote({ save }: { save(): Promise<boolean> }) {
+  const [state, setState] = useState<'saving' | 'saved' | null>(null)
+  return <button type="button" className="agent-save-note nodrag" disabled={state !== null} title="Cria uma nota com esta resposta ao lado do card" onClick={() => { setState('saving'); void save().then(done => setState(done ? 'saved' : null)) }}>{state === 'saved' ? 'Salva em nota' : 'Salvar em nota'}</button>
+}
 
 // Tool calls in one line, what they gave only on a closer look (drawn only then); a call that failed is always open.
 // waiting: the agent stopped for the person, so what has no result yet is not running.
@@ -457,7 +468,9 @@ function AgentConversation({ id, data, active, config, card, linesOpen, setLines
   const running = work.filter(row => row.task.status === 'running'), natives = nativeSubagents(view.state, name, entries), going = running.length + natives.length
   const stoppable = busy || running.some(row => row.from === name)
   const interrupt = () => {
-    if (busy) run({ type: 'turn.interrupt', agent: name, tasks: true })
+    // Read before: the interruption ends the calls.
+    const left = stillRunning(terminalsInUse(view.state, name))
+    if (busy) attempt(engine.command({ type: 'turn.interrupt', agent: name, tasks: true }).then(() => { if (left) typed.set(keys.notice(name), left) }))
     else for (const row of running) if (row.from === name) run({ type: 'task.cancel', taskId: row.task.id })
   }
   // No confirmation here: closing deletes nothing, and context.remove asks by itself when a conversation is working or waiting.
@@ -485,7 +498,8 @@ function AgentConversation({ id, data, active, config, card, linesOpen, setLines
         {entry.answer !== undefined && <div className="agent-answer"><small>Resposta</small><Markdown text={entry.answer}/></div>}
         {entry.failed !== undefined && <small className="agent-failed">Sem resposta: {oneLine(entry.failed, 200)}</small>}
       </div>
-      case 'said': return <div key={entry.key} className="agent-row said">{entry.toUser && <small>para você</small>}<Markdown text={entry.text}/></div>
+      case 'said': return <div key={entry.key} className="agent-row said">{entry.toUser && <small>para você</small>}<Markdown text={entry.text}/>
+        {context.saveAsNote && entry.text.trim() && <SaveNote save={() => context.saveAsNote!(id, entry.text).then(() => true, error => { context.error(`A nota não foi criada: ${why(error)}`); return false })}/>}</div>
       case 'plan': return <div key={entry.key} className="agent-row said plan"><small>Plano</small><Markdown text={entry.text}/></div>
       case 'reasoning': return <div key={entry.key} className="agent-row reasoning"><small>Raciocínio</small><Markdown text={entry.text}/></div>
       case 'notice': return <p key={entry.key} className={`agent-row notice ${entry.level}`}>{entry.text}</p>
@@ -584,7 +598,12 @@ function AgentConversation({ id, data, active, config, card, linesOpen, setLines
   }
   // What still runs is shown with the current conversation, whichever started it.
   const current = lines.filter(entry => entry.running || !entry.earlier), earlier = lines.filter(entry => !entry.running && entry.earlier)
-  return <div className="agent-shown" onContextMenu={event => menu.show(event, entriesMenu)}>
+  // Copiar first, for what is selected in the conversation.
+  const copyEntries = (within: Element): MenuEntry[] => {
+    const selection = window.getSelection(), text = selection && !selection.isCollapsed && within.contains(selection.anchorNode) ? selection.toString() : ''
+    return text ? [{ label: 'Copiar', onSelect: () => void navigator.clipboard.writeText(text).catch(() => {}) }] : []
+  }
+  return <div className="agent-shown" onContextMenu={event => menu.show(event, [...copyEntries(event.currentTarget), ...entriesMenu])}>
     {menu.element}
     <CardHeader id={id} title={String(data.title)} actions={menu.actions}><span className="card-icon" aria-hidden>✦</span><CardTitle title={String(data.title)} editing={renaming} onEditing={setRenaming} onRename={title => context.rename(id, title)}/>
       <WorktreeBadge workspace={context.workspace} cwd={config?.cwd}/><small className="card-state"><i className={`state-dot tone-${tone}`} aria-hidden/>{label}{config && ` · ${config.adapter}${config.model ? ` ${config.model}` : ''}`}</small>

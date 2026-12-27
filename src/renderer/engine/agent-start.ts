@@ -27,20 +27,28 @@ export const typesUnasked = ({ adapter, options }: AgentStart) => adapter === 'c
 // The way of working is part of the role, the agent's one lasting instruction: "Ensina" is this text in it, which the
 // person may change. Its first line is what tells a role that teaches.
 export const TEACH = `Jeito de trabalhar: ensina.
+- Diante de uma dúvida ou de um problema, dê uma pista só e encerre o turno. Mostre a solução apenas se a pessoa pedir.
+- Numa tarefa de código, pergunte antes que parte a pessoa quer escrever, e comente o que ela escrever.
+- Antes de agir, diga em poucas palavras o que vai fazer e por quê; depois, o que mudou, em linguagem simples.
+- Sem permissão para alterar arquivos, explique o que mudaria e onde.
+- Termine com uma pergunta curta só quando tiver aparecido um conceito novo.
+- Isto vale para a pessoa. A outro agente, responda direto.`
+// The texts of earlier versions, which cards made with them still have.
+export const OLD_TEACH = [`Jeito de trabalhar: ensina.
 - Antes de agir, explique em poucas palavras o que vai fazer e por quê.
 - Diante de uma dúvida ou de um problema, dê uma pista antes da resposta pronta.
 - Se a pessoa quiser escrever o código ou o texto, deixe que ela escreva e comente o resultado.
 - Depois de mudar algo, diga o que mudou e por quê, em linguagem simples.
 - Termine com uma pergunta curta para conferir se ficou claro.
-- Isto vale para a pessoa. A outro agente, responda direto.`
+- Isto vale para a pessoa. A outro agente, responda direto.`]
 export const teaches = (role: string | undefined) => /^Jeito de trabalhar: ensina\b/im.test(role ?? '')
 // Below what the person wrote, which stays.
 export const withTeaching = (role: string) => [role.trim(), TEACH].filter(Boolean).join('\n\n')
 // The role without that text; undefined when the person changed it, so nobody can tell which part is theirs.
 export function withoutTeaching(role: string): string | undefined {
-  const at = role.indexOf(TEACH)
-  if (at < 0) return undefined
-  const rest = [role.slice(0, at).trim(), role.slice(at + TEACH.length).trim()].filter(Boolean).join('\n\n')
+  const text = [TEACH, ...OLD_TEACH].find(text => role.includes(text))
+  if (!text) return undefined
+  const at = role.indexOf(text), rest = [role.slice(0, at).trim(), role.slice(at + text.length).trim()].filter(Boolean).join('\n\n')
   return teaches(rest) ? undefined : rest
 }
 const named = (models: AgentModel[], name: string) => models.find(model => model.id === name || model.aliases?.includes(name))

@@ -17,7 +17,8 @@ class Budget extends Error {}
 export type NoteImageState = { loading?: boolean; dataUrl?: string; error?: string }
 export type NoteImages = { state(url: string): NoteImageState | undefined; show(url: string): void; hide(url: string): void }
 export const imageDataUrl = (value: unknown): value is string => typeof value === 'string' && /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]*={0,2}$/.test(value)
-export function renderNoteMarkdown(text: string, onToggle?: (offset: number) => void, onOpenLink?: (href: string) => void, images?: NoteImages): ReactNode {
+// code: draws a code block in place of the plain one (an agent's answer adds Copiar; a note has none).
+export function renderNoteMarkdown(text: string, onToggle?: (offset: number) => void, onOpenLink?: (href: string) => void, images?: NoteImages, code?: (text: string) => ReactNode): ReactNode {
   if (text.length > MAX_NOTE_CHARS || tableBound(text) > MAX_NODES) return plain(text)
   try {
     const tokens = marked.lexer(text, { gfm: true })
@@ -80,7 +81,7 @@ export function renderNoteMarkdown(text: string, onToggle?: (offset: number) => 
         case 'paragraph': return <p>{inline(token.tokens, depth + 1)}</p>
         case 'text': return <p>{'tokens' in token && token.tokens?.length ? inline(token.tokens, depth + 1) : decodeEntities(token.text)}</p>
         case 'blockquote': return <blockquote>{block((token as Tokens.Blockquote).tokens, depth + 1)}</blockquote>
-        case 'code': return <pre><code>{(token as Tokens.Code).text}</code></pre>
+        case 'code': return code ? code((token as Tokens.Code).text) : <pre><code>{(token as Tokens.Code).text}</code></pre>
         case 'hr': return <hr/>
         case 'list': {
           const list = token as Tokens.List

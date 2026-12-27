@@ -2,7 +2,11 @@ import { useContext, useState } from 'react'
 import type { NodeProps } from '@xyflow/react'
 import { api } from '../api'
 import { CardTitle } from '../card-title'
+import { conversations } from '../engine/conversations'
+import { outputQuestion, visibleText } from '../engine/terminal-text'
+import { addDraft, keys } from '../engine/typed'
 import { useCardMenu } from '../menus/CardToolbar'
+import { canvasCommands } from '../menus/CommandPalette'
 import type { MenuEntry } from '../menus/ContextMenu'
 import { CardHeader, Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
 import { WorktreeBadge } from '../worktrees'
@@ -31,10 +35,21 @@ export function TerminalBody({ id, data, dropTarget, ports, active = true }: Car
   // The right-click menu: the clipboard first (Copiar with the selection the right press found), as in the Maestri.
   const menu = useCardMenu({ id, title: String(data.title), active, end, onRename: () => setRenaming(true), actions: own, own: () => clipboardEntries(xterm.current?.getSelection() || null) })
   const reclaim = () => requestAnimationFrame(() => xterm.current?.focus())
-  const clipboardEntries = (selection: string | null): MenuEntry[] => ended ? [{ label: 'Reabrir', disabled: working, onSelect: reopen }] : [
+  // What is selected, or on screen, in the message field of a connected agent: the person reads it and sends it there.
+  const askEntries = (selection: string | null): MenuEntry[] => {
+    const agents = context.agentCards?.(id).filter(agent => agent.linked) ?? []
+    if (!agents.length) return []
+    const terminal = xterm.current, text = selection?.trim() || (terminal ? visibleText(terminal.buffer.active, terminal.rows) : '')
+    const ask = (agent: string) => { addDraft(conversations.current(agent)?.engineAgent ?? keys.preparing(agent), outputQuestion(String(data.title), text)); canvasCommands.current?.focus(agent) }
+    const entry = { label: 'Perguntar ao agente sobre isto', disabled: !text }
+    return [agents.length === 1 ? { ...entry, hint: `Põe ${selection?.trim() ? 'a seleção' : 'o que está na tela'} no campo de mensagem de ${agents[0].title}, sem enviar`, onSelect: () => ask(agents[0].id) }
+      : { ...entry, children: agents.map(agent => ({ label: agent.title, onSelect: () => ask(agent.id) })) }]
+  }
+  const clipboardEntries = (selection: string | null): MenuEntry[] => ended ? [{ label: 'Reabrir', disabled: working, onSelect: reopen }, ...askEntries(selection)] : [
     { label: 'Copiar', disabled: !selection, onSelect: () => { clipboard.current?.copy(selection!); reclaim() } },
     { label: 'Colar', onSelect: () => { clipboard.current?.paste(); reclaim() } },
-    { label: 'Selecionar tudo', onSelect: () => { xterm.current?.selectAll(); reclaim() } }
+    { label: 'Selecionar tudo', onSelect: () => { xterm.current?.selectAll(); reclaim() } },
+    ...askEntries(selection)
   ]
   onMenu.current = (event, selection) => menu.show(event, clipboardEntries(selection))
   return <article className={`card terminal${dropTarget ? ' drop-target' : ''}`} onContextMenu={event => menu.show(event, clipboardEntries(null))}>
