@@ -53,6 +53,7 @@ body{display:flex;flex-direction:column}
 /* docx-preview cuts what passes the page's edge (wide tables, text boxes): it stays visible, on white. */
 .sheet.docx-sheet section.docx,.sheet.docx-sheet .docx :is(svg,foreignObject){overflow:visible}
 :where(.docx-sheet section.docx>article table){background:#fff}
+.sheet.docx-sheet.no-hyphens .docx,.sheet.docx-sheet.no-hyphens .docx *{hyphens:manual!important}
 .sheet.docx-sheet img.undrawn{outline:1px dashed #888;min-width:120px;min-height:32px}
 .sheet.docx-sheet .docx-wrapper>section.docx{box-shadow:0 0 0 1px var(--sc-line),0 2px 8px rgb(0 0 0/.35);margin-bottom:12px}
 .sheet.docx-sheet .docx ins{color:#1f6f2b;background:#e3f3e5;text-decoration:underline}

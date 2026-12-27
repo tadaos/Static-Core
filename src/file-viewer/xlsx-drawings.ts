@@ -1,7 +1,7 @@
-// What floats over an XLSX sheet: its pictures, its charts (chart.ts, from the values the file saved for them; as text
-// when they are not drawn, or inside a group) and its text boxes as text. Read from the sheet's drawing part when the
-// sheet is shown; SheetJS does not read them.
-import { chartOf, type Chart } from './chart'
+// What floats over an XLSX sheet: its pictures, its charts (chart.ts, from the values the file saved for them or, when it
+// saved none, from the cells they point to; as text when they are not drawn, or inside a group) and its text boxes as
+// text. Read from the sheet's drawing part when the sheet is shown; SheetJS does not read them.
+import { chartOf, type Chart, type Resolve } from './chart'
 import { readTheme } from './theme'
 import { child, descendants, elementsOf, graphicLines, imageType, readRels, relId, relTarget, textLines, undrawable, type ParseXml, type Parts } from './ooxml'
 
@@ -21,7 +21,7 @@ const corner = (el: Element | undefined): Corner | null => {
   const value = (name: string) => child(el, name)?.textContent ?? '0'
   return { row: Math.max(0, Number(value('row')) || 0), column: Math.max(0, Number(value('col')) || 0), x: px(value('colOff')), y: px(value('rowOff')) }
 }
-export async function readObjects(parts: Parts, parse: ParseXml, sheet: string): Promise<SheetObject[]> {
+export async function readObjects(parts: Parts, parse: ParseXml, sheet: string, resolve?: Resolve): Promise<SheetObject[]> {
   const path = relTarget(await readRels(parts, parse, sheet), sheet, { type: 'drawing' })
   if (!path || !parts.has(path)) return []
   const rels = await readRels(parts, parse, path), objects: SheetObject[] = [], theme = await readTheme(parts, parse, WORKBOOK)
@@ -32,7 +32,7 @@ export async function readObjects(parts: Parts, parse: ParseXml, sheet: string):
       to: corner(child(anchor, 'to')), width: px(extent?.getAttribute('cx')), height: px(extent?.getAttribute('cy'))
     }
     const pictures = descendants(anchor, 'pic'), frames = descendants(anchor, 'graphicFrame').slice(0, MAX_FRAMES)
-    const chart = frames.length === 1 && !child(anchor, 'grpSp') ? await chartOf(parts, parse, rels, path, frames[0], theme) : null
+    const chart = frames.length === 1 && !child(anchor, 'grpSp') ? await chartOf(parts, parse, rels, path, frames[0], theme, resolve) : null
     if (chart) { objects.push({ ...place, chart }); continue }
     if (pictures.length === 1 && !child(anchor, 'grpSp')) {
       const image = relTarget(rels, path, { id: relId(child(pictures[0], 'blipFill', 'blip'), 'embed') })

@@ -53,7 +53,7 @@ export type GridCell = {
   split?: number
   // The shared string's XML when it has runs with formats of their own (xlsx-styles.ts reads it).
   rich?: string
-  // The number itself, only on sheets with conditional formats.
+  // The number itself, only on sheets with conditional formats and in workbooks with charts.
   v?: number
 }
 // A color as an element of the file writes it, not resolved.
@@ -113,7 +113,8 @@ export function styleAt(sheet: Pick<GridSheet, 'styles' | 'columnStyles'>, row: 
 }
 // recalculates: the workbook asks Excel to recalculate everything on opening (calcPr fullCalcOnLoad or forceFullCalc,
 // as an agent's proposal does), so formulas' saved values may be out of date. active: the sheet Excel opens on (0-based).
-export type GridBook = { sheets: GridSheet[]; cells: number; capped: boolean; recalculates?: boolean; active?: number }
+// formats: the number format of each cell format (see styleAt), only in workbooks with charts (xlsx-refs.ts).
+export type GridBook = { sheets: GridSheet[]; cells: number; capped: boolean; recalculates?: boolean; active?: number; formats?: string[] }
 
 // How Excel in Portuguese (Brazil) says a saved value: SheetJS formats in en-US ("4,500.00", "TRUE", "#N/A"). Numbers
 // swap the separators (not dates: their separators are the format's own), booleans and error codes are translated.

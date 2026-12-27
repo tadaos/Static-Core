@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { read, utils, write, type WorkSheet } from 'xlsx'
+import { CFB, read, utils, write, type WorkSheet } from 'xlsx'
 import { cellName, columnName, columnPx, escapeLiteral, parseCell, parseSheetCell, placeLabel, rowPx, styleAt } from './xlsx-cells'
-import { buildBook, cleanMerges, MERGE_CAP, formatNumber, gridCell, READ_OPTIONS, relationships, sheetHead, tallFormats } from './xlsx-model'
+import { buildBook, cleanMerges, MERGE_CAP, formatNumber, gridCell, READ_OPTIONS, readWorkbook, relationships, sheetHead, tallFormats } from './xlsx-model'
 import { indexAt, mergesByRow, offsets } from './xlsx-view'
 import { DOMParser as XmlParser } from '@xmldom/xmldom'
 import type { GridSheet } from './xlsx-cells'
@@ -106,6 +106,30 @@ describe('XLSX workbook model (F6)', () => {
     const book = bookOf([['Longa', utils.aoa_to_sheet(rows)]], [], { sheetRows: 10 })
     expect(book.sheets[0].cut).toEqual({ rows: 50, columns: 1 })
     expect(book.sheets[0].rows).toBe(10)
+  })
+})
+
+describe('XLSX themes SheetJS refuses', () => {
+  const colors = ['dk1', 'lt1', 'dk2', 'lt2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink'].map(name => `<a:${name}><a:srgbClr val="112233"/></a:${name}>`).join('')
+  const withTheme = (elements: string) => {
+    const sheet = utils.aoa_to_sheet([['Olá', 4500]])
+    sheet['!cols'] = [{ wch: 30 }]
+    const zip = CFB.read(new Uint8Array(write({ SheetNames: ['Página1'], Sheets: { Página1: sheet } }, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer), { type: 'buffer' }), theme = CFB.find(zip, '/xl/theme/theme1.xml')
+    theme.content = new TextEncoder().encode(`<a:theme xmlns:a="a"><a:themeElements>${elements}</a:themeElements></a:theme>`); theme.size = theme.content.length
+    return new Uint8Array(CFB.write(zip, { fileType: 'zip', type: 'buffer' }))
+  }
+  it('opens a workbook whose theme has no fonts or effects, sizes included', () => {
+    const scheme = `<a:clrScheme name="x">${colors}</a:clrScheme>`
+    for (const elements of [scheme, `${scheme}<a:fontScheme name="x"></a:fontScheme>`, '']) {
+      const bytes = withTheme(elements)
+      expect(() => read(bytes, { ...READ_OPTIONS })).toThrow(/not found in theme/)
+      const [sheet] = buildBook(readWorkbook(bytes, READ_OPTIONS)).sheets
+      expect(sheet).toMatchObject({ name: 'Página1', path: 'xl/worksheets/sheet1.xml', data: [{ 0: { text: 'Olá' }, 1: { text: '4500' } }] })
+      expect(sheet.columnPx[0]).toBeGreaterThan(200)
+    }
+  })
+  it('still refuses what is no workbook', () => {
+    expect(() => readWorkbook(new Uint8Array(CFB.write(CFB.utils.cfb_new(), { fileType: 'zip', type: 'buffer' })), READ_OPTIONS)).toThrow()
   })
 })
 

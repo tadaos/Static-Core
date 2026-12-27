@@ -98,6 +98,12 @@ export function rewriteWord(root: Element, graphics: Map<Element, string[] | str
   for (const name of ['customXml', 'fldSimple', 'dir', 'bdo']) for (const el of descendants(root, name)) unwrap(el)
   for (const [from, to] of [['moveTo', 'ins'], ['moveFrom', 'del'], ['object', 'pict'], ['cr', 'br'], ['ptab', 'tab']]) for (const el of descendants(root, from)) replace(el, [make(el, W, to, elementsOf(el))])
   for (const link of descendants(root, 'hyperlink')) for (const name of ['ins', 'smartTag']) for (const el of descendants(link, name)) unwrap(el)
+  // The characters Google Docs marks its own objects with (around a code block, for one), each in a run of its own: no
+  // font has them. Only in the runs it writes (all of them with a zeroed w:rsidDel), as icon fonts use the same codes.
+  for (const run of descendants(root, 'r')) if (/^0+$/.test(Array.from(run.attributes).find(item => item.localName === 'rsidDel')?.value ?? '')) {
+    const texts = elementsOf(run).filter(el => el.localName === 't')
+    if (/^[\uec00-\uec0f]+$/.test(texts.map(el => el.textContent ?? '').join(''))) for (const el of texts) run.removeChild(el)
+  }
   // Outer groups first: a nested one is flattened with them.
   for (const group of descendants(root, 'group')) if (group.parentNode && (group.parentNode as Element).localName !== 'group') ungroup(group)
   for (const name of ['shape', 'rect', 'roundrect', 'oval']) for (const shape of descendants(root, name)) textShape(shape)

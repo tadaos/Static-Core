@@ -3,7 +3,7 @@
 // file saved none. Number formats are applied as saved and said in pt-BR (xlsx-cells.ts). Sizes, merges, which format
 // each cell has (xlsx-scan.ts; the page reads the formats themselves, xlsx-styles.ts) and what the grid leaves out come
 // from the sheet's parts, read as text (a worker has no DOMParser).
-import { SSF, utils, type CellObject, type WorkBook, type WorkSheet } from 'xlsx'
+import { CFB, read, SSF, utils, type CellObject, type ParsingOptions, type WorkBook, type WorkSheet } from 'xlsx'
 import {
   BOOLEAN, DEFAULT_COLUMN_PX, DEFAULT_ROW_PX, MAX_COLUMNS, MAX_ROWS, columnPx, errorText, escapeLiteral, localFormat, numberInk, parseCell, rowPx, swapSeparators,
   type GridBook, type GridCell, type GridSheet
@@ -220,10 +220,29 @@ export function cleanMerges(merges: GridSheet['merges']): GridSheet['merges'] {
   return out
 }
 
+// The number format of each cell format, from SheetJS's own reading of styles.xml; one longer than Excel allows is General.
+function numberFormats(book: WorkBook): string[] {
+  const styles = (book as WorkBook & { Styles?: { CellXf?: { numFmtId?: number }[]; NumberFmt?: Record<number, string> } }).Styles
+  return (styles?.CellXf ?? []).map(({ numFmtId = 0 }) => { const format = styles?.NumberFmt?.[numFmtId]; return typeof format === 'string' && format.length <= 255 ? format : 'General' })
+}
+// SheetJS stops at a theme with no fonts or effects, or with fewer colors than the styles name, and takes from the theme
+// only colors nobody uses (the page reads the theme itself): such a workbook is read again as one with no theme.
+export function readWorkbook(bytes: Uint8Array, options: ParsingOptions): WorkBook {
+  try { return read(bytes, { ...options }) } catch (error) {
+    const zip = CFB.read(bytes, { type: 'buffer' }), types = CFB.find(zip, '/[Content_Types].xml')
+    const text = types ? decoder.decode(Uint8Array.from(types.content)) : '', left = text.replace(/<(?:\w+:)?Override\b[^>]*\.theme\+xml[^>]*>/g, '')
+    if (left === text) throw error
+    types.content = encode(left); types.size = types.content.length
+    return read(new Uint8Array(CFB.write(zip, { fileType: 'zip', type: 'buffer' })), { ...options })
+  }
+}
+
 // rowCap: the sheetRows the workbook was read with, 0 for all of them.
 export function buildBook(book: WorkBook, cellCap = CELL_CAP, rowCap = ROW_CAP + 1): GridBook {
   const date1904 = !!book.Workbook?.WBProps?.date1904
   const paths = sheetPaths(book), tall = tallFormats(partText(book, 'xl/styles.xml'))
+  // A chart that saved no values takes them from the cells: their numbers and formats go to the page too.
+  const charts = Object.keys((book as WorkBook & { files?: object }).files ?? {}).some(name => /chart[^/]*\.xml$/i.test(name)), formats = charts ? numberFormats(book) : []
   const sheets: GridSheet[] = []
   let cells = 0, chars = 0, capped = false
   book.SheetNames.forEach((name, index) => {
@@ -256,7 +275,7 @@ export function buildBook(book: WorkBook, cellCap = CELL_CAP, rowCap = ROW_CAP +
           if (!cell) continue
           const shown = gridCell(cell, origin, date1904)
           if (!shown) continue
-          if (model.rules && cell.t === 'n' && !shown.missing) shown.v = cell.v as number
+          if ((model.rules || charts) && cell.t === 'n' && !shown.missing) shown.v = cell.v as number
           ;(out ??= {})[c] = shown
           cells++; chars += charsOf(shown)
           if (chars >= BOOK_CHARS) break
@@ -303,5 +322,5 @@ export function buildBook(book: WorkBook, cellCap = CELL_CAP, rowCap = ROW_CAP +
   const calc = /<(?:\w+:)?calcPr\b[^>]*>/.exec(workbook)?.[0] ?? ''
   const recalculates = ['fullCalcOnLoad', 'forceFullCalc'].some(name => /^(?:1|true)$/.test(attribute(calc, name) ?? ''))
   const active = Number(attribute(/<(?:\w+:)?workbookView\b[^>]*>/.exec(workbook)?.[0] ?? '', 'activeTab') ?? 0)
-  return { sheets, cells, capped, ...(recalculates ? { recalculates } : {}), ...(Number.isInteger(active) && active > 0 && active < sheets.length ? { active } : {}) }
+  return { sheets, cells, capped, ...(formats.length ? { formats } : {}), ...(recalculates ? { recalculates } : {}), ...(Number.isInteger(active) && active > 0 && active < sheets.length ? { active } : {}) }
 }

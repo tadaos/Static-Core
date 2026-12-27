@@ -1,7 +1,8 @@
 // A chart part (c:chartSpace) as a model for chart-view.ts to draw, from the values the file saved with it: bars, lines,
 // areas, pies, doughnuts, scatter, bubbles, radar and stock, alone or together, with their axes, title, legend, labels
 // and colors (the file's, else the theme's accents in Office's order). A 3D chart is read as its 2D version. What this
-// does not read (surfaces, the newer cx: charts, a chart with no saved value) stays as text (chartLines, ooxml.ts).
+// does not read (surfaces, the newer cx: charts, a chart with no saved value) stays as text (chartLines, ooxml.ts); a
+// chart of a workbook may take the values it did not save from the cells (xlsx-refs.ts).
 // Pure over a DOM parser and a part reader, so it is tested in node with xmldom. Lengths are CSS pixels.
 import { formatValue } from './chart-text'
 import { child, descendants, elementsOf, readRels, relId, relTarget, type ParseXml, type Parts, type Rel } from './ooxml'
@@ -84,9 +85,38 @@ const flag = (el: Element | undefined, name: string, absent = false) => { const 
 const amount = (text: string | undefined): number | null => { const value = text?.trim() ? Number(text) : Number.NaN; return Number.isFinite(value) && Math.abs(value) < 1e100 ? value : null }
 
 // ---- Values ----
-type Cache = { points: Map<number, string>; count: number; format?: string }
-// The points saved for a reference (or written in place); of several category levels, the innermost.
-function cacheOf(el: Element | undefined): Cache {
+// The cells behind a reference the chart saved no values for, in its order: what each one shows, and its number. `count`
+// includes the empty ones; `format` is the first number's. null when the reference does not lead to cells at hand.
+export type Saved = { cells: { at: number; text: string; value: number | null }[]; count: number; format?: string }
+// visible: without the cells of hidden rows and columns.
+export type Resolve = (formula: string, visible: boolean) => Saved | null
+type Cells = { resolve: Resolve; visible: boolean; read: Map<string, Cache> }
+// texts: what the cells of a category show, when the chart gives them no format. lost: a reference that was not resolved.
+type Cache = { points: Map<number, string>; count: number; format?: string; texts?: Map<number, string>; lost?: true }
+// The values of a reference from its cells: names and categories as shown, the others only where there is a number.
+function fromCells(el: Element, given: string | undefined, { resolve, visible, read }: Cells): Cache | undefined {
+  const ref = child(el, 'numRef') ?? child(el, 'strRef'), formula = child(ref, 'f')?.textContent
+  if (!ref || !formula) return undefined
+  const name = el.localName === 'tx', category = el.localName === 'cat', shown = name || category && ref.localName === 'strRef'
+  const key = JSON.stringify([name, category, shown, given, formula])
+  let cache = read.get(key)
+  if (cache) return cache
+  const saved = resolve(formula, visible && !name)
+  if (!saved) cache = { points: new Map(), count: 0, lost: true }
+  else {
+    const points = new Map<number, string>(), texts = category && !shown && !given ? new Map<number, string>() : undefined
+    for (const { at, text, value } of saved.cells) {
+      if (shown) points.set(at, text); else if (value !== null) points.set(at, String(value)); else if (category) points.set(at, text)
+      texts?.set(at, text)
+    }
+    cache = { points, count: saved.count, format: shown ? undefined : given ?? saved.format, texts }
+  }
+  read.set(key, cache)
+  return cache
+}
+// The points saved for a reference (or written in place); of several category levels, the innermost. The ones the file
+// did not save come from the cells, when there are any to ask.
+function cacheOf(el: Element | undefined, cells?: Cells): Cache {
   const holder = el && elementsOf(el).flatMap(item => [item, ...elementsOf(item)]).find(item => /^(num|str|multiLvlStr)(Cache|Lit)$/.test(item.localName))
   const points = new Map<number, string>()
   let count = 0
@@ -97,11 +127,11 @@ function cacheOf(el: Element | undefined): Cache {
     count = Math.max(count, at + 1)
   }
   // The count the file declares, when it is one of a real chart (it may be larger than the points it saved).
-  const said = numeric(holder, 'ptCount') ?? 0
-  return { points, count: said <= MAX_EACH ? Math.max(count, Math.trunc(said)) : count, format: child(holder, 'formatCode')?.textContent || undefined }
+  const said = numeric(holder, 'ptCount') ?? 0, format = child(holder, 'formatCode')?.textContent || undefined
+  return (el && cells && !points.size && said <= 0 ? fromCells(el, format, cells) : undefined) ?? { points, count: said <= MAX_EACH ? Math.max(count, Math.trunc(said)) : count, format }
 }
 const wordsOf = (el: Element | undefined) => descendants(el, 'p').map(p => elementsOf(p).map(item => child(item, 't')?.textContent ?? '').join('')).join(' ').replace(/\s+/g, ' ').trim()
-const nameOf = (tx: Element | undefined) => clip(child(tx, 'v')?.textContent || [...cacheOf(tx).points.values()].join(' '))
+const nameOf = (tx: Element | undefined, cells?: Cells) => clip(child(tx, 'v')?.textContent || [...cacheOf(tx, cells).points.values()].join(' '))
 
 // ---- Colors and text ----
 const OFFICE = ['4472C4', 'ED7D31', 'A5A5A5', 'FFC000', '5B9BD5', '70AD47']
@@ -136,9 +166,9 @@ const KINDS: Record<string, Kind> = {
   pieChart: 'pie', pie3DChart: 'pie', ofPieChart: 'pie', doughnutChart: 'doughnut', scatterChart: 'scatter', bubbleChart: 'bubble', radarChart: 'radar'
 }
 const AUTO_MARKERS = ['diamond', 'square', 'triangle', 'x', 'star', 'circle']
-type Reading = { theme: Theme; base: Style; date1904: boolean; axes: Map<string, Axis>; step: number; each: number }
+type Reading = { theme: Theme; base: Style; date1904: boolean; axes: Map<string, Axis>; step: number; each: number; cells?: Cells }
 
-function seriesOf(ser: Element, at: number, kind: Kind, plot: Element, data: Cache, { theme, base, step, each }: Reading): Series {
+function seriesOf(ser: Element, at: number, kind: Kind, plot: Element, data: Cache, { theme, base, step, each, cells }: Reading): Series {
   const props = child(ser, 'spPr'), index = within(numeric(ser, 'idx'), 0, 1e6, at), auto = accent(theme, index), lines = kind === 'line' || kind === 'scatter' || kind === 'radar' && val(plot, 'radarStyle') !== 'filled'
   // The kept points: one of every `step`.
   const kept = (cache: Cache) => Array.from({ length: Math.min(each, Math.ceil(cache.count / step)) }, (_, i) => amount(cache.points.get(i * step)))
@@ -161,24 +191,24 @@ function seriesOf(ser: Element, at: number, kind: Kind, plot: Element, data: Cac
   const written = child(ser, 'dLbls') ?? child(plot, 'dLbls')
   for (const label of written ? elementsOf(written) : []) if (label.localName === 'dLbl') { const i = place(label); if (i >= 0) own.set(i, flag(label, 'delete') ? null : clip(wordsOf(child(label, 'tx', 'rich'))) || labelsOf(label, theme, base)) }
   return {
-    name: nameOf(child(ser, 'tx')) || `Série ${at + 1}`, color: lines ? line?.color ?? marker?.color ?? auto : filled === undefined ? auto : filled, line, marker,
+    name: nameOf(child(ser, 'tx'), cells) || `Série ${at + 1}`, color: lines ? line?.color ?? marker?.color ?? auto : filled === undefined ? auto : filled, line, marker,
     smooth: lines && flag(ser, 'smooth'), values: kept(data), colors, labels: labelsOf(written, theme, base), own, format: data.format, pulled
   }
 }
 
 function plotOf(el: Element, written: Element[], first: number, reading: Reading): Plot {
-  const { theme, date1904, axes, step, each } = reading, kind = KINDS[el.localName], points = kind === 'scatter' || kind === 'bubble'
-  const caches = written.map(ser => cacheOf(child(ser, points ? 'yVal' : 'val'))), series = written.map((ser, i) => seriesOf(ser, first + i, kind, el, caches[i], reading))
+  const { theme, date1904, axes, step, each, cells } = reading, kind = KINDS[el.localName], points = kind === 'scatter' || kind === 'bubble'
+  const caches = written.map(ser => cacheOf(child(ser, points ? 'yVal' : 'val'), cells)), series = written.map((ser, i) => seriesOf(ser, first + i, kind, el, caches[i], reading))
   const ids = elementsOf(el).filter(item => item.localName === 'axId').map(item => item.getAttribute('val') ?? ''), known = ids.filter(id => axes.has(id))
   // A category axis is always the first of its pair; of two value axes, the first is x.
   const x = known.find(id => axes.get(id)!.kind !== 'value') ?? known[0] ?? 'x', y = known.find(id => id !== x && axes.get(id)!.kind === 'value') ?? 'y'
-  const words = cacheOf(written.map(ser => child(ser, 'cat')).find(Boolean)), axis = axes.get(x), format = axis?.format ?? words.format
+  const words = cacheOf(written.map(ser => child(ser, 'cat')).find(Boolean), cells), axis = axes.get(x), format = axis?.format ?? words.format
   const count = Math.max(0, ...series.map(item => item.values.length), Math.min(each, points ? 0 : Math.ceil(words.count / step)))
   const numbers = words.format !== undefined
-  const categories = Array.from({ length: count }, (_, i) => { const text = words.points.get(i * step), value = numbers ? amount(text) : null; return value === null ? clip(text ?? (words.points.size ? '' : String(i * step + 1))) : formatValue(value, format, date1904) })
+  const categories = Array.from({ length: count }, (_, i) => { const shown = axis?.format ? undefined : words.texts?.get(i * step), text = shown ?? words.points.get(i * step), value = numbers && shown === undefined ? amount(text) : null; return value === null ? clip(text ?? (words.points.size ? '' : String(i * step + 1))) : formatValue(value, format, date1904) })
   const dates = axis?.kind === 'date' && numbers ? categories.map((_, i) => amount(words.points.get(i * step))) : undefined
   if (points) series.forEach((item, s) => {
-    const xs = cacheOf(child(written[s], 'xVal')), sizes = cacheOf(child(written[s], 'bubbleSize'))
+    const xs = cacheOf(child(written[s], 'xVal'), cells), sizes = cacheOf(child(written[s], 'bubbleSize'), cells)
     // Words instead of numbers for x: the points are numbered.
     const usable = [...xs.points.values()].some(text => amount(text) !== null)
     item.xs = item.values.map((_, i) => usable ? amount(xs.points.get(i * step)) : i * step + 1)
@@ -201,8 +231,8 @@ function plotOf(el: Element, written: Element[], first: number, reading: Reading
 }
 
 const GRAY = '#868686'
-function axisOf(el: Element, theme: Theme, base: Style): Axis {
-  const scaling = child(el, 'scaling'), format = child(el, 'numFmt'), title = child(el, 'title'), text = clip(wordsOf(child(title, 'tx', 'rich')) || nameOf(child(title, 'tx')))
+function axisOf(el: Element, theme: Theme, base: Style, cells?: Cells): Axis {
+  const scaling = child(el, 'scaling'), format = child(el, 'numFmt'), title = child(el, 'title'), text = clip(wordsOf(child(title, 'tx', 'rich')) || nameOf(child(title, 'tx'), cells))
   const labels = val(el, 'tickLblPos'), crosses = val(el, 'crosses'), at = numeric(el, 'crossesAt'), major = numeric(el, 'majorUnit'), log = numeric(scaling, 'logBase'), skip = numeric(el, 'tickLblSkip')
   return {
     id: val(el, 'axId') ?? '', kind: el.localName === 'valAx' ? 'value' : el.localName === 'dateAx' ? 'date' : 'category', deleted: flag(el, 'delete'), reversed: val(scaling, 'orientation') === 'maxMin',
@@ -215,8 +245,9 @@ function axisOf(el: Element, theme: Theme, base: Style): Axis {
   }
 }
 
-// The model of a chart part; null for what is not drawn (it stays as text).
-export function readChart(root: Element, given: Theme): Chart | null {
+// The model of a chart part; null for what is not drawn (it stays as text). resolve: the cells of its workbook, for the
+// values the part does not carry.
+export function readChart(root: Element, given: Theme, resolve?: Resolve): Chart | null {
   const chart = child(root, 'chart'), area = child(chart, 'plotArea'), override = child(root, 'clrMapOvr')
   const theme = override?.attributes.length ? { ...given, map: new Map([...given.map, ...Array.from(override.attributes, item => [item.localName, item.value] as const)]) } : given
   const written = area ? elementsOf(area).filter(el => /Chart$/.test(el.localName)) : []
@@ -226,17 +257,20 @@ export function readChart(root: Element, given: Theme): Chart | null {
   const all = written.map(el => elementsOf(el).filter(item => item.localName === 'ser').map((item, at) => [numeric(item, 'order') ?? at, item] as const).sort((a, b) => a[0] - b[0]).map(([, item]) => item))
   const groups = all.map(items => { const kept = items.slice(0, left); left -= kept.length; return kept }), total = groups.flat().length
   if (!total) return null
-  const longest = groups.flat().reduce((most, ser) => ['val', 'yVal', 'cat'].reduce((sum, name) => Math.max(sum, cacheOf(child(ser, name)).count), most), 0)
+  const cells: Cells | undefined = resolve && { resolve, visible: flag(chart, 'plotVisOnly'), read: new Map() }
+  // A series whose values are not at hand would be missing from the drawing with no notice.
+  if (cells && groups.flat().some(ser => cacheOf(child(ser, 'val') ?? child(ser, 'yVal'), cells).lost)) return null
+  const longest = groups.flat().reduce((most, ser) => ['val', 'yVal', 'cat'].reduce((sum, name) => Math.max(sum, cacheOf(child(ser, name), cells).count), most), 0)
   const each = Math.min(MAX_EACH, Math.max(20, Math.trunc(MAX_POINTS / total))), step = Math.max(1, Math.ceil(longest / each))
   if (written.some(el => /pie|doughnut/i.test(el.localName)) && longest > MAX_SLICES) return null
   const base = styleOf(root, theme, { size: 40 / 3, color: css(channels(schemeColor(theme, 'tx1')) ?? [0, 0, 0]), bold: false, italic: false }), sized = !!attr(child(root, 'txPr', 'p', 'pPr', 'defRPr'), 'sz')
-  const axes = new Map(elementsOf(area!).filter(el => /^(cat|val|date)Ax$/.test(el.localName)).map(el => { const axis = axisOf(el, theme, base); return [axis.id, axis] as const }))
-  const reading: Reading = { theme, base, date1904: flag(root, 'date1904'), axes, step, each }
+  const axes = new Map(elementsOf(area!).filter(el => /^(cat|val|date)Ax$/.test(el.localName)).map(el => { const axis = axisOf(el, theme, base, cells); return [axis.id, axis] as const }))
+  const reading: Reading = { theme, base, date1904: flag(root, 'date1904'), axes, step, each, cells }
   let first = 0
   const plots = written.map((el, i) => { const plot = plotOf(el, groups[i], first, reading); first += groups[i].length; return plot }).filter(plot => plot.series.length)
   if (!plots.some(plot => plot.series.some(series => series.values.some(value => value !== null)))) return null
   const title = child(chart, 'title'), series = plots.flatMap(plot => plot.series)
-  const text = flag(chart, 'autoTitleDeleted') && !title ? '' : clip(wordsOf(child(title, 'tx', 'rich')) || (child(title, 'tx') ? nameOf(child(title, 'tx')) : series.length === 1 && child(groups.flat()[0], 'tx') ? series[0].name : ''), 500)
+  const text = flag(chart, 'autoTitleDeleted') && !title ? '' : clip(wordsOf(child(title, 'tx', 'rich')) || (child(title, 'tx') ? nameOf(child(title, 'tx'), cells) : series.length === 1 && child(groups.flat()[0], 'tx') ? series[0].name : ''), 500)
   const legend = child(chart, 'legend'), hidden = legend ? elementsOf(legend).filter(el => el.localName === 'legendEntry' && flag(el, 'delete')).map(el => numeric(el, 'idx') ?? -1) : []
   const props = child(root, 'spPr'), dropped = all.flat().length - total
   const notes = [step > 1 ? `1 de cada ${step} pontos desenhado` : '', dropped > 0 ? `${dropped} séries fora do desenho` : ''].filter(Boolean)
@@ -256,7 +290,7 @@ export function readChart(root: Element, given: Theme): Chart | null {
 const PACKAGE_WEIGHT = 300_000, READ_WEIGHT = 500
 const chartsOf = new WeakMap<Parts, { read: Map<string, Promise<Chart | null>>; left: number }>()
 // The chart inside a graphicFrame, a Word drawing or a sheet's drawing; null when it is not one or is not drawn.
-export async function chartOf(parts: Parts, parse: ParseXml, rels: Rel[], from: string, graphic: Element, theme: Theme): Promise<Chart | null> {
+export async function chartOf(parts: Parts, parse: ParseXml, rels: Rel[], from: string, graphic: Element, theme: Theme, resolve?: Resolve): Promise<Chart | null> {
   const data = descendants(graphic, 'graphicData')[0], inner = data && elementsOf(data)[0]
   const path = inner?.localName === 'chart' ? relTarget(rels, from, { id: relId(inner) }) : null
   if (!path || !parts.has(path)) return null
@@ -269,7 +303,7 @@ export async function chartOf(parts: Parts, parse: ParseXml, rels: Rel[], from: 
     shared.left -= Math.ceil(text.length / READ_WEIGHT)
     // A chart pasted with the colors of where it came from carries them.
     const own = relTarget(await readRels(parts, parse, path), path, { type: 'themeOverride' })
-    return readChart(parse(text).documentElement, own && parts.has(own) ? { ...themeOf(parse(await parts.text(own)).documentElement, theme.map), fonts: theme.fonts } : theme)
+    return readChart(parse(text).documentElement, own && parts.has(own) ? { ...themeOf(parse(await parts.text(own)).documentElement, theme.map), fonts: theme.fonts } : theme, resolve)
   }))
   const chart = await read
   if (!chart) return null

@@ -15,6 +15,7 @@ import { readRules, type Conditional } from './xlsx-conditional'
 import { readObjects, type Corner, type SheetObject } from './xlsx-drawings'
 import { lines, Looks, readExtras, type Extras, type Line } from './xlsx-look'
 import { barBox, cellText, family, fontPx, indentOf, make, PADDING, place, sideOf, textWidth, wraps } from './xlsx-paint'
+import { resolver } from './xlsx-refs'
 import { readStyles, type Styles } from './xlsx-styles'
 import type { DocumentView, ViewError, ViewReport } from './view'
 import type { WorkerAnswer, WorkerRequest } from './xlsx-worker'
@@ -47,7 +48,14 @@ export async function openXlsx(data: ArrayBuffer, root: HTMLElement, report: Xls
   }), readStyles(parts, parseXml)])
   // Read once: coming back to a sheet takes nothing more from the charts' budget.
   const once = <T>(from: (path: string) => Promise<T>) => { const read = new Map<string, Promise<T>>(); return (path: string) => { let found = read.get(path); if (!found) read.set(path, found = from(path)); return found } }
-  const view = new XlsxView(root, report, book, styles, { objects: once(path => readObjects(parts, parseXml, path)), extras: once(path => readExtras(parts, parseXml, path)), url })
+  // With the workbook's cells, for the charts that saved no values; again from the start when one waits for rows that
+  // came later (parts of its own: the charts already read are kept by them).
+  const drawings = () => { const cells = resolver(book), own = partsOf(zip); return { cells, objects: once(path => readObjects(own, parseXml, path, cells.resolve)) } }
+  let drawn = drawings()
+  const view = new XlsxView(root, report, book, styles, {
+    objects: path => drawn.objects(path), extras: once(path => readExtras(parts, parseXml, path)), url,
+    grown: () => { const waits = drawn.cells.waits; if (waits) drawn = drawings(); return waits }
+  })
   const cut = book.sheets.flatMap((sheet, index) => sheet.cut ? [index] : [])
   const bytes = [...zip.names()].filter(name => /^xl\/(worksheets\/[^/]+|sharedStrings)\.xml$/.test(name)).reduce((sum, name) => sum + zip.size(name), 0)
   // rest is false when a preview of this revision went down before: the same read would take it down again.
@@ -97,8 +105,9 @@ export function chartsAsText(objects: readonly SheetObject[]): string | null {
   const count = objects.reduce((sum, object) => sum + (object.asText ?? 0), 0)
   return count ? `desenho de ${count} ${count === 1 ? 'gráfico' : 'gráficos'} (os dados aparecem como texto)` : null
 }
-// Where the grid gets what floats over a sheet, and its tables and comments, by the sheet's part.
-type Drawings = { objects(path: string): Promise<SheetObject[]>; extras(path: string): Promise<Extras>; url(part: string): Promise<string> }
+// Where the grid gets what floats over a sheet, and its tables and comments, by the sheet's part. grown: tells it that a
+// sheet has more rows than before; true when the objects should be asked for again.
+type Drawings = { objects(path: string): Promise<SheetObject[]>; extras(path: string): Promise<Extras>; url(part: string): Promise<string>; grown(): boolean }
 type Hit = { sheet: number; row: number; column: number }
 
 export class XlsxView implements DocumentView {
@@ -241,11 +250,16 @@ export class XlsxView implements DocumentView {
     this.schedule()
   }
   // The sheet's pictures, charts and text boxes, over the cells; the grid grows to reach the ones below its last row.
+  private readonly asText = new WeakMap<GridSheet, string>()
+  private reading = 0
   private async loadObjects(sheet: GridSheet) {
+    const reading = ++this.reading
     const objects = sheet.path ? await this.drawings.objects(sheet.path).catch((): SheetObject[] => { const said = 'imagens e gráficos (não puderam ser lidos)'; if (!sheet.leftOut.includes(said)) sheet.leftOut.push(said); return [] }) : []
-    if (sheet !== this.sheet) return
-    const texts = chartsAsText(objects.slice(0, MAX_OBJECTS))
-    if (texts && !sheet.leftOut.includes(texts)) sheet.leftOut.push(texts)
+    if (sheet !== this.sheet || reading !== this.reading) return
+    const texts = chartsAsText(objects.slice(0, MAX_OBJECTS)), before = this.asText.get(sheet)
+    // Said again when the objects were read again: fewer charts may be text now.
+    if (before) sheet.leftOut = sheet.leftOut.filter(said => said !== before)
+    if (texts) { sheet.leftOut.push(texts); this.asText.set(sheet, texts) }
     if (objects.length > MAX_OBJECTS && !sheet.leftOut.includes(TOO_MANY)) sheet.leftOut.push(TOO_MANY)
     this.objects = objects.slice(0, MAX_OBJECTS).map(object => {
       const element = make('div', 'xl-object')
@@ -273,7 +287,8 @@ export class XlsxView implements DocumentView {
       else if (answer.type === 'sheet') {
         this.book.sheets[answer.index] = { ...answer.sheet, data: rows }
         rows = []
-        if (answer.index === this.sheetIndex) { this.merges = new Map(this.sheet.merges.map(merge => [`${merge[0]}:${merge[1]}`, merge])); this.measure(); this.dress(null); this.layout(); void this.loadExtras(this.sheet); void this.loadObjects(this.sheet) }
+        const again = this.drawings.grown()
+        if (answer.index !== this.sheetIndex) { if (again) void this.loadObjects(this.sheet) } else { this.merges = new Map(this.sheet.merges.map(merge => [`${merge[0]}:${merge[1]}`, merge])); this.measure(); this.dress(null); this.layout(); void this.loadExtras(this.sheet); void this.loadObjects(this.sheet) }
       } else end()
     }, end)
     this.describeSheet()

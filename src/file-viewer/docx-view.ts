@@ -140,6 +140,10 @@ export async function openDocx(data: ArrayBuffer, root: HTMLElement, report: Vie
     drawCharts(nodes, said.charts)
   } catch { throw 'invalid_document' as ViewError }
   const view = new DocxView(root, report, nodes, counts)
+  // docx-preview hyphenates every document; Word only does when the settings ask for it.
+  let hyphenated = false
+  try { hyphenated = zip.has('word/settings.xml') && /<w:autoHyphenation(?![^>]*w:val="(0|false|off)")[^>]*>/.test(new TextDecoder().decode(await zip.xml('word/settings.xml'))) } catch { /* as Word without the part: no hyphenation */ }
+  if (!hyphenated) view.sheet.classList.add('no-hyphens')
   const notes = missing.length ? [`Fora desta prévia: ${missing.join(', ')}.`] : []
   if (blocked) notes.unshift(`${blocked === 1 ? '1 imagem vinculada' : `${blocked} imagens vinculadas`} de fora do arquivo não ${blocked === 1 ? 'foi carregada' : 'foram carregadas'}.`)
   if (notes.length) say(notes.join(' '))

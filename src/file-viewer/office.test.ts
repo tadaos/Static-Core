@@ -150,6 +150,12 @@ describe('DOCX units (F3)', () => {
     expect(tagBlocks(body)).toEqual({ paragraphs: 2, tables: 3 })
     expect(body.map(block => (block as { className?: string }).className)).toEqual(['stcore-p-1', 'stcore-t-1', 'x stcore-p-2', 'stcore-t-3', undefined])
   })
+  it('drops the marks Google Docs puts around its objects, and no other private character', () => {
+    const run = (text: string, id = '00000000') => `<w:r w:rsidDel="${id}"><w:t>${text}</w:t></w:r>`
+    const root = parse(`<w:document xmlns:w="w"><w:body><w:p>${run('\uec03')}${run('def')}</w:p><w:p>${run('\uec02')}</w:p><w:p>${run('\uec03', '00A1')}${run('\uf0b7')}${run('a\uec03')}<w:r><w:t>\uec03</w:t></w:r></w:p></w:body></w:document>`).documentElement
+    rewriteWord(root, new Map())
+    expect(Array.from(root.getElementsByTagNameNS('*', 'p')).map(p => p.textContent)).toEqual(['def', '', '\uec03\uf0b7a\uec03\uec03'])
+  })
   it('keeps what docx-preview drops: controls in tables, fields, moved text, text boxes and charts', () => {
     const root = parse(`<w:document xmlns:w="w" xmlns:v="v" xmlns:mc="mc"><w:body>
       <w:tbl><w:sdt><w:sdtContent><w:tr><w:tc><w:sdt><w:sdtContent><w:p>controle</w:p></w:sdtContent></w:sdt></w:tc></w:tr></w:sdtContent></w:sdt></w:tbl>
