@@ -25,9 +25,51 @@ export const XLSX_CELL_CHARS = 32767
 export const XlsxSheetName = z.string().min(1).max(31).regex(/^[^\p{Cc}\\/:?*\[\]]+$/u)
 export const XlsxAddress = z.string().regex(/^[A-Z]{1,3}[1-9]\d{0,6}$/)
 export const XlsxRange = z.string().regex(/^\$?[a-z]{1,3}\$?[1-9]\d{0,6}(?::\$?[a-z]{1,3}\$?[1-9]\d{0,6})?$/i)
+// The charts, pictures, diagrams and embedded objects an agent is told about, per item (paragraph, cell, slide) or sheet.
+// One item's objects always fit a CLI response with room for its anchor, some text and the cursor.
+export const FILE_OBJECTS = 200
+export const FILE_OBJECT_SERIES = 50
+export const FILE_OBJECT_POINTS = 500
+export const FILE_OBJECT_LINES = 100
+export const FILE_OBJECT_CHARS = 500
+export const FILE_OBJECTS_BYTES = 32 * 1024
+const objectText = z.string().max(FILE_OBJECT_CHARS)
+const cellsRef = objectText.regex(/^[^[\]\\/]+$/)
+const objectNumbers =z.array(z.number().finite().nullable()).max(FILE_OBJECT_POINTS)
+const plotType = z.enum(['bar', 'column', 'line', 'area', 'pie', 'doughnut', 'scatter', 'bubble', 'radar', 'stock', 'surface', 'other'])
+export type FilePlotType = z.infer<typeof plotType>
+const chartGrouping = z.enum(['stacked', 'percent'])
+const placed = { anchor: XlsxRange.optional() }
+const described = { name: objectText.optional(), description: objectText.optional(), ...placed }
+const cut = z.literal(true).optional()
+export const FileObject = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('chart'), title: objectText.optional(), description: objectText.optional(),
+    type: z.union([plotType, z.literal('combo')]), grouping: chartGrouping.optional(), ...placed,
+    // In a combo each series has its own type. A series without categories shares the ones of the first series.
+    series: z.array(z.object({
+      name: objectText.optional(), type: plotType.optional(), grouping: chartGrouping.optional(),
+      categories: z.array(objectText).max(FILE_OBJECT_POINTS).optional(), values: objectNumbers.optional(),
+      x: objectNumbers.optional(), sizes: objectNumbers.optional(),
+      // Cells of the workbook itself; external: the series points to another one, which is not named.
+      nameRef: cellsRef.optional(), categoriesRef: cellsRef.optional(), valuesRef: cellsRef.optional(), xRef: cellsRef.optional(),
+      external: z.literal(true).optional()
+    }).strict()).max(FILE_OBJECT_SERIES),
+    cached: z.literal(false).optional(), truncated: cut
+  }).strict(),
+  z.object({ kind: z.literal('image'), ...described, format: z.string().regex(/^[a-z0-9]{1,8}$/).optional(), linked: z.literal(true).optional() }).strict(),
+  z.object({ kind: z.literal('diagram'), ...described, text: z.array(objectText).max(FILE_OBJECT_LINES), truncated: cut }).strict(),
+  z.object({ kind: z.literal('object'), ...described }).strict()
+])
+export type FileObject = z.infer<typeof FileObject>
+export const fileObjectBytes = (value: object): number => new TextEncoder().encode(fileJsonString(value)).length
+const FileObjectList = z.array(FileObject).max(FILE_OBJECTS).refine(list => fileObjectBytes(list) <= FILE_OBJECTS_BYTES)
+export const FileObjects = z.object({ objects: FileObjectList, truncated: cut }).strict()
+export type FileObjects = z.infer<typeof FileObjects>
 export const XlsxSheet = z.object({
   name: XlsxSheetName, dimension: XlsxRange.nullable(),
-  rows: z.number().int().min(0).max(XLSX_MAX_ROWS), columns: z.number().int().min(0).max(XLSX_MAX_COLUMNS)
+  rows: z.number().int().min(0).max(XLSX_MAX_ROWS), columns: z.number().int().min(0).max(XLSX_MAX_COLUMNS),
+  objects: FileObjectList.optional(), objectsTruncated: cut
 }).strict()
 export type XlsxSheet = z.infer<typeof XlsxSheet>
 export const XlsxFormula = z.object({
@@ -88,6 +130,8 @@ export const XLSX_PAGE_CELLS = 512
 export const XLSX_READ_PART_BYTES = 24 * 1024 * 1024
 export const FILE_EXTRACT_UNITS = 100_000
 export const FILE_EXTRACT_TEXT_BYTES = 8 * 1024 * 1024
+// The objects of one document, apart from its text so that they never make a readable document exceed the limit.
+export const FILE_EXTRACT_OBJECT_BYTES = 1024 * 1024
 export const FILE_EXTRACT_SLICE_CHARS = 32 * 1024
 export const FILE_RETRY_AFTER_MS = 500
 export const FILE_ANCHOR_QUOTE = 512
@@ -121,7 +165,7 @@ export const FileAnchor = z.object({
   offset: FileReadQuery.shape.offset, quote: z.string().max(FILE_ANCHOR_QUOTE), path: z.union([FileOfficeAnchor, XlsxAnchor]).optional()
 }).strict()
 export type FileAnchor = z.infer<typeof FileAnchor>
-export type FileReadItem = { anchor: FileAnchor; anchor64: string; text: string }
+export type FileReadItem = { anchor: FileAnchor; anchor64: string; text: string; objects?: FileObject[]; objectsTruncated?: true }
 const AnchorInput = FileAnchor.partial({ offset: true })
 const selectionInput = z.object({ revision: FileHash, anchor: AnchorInput }).strict()
 export type FileSelectionInput = z.infer<typeof selectionInput>
@@ -172,7 +216,8 @@ export const FileExtractSlice = z.union([
   z.object({ error: FileExtractionError }).strict(),
   z.object({
     done: z.boolean(),
-    fragments: z.array(z.object({ text: z.string().max(FILE_EXTRACT_SLICE_CHARS), end: z.boolean(), anchor: FileOfficeAnchor.optional() }).strict()).max(128)
+    // objects: the text is a piece of the unit's FileObjects as JSON, not of its text.
+    fragments: z.array(z.object({ text: z.string().max(FILE_EXTRACT_SLICE_CHARS), end: z.boolean(), anchor: FileOfficeAnchor.optional(), objects: z.literal(true).optional() }).strict()).max(128)
   }).strict().refine(slice => slice.fragments.reduce((size, fragment) => size + fragment.text.length, 0) <= FILE_EXTRACT_SLICE_CHARS)
 ])
 export type FileExtractSlice = z.infer<typeof FileExtractSlice>

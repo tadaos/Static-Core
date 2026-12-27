@@ -1,4 +1,6 @@
 import { type FileFormat } from '../../packages/protocol/file'
+import { OfficeObjects } from './objects'
+import type { Fragment, SliceClock } from './slice'
 import { textFragments } from './text'
 import { OfficeZip } from './zip'
 
@@ -69,10 +71,13 @@ function partPath(target: string, origin = ''): string {
   return base.join('/')
 }
 
-type Relation = { id: string; kind: string; target: string; external: boolean }
-export async function relations(zip: OfficeZip, part = ''): Promise<Relation[]> {
+export type Relation = { id: string; kind: string; target: string; external: boolean }
+export function relationsPath(part: string): string {
   const segments = part.split('/')
-  const path = [...segments.slice(0, -1), '_rels', segments.at(-1) + '.rels'].join('/')
+  return [...segments.slice(0, -1), '_rels', segments.at(-1) + '.rels'].join('/')
+}
+export async function relations(zip: OfficeZip, part = ''): Promise<Relation[]> {
+  const path = relationsPath(part)
   if (!zip.has(path) && part) return []
   const root = await xml(zip, path, [relationships], 'Relationships')
   const ids = new Set<string>()
@@ -152,8 +157,9 @@ function wordParagraph(paragraph: Element): string {
   return values.join('')
 }
 
-type Block = { anchor: string; text: string }
-function* docx(body: Element): Generator<Block> {
+// roots: the elements of `part` whose drawings belong to the block (objects.ts). They never change its text.
+type Block = { anchor: string; text: string; roots: Element[]; part: string; rels: Relation[] }
+function* docx(body: Element, part: string, rels: Relation[]): Generator<Block> {
   let paragraph = 0, table = 0
   function* cells(tbl: Element): Generator<Block> {
     const number = ++table
@@ -162,14 +168,14 @@ function* docx(body: Element): Generator<Block> {
       row++
       let cell = 0
       for (const tc of wordBlocks(tr, ['tc'])) {
-        const blocks = Array.from(wordBlocks(tc, ['p', 'tbl']))
-        yield { anchor: `table:${number}/row:${row}/cell:${++cell}`, text: blocks.filter(block => is(block, word, 'p')).map(wordParagraph).join('\n') }
+        const blocks = Array.from(wordBlocks(tc, ['p', 'tbl'])), roots = blocks.filter(block => is(block, word, 'p'))
+        yield { anchor: `table:${number}/row:${row}/cell:${++cell}`, text: roots.map(wordParagraph).join('\n'), roots, part, rels }
         for (const block of blocks) if (is(block, word, 'tbl')) yield* cells(block)
       }
     }
   }
   for (const block of wordBlocks(body, ['p', 'tbl'])) {
-    if (is(block, word, 'p')) yield { anchor: 'p:' + ++paragraph, text: wordParagraph(block) }
+    if (is(block, word, 'p')) yield { anchor: 'p:' + ++paragraph, text: wordParagraph(block), roots: [block], part, rels }
     else yield* cells(block)
   }
 }
@@ -204,11 +210,13 @@ async function* pptx(zip: OfficeZip, root: Element, part: string, typeOf: (path:
     const target = rel && related([rel], part, 'slide', id)
     if (!target || typeOf(target) !== slideType || seen.has(target)) throw invalid()
     seen.add(target)
-    const text = presentationText(await xml(zip, target, presentation, 'sld'), false)
-    const notes = related(await relations(zip, target), target, 'notesSlide')
+    const root = await xml(zip, target, presentation, 'sld'), links = await relations(zip, target)
+    const text = presentationText(root, false)
+    const notes = related(links, target, 'notesSlide')
     if (notes && typeOf(notes) !== notesType) throw invalid()
     const noteText = notes ? presentationText(await xml(zip, notes, presentation, 'notes'), true) : ''
-    yield { anchor: 'slide:' + ++number, text: noteText ? [text, 'Notas:\n' + noteText].filter(Boolean).join('\n\n') : text }
+    yield { anchor: 'slide:' + ++number, text: noteText ? [text, 'Notas:\n' + noteText].filter(Boolean).join('\n\n') : text,
+      roots: [first(first(root, presentation, 'cSld')!, presentation, 'spTree')!], part: target, rels: links }
   }
 }
 
@@ -228,7 +236,7 @@ async function* officeBlocks(zip: OfficeZip, format: Extract<FileFormat, 'docx' 
     const root = await xml(zip, part, word, 'document')
     const body = first(root, word, 'body')
     if (!body) throw invalid()
-    yield* docx(body)
+    yield* docx(body, part, rels)
   } else {
     const props = related(rels, part, 'presProps') ?? (zip.has('ppt/presProps.xml') ? 'ppt/presProps.xml' : undefined)
     const root = await xml(zip, part, presentation, 'presentation')
@@ -238,12 +246,16 @@ async function* officeBlocks(zip: OfficeZip, format: Extract<FileFormat, 'docx' 
   }
 }
 
-export async function* office(bytes: Uint8Array<ArrayBuffer>, format: 'docx' | 'pptx') {
+// validationOnly: the check a file passes to be shown reads no objects, so they can never keep it from opening.
+export async function* office(bytes: Uint8Array<ArrayBuffer>, format: 'docx' | 'pptx', validationOnly = false, clock?: SliceClock): AsyncGenerator<Fragment> {
   try {
     const zip = new OfficeZip(bytes)
     const typeOf = await packageTypes(zip)
-    for await (const { anchor, text } of officeBlocks(zip, format, typeOf)) {
+    const reader = validationOnly ? undefined : new OfficeObjects(zip, clock)
+    for await (const { anchor, text, roots, part, rels } of officeBlocks(zip, format, typeOf)) {
       yield* textFragments(text)
+      const objects = await reader?.of(roots.map(element => ({ element })), part, rels)
+      if (objects) for (const fragment of textFragments(JSON.stringify(objects))) yield { ...fragment, objects: true }
       yield { text: '', end: true, anchor }
     }
     await zip.verifyRemaining()

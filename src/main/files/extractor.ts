@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import {
-  FILE_EXTRACT_SLICE_CHARS, FILE_EXTRACT_TEXT_BYTES, FILE_EXTRACT_UNITS, FileExtractSlice,
+  FILE_EXTRACT_OBJECT_BYTES, FILE_EXTRACT_SLICE_CHARS, FILE_EXTRACT_TEXT_BYTES, FILE_EXTRACT_UNITS, FILE_OBJECTS_BYTES, FileExtractSlice, FileObjects,
   XLSX_MAX_SHEETS, XLSX_PAGE_CELLS, XlsxCell, XlsxPageNext, XlsxSheet,
   type FileExtractionError, type XlsxReadQuery
 } from '../../../packages/protocol/file'
@@ -22,6 +22,8 @@ export type ExtractedSheet = {
 }
 export type ExtractedText = {
   units: string[]; bytes: number; noText: boolean; anchors?: string[]; sheets?: ExtractedSheet[]
+  // The charts, pictures and other objects of the units that have them, by unit number.
+  objects?: Map<number, FileObjects>
 }
 type OpenBytes = () => ReturnType<FileSnapshots['open']>
 export class ExtractionFailure extends Error {
@@ -59,7 +61,7 @@ export class FileExtractor {
 
   async validate(revision: Pick<ExtractionRevision, 'format' | 'bytes'>, signal: AbortSignal, open: OpenBytes): Promise<void> {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)])
-    await this.enqueue(revision, deadline, () => !deadline.aborted, open, revision.format === 'xlsx')
+    await this.enqueue(revision, deadline, () => !deadline.aborted, open, true)
   }
 
   private enqueue(revision: Pick<ExtractionRevision, 'format' | 'bytes'>, signal: AbortSignal, current: () => boolean, open: OpenBytes, validationOnly = false, query?: XlsxReadQuery): Promise<ExtractedText> {
@@ -116,6 +118,10 @@ export class FileExtractor {
       const office = revision.format === 'docx' || revision.format === 'pptx'
       const anchors: string[] = []
       const sheets: ExtractedSheet[] = []
+      const objects = new Map<number, FileObjects>()
+      // Each unit may also say only that its objects were left out.
+      const objectLimit = FILE_EXTRACT_OBJECT_BYTES + 32 * FILE_EXTRACT_UNITS
+      let objectParts: string[] = [], objectBytes = 0, unitObjectBytes = 0
       let cellCount = 0
       let bytes = 0, noText = true, parts: string[] = []
       const sliceDeadline = spreadsheet ? 45_000 : 2500
@@ -132,6 +138,17 @@ export class FileExtractor {
           if (fragment.anchor !== undefined && (!office || !fragment.end) ||
             office && fragment.end && (!fragment.anchor || (revision.format === 'pptx') !== fragment.anchor.startsWith('slide:')))
             throw new ExtractionFailure('file_extraction_failed')
+          if (fragment.objects) {
+            const size = Buffer.byteLength(fragment.text, 'utf8')
+            unitObjectBytes += size
+            // One unit's list with its wrapper, in the few pieces the page cuts it into.
+            if (!office || validationOnly || fragment.end || !size || unitObjectBytes > FILE_OBJECTS_BYTES + 64 || objectParts.length >= 8)
+              throw new ExtractionFailure('file_extraction_failed')
+            objectBytes += size
+            if (objectBytes > objectLimit) throw new ExtractionFailure('file_limit_exceeded')
+            objectParts.push(fragment.text)
+            continue
+          }
           bytes += Buffer.byteLength(fragment.text, 'utf8')
           if (bytes > FILE_EXTRACT_TEXT_BYTES || units.length >= FILE_EXTRACT_UNITS)
             throw new ExtractionFailure('file_limit_exceeded')
@@ -143,6 +160,7 @@ export class FileExtractor {
               if (validationOnly) throw new ExtractionFailure('file_extraction_failed')
               const metadata = XlsxSheet.safeParse(data)
               if (metadata.success) {
+                if (query && metadata.data.objects) throw new ExtractionFailure('file_extraction_failed')
                 if (sheets.length >= XLSX_MAX_SHEETS || sheets.some(sheet => sheet.info.name === metadata.data.name) ||
                     (query && (sheets.length || metadata.data.name !== query.sheet)))
                   throw new ExtractionFailure('file_extraction_failed')
@@ -169,17 +187,25 @@ export class FileExtractor {
               noText &&= !/\S/.test(unit)
               units.push(unit)
               if (fragment.anchor) anchors.push(fragment.anchor)
+              if (objectParts.length) {
+                const found = FileObjects.safeParse(JSON.parse(objectParts.join('')))
+                if (!found.success) throw new ExtractionFailure('file_extraction_failed')
+                objects.set(units.length, found.data)
+                objectParts = []
+                unitObjectBytes = 0
+              }
             }
             parts = []
           }
         }
-        if (slice.done && parts.length === 0) {
+        if (slice.done && parts.length === 0 && objectParts.length === 0) {
           if (spreadsheet) {
             if (!validationOnly && !sheets.length) throw new ExtractionFailure('file_extraction_failed')
             for (const sheet of sheets) sheet.ordered.sort((a, b) => a.row - b.row || a.column - b.column)
             return { units, bytes, noText: cellCount === 0, sheets }
           }
-          return office ? { units, bytes, noText, anchors } : { units, bytes, noText }
+          // The cache counts two bytes for each of `bytes`; parsed objects take several times their JSON.
+          return office ? { units, bytes: bytes + objectBytes * 4, noText, anchors, ...(objects.size ? { objects } : {}) } : { units, bytes, noText }
         }
         if (slice.done || !slice.fragments.length) throw new ExtractionFailure('file_extraction_failed')
       }

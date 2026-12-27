@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
-import { FILE_CLI_BYTES, fileCliJson, type FileState, type XlsxReadQuery } from '../../../packages/protocol/file'
+import { FILE_CLI_BYTES, fileCliJson, type FileObjects, type FileState, type XlsxReadQuery } from '../../../packages/protocol/file'
 import { xlsxAddress, xlsxPoint } from '../../../packages/protocol/xlsx-address'
 import { FileAgentReads } from './agent-reads'
 import type { ExtractedText, ExtractionRevision } from './extractor'
@@ -28,7 +28,7 @@ function fixture() {
     actor, reads, jobs, first, second, hidden, linked,
     read: (parameters: object = {}) => reads.run(actor, 'file.read', { target: first.nodeId, ...parameters }),
     info: (target: string) => reads.run(actor, 'file.info', { target }),
-    setDocument: (units: string[], noText = false, anchors?: string[]) => { document = { units, bytes: 0, noText, anchors } },
+    setDocument: (units: string[], noText = false, anchors?: string[], objects?: ExtractedText['objects']) => { document = { units, bytes: 0, noText, anchors, objects } },
     setSheets: (sheets: ExtractedText['sheets']) => { document = { units: [], bytes: 0, noText: false, sheets }; format = 'xlsx' },
     setFormat: (value: typeof format) => { format = value },
     revoke: () => { live = false },
@@ -215,6 +215,51 @@ it('paginates Office units and keeps structural anchors on cursor continuation',
   f.setFormat('pptx')
   f.setDocument(['abertura', 'slide\n\nNotas:\nfala'], false, ['slide:1', 'slide:2'])
   expect(f.read({ from: 2 })).toMatchObject({ items: [{ text: 'slide\n\nNotas:\nfala', anchor: { unit: 'slide', path: 'slide:2' } }] })
+})
+
+it('gives the objects of a unit once, with the piece that starts it, within the byte cap', () => {
+  const f = fixture()
+  f.setFormat('docx')
+  const full = { objects: Array.from({ length: 60 }, () => ({ kind: 'image' as const, description: '\u202e'.repeat(80) })) }
+  const chart = { kind: 'chart' as const, type: 'line' as const, series: [{ values: [1, null] }] }
+  const units = ['\u001b'.repeat(8000), '', 'fim', '', '\u001b"'.repeat(20_000)]
+  const huge = { objects: Array.from({ length: 200 }, () => ({ kind: 'image' as const, name: 'x'.repeat(500) })) }
+  f.setDocument(units, false, units.map((_, index) => 'p:' + (index + 1)), new Map<number, FileObjects>([[1, full], [2, full], [3, { objects: [chart], truncated: true as const }], [4, huge], [5, full]]))
+  const texts = units.map(() => ''), seen: Array<[number, number | undefined, true | undefined]> = []
+  let reply = f.read(), pages = 0
+  for (; pages < 20; pages++) {
+    if (!('items' in reply) || 'sheet' in reply) throw new Error('missing text')
+    expect(Buffer.byteLength(fileCliJson(reply))).toBeLessThanOrEqual(FILE_CLI_BYTES)
+    for (const { anchor, text, objects, objectsTruncated } of reply.items) {
+      expect(anchor.offset).toBe(texts[anchor.number - 1].length)
+      texts[anchor.number - 1] += text
+      if (objects || objectsTruncated) seen.push([anchor.number, objects?.length, objectsTruncated])
+    }
+    if (!reply.cursor) break
+    reply = f.read({ cursor: reply.cursor })
+  }
+  expect(texts).toEqual(units)
+  expect(seen).toEqual([[1, 60, undefined], [2, 60, undefined], [3, 1, true], [4, undefined, true], [5, 60, undefined]])
+  expect(pages).toBeLessThan(20)
+})
+
+it('keeps the sheet list of a workbook with many objects within the byte cap', () => {
+  const f = fixture()
+  const objects = Array.from({ length: 30 }, () => ({ kind: 'image' as const, name: 'x'.repeat(480) }))
+  const sheet = (index: number, name = 'Aba ' + index) => ({ info: { name, dimension: null, rows: 0, columns: 0, ...(index ? { objects } : {}) }, cells: new Map(), ordered: [] })
+  const names = (count: number, name?: string) => {
+    f.setSheets(Array.from({ length: count }, (_, index) => sheet(index, name && name + index)))
+    const reply = f.info(f.first.nodeId)
+    expect(Buffer.byteLength(fileCliJson(reply))).toBeLessThanOrEqual(FILE_CLI_BYTES)
+    if (!('file' in reply)) throw new Error('missing information')
+    return reply.file.sheets!
+  }
+  const listed = names(200)
+  expect(listed).toHaveLength(200)
+  expect(listed.map(entry => entry.objects?.length).slice(0, 6)).toEqual([undefined, 30, 30, 30, undefined, undefined])
+  expect(listed.slice(4).every(entry => entry.objectsTruncated)).toBe(true)
+  expect(listed[0].objectsTruncated).toBeUndefined()
+  expect(names(3).slice(1).every(entry => entry.objects?.length === 30 && !entry.objectsTruncated)).toBe(true)
 })
 
 const revision = (): ExtractionRevision => ({

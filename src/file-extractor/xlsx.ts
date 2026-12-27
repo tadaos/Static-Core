@@ -8,6 +8,8 @@ import {
   activeContent, attribute, children, elements, first, invalid, is, namespace,
   officeRelationships, packageTypes, protectedDocument, related, relations, xml, xmlEncoding
 } from './office'
+import { OfficeObjects } from './objects'
+import type { SliceClock } from './slice'
 import { textFragments } from './text'
 import { OfficeZip } from './zip'
 
@@ -190,10 +192,11 @@ async function bookDirectory(zip: OfficeZip): Promise<BookDirectory> {
   return { sheets, stringsPath }
 }
 
-async function scanSheet(zip: OfficeZip, part: SheetPart): Promise<XlsxSheet> {
+// drawing: the relationship to the part with the sheet's charts and pictures.
+async function scanSheet(zip: OfficeZip, part: SheetPart): Promise<{ info: XlsxSheet; drawing?: string }> {
   const xml = parser(true, { xmlns: true, strictEntities: true, position: false })
   const stack: string[] = []
-  let seenRoot = false, seenData = false, dimension: string | undefined
+  let seenRoot = false, seenData = false, dimension: string | undefined, drawing: string | undefined
   let rows = 0, columns = 0, minRow = Infinity, minColumn = Infinity
   let row = 0, column = 0, explicitRow = false
   xml.onerror = xml.ondoctype = () => { throw invalid() }
@@ -213,6 +216,7 @@ async function scanSheet(zip: OfficeZip, part: SheetPart): Promise<XlsxSheet> {
       seenData = true
     }
     if (depth === 1 && name === 'dimension') dimension = tag.attributes.ref?.value
+    if (depth === 1 && name === 'drawing') drawing ??= Object.values(tag.attributes).find(item => item.local === 'id' && relNs.includes(item.uri))?.value
     if (depth === 2 && name === 'row' && parent === 'sheetData') {
       const value = tag.attributes.r?.value
       if (value && !/^[1-9]\d{0,6}$/.test(value)) throw invalid()
@@ -252,7 +256,7 @@ async function scanSheet(zip: OfficeZip, part: SheetPart): Promise<XlsxSheet> {
   if (!decoder) throw invalid()
   xml.write(decoder.decode()).close()
   if (!seenRoot || (part.kind === 'worksheet' && !seenData)) throw invalid()
-  return sheetInfo(part.name, dimension, rows, columns, minRow, minColumn)
+  return { info: sheetInfo(part.name, dimension, rows, columns, minRow, minColumn), drawing }
 }
 
 const rangeError = () => new Error('file_range_invalid')
@@ -386,15 +390,18 @@ function* unit(value: unknown) {
   yield { text: '', end: true }
 }
 
-export async function* xlsx(bytes: Uint8Array<ArrayBuffer>, validationOnly = false, query?: XlsxReadQuery) {
+export async function* xlsx(bytes: Uint8Array<ArrayBuffer>, validationOnly = false, query?: XlsxReadQuery, clock?: SliceClock) {
   try {
     const zip = new OfficeZip(bytes)
     const directory = await bookDirectory(zip)
     if (query) yield* readSheet(zip, directory, query)
     else {
+      const reader = new OfficeObjects(zip, clock, true)
       for (const part of directory.sheets) {
-        const info = await scanSheet(zip, part)
-        if (!validationOnly) yield* unit(info)
+        const { info, drawing } = await scanSheet(zip, part)
+        if (validationOnly) continue
+        const found = drawing ? await reader.sheet(part.path, drawing) : undefined
+        yield* unit(found ? { ...info, objects: found.objects, ...(found.truncated ? { objectsTruncated: true } : {}) } : info)
       }
       if (validationOnly) await zip.verifyRemaining()
     }

@@ -1,5 +1,5 @@
 declare module 'sax' {
-  export type Tag = { local: string; uri: string; attributes: Record<string, { value: string }> }
+  export type Tag = { local: string; uri: string; attributes: Record<string, { value: string; local: string; uri: string }> }
   type Parser = {
     onopentag: (tag: Tag) => void
     onclosetag: () => void

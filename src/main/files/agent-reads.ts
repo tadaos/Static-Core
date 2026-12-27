@@ -1,8 +1,8 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import {
   FILE_CLI_BYTES, FileCliCommentAdd, FileCliCommentList, FileCliInfo, FileCliRead, FileReadQuery, fileCliError, fileCliJson, officeStatusErrors,
-  XLSX_PAGE_CELLS, XLSX_READ_PART_BYTES, XlsxReadQuery, fileJsonString,
-  type FileAnchor, type FileCliCard, type FileCliMethod, type FileCliResult, type FileReadItem, type XlsxCell
+  FILE_OBJECTS_BYTES, XLSX_PAGE_CELLS, XLSX_READ_PART_BYTES, XlsxReadQuery, fileJsonString, fileObjectBytes,
+  type FileAnchor, type FileCliCard, type FileCliMethod, type FileCliResult, type FileReadItem, type XlsxCell, type XlsxSheet
 } from '../../../packages/protocol/file'
 import { xlsxAnchorText, xlsxBounds, xlsxPoint } from '../../../packages/protocol/xlsx-address'
 import type { FileRef, FileState } from '../../../packages/protocol/file'
@@ -114,7 +114,7 @@ export class FileAgentReads {
       : 'error' in outcome ? outcome.error === 'file_xlsx_part_limit'
         ? { ...fileCliError(outcome.error), hint: 'A parte XML da aba ou da tabela de textos supera ' + (XLSX_READ_PART_BYTES / 1024 / 1024) + ' MiB descompactados.' }
         : fileCliError(outcome.error)
-        : !query ? { ...info, file: { ...info.file, sheets: outcome.document.sheets?.map(sheet => sheet.info) } }
+        : !query ? sheetList(info, outcome.document.sheets?.map(sheet => sheet.info) ?? [])
           : 'sheet' in query ? readSheet(revision, outcome.document, query, next => this.encode(binding, next))
             : readPage(revision, outcome.document, query, next => this.encode(binding, next))
     if (!wanted()) return fileCliError('file_not_connected')
@@ -139,6 +139,22 @@ export class FileAgentReads {
     const query = 'sheet' in raw ? XlsxReadQuery.safeParse(raw) : FileReadQuery.safeParse(raw)
     return query.success ? [binding, query.data] : []
   }
+}
+
+// The sheets with as many of their objects as the response holds, in order; the sheets left without theirs say so.
+function sheetList(info: { ok: true; untrusted: true; file: FileCliCard }, sheets: XlsxSheet[]): FileCliResult {
+  const reply = (list: XlsxSheet[]): FileCliResult => ({ ...info, file: { ...info.file, sheets: list } })
+  if (fits(reply(sheets))) return reply(sheets)
+  const bare = sheets.map(({ objects, objectsTruncated, ...sheet }): XlsxSheet => objects ? { ...sheet, objectsTruncated: true } : sheet)
+  let room = FILE_CLI_BYTES - Buffer.byteLength(fileCliJson(reply(bare)))
+  if (room < 0) return reply(bare.map(({ objectsTruncated, ...sheet }) => sheet))
+  return reply(sheets.map((sheet, index) => {
+    if (!sheet.objects) return sheet
+    const bytes = Buffer.byteLength(fileJsonString(sheet.objects)) + ',"objects":'.length
+    if (bytes > room) return bare[index]
+    room -= bytes
+    return sheet
+  }))
 }
 
 function xlsxItem(sheet: string, row: number, cell: XlsxCell): XlsxItem {
@@ -221,10 +237,15 @@ function readPage(revision: ExtractionRevision, doc: ExtractedText, query: FileR
     const text = doc.units[number - 1], offset = number === query.from ? query.offset : 0
     const path = doc.anchors?.[number - 1]
     const unit = anchorUnit(revision.format, path)
+    // A unit's objects go with the piece that starts it, never again with the rest of a long one.
+    let found = offset ? undefined : doc.objects?.get(number)
     const item = (end: number): FileReadItem => {
       const anchor: FileAnchor = { unit, number, offset, quote: text.slice(offset, safeEnd(text, offset, Math.min(offset + 160, end))), ...(path ? { path } : {}) }
-      return { anchor, anchor64: encodeFileAnchor(anchor), text: text.slice(offset, end) }
+      return { anchor, anchor64: encodeFileAnchor(anchor), text: text.slice(offset, end),
+        ...(found?.objects.length ? { objects: found.objects } : {}), ...(found?.truncated ? { objectsTruncated: true } : {}) }
     }
+    // Validated at extraction too: objects that do not leave room for text in a response would stall the cursor here.
+    if (found && fileObjectBytes(found.objects) > FILE_OBJECTS_BYTES) found = { objects: [], truncated: true }
     if (text.length - offset <= FILE_CLI_BYTES) {
       items.push(item(text.length))
       // Reserve byte space for the truncation flag if another item will be attempted.
