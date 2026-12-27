@@ -156,7 +156,12 @@ export const XlsxReadQuery = z.object({
 }).strict()
 export type XlsxReadQuery = z.infer<typeof XlsxReadQuery>
 export const XlsxPageNext = z.object({ nextCell: XlsxAddress }).strict()
-export type FileCliMethod = 'file.list' | 'file.info' | 'file.read' | 'file.comment.add' | 'file.comment.list'
+// file.open, from an agent: a File card for a file of its folder. How many File cards may be linked to an agent's card for
+// it to open one more (as the items of a Vitrine), and how many times a minute one agent may ask.
+export const FILE_OPEN_CARDS = 24
+export const FILE_OPENS_PER_MINUTE = 30
+export const FileCliOpen = z.object({ path: z.string().min(1).max(4096) }).strict()
+export type FileCliMethod = 'file.list' | 'file.info' | 'file.read' | 'file.open' | 'file.comment.add' | 'file.comment.list'
 export type FileCliCard = Pick<FileState, 'nodeId' | 'format' | 'status' | 'revision'> & { title: string }
 export const FileOfficeAnchor = z.string().max(56).regex(/^(?:(?:p|slide):[1-9]\d{0,8}|table:[1-9]\d{0,8}\/row:[1-9]\d{0,8}\/cell:[1-9]\d{0,8})$/)
 const XlsxAnchor = z.string().max(43).regex(/^[^\p{Cc}\\/:?*\[\]]{1,31}![A-Z]{1,3}[1-9]\d{0,6}$/u)
@@ -225,11 +230,13 @@ export type FileCliError = FileExtractionError | 'file_invalid_arguments' | 'fil
   'file_not_connected' | 'file_ambiguous' | 'file_not_ready' | 'file_invalid_cursor' | 'file_stale_cursor' |
   'file_queue_full' | 'file_failed' | 'file_unsupported' |
   'file_invalid_path' | 'file_format_mismatch' | 'file_invalid_anchor' | 'file_stale_revision' |
-  'file_comment_conflict' | 'file_request_not_found'
+  'file_comment_conflict' | 'file_request_not_found' |
+  'file_outside_project' | 'file_path_not_found' | 'file_card_limit' | 'file_rate_limited'
 export type FileCliResult = { untrusted: true } & (
   | { ok: false; error: FileCliError; hint?: string; candidates?: Pick<FileCliCard, 'nodeId' | 'title'>[] }
   | { ok: true; files: FileCliCard[] }
-  | { ok: true; file: FileCliCard & { sheets?: XlsxSheet[] } }
+  // created: only from file.open; false when the file already was in a card linked to the agent's.
+  | { ok: true; file: FileCliCard & { sheets?: XlsxSheet[] }; created?: boolean }
   | { ok: true; path: string; revision: string }
   | { ok: true; proposal: FileProposal }
   | ({ ok: true } & FileProcessing)

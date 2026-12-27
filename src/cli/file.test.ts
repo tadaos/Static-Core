@@ -44,6 +44,16 @@ it('passes literal sheet names with a required A1 range and disallows mixed pagi
   expect(commandHelp(['file', '--help'])).toContain('--sheet')
 })
 
+it('opens one file by its path, passed as given', async () => {
+  const call = vi.fn<FileCliCall>().mockResolvedValue({ ok: false, untrusted: true, error: 'file_outside_project', hint: 'x' })
+  const run = (args: string[]) => runFileCli(args, credentials, call).then(decode)
+  await expect(run(['open', 'docs/Relatório final.docx'])).resolves.toMatchObject({ exit: 3, error: 'file_outside_project', hint: 'x' })
+  expect(call).toHaveBeenCalledWith(credentials, 'file.open', { path: 'docs/Relatório final.docx' }, { timeoutMs: 3000 })
+  for (const args of [['open'], ['open', ''], ['open', 'a.pdf', 'b.pdf']]) await expect(run(args)).resolves.toMatchObject({ exit: 1, error: 'file_invalid_arguments' })
+  expect(call).toHaveBeenCalledTimes(1)
+  expect(commandHelp(['file', '--help'])).toContain('stcore file open')
+})
+
 it('offers no verb to copy a file or propose an edit of it', async () => {
   const call = vi.fn<FileCliCall>()
   for (const args of [['copy', 'Carta'], ['propose', 'Carta', 'C:\\cópia.docx']])

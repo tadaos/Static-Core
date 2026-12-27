@@ -2182,7 +2182,7 @@ try {
   const agentAt = await freeArea(200, 140)
   await choose('Agente')
   await draw(agentAt.x, agentAt.y, 200, 140)
-  const agentDialog = page.getByRole('dialog', { name: 'Novo card de agente' })
+  const agentDialog = page.getByRole('dialog', { name: 'Novo agente de IA' })
   await agentDialog.getByRole('textbox', { name: 'Nome do agente' }).fill('Criado')
   await agentDialog.getByRole('button', { name: 'Criar', exact: true }).click()
   await agentDialog.waitFor({ state: 'detached' })

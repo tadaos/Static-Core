@@ -106,6 +106,20 @@ it('turns app refusals into tool errors with the same message, and screenshots i
   await c.close()
 })
 
+it('opens a document in a File card, and a refusal is a tool error with its hint', async () => {
+  const file = { nodeId: 'n', title: 'ata.docx', format: 'docx', status: 'capturing', revision: null }
+  const c = client((_, params) => params.path === 'ata.docx' ? { ok: true, untrusted: true, file, created: true } : { ok: false, untrusted: true, error: 'file_outside_project', hint: 'Only files inside' })
+  await c.ready
+  expect(JSON.parse((await c.tool('file_open', { path: 'ata.docx' })).content[0].text)).toMatchObject({ file, created: true })
+  expect(c.calls).toEqual([['file.open', { path: 'ata.docx' }]])
+  const refused = await c.tool('file_open', { path: '../x.docx' })
+  expect(refused.isError).toBe(true); expect(refused.content[0].text).toContain('Only files inside')
+  expect((await c.tool('file_open', { path: '' })).isError).toBe(true)
+  const { tools } = (await c.request('tools/list')).result
+  expect(tools.find((tool: { name: string }) => tool.name === 'show').description).toContain('file_open')
+  await c.close()
+})
+
 it('shows files in a showcase, with what went in and what did not', async () => {
   const c = client(method => {
     if (method === 'list') return [{ self: true, title: 'Ana', type: 'agent' }, { title: 'Landing', type: 'showcase', items: 2, chosen: { title: 'A', path: 'C:\\p\\a.html' } }]

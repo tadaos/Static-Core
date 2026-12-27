@@ -30,6 +30,9 @@ type Model = {
   anchorLabel(anchor: Anchor): string
   reviewValue(status: Status, comments: (Anchor & { scope: string, text: string })[], sampledAt: string, stamps?: Map<string, string>, mode?: string): null | { comments: unknown[] }
   DISPATCH: number
+  editComment(comment: object, text: string, at: number): object
+  readerOf(agents: Named[], label: string): string | null
+  isReader(reader: unknown, name: string): boolean
   reviewInline(status: Status, comments: (Anchor & { scope: string, text: string })[], stamps: Map<string, string> | undefined, mode: string): string | null
   ownerAgent(targets: { targets: Named[], bound: string | null }, agents: Named[]): Named | null
   pickAgent(agents: Named[], owner: Named | null, picked: { id?: string, label: string } | null, bound: string | null): Named | null
@@ -317,6 +320,19 @@ describe('components/git', () => {
   it('accepts the message that a review was read, and only its exact shape', () => {
     expect(M.parseRequest({ op: 'read', review: 'review.mabc1' })).toEqual({ op: 'read', review: 'review.mabc1' })
     for (const bad of [{ op: 'read' }, { op: 'read', review: 'status' }, { op: 'read', review: 'review.' }, { op: 'read', review: 'review.a\n' }, { op: 'read', review: 'review.a', x: 1 }]) expect(M.parseRequest(bad)).toBeNull()
+  })
+
+  it('forgets that a comment was sent once its text changes', () => {
+    expect(M.editComment({ id: 'c1', at: 1, text: 'velho', path: 'a', sentTo: 'Ana', sentKey: 'review.a' }, 'novo', 2)).toEqual({ id: 'c1', at: 2, text: 'novo', path: 'a' })
+  })
+
+  it('takes a read only from the whole name of one agent, never from a name that may be cut', () => {
+    const named = (label: string) => ({ id: label, label }), cut = 'a'.repeat(80)
+    expect(M.readerOf([named('Ana'), named('Bia')], 'Ana')).toBe('Ana')
+    expect(M.readerOf([named('Ana'), named('Ana')], 'Ana')).toBeNull()
+    expect(M.readerOf([named(cut)], cut)).toBeNull()
+    expect(M.isReader('Ana', 'Ana')).toBe(true)
+    for (const [reader, name] of [['Ana', 'Ana 2'], ['Ana', ''], [null, 'Ana'], ['', ''], [undefined, '']] as const) expect(M.isReader(reader, name)).toBe(false)
   })
 
   it('picks who receives: the choice made here, the agent of the followed folder, never just the first', () => {

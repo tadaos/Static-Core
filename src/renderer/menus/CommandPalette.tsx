@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import type { ComponentListing } from '../../../packages/protocol'
 import { api } from '../api'
 import type { ToolKind } from '../canvas/DrawLayer'
+import { engine } from '../engine/client'
+import { conversations } from '../engine/conversations'
+import { lineage, lineageCount } from '../engine/model'
 import { rank, type Command } from '../palette-search'
 import { openImport, openStudio } from '../studio/StudioHost'
 import { PRESETS, applyTheme } from '../theme'
@@ -42,6 +45,9 @@ export function CommandPalette({ workspaces, onSelect, onCreate, onThemeEditor, 
       // Maximizar (plano-maximizar-card): the active card, or the maximized one, toggles.
       const target = canvas.maximizable()
       if (target) list.push({ id: 'maximize', group: 'Ações', label: `${target.maximized ? 'Restaurar' : 'Maximizar'} ${target.title}`, run: () => canvas.toggleMaximize(target.id) })
+      // Only an agent card has a conversation; without anything invoked there is no lineage to open, as on the card itself.
+      const conversation = target && conversations.current(target.id)
+      if (target && conversation && lineageCount(lineage(engine.view().state, conversation.engineAgent))) list.push({ id: 'lineage', group: 'Ações', label: 'Linhagem do agente ativo', run: () => window.dispatchEvent(new CustomEvent('stcore:lineage', { detail: target.id })) })
       if (!canvas.grid) list.push({ id: 'fit', group: 'Ações', label: 'Enquadrar tudo', run: canvas.fit })
       list.push({ id: 'view', group: 'Ações', label: canvas.grid ? 'Alternar para canvas' : 'Alternar para grade', run: canvas.toggleView })
     }

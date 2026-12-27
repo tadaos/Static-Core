@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Layout } from '../../../packages/protocol'
 import type { Conversation } from '../../../packages/protocol/conversations'
-import { PAGE, agentCost, agentData, agentName, activity, agentPhase, applyEvent, approvalTitle, approvalView, asideFork, asideOf, cardAgent, childLabel, commandMatches, concerned, conversation, conversationPage, conversationRows, conversationStates, delegations, descendants, desiredAgents, doingLine, duration, emptyState, failureText, fromSnapshot, lineage, lineageCount, lineageSpent, moveBefore, nativeSubagents, pendingRequests, queue, requestSummary, rows, statusView, subagentConversation, syncCommands, toolView, unapplied, unappliedPermission, withAccess } from './model'
+import { EXPLAIN_MAX, PAGE, explainQuestion, agentCost, agentData, agentName, activity, agentPhase, applyEvent, approvalTitle, approvalView, asideFork, asideOf, cardAgent, childLabel, commandMatches, concerned, conversation, conversationPage, conversationRows, conversationStates, delegations, descendants, desiredAgents, doingLine, duration, emptyState, failureText, fromSnapshot, lineage, lineageCount, lineageSpent, moveBefore, nativeSubagents, pendingRequests, queue, requestSummary, rows, statusView, subagentConversation, syncCommands, toolView, unapplied, unappliedPermission, withAccess } from './model'
 import type { AgentRecord, Command, EngineEvent, ItemRecord, Snapshot, ToolDetail } from './protocol'
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -500,6 +500,15 @@ describe('the card at a glance', () => {
     expect(approvalView('Write', { file_path: 'a.ts', content: 'x\ny' })).toMatchObject({ body: '+x\n+y', diff: true })
     expect(approvalView('apply_patch', { changes: [{ path: 'a.ts', kind: { type: 'update', move_path: 'b.ts' }, diff: '-x\n+y' }], grantRoot: 'C:/' })).toEqual({ body: 'a.ts {"kind":{"type":"update","move_path":"b.ts"}}\n-x\n+y', diff: true, rest: '{"grantRoot":"C:/"}' })
     expect(approvalView('Outra', { z: 1 }).body).toBe('{\n  "z": 1\n}')
+  })
+  it('asks for a request to be explained with the call itself, bounded', () => {
+    const asked = explainQuestion('Bash', { command: 'rm -rf dist', timeout: 5 }, undefined, 'claude · sub-1')
+    for (const part of ['Bash', 'linguagem simples', 'Não execute nada', 'claude · sub-1', 'rm -rf dist', '{"timeout":5}']) expect(asked).toContain(part)
+    expect(asked).not.toContain('caracteres')
+    const long = explainQuestion('Write', { file_path: 'a.ts', content: 'x'.repeat(50_000) })
+    expect(long.length).toBeLessThan(EXPLAIN_MAX + 700)
+    expect(long).toContain(`só os primeiros ${EXPLAIN_MAX} de`)
+    expect(long).toContain('Arquivo: a.ts')
   })
   it('says what an approval is for', () => {
     expect(approvalTitle('Bash', { command: 'ls' })).toEqual({ text: 'Quer rodar um comando no seu computador' })

@@ -214,7 +214,7 @@ function readSheet(revision: ExtractionRevision, document: ExtractedText, query:
   return page(toRow, toRow + 1, start.column, clipped)
 }
 
-function publicCard(node: Node, { format, status, revision }: FileState): FileCliCard {
+export function publicCard(node: Node, { format, status, revision }: FileState): FileCliCard {
   return { nodeId: node.nodeId, title: node.title, format, status, revision }
 }
 

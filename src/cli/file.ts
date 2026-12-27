@@ -1,5 +1,5 @@
 import {
-  FILE_CLI_BYTES, FileCliCommentAdd, FileCliCommentList, FileCliInfo, FileCliRead, fileCliError, fileCliJson,
+  FILE_CLI_BYTES, FileCliCommentAdd, FileCliCommentList, FileCliInfo, FileCliOpen, FileCliRead,fileCliError, fileCliJson,
   type FileCliMethod, type FileCliResult
 } from '../../packages/protocol/file'
 import type { Credentials, rpcCall } from './client'
@@ -49,6 +49,10 @@ function request(args: string[]): { method: FileCliMethod; input: unknown } | un
   if (verb === 'info' && args.length === 2) {
     const input = FileCliInfo.safeParse({ target })
     if (input.success) return { method: 'file.info', input: input.data }
+  }
+  if (verb === 'open' && args.length === 2) {
+    const input = FileCliOpen.safeParse({ path: target })
+    if (input.success) return { method: 'file.open', input: input.data }
   }
   if (verb !== 'read') return
   const input: Record<string, unknown> = { target }

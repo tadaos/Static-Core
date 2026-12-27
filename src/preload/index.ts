@@ -184,6 +184,10 @@ const api: DesktopApi = {
   }
 }
 contextBridge.exposeInMainWorld('stcore', api)
+// An app chord pressed inside an embedded page (forwardShortcuts in main): the window's own listeners get it as a key.
+ipcRenderer.on('app:shortcut', (_event, { key, shiftKey }: { key: string; shiftKey: boolean }) => {
+  window.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, ctrlKey: true, cancelable: true }))
+})
 // A component's port (§6.4): main sends it here after the handshake; it goes only to the iframe of that instance
 // (marked by its card), never to the page, which only relays the handshake.
 const INSTANCE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

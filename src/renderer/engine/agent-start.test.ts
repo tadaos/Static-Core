@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { agentData } from './model'
-import { changeStart, effortsOf, formatStarts, modelsNote, parseStarts, startData, validStart, type AgentStart } from './agent-start'
+import { TEACH, changeStart, effortsOf, formatStarts, modelsNote, parseStarts, startData, teaches, typesUnasked, validStart, withTeaching, withoutTeaching, type AgentStart } from './agent-start'
 
 const models = [{ id: 'default', default: true, efforts: ['low', 'high'] }, { id: 'opus', aliases: ['claude-opus'], efforts: ['low', 'max'] }, { id: 'haiku', efforts: [] }]
 
@@ -35,6 +35,25 @@ it('gives the node data the first conversation is read from', () => {
   const start = changeStart(changeStart({ adapter: 'codex' }, { model: 'gpt', effort: 'high' }), { sandbox: 'danger-full-access', approvalPolicy: 'untrusted' })
   expect(agentData({ title: 'Codex', engineAgent: 'agente-1', ...startData(start) })).toEqual({ engineAgent: 'agente-1', ...start })
   expect(startData(changeStart(start, { model: '', effort: '', sandbox: '', approvalPolicy: '' }))).toEqual({ adapter: 'codex' })
+})
+
+it('teaches by a text of the role that never takes the place of the person\'s own', () => {
+  expect([teaches(undefined), teaches('Ensina francês'), teaches(TEACH)]).toEqual([false, false, true])
+  expect(withTeaching('')).toBe(TEACH)
+  const both = withTeaching('Revisa contratos. ')
+  expect([both.startsWith('Revisa contratos.\n\n'), teaches(both), withoutTeaching(both)]).toEqual([true, true, 'Revisa contratos.'])
+  expect(withoutTeaching(TEACH)).toBe('')
+  // Changed by the person: still teaches, and is not taken out by itself.
+  const edited = TEACH.replace('uma pista', 'duas pistas')
+  expect([teaches(edited), withoutTeaching(edited)]).toEqual([true, undefined])
+  expect(agentData({ engineAgent: 'a', ...startData({ adapter: 'claude', role: both }) })?.role).toBe(both)
+  // Not remembered for the next card.
+  expect(parseStarts(formatStarts(parseStarts(null), { adapter: 'claude', role: TEACH })).starts.claude).toEqual({ adapter: 'claude' })
+})
+
+it('tells the modes that ask and still type in a connected terminal', () => {
+  const claude = (permissionMode?: string) => typesUnasked({ adapter: 'claude', ...(permissionMode ? { options: { permissionMode } } : {}) })
+  expect([claude(), claude('acceptEdits'), claude('bypassPermissions'), typesUnasked({ adapter: 'codex' })]).toEqual([true, true, false, false])
 })
 
 it('says when the CLI is missing', () => {

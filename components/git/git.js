@@ -601,7 +601,7 @@ function renderReview(force) {
     item.append(top, el('pre', 'ex', comment.excerpt.join('\n')))
     if (S.edit && S.edit.id === comment.id && !locked(comment)) {
       const close = () => { S.edit = null; S.reviewNote = ''; renderReview(true) }
-      item.append(editor(S.edit.text, text => { S.edit.text = text }, text => { R.comments = R.comments.map(each => (each.id === comment.id ? { ...each, text, at: Date.now() } : each)); void saveReview(R); close() }, close))
+      item.append(editor(S.edit.text, text => { S.edit.text = text }, text => { R.comments = R.comments.map(each => (each.id === comment.id ? M.editComment(each, text, Date.now()) : each)); void saveReview(R); close() }, close))
     } else {
       item.append(el('div', 'tx', comment.text))
       if (!locked(comment)) top.append(button('btn', 'editar', () => { S.edit = { id: comment.id, text: comment.text }; renderReview(true) }, 'Editar o comentário em ' + M.anchorLabel(comment)),
@@ -704,15 +704,15 @@ function tag(entry, label) {
   entry.review.comments = entry.review.comments.map(each => {
     if (!entry.ids.has(each.id)) return each
     const { sentTo, sentKey, ...rest } = each
-    return { ...rest, at: Date.now(), ...(label === null ? {} : { sentTo: label, sentKey: entry.key }) }
+    return { ...rest, at: Date.now(), ...(label === null ? {} : { sentTo: label, ...(entry.reader ? { sentKey: entry.key } : {}) }) }
   })
 }
 // The message {op: 'read'}: only the agent it was sent to counts (by the card's name; the host gives nothing else in common).
 // Returns the error code, or '' when taken.
 function reviewRead(key, name) {
-  const from = name.slice(0, 80), entry = held.find(each => each.key === key)
+  const entry = held.find(each => each.key === key)
   if (entry) {
-    if (entry.label !== from) return 'git_not_recipient'
+    if (!M.isReader(entry.reader, name)) return 'git_not_recipient'
     if (entry.read) return ''
     // Its receipt has not come yet: settle finishes.
     if (S.sent && S.sent.held === entry) entry.early = true
@@ -723,9 +723,10 @@ function reviewRead(key, name) {
   for (const R of reviews.values()) {
     const mine = R.comments.filter(each => each.sentKey === key)
     if (!mine.length) continue
-    if (mine[0].sentTo !== from) return 'git_not_recipient'
+    if (!M.isReader(mine[0].sentTo, name)) return 'git_not_recipient'
     if (S.sent && mine.some(each => S.sent.ids.has(each.id))) return 'git_busy'
-    R.comments = R.comments.filter(each => each.sentKey !== key)
+    // The one being edited stays: what is typed in it was never sent.
+    R.comments = R.comments.filter(each => each.sentKey !== key || (S.edit && S.edit.id === each.id))
     void saveReview(R); redrawReview()
     return ''
   }
@@ -763,7 +764,7 @@ async function sendReview(target) {
       if (held.length >= M.MAX_REVIEWS && !old) return stop('Já há ' + held.length + ' revisões grandes esperando leitura. Antes de enviar outra, marque uma como lida ou volte uma à lista. Uma revisão curta cabe na mensagem e pode ir agora.')
       if (old) await dropReview(old)
       const key = 'review.' + Date.now().toString(36)
-      const entry = sent.held = { key, label: target.label, branch: M.branchText(S.status), count: comments.length, ids: sent.ids, review: R, state: 'sending', read: false, early: false }
+      const entry = sent.held = { key, label: target.label, reader: M.readerOf(S.agents, target.label), branch: M.branchText(S.status), count: comments.length, ids: sent.ids, review: R, state: 'sending', read: false, early: false }
       held.push(entry)
       if ((await window.staticcore.expose(key, value)).dropped) throw new Error('component_limit_exceeded')
       text = M.reviewText(key, comments.length, mode)

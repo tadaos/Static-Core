@@ -258,6 +258,17 @@
 
   // ---- Who receives. The host gives the followed card (git.targets) and the agents (agents.targets) ids that do not
   // match each other: the only link is the card's name, believed only when a single card has it on each side.
+  // A comment with a new text is no longer the one that was sent: a late "read" must not take it away.
+  function editComment(comment, text, at) {
+    const { sentTo, sentKey, ...rest } = comment
+    return { ...rest, text, at }
+  }
+  // May this sender say the review was read? The host names the recipient at send time only by its card's label, cut at
+  // LABEL (no agentId in targets or receipts): a label that long may be cut, and one shared by two agents names nobody, so
+  // neither is ever enough (`reader` is null) and the person confirms in the card. from.name is compared whole.
+  const LABEL = 80
+  const readerOf = (agents, label) => (label.length < LABEL && only(agents, label) ? label : null)
+  const isReader = (reader, name) => typeof reader === 'string' && reader !== '' && name === reader
   const only = (items, label) => { const found = items.filter(each => each.label === label); return found.length === 1 ? found[0] : null }
   function ownerAgent(targets, agents) {
     const bound = targets.targets.find(each => each.id === targets.bound)
@@ -390,7 +401,7 @@
     bindProblem, targetLabel, parseTargets, parseGitEvent, ID, BUDGET, MAX_DIFFS, GROUPS, STATUS_LETTER, ROW, FOLD_LINES, bytes, parseRequest, code, problem, parseStatus, parseEntry, branchText, syncText, operationText,
     totalCount, sideFor, hasSide, entryFor, entryLabel, statusValue, problemValue, changesValue, parseLog, parseCommitFiles, logValue, parseDiff, diffValue, initialFolded, flatten,
     parseBases, parseBaseFiles, baseLabel, MAX_REVIEWS, COMMENT_CHARS, lineKey, anchorFor, anchorLabel, storedReview, parseReview, mergeReview, outdated, reviewValue, reviewInline, reviewText, reviewOutcome,
-    DISPATCH, MODES, ownerAgent, pickAgent, recipientNote, parsePrefs, storedPrefs,
+    DISPATCH, MODES, editComment, readerOf, isReader,ownerAgent, pickAgent, recipientNote, parsePrefs, storedPrefs,
     windowFor, diffNote, requestsValue, evictDiffs, ago, when
   })
 })()

@@ -141,6 +141,17 @@ it('forwards the original note link and returns the main process decision', asyn
   expect(electron.ipcRenderer.invoke).toHaveBeenCalledWith('note:open-link', '//host')
 })
 
+it('repeats a chord taken from an embedded page as a key on the window', () => {
+  const target = { dispatchEvent: vi.fn() }
+  vi.stubGlobal('window', target)
+  vi.stubGlobal('KeyboardEvent', class { constructor(public type: string, public init: object) {} })
+  try {
+    const listener = electron.ipcRenderer.on.mock.calls.find(call => call[0] === 'app:shortcut')![1]
+    listener({}, { key: 'p', shiftKey: true })
+    expect(target.dispatchEvent).toHaveBeenCalledExactlyOnceWith({ type: 'keydown', init: { key: 'p', shiftKey: true, ctrlKey: true, cancelable: true } })
+  } finally { vi.unstubAllGlobals() }
+})
+
 it('exposes onNoteChanged with the exact payload and a removable listener',()=>{
   const api=electron.contextBridge.exposeInMainWorld.mock.calls.find(call=>call[0]==='stcore')![1] as DesktopApi
   const callback=vi.fn(),stop=api.onNoteChanged(callback)

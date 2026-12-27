@@ -10,6 +10,7 @@ import { publicPortalUrl } from './portal/navigation'
 import type { ComponentReads } from './components/agent-reads'
 import type { UnloadedCards } from './unloaded-cards'
 import type { FileAgentReads } from './files/agent-reads'
+import type { FileAgentOpens } from './files/agent-opens'
 import { fileCliError, type FileAskAgentInput, type FileCliMethod } from '../../packages/protocol/file'
 import { ENGINE_METHODS } from './engine-access'
 import { EngineChildren } from './engine-children'
@@ -41,6 +42,8 @@ export class Dispatcher {
   useFiles(reads: FileAgentReads): void {
     this.files = reads
   }
+  private fileOpens?: Pick<FileAgentOpens, 'run'>
+  useFileOpens(opens: Pick<FileAgentOpens, 'run'>): void { this.fileOpens = opens }
   // Contrato 6.11: the Vitrine cards an agent fills.
   private showcases?: Pick<Showcases, 'show' | 'summary'>
   useShowcases(showcases: Pick<Showcases, 'show' | 'summary'>): void { this.showcases = showcases }
@@ -246,6 +249,7 @@ export class Dispatcher {
     }
     if (method.startsWith('file.')) {
       const actor = { workspaceId: session.workspaceId, agentId: session.id, generation: session.generation }
+      if (method === 'file.open') return this.fileOpens?.run(actor, input) ?? fileCliError('file_failed')
       return this.files?.run(actor, method as FileCliMethod, input) ?? fileCliError('file_failed')
     }
     await this.unloaded?.wake(session, method, input)

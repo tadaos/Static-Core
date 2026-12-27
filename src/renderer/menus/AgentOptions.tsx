@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ipcMessage } from '../card-title'
-import { AgentChoices } from '../cards/AgentChoices'
+import { AgentChoices, AgentRole } from '../cards/AgentChoices'
 import { changeStart, loadStarts, modelsNote, saveStart, validStart, type AgentStart } from '../engine/agent-start'
 import { engine } from '../engine/client'
 import { ADAPTERS, type Adapter } from '../engine/model'
@@ -14,6 +14,8 @@ import type { Named } from './TerminalOptions'
 // choices made here, kept by CLI. suggest: the name of a card of that CLI, followed until the person types one.
 export function AgentOptions({ suggest, workspace, cwd, normalize, save, warn, onClose }: { suggest(adapter: Adapter): string; workspace: string; cwd?: string; normalize(title: string): Named; save(title: string, start: AgentStart, cwd: string, note: string): void; warn(message: string): void; onClose(): void }) {
   const [saved] = useState(loadStarts), [chosen, setChosen] = useState(saved.starts[saved.last])
+  // The role is not remembered: a new card does the work unless the person asks it to teach.
+  const [role, setRole] = useState('')
   const [typed, setTyped] = useState<string | null>(null), [error, setError] = useState(''), [saving, setSaving] = useState(false)
   const worktree = useWorktreeOption(cwd ? undefined : workspace, cwd ?? '')
   const { adapter } = chosen, title = typed ?? suggest(adapter)
@@ -31,18 +33,20 @@ export function AgentOptions({ suggest, workspace, cwd, normalize, save, warn, o
     try {
       const made = await worktree.prepare()
       if (cancelled.current) { if (made.note) warn(`O card não foi criado. ${made.note}`); return }
-      save(named.title, start, made.cwd, made.note)
+      save(named.title, role ? { ...start, role } : start, made.cwd, made.note)
       saveStart(start)
       onClose()
     }
     catch (error) { setError(ipcMessage(error)) }
     finally { setSaving(false) }
   }
-  return <Modal label="Novo card de agente" onClose={cancel} onSubmit={() => void submit()}>
+  return <Modal label="Novo agente de IA" onClose={cancel} onSubmit={() => void submit()}>
     <div className="agent-start">
-      <label>Provedor<select value={adapter} onChange={event => setChosen(saved.starts[event.target.value as Adapter])}>{ADAPTERS.map(each => <option key={each} value={each}>{ADAPTER_NAMES[each]}</option>)}</select></label>
+      <label>IA<select value={adapter} onChange={event => setChosen(saved.starts[event.target.value as Adapter])}>{ADAPTERS.map(each => <option key={each} value={each}>{ADAPTER_NAMES[each]}</option>)}</select></label>
       <AgentChoices config={start} models={models} set={patch => setChosen(changeStart(start, patch))}/>
     </div>
+    <p className="modal-note">Modelo é a versão da IA; esforço, quanto ela pensa antes de responder. Na dúvida, deixe em Padrão.</p>
+    <div className="agent-start"><AgentRole role={role} save={setRole}/></div>
     {failure && <p className="modal-note" role="status">{modelsNote(ADAPTER_NAMES[adapter], failure)}</p>}
     <label>Nome<input aria-label="Nome do agente" value={title} onChange={event => setTyped(event.target.value)}/></label>
     {cwd && <p className="modal-note">Pasta: {cwd}</p>}

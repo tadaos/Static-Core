@@ -24,7 +24,7 @@ export const ENGINE_METHODS: ReadonlySet<string> = new Set([
   'list', 'send', 'check', 'notify',
   'note.read', 'note.write', 'note.edit', 'note.create',
   'component.list', 'component.read', 'component.send', 'component.act', 'component.act-status', 'component.actions',
-  'file.list', 'file.info', 'file.read', 'file.comment.add', 'file.comment.list',
+  'file.list', 'file.info', 'file.read', 'file.open', 'file.comment.add', 'file.comment.list',
   'portal.list', 'portal.command',
   'showcase.show',
   'agent.spawn', 'agent.ask', 'agent.status', 'agent.cancel'

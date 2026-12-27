@@ -1,5 +1,5 @@
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
-import { useStoreApi, type NodeProps } from '@xyflow/react'
+import { useStore, useStoreApi, type NodeProps } from '@xyflow/react'
 import { CardTitle } from '../card-title'
 import { useCardMenu } from '../menus/CardToolbar'
 import { useContextMenu, type MenuEntry } from '../menus/ContextMenu'
@@ -8,12 +8,13 @@ import { reportAgent } from '../agent-count'
 import { engine } from '../engine/client'
 import { cardReader, conversations, useCurrentConversation } from '../engine/conversations'
 import { NO_ANSWER, carryDraft, endLostEdits, giveBack, keys, settingsPatch, typed, useTyped, type Answering, type Editing } from '../engine/typed'
-import { PAGE, ADAPTERS, DELEGATION_LABELS, LINEAGE_KINDS, LINEAGE_LABELS, USER, activity, agentCost, agentPhase, approvalTitle, approvalView, asideOf, childLabel, commandMatches, conversation, conversationPage, conversationRows, delegations, doingLine, duration, failureText, lineage, lineageCount, lineageSpent, messageLabel, messageOrigin, messageText, moveBefore, nativeSubagents, queue, rows, statusView, subagentConversation, toolView, unapplied, unappliedPermission, type ActivityState, type Adapter, type AgentPhase,type ConversationRow, type Delegation, type DelegationState, type Entry, type NativeSubagent, type EngineState, type Lineage, type LineageState, type Origin, type Row } from '../engine/model'
+import { PAGE, ADAPTERS, DELEGATION_LABELS, LINEAGE_KINDS, LINEAGE_LABELS, USER, activity, agentCost, agentPhase, approvalTitle, approvalView, asideOf, childLabel, commandMatches, conversation, conversationPage, conversationRows, delegations, doingLine, duration, explainQuestion, failureText, lineage, lineageCount, lineageSpent, messageLabel, messageOrigin, messageText, moveBefore, nativeSubagents, queue, rows, statusView, subagentConversation, toolView, unapplied, unappliedPermission, type ActivityState, type Adapter, type AgentPhase,type ConversationRow, type Delegation, type DelegationState, type Entry, type NativeSubagent, type EngineState, type Lineage, type LineageState, type Origin, type Row } from '../engine/model'
 import type { AgentCommand, AgentRecord, ApprovalDecision, Command, DeliveryMode, MessageRecord, RequestRecord, UserAnswers } from '../engine/protocol'
 import { CardHeader, Context, Ports, Shield, useDropTarget, useVisible, type CardBodyProps } from './context'
 import type { Conversation, ConversationPatch } from '../../../packages/protocol/conversations'
 import { WorktreeBadge } from '../worktrees'
-import { AgentChoices } from './AgentChoices'
+import { teaches } from '../engine/agent-start'
+import { AgentChoices, AgentRole } from './AgentChoices'
 import { useOnScreen } from './on-screen'
 import { renderNoteMarkdown } from './note-markdown'
 import { api } from '../api'
@@ -85,8 +86,10 @@ function Question({ request, draft, answer }: { request: Extract<RequestRecord, 
   </form>
 }
 // A tool the agent may not use by itself: the person allows it once or for the session, refuses it (with a reason the
-// agent reads, where its CLI carries one), or refuses it and stops the turn.
-function Approval({ request, cwd, draft, decide }: { request: Extract<RequestRecord, { kind: 'approval' }>; cwd?: string; draft: string; decide(decision: ApprovalDecision): void }) {
+// agent reads, where its CLI carries one), or refuses it and stops the turn. explain asks about it in the side question
+// (aside: its panel is open; blocked: why there can be none), and the request goes on waiting.
+function Approval({ request, cwd, draft, decide, explain, aside, blocked }: { request: Extract<RequestRecord, { kind: 'approval' }>; cwd?: string; draft: string; decide(decision: ApprovalDecision): void; explain(): Promise<boolean>; aside: boolean; blocked?: string }) {
+  const [explaining, setExplaining] = useState<'sending' | 'asked' | null>(null), explained = explaining === 'asked' && aside
   const [reason, setReason] = useTyped(draft, ''), view = useMemo(() => approvalView(request.tool, request.input, cwd), [request, cwd]), title = approvalTitle(request.tool, request.input, cwd)
   return <div className="agent-request nodrag nokey" role="group" aria-label={`Permissão para ${request.tool}`}>
     {title ? <p><strong>{title.text}</strong>{title.target && <> <code>{title.target}</code></>} <span className="agent-request-tool">{request.tool}</span></p>
@@ -99,7 +102,10 @@ function Approval({ request, cwd, draft, decide }: { request: Extract<RequestRec
       <button onClick={() => decide({ type: 'acceptForSession' })}>Sempre nesta sessão</button>
       <button onClick={() => decide({ type: 'decline', ...(reason.trim() ? { message: reason.trim() } : {}) })}>Negar</button>
       <button title="Nega e interrompe o que o agente está fazendo" onClick={() => decide({ type: 'cancel' })}>Negar e parar</button>
+      <button disabled={!!blocked || explaining === 'sending' || explained} title={blocked ?? 'Pergunta a uma cópia do agente o que isto faz, por que é necessário e que risco tem. Nada é executado, e o pedido continua esperando você'}
+        onClick={() => { setExplaining('sending'); void explain().then(sent => setExplaining(sent ? 'asked' : null)) }}>Explicar antes</button>
     </div>
+    {explained && <p className="agent-request-hint" role="status">A explicação sai no painel Pergunta à parte, abaixo. O pedido continua esperando a sua decisão.</p>}
     <p className="agent-request-hint">Sempre nesta sessão: não pergunta de novo por este pedido nem por parecidos, até o agente reiniciar ou trocar de conversa.</p>
     <input aria-label="Motivo da recusa" placeholder="Motivo, se negar (opcional)" value={reason} onChange={event => setReason(event.target.value)}/>
   </div>
@@ -184,6 +190,13 @@ export function AgentBody({ id, data, dropTarget, ports, active = true }: CardBo
   const asking = useSyncExternalStore(conversations.subscribe, useMemo(() => cardReader(id, () => conversations.counts(id).waiting > 0), [id]))
   // The conversation whose lineage is open: the list's menu opens it too.
   const [lineageOf, setLineageOf] = useState<string | null>(null)
+  // The palette opens the active card's (CommandPalette).
+  const shown = config?.id
+  useEffect(() => {
+    const open = (event: Event) => { if (shown && (event as CustomEvent).detail === id) setLineageOf(shown) }
+    window.addEventListener('stcore:lineage', open)
+    return () => window.removeEventListener('stcore:lineage', open)
+  }, [id, shown])
   const column = !narrow && !hidden
   return <article ref={card} className={`card agent agent-grid${column ? ' with-list' : ''}${dropTarget ? ' drop-target' : ''}${asking ? ' needs-you' : ''}`}>
     <Conversations id={id} title={String(data.title)} card={card} column={column} narrow={narrow} active={active} hide={hide} showLineage={setLineageOf}/>
@@ -410,6 +423,7 @@ function AgentConversation({ id, data, active, config, card, linesOpen, setLines
   const newConversation = () => attempt(conversations.create(context.workspace, id))
   const busy = phase === 'working' || (phase === 'waiting' && !!record?.busy)
   const aside = asideOf(view.state, name)?.name
+  const terminal = useStore(store => store.edges.some(edge => (edge.source === id || edge.target === id) && store.nodeLookup.get(edge.source === id ? edge.target : edge.source)?.type === 'terminal'))
   // One message of the queue at a time is edited, held there meanwhile, also while the card shows another conversation
   // (once this one is on no card, endLostEdits lets it go). Any held one that is not being edited is let go (an edit that
   // ended, one a reload of the window cut short): a held message stops the whole queue.
@@ -489,7 +503,9 @@ function AgentConversation({ id, data, active, config, card, linesOpen, setLines
       case 'request': {
         const request = entry.request, draft = keys.answer(name, request.id), by = entry.by && <small className="agent-by">Subagente {title(entry.by)}</small>
         if (request.status === 'pending') return <div key={entry.key} className="agent-row asked"><small>{request.kind === 'approval' ? 'Precisa da sua permissão' : 'Precisa da sua resposta'}</small>{by}{request.kind === 'approval'
-          ? <Approval request={request} cwd={view.state.agents.get(request.agent)?.cwd} draft={draft} decide={decision => respond({ type: 'request.resolve', requestId: request.id, decision }, draft)}/>
+          ? <Approval request={request} cwd={view.state.agents.get(request.agent)?.cwd} draft={draft} decide={decision => respond({ type: 'request.resolve', requestId: request.id, decision }, draft)}
+              aside={!!aside} blocked={record?.sessionId ? undefined : 'O agente ainda não tem uma conversa sobre a qual perguntar'}
+              explain={() => engine.aside(name, explainQuestion(request.tool, request.input, view.state.agents.get(request.agent)?.cwd, entry.by && title(entry.by))).then(() => true, error => { context.error(`A explicação não foi pedida: ${why(error)}`); return false })}/>
           : request.kind === 'secret'
             ? <Secret request={request} give={value => run({ type: 'request.secret', requestId: request.id, value })} refuse={() => run({ type: 'request.answer', requestId: request.id, answers: null })}/>
             : <Question request={request} draft={draft} answer={answers => respond({ type: 'request.answer', requestId: request.id, answers }, draft)}/>}</div>
@@ -579,8 +595,8 @@ function AgentConversation({ id, data, active, config, card, linesOpen, setLines
     {settings && config && <form className="agent-settings nodrag nokey" onSubmit={event => { event.preventDefault(); closeSettings(event.currentTarget) }}>
       <label title={busy ? 'O CLI só pode ser trocado com o agente livre: espere o turno acabar ou interrompa' : undefined}>CLI{busy && ' (só com o agente livre)'}<select value={config.adapter} disabled={busy} onChange={event => setData({ adapter: event.target.value as Adapter })}>{ADAPTERS.map(adapter => <option key={adapter}>{adapter}</option>)}</select></label>
       <label>Modelo (se não estiver na lista)<input key={config.model ?? ''} name="model" placeholder="padrão do CLI" defaultValue={config.model ?? ''} onBlur={event => setData({ model: event.target.value.trim() })}/></label>
-      <label className="wide">Papel<textarea name="role" rows={2} placeholder="O que este agente faz (os agentes conectados também leem)" defaultValue={config.role ?? ''} onBlur={event => setData({ role: event.target.value.trim() })}/></label>
-      <p>Nome no motor: <code>{name}</code>. Mudar o CLI começa uma conversa nova neste card; esta continua na lista. O resto mantém a conversa e vale a partir do próximo turno.</p>
+      <AgentRole role={config.role ?? ''} always save={role => setData({ role })}/>
+      <p>Nome no motor: <code>{name}</code>. Mudar o CLI começa uma conversa nova neste card; esta continua na lista. O resto, também o jeito de trabalhar, mantém a conversa e vale a partir do próximo turno.</p>
       <button type="submit">Fechar</button>
     </form>}
     <div className="card-body nodrag">
@@ -603,6 +619,7 @@ function AgentConversation({ id, data, active, config, card, linesOpen, setLines
         <i className={`state-dot tone-${tone}${now.state === 'working' ? ' pulse' : ''}`} aria-hidden/><b>{label}</b>
         {now.action && <span title={now.action}>{oneLine(now.action)}</span>}
         {now.since !== undefined && (now.state === 'working' || now.state === 'waiting') && <Elapsed since={now.since}/>}
+        {teaches(config?.role) && <small className="agent-teaches" title="O agente explica, dá pistas e confere se ficou claro. Muda em Opções, Jeito de trabalhar">Ensina</small>}
         {now.subagents > 0 && <small>{now.subagents} {now.subagents === 1 ? 'subagente ativo' : 'subagentes ativos'}</small>}
       </div>
       {waitingLine.length > 0 && <section className="agent-queue nowheel nokey" aria-label="Fila"><small>Na fila · entra quando o turno acabar</small><ol>
@@ -614,7 +631,7 @@ function AgentConversation({ id, data, active, config, card, linesOpen, setLines
       {aside && <Aside key={aside} state={view.state} agent={aside} draw={row} ask={text => engine.aside(name, text)} close={() => run({ type: 'agent.remove', name: aside })}/>}
       {record?.held && <p className="agent-unapplied" role="status">Fila pausada<button onClick={() => run({ type: 'agent.resume', name })}>Retomar</button></p>}
       <Composer id={id} name={name} title={String(data.title)} record={record} commands={view.state.commands.get(name)} phase={phase} busy={busy} stoppable={stoppable} interrupt={interrupt} onSend={() => { following.current = true }}/>
-      {config && <div className="agent-controls nokey"><AgentChoices config={config} models={view.state.models.get(config.adapter) ?? []} status={record?.status} set={setData}/></div>}
+      {config && <div className="agent-controls nokey"><AgentChoices config={config} models={view.state.models.get(config.adapter) ?? []} status={record?.status} terminal={terminal} set={setData}/></div>}
       {config && record && !record.removed && record.adapter !== config.adapter && busy && <p className="agent-unapplied" role="status">O CLI não pode ser trocado no meio de um turno: {config.adapter} entra quando o agente ficar livre.</p>}
       {config && unapplied(config, record) && (view.refused.has(name) || record?.busy) && <p className="agent-unapplied" role="status">{view.refused.has(name) ? `O motor recusou a mudança: ${view.refused.get(name)}` : unappliedPermission(config, record) ? 'A mudança aplica no fim deste turno. Até lá, a permissão antiga segue valendo para este agente; os agentes que ele invocou já obedecem à nova.' : 'A mudança aplica no fim deste turno.'}</p>}
       <Shield active={active}/></div>

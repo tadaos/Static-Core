@@ -25,6 +25,9 @@ const listeners = new Set<() => void>()
 const folders = new Map<string, WorktreeInfo | null>(), reading = new Set<string>()
 const folderKey = ({ workspace, cwd }: InboxItem) => `${workspace}\n${cwd}`
 function inspect(listed: InboxItem[]) {
+  // A folder with no item left (a removed worktree, a finished conversation) is forgotten.
+  const live = new Set([...items, ...listed].map(folderKey))
+  for (const key of folders.keys()) if (!live.has(key)) folders.delete(key)
   for (const item of listed) {
     const key = folderKey(item)
     if (!item.cwd || reading.has(key)) continue

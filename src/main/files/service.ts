@@ -41,9 +41,9 @@ export class FileCards {
 
   constructor(private deps: Dependencies) {}
 
-  create(input: FileOpenInput, source: SavedFile) {
+  create(input: FileOpenInput, source: SavedFile, linkTo?: string) {
     this.requireWorkspace(input.workspaceId)
-    const node = this.deps.records.create(input, source)
+    const node = this.deps.records.create(input, source, linkTo)
     const ref = { workspaceId: input.workspaceId, nodeId: node.id }
     const entry = this.require(ref)
     return { node, state: entry.state }

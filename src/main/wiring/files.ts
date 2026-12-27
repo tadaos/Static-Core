@@ -7,6 +7,7 @@ import { validateSelection } from '../files/paths'
 import { FileRecords } from '../files/records'
 import { FileCards } from '../files/service'
 import { FileAgentReads } from '../files/agent-reads'
+import { FileAgentOpens } from '../files/agent-opens'
 import { FileExtractor } from '../files/extractor'
 import { FileJobs } from '../files/jobs'
 import { FileSnapshots } from '../files/snapshots'
@@ -17,13 +18,14 @@ import { FileComments } from '../files/comments'
 import { FileAgentRequests } from '../files/agent-requests'
 import type { Dispatcher } from '../dispatcher'
 import { WindowsFileCopy } from '../files/windows-copy'
+import { effectiveCwd } from '../terminal-options'
 import type { WebviewAttach } from '../webview-attach'
 import type { Core } from './core'
 import type { Launches } from './launches'
 import { liveAgent } from './portal'
 
-export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach, dispatcher: Pick<Dispatcher, 'fileDispatch'>) {
-  const { handle, store, window, state, requests, registry } = core
+export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach, dispatcher: Pick<Dispatcher, 'fileDispatch' | 'useFileOpens'>) {
+  const { handle, store, window, state, requests, registry, conversations } = core
   const { closing } = launches
   const live = liveAgent(core, launches)
   const records = new FileRecords(store)
@@ -101,6 +103,12 @@ export function wireFiles(core: Core, launches: Launches, attach: WebviewAttach,
       return comments.cli(ref, input, { kind: 'agent', id: agent.id, name: node?.data.title ?? agent.provider }, authorized)
     }
   })
+  // The folder is main's own record of the conversation, as for the Vitrine (wiring/showcase.ts).
+  dispatcher.useFileOpens(new FileAgentOpens({
+    store, registry, requests, records, cards,
+    live: actor => !state.shuttingDown && live(actor),
+    folder: agent => effectiveCwd(conversations.get(agent.engineConversation!).cwd, store.workspace(agent.workspaceId).cwd)
+  }))
   const pick = async (workspaceId: string, title: string) => {
     const result = await dialog.showOpenDialog(window, {
       title, defaultPath: store.workspace(workspaceId).cwd,

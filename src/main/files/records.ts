@@ -33,20 +33,23 @@ export class FileRecords {
       : this.store.db.prepare('SELECT * FROM file_cards WHERE workspace_id=?').all(workspaceId)) as FileRow[]
   }
 
-  create(input: FileOpenInput, source: SavedFile): FileNode {
+  // linkTo: the card of the agent that opened it, linked to it in the same transaction (file.open).
+  create(input: FileOpenInput, source: SavedFile, linkTo?: string): FileNode {
     const { workspaceId, position, width, height } = input
     const { layout, closed } = this.store.workspace(workspaceId)
     if (closed) throw new Error('file_not_found')
     if (layout.nodes.length >= 100) throw new Error('file_limit_exceeded')
     const title = uniqueName(basename(source.source_path), layout.nodes.map(node => node.data.title))
     const node = FileNodeSchema.parse({ id: randomUUID(), type: 'file', schemaVersion: 1, position, width, height, data: { title, format: source.format } })
+    if (linkTo !== undefined && !layout.nodes.some(each => each.id === linkTo)) throw new Error('file_not_found')
+    const edges = linkTo === undefined ? [] : [{ id: randomUUID(), source: linkTo, target: node.id }]
     this.transaction(() => {
       this.store.db.prepare('INSERT INTO file_cards(workspace_id,node_id,source_path,format) VALUES(?,?,?,?)')
         .run(workspaceId, node.id, source.source_path, source.format)
-      this.store.saveLayout(workspaceId, { ...layout, nodes: [...layout.nodes, node] }, false)
+      this.store.saveLayout(workspaceId, { ...layout, nodes: [...layout.nodes, node], edges: [...layout.edges, ...edges] }, false)
     })
     this.store.publishLayout(workspaceId)
-    this.store.announceCard({ workspaceId, added: { node, edges: [] } })
+    this.store.announceCard({ workspaceId, added: { node, edges } })
     return node
   }
 

@@ -1,4 +1,4 @@
-import type { WebContents } from 'electron'
+import type { Input, WebContents } from 'electron'
 import { z } from 'zod'
 import type { CanvasNode } from '../../../packages/protocol'
 import { ResourceMeter, summarize, type CardProcesses } from '../resources'
@@ -15,6 +15,32 @@ import type { ShowcaseWiring } from './showcase'
 
 // A page's processes: its own and those of the frames Chromium isolated from it.
 const pagePids = (guest: WebContents | undefined) => guest && !guest.isDestroyed() ? [...new Set(guest.mainFrame.framesInSubtree.map(frame => frame.osProcessId))] : []
+
+// The app's own chords, the ones the command palette takes on the window: Ctrl/Cmd+Shift+P and Ctrl/Cmd+K.
+const appShortcut = (input: Input) => {
+  if (input.type !== 'keyDown' || input.alt || !(input.control || input.meta)) return null
+  const key = input.key.toLowerCase()
+  return key === 'p' && input.shift || key === 'k' && !input.shift ? { key, shiftKey: input.shift } : null
+}
+// Pressed inside an embedded page (a component's frame, or the <webview> of a Portal, a Vitrine or an Arquivo), the page
+// would keep them: main takes them before it and the preload repeats them on the window. Only real keys come through
+// before-input-event; an event a page's script makes never leaves the page, and an agent's portal keys carry no modifier.
+export function forwardShortcuts(embedder: WebContents) {
+  // A site in a guest keeps its own Ctrl+K (search in many web apps): from a guest only the palette chord is taken.
+  const forward = (event: { preventDefault(): void }, input: Input, paletteOnly = false) => {
+    const shortcut = appShortcut(input)
+    if (!shortcut || paletteOnly && shortcut.key !== 'p') return
+    event.preventDefault()
+    if (input.isAutoRepeat || embedder.isDestroyed()) return
+    embedder.focus()
+    embedder.send('app:shortcut', shortcut)
+  }
+  embedder.on('before-input-event', (event, input) => {
+    const frame = embedder.focusedFrame
+    if (frame && frame !== embedder.mainFrame) forward(event, input)
+  })
+  embedder.on('did-attach-webview', (_event, guest) => { if (!guest.isDestroyed()) guest.on('before-input-event', (event, input) => forward(event, input, true)) })
+}
 
 // The Recursos panel: what each card's processes use (F2), read only when the panel asks, and whether a card can be
 // unloaded now (F1). The renderer unloads it by unmounting its page.
@@ -50,6 +76,7 @@ export function wireResources(core: Core, { portals }: Edges, files: FileWiring,
       }))
     })
   })
+  forwardShortcuts(window.webContents)
   // Typing in a component's page: the window's keys while the focus is in its frame.
   const typed = new WeakSet<ComponentInstance>()
   window.webContents.on('before-input-event', (_event, input) => {

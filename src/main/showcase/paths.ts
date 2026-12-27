@@ -75,7 +75,7 @@ export async function inspectItem(raw: string, folder: string, roots: string[]):
   } catch (error) {
     const code = (error as Error).message
     throw new Error(code === 'showcase_file_too_large' ? `Too large: the limit for this kind of file is ${MAX_BYTES[kind] / MiB} MiB`
-      : code === 'showcase_not_text' ? 'Not a kind a showcase shows (HTML, images, video, audio, Markdown, UTF-8 text). The user opens a PDF or Office document in a File card'
+      : code === 'showcase_not_text' ? 'Not a kind a showcase shows (HTML, images, video, audio, Markdown, UTF-8 text). Put a PDF or Office document (DOCX, PPTX, XLSX) in a File card with file_open'
         : 'Not a readable file')
   }
   return { path, kind, name: basename(path) }
