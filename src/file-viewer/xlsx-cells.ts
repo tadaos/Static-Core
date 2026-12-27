@@ -47,11 +47,17 @@ export type GridCell = {
   missing?: true
   // A hyperlink's destination: shown, never followed.
   link?: string
-  // A solid fill's color (#RRGGBB); fonts, borders and theme colors are not in SheetJS Community Edition.
-  fill?: string
-  // The cell wraps its text in the column (alignment wrapText).
-  wrap?: true
+  // The color the number format asks for ([Red]).
+  ink?: string
+  // Where the format fills the cell's width ("R$" at the left, the number at the right), as an index in the text.
+  split?: number
+  // The shared string's XML when it has runs with formats of their own (xlsx-styles.ts reads it).
+  rich?: string
+  // The number itself, only on sheets with conditional formats.
+  v?: number
 }
+// A color as an element of the file writes it, not resolved.
+export type RawColor = { rgb?: string; theme?: string; indexed?: string; tint?: string }
 export type GridSheet = {
   name: string
   // The sheet's part in the package, for its drawings (xlsx-drawings.ts).
@@ -71,8 +77,39 @@ export type GridSheet = {
   data: (Record<number, GridCell> | null)[]
   merges: [number, number, number, number][]
   gridLines: boolean
-  // What the grid does not draw on this sheet (charts, images, conditional formats...), in words.
+  // What the grid does not draw on this sheet (validation lists, some charts...), in words.
   leftOut: string[]
+  // Which cell format (index in cellXfs) each cell has, see styleAt; and the formats of whole columns, [first, last, format].
+  styles?: SheetStyles
+  columnStyles?: [number, number, number][]
+  // Rows and columns that stay in place, counted from the sheet's start.
+  frozen?: { rows: number; columns: number }
+  // The sheet's conditional formats, as a small document of their own (xlsx-conditional.ts reads it).
+  rules?: string
+  // The tab's color, and the header row of the sheet's own filter ([row, first column, last column]).
+  tab?: RawColor
+  filter?: [number, number, number]
+}
+// The formats of a sheet's cells in two flat arrays, small to keep and quick to send: `rows` says where a row's entry
+// starts in `runs` (0: the row says nothing), and an entry is the row's own format (NO_STYLE without one), how many runs
+// it has, and each run of cells with one format as first column, last column, format. Equal rows share an entry.
+export type SheetStyles = { rows: Uint32Array; runs: Uint16Array }
+export const NO_STYLE = 65_535
+// The format of a cell: its own, else its row's, else its column's.
+export function styleAt(sheet: Pick<GridSheet, 'styles' | 'columnStyles'>, row: number, column: number): number {
+  const at = sheet.styles?.rows[row]
+  if (at) {
+    const runs = sheet.styles!.runs
+    let low = 0, high = runs[at + 1] - 1
+    while (low <= high) {
+      const middle = (low + high) >> 1, run = at + 2 + middle * 3
+      if (column < runs[run]) high = middle - 1
+      else if (column > runs[run + 1]) low = middle + 1
+      else return runs[run + 2]
+    }
+    if (runs[at] !== NO_STYLE) return runs[at]
+  }
+  return sheet.columnStyles?.find(([first, last]) => column >= first && column <= last)?.[2] ?? 0
 }
 // recalculates: the workbook asks Excel to recalculate everything on opening (calcPr fullCalcOnLoad or forceFullCalc,
 // as an agent's proposal does), so formulas' saved values may be out of date. active: the sheet Excel opens on (0-based).
@@ -108,6 +145,26 @@ export function escapeLiteral(format: string, char: string): string {
     out += !quoted && !bracket && c === char ? '\\' + c : c
   }
   return out
+}
+
+// Excel's old palette, for the colors a file names by index (0 to 63; 0 to 7 repeat 8 to 15).
+const BASIC = '000000 FFFFFF FF0000 00FF00 0000FF FFFF00 FF00FF 00FFFF'
+export const PALETTE: readonly string[] = `${BASIC} ${BASIC} 800000 008000 000080 808000 800080 008080 C0C0C0 808080 9999FF 993366 FFFFCC CCFFFF 660066 FF8080 0066CC CCCCFF 000080 FF00FF FFFF00 00FFFF 800080 800000 008080 0000FF 00CCFF CCFFFF CCFFCC FFFF99 99CCFF FF99CC CC99FF FFCC99 3366FF 33CCCC 99CC00 FFCC00 FF9900 FF6600 666699 969696 003366 339966 003300 333300 993300 993366 333399 333333`.split(' ')
+const NAMED: Record<string, string> = { black: '#000000', white: '#FFFFFF', red: '#FF0000', green: '#00FF00', blue: '#0000FF', yellow: '#FFFF00', magenta: '#FF00FF', cyan: '#00FFFF' }
+const INK = /\[(?:(black|white|red|green|blue|yellow|magenta|cyan)|color ?(\d{1,2}))\]/i
+const holds = (value: number, [, sign, limit]: RegExpExecArray) => {
+  const other = Number(limit)
+  return sign === '=' ? value === other : sign === '<>' ? value !== other : sign === '>' ? value > other : sign === '<' ? value < other : sign === '>=' ? value >= other : value <= other
+}
+// The color a number format gives a value ([Red] in the section the value falls in).
+export function numberInk(format: string, value: number): string | undefined {
+  if (!INK.test(format)) return undefined
+  const sections = format.replace(/"[^"]*"|\\./g, '').split(';').slice(0, 3)
+  const tests = sections.map(section => /\[(<>|<=|>=|[=<>])(-?\d+(?:\.\d+)?)\]/.exec(section))
+  const at = tests.some(Boolean) ? tests.findIndex((test, i) => test ? holds(value, test) : i > 0)
+    : value < 0 && sections.length > 1 ? 1 : value === 0 && sections.length > 2 ? 2 : 0
+  const [, name, index] = INK.exec(sections[at] ?? '') ?? []
+  return name ? NAMED[name.toLowerCase()] : index && PALETTE[Number(index) + 7] ? `#${PALETTE[Number(index) + 7]}` : undefined
 }
 
 // Pixels of an Excel column width in characters (the Calibri 11 maximum digit width, 7 px), as Excel computes it.

@@ -1,6 +1,7 @@
 // An XLSX in the File card's viewer (F6): a read-only grid of the values the file saved. SheetJS reads the workbook in
 // a worker (xlsx-worker.ts) after the extractor's ZIP reader checked and inflated every member within its limits; the
-// page only draws the model. Sheets are the units (the card's bar goes through them; tabs at the bottom too); the grid
+// page reads the formats, tables and comments, which are small (xlsx-styles.ts, xlsx-look.ts), and draws the model on
+// white, as the sheet's paper, whatever the app's theme. Sheets are the units (the card's bar goes through them; tabs at the bottom too); the grid
 // draws only the rows and columns in view; a cell shows its formatted value, and the bar above it the formula and the
 // value saved for it, separately ("sem valor salvo" when there is none). No formula runs, no link opens, nothing is
 // fetched. A selected cell is reported with its sheet and address, for Observações and Pedir ao agente.
@@ -10,7 +11,11 @@ import { imageUrls } from './images'
 import { MAX_ZOOM, MIN_ZOOM } from './layout'
 import { findMatches, type Match } from './search'
 import { cellName, MAX_COLUMNS, MAX_ROWS, parseCell, placeLabel, type GridBook, type GridCell, type GridSheet } from './xlsx-cells'
+import { readRules, type Conditional } from './xlsx-conditional'
 import { readObjects, type Corner, type SheetObject } from './xlsx-drawings'
+import { lines, Looks, readExtras, type Extras, type Line } from './xlsx-look'
+import { barBox, cellText, family, fontPx, indentOf, make, PADDING, place, sideOf, textWidth, wraps } from './xlsx-paint'
+import { readStyles, type Styles } from './xlsx-styles'
 import type { DocumentView, ViewError, ViewReport } from './view'
 import type { WorkerAnswer, WorkerRequest } from './xlsx-worker'
 
@@ -24,6 +29,8 @@ const MAX_HEIGHT = 33_000_000
 // Floating objects drawn on a sheet.
 const MAX_OBJECTS = 2000, TOO_MANY = `imagens e gráficos além dos primeiros ${MAX_OBJECTS}`
 const HEADER_HEIGHT = 20, MIN_ROW_HEADER = 40, OVERSCAN = 2
+// The columns a text may run over at each side of its cell, and the most of the grid that frozen panes may take.
+const REACH = 30, MOST_FROZEN = 0.6
 
 export type CellSelection = { sheet: number; name: string; cell: string; text: string }
 export type XlsxReport = ViewReport & { cell(selection: CellSelection | null): void }
@@ -32,15 +39,15 @@ export async function openXlsx(data: ArrayBuffer, root: HTMLElement, report: Xls
   const zip = guard(new Uint8Array(data))
   if (!zip.has('xl/workbook.xml')) throw 'invalid_document' as ViewError
   try { await zip.verifyRemaining() } catch (error) { throw zipError(error) }
-  const book = await new Promise<GridBook>((resolve, reject) => {
+  const parts = partsOf(zip), url = imageUrls(zip)
+  const [book, styles] = await Promise.all([new Promise<GridBook>((resolve, reject) => {
     const stop = work({ data }, READ_TIMEOUT, answer => {
       if (answer.type === 'book') { stop(); resolve(answer.book) } else if (answer.type === 'error') reject(answer.error as ViewError)
     }, late => reject((late ? 'limit_exceeded' : 'invalid_document') as ViewError))
-  })
-  const parts = partsOf(zip), url = imageUrls(zip), read = new Map<string, Promise<SheetObject[]>>()
+  }), readStyles(parts, parseXml)])
   // Read once: coming back to a sheet takes nothing more from the charts' budget.
-  const objects = (path: string) => { let found = read.get(path); if (!found) read.set(path, found = readObjects(parts, parseXml, path)); return found }
-  const view = new XlsxView(root, report, book, { objects, url })
+  const once = <T>(from: (path: string) => Promise<T>) => { const read = new Map<string, Promise<T>>(); return (path: string) => { let found = read.get(path); if (!found) read.set(path, found = from(path)); return found } }
+  const view = new XlsxView(root, report, book, styles, { objects: once(path => readObjects(parts, parseXml, path)), extras: once(path => readExtras(parts, parseXml, path)), url })
   const cut = book.sheets.flatMap((sheet, index) => sheet.cut ? [index] : [])
   const bytes = [...zip.names()].filter(name => /^xl\/(worksheets\/[^/]+|sharedStrings)\.xml$/.test(name)).reduce((sum, name) => sum + zip.size(name), 0)
   // rest is false when a preview of this revision went down before: the same read would take it down again.
@@ -58,11 +65,6 @@ function work(request: WorkerRequest, timeout: number, answer: (data: WorkerAnsw
   return stop
 }
 
-const make = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string) => {
-  const element = document.createElement(tag); element.className = className
-  if (text !== undefined) element.textContent = text
-  return element
-}
 // Positions of rows or columns at scale 1: start of each one and the total (sizes from the file, the default otherwise).
 export function offsets(count: number, sizes: Record<number, number>, size: number): Float64Array<ArrayBuffer> {
   const starts = new Float64Array(count + 1)
@@ -80,12 +82,6 @@ export function indexAt(starts: Float64Array, at: number): number {
   }
   return low
 }
-// Text over a fill: white on a dark fill (the file's font colors are not available).
-export function inkOn(fill: string): string | undefined {
-  const value = Number.parseInt(fill.slice(1), 16)
-  const [r, g, b] = [value >> 16 & 255, value >> 8 & 255, value & 255].map(c => { const s = c / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4 })
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.35 ? '#ffffff' : undefined
-}
 type Merge = [number, number, number, number]
 // The merges over each row of a window, so a cell only looks at its own row's.
 export function mergesByRow(merges: readonly Merge[], first: number, last: number): Map<number, Merge[]> {
@@ -101,8 +97,8 @@ export function chartsAsText(objects: readonly SheetObject[]): string | null {
   const count = objects.reduce((sum, object) => sum + (object.asText ?? 0), 0)
   return count ? `desenho de ${count} ${count === 1 ? 'gráfico' : 'gráficos'} (os dados aparecem como texto)` : null
 }
-// Where the grid gets what floats over a sheet, by the sheet's part.
-type Drawings = { objects(path: string): Promise<SheetObject[]>; url(part: string): Promise<string> }
+// Where the grid gets what floats over a sheet, and its tables and comments, by the sheet's part.
+type Drawings = { objects(path: string): Promise<SheetObject[]>; extras(path: string): Promise<Extras>; url(part: string): Promise<string> }
 type Hit = { sheet: number; row: number; column: number }
 
 export class XlsxView implements DocumentView {
@@ -117,7 +113,13 @@ export class XlsxView implements DocumentView {
   private columns: Float64Array<ArrayBuffer> = new Float64Array(1)
   private rows: Float64Array<ArrayBuffer> = new Float64Array(1)
   private merges = new Map<string, Merge>()
-  private objects: { object: SheetObject; element: HTMLElement }[] = []
+  // `end`: the object's right and bottom at scale 1.
+  private objects: { object: SheetObject; element: HTMLElement; end: [number, number] }[] = []
+  private looks!: Looks
+  private comments: Extras['comments'] = new Map()
+  // The header cells with a filter button: row, first and last column.
+  private filters: [number, number, number][] = []
+  private pinned = { rows: 0, columns: 0 }
   private loading = false
   private frame: number | null = null
   private readonly frameBox: HTMLDivElement
@@ -131,7 +133,7 @@ export class XlsxView implements DocumentView {
   private readonly saved: HTMLElement
   private readonly note: HTMLElement
   private readonly tabs: HTMLElement
-  constructor(root: HTMLElement, private readonly report: XlsxReport, private readonly book: GridBook, private readonly drawings: Drawings) {
+  constructor(root: HTMLElement, private readonly report: XlsxReport, private readonly book: GridBook, private readonly styles: Styles, private readonly drawings: Drawings) {
     const wrap = make('div', 'xlsx')
     const bar = make('div', 'xl-bar')
     this.nameBox = make('output', 'xl-name'); this.nameBox.setAttribute('aria-label', 'Célula')
@@ -146,12 +148,15 @@ export class XlsxView implements DocumentView {
     this.scroller = make('div', 'xl-scroller'); this.scroller.tabIndex = 0
     this.scroller.setAttribute('role', 'grid'); this.scroller.setAttribute('aria-readonly', 'true')
     this.body = make('div', 'xl-body')
+    this.body.style.fontFamily = family(styles.normal.font); this.body.style.color = styles.normal.color
     this.scroller.append(this.body)
     this.frameBox.append(this.corner, this.columnHead, this.rowHead, this.scroller)
     this.tabs = make('nav', 'xl-tabs'); this.tabs.setAttribute('aria-label', 'Abas')
     book.sheets.forEach((sheet, index) => {
       const tab = make('button', `xl-tab${sheet.hidden ? ' hidden-sheet' : ''}`, sheet.name)
       tab.type = 'button'
+      const color = styles.color(sheet.tab)
+      if (color) tab.style.borderTop = `3px solid ${color}`
       if (sheet.hidden) tab.title = sheet.hidden === 2 ? 'Aba muito oculta: o Excel não a mostra' : 'Aba oculta no Excel'
       tab.addEventListener('click', () => this.show(index))
       this.tabs.append(tab)
@@ -185,10 +190,11 @@ export class XlsxView implements DocumentView {
       this.measure()
       this.merges = new Map(sheet.merges.map(merge => [`${merge[0]}:${merge[1]}`, merge]))
       this.objects = []
+      this.dress(null)
+      void this.loadExtras(sheet)
       void this.loadObjects(sheet)
       this.scroller.scrollTop = 0; this.scroller.scrollLeft = 0
       this.selected = null
-      this.frameBox.classList.toggle('no-lines', !sheet.gridLines)
       Array.from(this.tabs.children).forEach((tab, i) => { tab.classList.toggle('on', i === index); tab.setAttribute('aria-current', String(i === index)) })
       // The tab in view, scrolling only the tab bar (scrollIntoView would move the page too).
       const tab = this.tabs.children[index] as HTMLElement | undefined
@@ -203,6 +209,36 @@ export class XlsxView implements DocumentView {
     const sheet = this.sheet
     this.columns = offsets(sheet.columns, sheet.columnPx, sheet.defaultColumnPx)
     this.rows = offsets(sheet.rows, sheet.rowPx, sheet.defaultRowPx)
+  }
+  private leaves(said: string | null) { const { leftOut } = this.sheet; if (said && !leftOut.includes(said)) leftOut.push(said) }
+  // How the sheet's cells look, with its tables and comments once they are read.
+  private dress(extras: Extras | null) {
+    const sheet = this.sheet
+    if (sheet.rules && this.ruled?.sheet !== sheet) {
+      let rules: Conditional | null = null
+      try {
+        const root = parseXml(sheet.rules).documentElement
+        // The browser's parser answers a broken text with a document that says so.
+        if (root.localName !== 'rules') throw new Error('invalid_rules')
+        rules = readRules(root, sheet, this.styles)
+      } catch { this.leaves('formatação condicional (não pôde ser lida)') }
+      this.ruled = { sheet, rules }
+      this.leaves(rules?.skipped ?? null)
+    }
+    this.looks = new Looks(this.styles, sheet, extras?.tables, sheet.rules ? this.ruled?.rules : null)
+    if (this.looks.unknown.length) this.leaves('estilo de tabela que a prévia não conhece')
+    this.comments = extras?.comments ?? new Map()
+    this.filters = [...(sheet.filter ? [sheet.filter] : []), ...(extras?.tables ?? []).filter(table => table.filter && table.header).map(({ range }): [number, number, number] => [range[0], range[1], range[3]])]
+  }
+  private ruled: { sheet: GridSheet; rules: Conditional | null } | null = null
+  private async loadExtras(sheet: GridSheet) {
+    const extras = sheet.path ? await this.drawings.extras(sheet.path).catch(() => undefined) : null
+    if (sheet !== this.sheet) return
+    if (extras === undefined) this.leaves('tabelas e comentários (não puderam ser lidos)')
+    this.dress(extras ?? null)
+    this.describeSheet()
+    if (this.selected) this.fillBar(this.selected, sheet.data[this.selected.row]?.[this.selected.column])
+    this.schedule()
   }
   // The sheet's pictures, charts and text boxes, over the cells; the grid grows to reach the ones below its last row.
   private async loadObjects(sheet: GridSheet) {
@@ -220,7 +256,7 @@ export class XlsxView implements DocumentView {
         this.drawings.url(object.image).then(src => { image.src = src }, () => { image.alt = 'Imagem não lida' })
         element.append(image)
       } else { const label = make('div', 'shape-label'); label.append(...(object.lines ?? []).map(line => make('p', '', line))); element.append(label) }
-      return { object, element }
+      return { object, element, end: [0, 0] }
     })
     if (!sheet.cut) for (const { from, to } of objects) {
       sheet.rows = Math.min(MAX_ROWS, Math.max(sheet.rows, (to ?? from).row + 2)); sheet.columns = Math.min(MAX_COLUMNS, Math.max(sheet.columns, (to ?? from).column + 2))
@@ -237,7 +273,7 @@ export class XlsxView implements DocumentView {
       else if (answer.type === 'sheet') {
         this.book.sheets[answer.index] = { ...answer.sheet, data: rows }
         rows = []
-        if (answer.index === this.sheetIndex) { this.merges = new Map(this.sheet.merges.map(merge => [`${merge[0]}:${merge[1]}`, merge])); this.measure(); this.layout(); void this.loadObjects(this.sheet) }
+        if (answer.index === this.sheetIndex) { this.merges = new Map(this.sheet.merges.map(merge => [`${merge[0]}:${merge[1]}`, merge])); this.measure(); this.dress(null); this.layout(); void this.loadExtras(this.sheet); void this.loadObjects(this.sheet) }
       } else end()
     }, end)
     this.describeSheet()
@@ -257,11 +293,12 @@ export class XlsxView implements DocumentView {
     const rowHeader = Math.max(MIN_ROW_HEADER, String(this.sheet.rows).length * 8 + 12) * s, head = HEADER_HEIGHT * s
     this.frameBox.style.setProperty('--rh', `${rowHeader}px`); this.frameBox.style.setProperty('--ch', `${head}px`)
     this.frameBox.style.fontSize = `${11 * s}px`
+    this.body.style.fontSize = `${fontPx(this.styles.normal.size, s)}px`
     this.body.style.width = `${this.columns[this.columns.length - 1] * s}px`
     this.body.style.height = `${this.rows[this.rows.length - 1] * s}px`
     const at = ({ row, column, x, y }: Corner) => [this.columns[Math.min(column, this.sheet.columns)] + x, this.rows[Math.min(row, this.sheet.rows)] + y]
-    for (const { object, element } of this.objects) {
-      const [left, top] = at(object.from), [right, bottom] = object.to ? at(object.to) : [left + object.width, top + object.height]
+    for (const item of this.objects) {
+      const { object, element } = item, [left, top] = at(object.from), [right, bottom] = item.end = object.to ? at(object.to) as [number, number] : [left + object.width, top + object.height]
       Object.assign(element.style, { left: `${left * s}px`, top: `${top * s}px`, width: `${Math.max(0, right - left) * s}px`, height: `${Math.max(0, bottom - top) * s}px` })
       // At scale 1, once; the zoom only stretches it.
       if (object.chart && !element.childNodes.length) {
@@ -276,105 +313,172 @@ export class XlsxView implements DocumentView {
     if (this.frame !== null) return
     this.frame = requestAnimationFrame(() => { this.frame = null; this.draw() })
   }
-  // Only what is in view: grid lines, the cells with something to show (a merge as one box), headers, hits and the
-  // selection. Left-aligned text runs over empty cells to its right, as in Excel.
+  // The frozen rows and columns, unless they would take most of a small card: then the sheet scrolls whole.
+  private pin(): { rows: number; columns: number } {
+    const { frozen } = this.sheet, s = this.scale, rows = Math.min(frozen?.rows ?? 0, this.sheet.rows - 1), columns = Math.min(frozen?.columns ?? 0, this.sheet.columns - 1)
+    return { rows: this.rows[rows] * s <= this.scroller.clientHeight * MOST_FROZEN ? rows : 0, columns: this.columns[columns] * s <= this.scroller.clientWidth * MOST_FROZEN ? columns : 0 }
+  }
+  // Only what is in view: the scrolling cells, and over them the frozen rows, columns and their corner, which stick to
+  // the edges by themselves; then the headers and the selection.
   private draw() {
-    const s = this.scale, sheet = this.sheet
+    const s = this.scale, sheet = this.sheet, { rows: fr, columns: fc } = this.pinned = this.pin()
     const top = this.scroller.scrollTop / s, left = this.scroller.scrollLeft / s
     const height = this.scroller.clientHeight / s, width = this.scroller.clientWidth / s
-    const r0 = Math.max(0, indexAt(this.rows, top) - OVERSCAN), r1 = Math.min(sheet.rows - 1, indexAt(this.rows, top + height) + OVERSCAN)
-    const c0 = Math.max(0, indexAt(this.columns, left) - OVERSCAN), c1 = Math.min(sheet.columns - 1, indexAt(this.columns, left + width) + OVERSCAN)
+    const r0 = Math.max(fr, indexAt(this.rows, top + this.rows[fr]) - OVERSCAN), r1 = Math.min(sheet.rows - 1, indexAt(this.rows, top + height) + OVERSCAN)
+    const c0 = Math.max(fc, indexAt(this.columns, left + this.columns[fc]) - OVERSCAN), c1 = Math.min(sheet.columns - 1, indexAt(this.columns, left + width) + OVERSCAN)
     const x = (c: number) => this.columns[c] * s, y = (r: number) => this.rows[r] * s
-    const cells = document.createDocumentFragment(), lines = document.createDocumentFragment()
-    for (let c = c0; c <= c1 + 1 && c <= sheet.columns; c++) {
-      const line = make('div', 'xl-vline'); line.style.left = `${x(c) - 1}px`; line.style.top = `${y(r0)}px`; line.style.height = `${y(r1 + 1) - y(r0)}px`; lines.append(line)
+    const panes: HTMLElement[] = []
+    // A pane is an empty sticky box at the sheet's origin; what it shows is cut at its edges.
+    const pane = (name: string, rows: [number, number], columns: [number, number]) => {
+      const holder = make('div', `xl-pane ${name}`), cut = place(make('div', 'xl-cut'), x(columns[0]), y(rows[0]), x(columns[1] + 1) - x(columns[0]), y(rows[1] + 1) - y(rows[0]))
+      const shift = make('div', 'xl-shift'); shift.style.left = `${-x(columns[0])}px`; shift.style.top = `${-y(rows[0])}px`
+      shift.append(this.paint(rows[0], rows[1], columns[0], columns[1]))
+      cut.append(shift)
+      if (rows[0] < fr) cut.append(make('div', 'xl-freeze across'))
+      if (columns[0] < fc) cut.append(make('div', 'xl-freeze down'))
+      holder.append(cut); panes.push(holder)
+      return shift
     }
-    for (let r = r0; r <= r1 + 1 && r <= sheet.rows; r++) {
-      // Hidden rows, maybe a million of them, take no place.
-      if (r > r0 && y(r) === y(r - 1)) continue
-      const line = make('div', 'xl-hline'); line.style.top = `${y(r) - 1}px`; line.style.left = `${x(c0)}px`; line.style.width = `${x(c1 + 1) - x(c0)}px`; lines.append(line)
+    const main = this.paint(r0, r1, c0, c1)
+    const upper = fr ? pane('top', [0, fr - 1], [c0, c1]) : null, side = fc ? pane('left', [r0, r1], [0, fc - 1]) : null, corner = fr && fc ? pane('top left', [0, fr - 1], [0, fc - 1]) : null
+    // What floats over the sheet stays with the frozen cells it is all over.
+    const floating: HTMLElement[] = []
+    for (const { object, element, end } of this.objects) {
+      const high = !!fr && object.from.row < fr && end[1] <= this.rows[fr] + 1, near = !!fc && object.from.column < fc && end[0] <= this.columns[fc] + 1
+      const home = high && near ? corner : high ? upper : near ? side : null
+      if (home) home.append(element); else floating.push(element)
+    }
+    const selection = this.selectionBox(), at = this.selected
+    if (selection && at) (at.row < fr ? at.column < fc ? corner : upper : at.column < fc ? side : null)?.append(selection)
+    this.body.replaceChildren(...panes, main, ...floating, ...(selection && !selection.parentNode ? [selection] : []))
+    // Headers follow the scroll, the frozen ones do not.
+    const columnLabels = document.createDocumentFragment()
+    const column = (c: number, from: number) => {
+      const label = make('div', `xl-h${this.selected?.column === c ? ' on' : ''}${c < fc ? ' pinned' : ''}`, cellName(0, c).replace(/\d+$/, ''))
+      label.style.left = `${x(c) - from}px`; label.style.width = `${x(c + 1) - x(c)}px`
+      if (x(c + 1) === x(c)) label.hidden = true
+      columnLabels.append(label)
+    }
+    for (let c = 0; c < fc; c++) column(c, 0)
+    for (let c = c0; c <= c1; c++) column(c, this.scroller.scrollLeft)
+    this.columnHead.replaceChildren(columnLabels)
+    const rowLabels = document.createDocumentFragment()
+    const row = (r: number, from: number) => {
+      if (y(r + 1) === y(r)) return
+      const label = make('div', `xl-h${this.selected?.row === r ? ' on' : ''}${r < fr ? ' pinned' : ''}`, String(r + 1))
+      label.style.top = `${y(r) - from}px`; label.style.height = `${y(r + 1) - y(r)}px`
+      rowLabels.append(label)
+    }
+    for (let r = 0; r < fr; r++) row(r, 0)
+    for (let r = r0; r <= r1; r++) row(r, this.scroller.scrollTop)
+    this.rowHead.replaceChildren(rowLabels)
+  }
+  // The cells of a window: grid lines, fills (which cover them), data bars, borders, then the texts (a merge as one box)
+  // and the marks of comments and filters. Text runs over the empty cells beside it, as in Excel.
+  private paint(r0: number, r1: number, c0: number, c1: number): DocumentFragment {
+    const s = this.scale, sheet = this.sheet, looks = this.looks, out = document.createDocumentFragment()
+    const x = (c: number) => this.columns[c] * s, y = (r: number) => this.rows[r] * s
+    const lined = document.createDocumentFragment(), fills = document.createDocumentFragment(), cells = document.createDocumentFragment(), marks = document.createDocumentFragment()
+    // Hidden rows, maybe a million of them, and columns take no place.
+    const rows: number[] = [], columns: number[] = []
+    for (let r = r0; r <= r1; r++) if (y(r + 1) !== y(r)) rows.push(r)
+    for (let c = c0; c <= c1; c++) if (x(c + 1) !== x(c)) columns.push(c)
+    if (!rows.length || !columns.length) return out
+    if (sheet.gridLines) {
+      for (const c of columns) lined.append(place(make('div', 'xl-vline'), x(c + 1) - 1, y(r0), 1, y(r1 + 1) - y(r0)))
+      for (const r of rows) lined.append(place(make('div', 'xl-hline'), x(c0), y(r + 1) - 1, x(c1 + 1) - x(c0), 1))
     }
     // Merges that start before the window but reach into it are drawn too.
     const merges = [...this.merges.values()].filter(merge => merge[0] <= r1 && merge[2] >= r0 && merge[1] <= c1 + 30 && merge[3] >= c0 - 30)
     const byRow = mergesByRow(merges, r0, r1)
-    const covered = (r: number, c: number) => !!byRow.get(r)?.some(merge => c >= merge[1] && c <= merge[3] && (r !== merge[0] || c !== merge[1]))
-    const drawn = new Set<string>()
+    const mergeAt = (r: number, c: number) => byRow.get(r)?.find(merge => c >= merge[1] && c <= merge[3])
+    const covered = (r: number, c: number) => { const merge = mergeAt(r, c); return !!merge && (r !== merge[0] || c !== merge[1]) }
+    // Fills cover the grid line before the cell too; a merge with none covers the lines inside it.
+    const fill = (background: string, left: number, top: number, right: number, bottom: number) => { const element = place(make('div', 'xl-fill'), left, top, right - left, bottom - top); element.style.background = background; fills.append(element) }
+    const extra = (r: number, c: number, right: number, bottom: number) => {
+      const { format, bar } = looks.at(r, c)
+      if (format.diagonal) fill(format.diagonal, x(c), y(r), right - 1, bottom - 1)
+      if (bar) fills.append(place(barBox(bar, right - x(c), bottom - y(r)), x(c), y(r), right - x(c), bottom - y(r)))
+    }
+    for (const r of rows) {
+      // Neighbours of one color are one box.
+      const spans: { background: string; from: number; to: number }[] = []
+      columns.forEach((c, i) => {
+        const background = mergeAt(r, c) ? undefined : looks.at(r, c).format.fill, last = spans.at(-1)
+        if (!background) return
+        if (last?.background === background && last.to === columns[i - 1] && !background.includes('gradient')) last.to = c
+        else spans.push({ background, from: c, to: c })
+      })
+      for (const { background, from, to } of spans) fill(background, x(from) - 1, y(r) - 1, x(to + 1), y(r + 1))
+      for (const c of columns) if (!mergeAt(r, c)) extra(r, c, x(c + 1), y(r + 1))
+    }
+    for (const merge of merges) {
+      const [r, c, r2, c2] = merge, background = looks.at(r, c).format.fill
+      if (background) fill(background, x(c) - 1, y(r) - 1, x(c2 + 1), y(r2 + 1)); else fill('#fff', x(c), y(r), x(c2 + 1) - 1, y(r2 + 1) - 1)
+      extra(r, c, x(c2 + 1), y(r2 + 1))
+    }
+    const same = (r: number, c: number, r2: number, c2: number) => { const merge = mergeAt(r, c); return !!merge && merge === mergeAt(r2, c2) }
+    const { across, down } = lines(rows, columns, (r, c) => looks.at(r, c).format, same)
+    const borders = document.createDocumentFragment(), thick = ({ edge }: Line) => edge.style === 'double' ? Math.max(3, Math.floor(3 * s)) : Math.max(1, Math.floor(edge.width * s))
+    for (const line of across) {
+      const size = thick(line), over = size >> 1, element = place(make('div', 'xl-line'), x(line.from) - 1 - over, y(line.at) - 1 - over, x(line.to + 1) - x(line.from) + 1 + 2 * over, 0)
+      element.style.borderTop = `${size}px ${line.edge.style} ${line.edge.color}`; borders.append(element)
+    }
+    for (const line of down) {
+      const size = thick(line), element = place(make('div', 'xl-line'), x(line.at) - 1 - (size >> 1), y(line.from) - 1, 0, y(line.to + 1) - y(line.from) + 1)
+      element.style.borderLeft = `${size}px ${line.edge.style} ${line.edge.color}`; borders.append(element)
+    }
+
+    const empty = (r: number, c: number) => { const cell = sheet.data[r]?.[c]; return !cell?.text && !cell?.missing && !mergeAt(r, c) }
+    const drawn = new Set<string>(), hit = this.hits[this.current]
     const box = (r: number, c: number) => {
-      const key = `${r}:${c}`
-      if (drawn.has(key)) return
+      const key = `${r}:${c}`, cell = sheet.data[r]?.[c]
+      if (drawn.has(key) || !cell) return
       drawn.add(key)
-      const merge = this.merges.get(key)
-      const cell = sheet.data[r]?.[c]
-      if (!cell && !merge) return
-      const r2 = merge ? merge[2] : r, c2 = merge ? merge[3] : c
-      // Hidden rows and columns.
-      if (x(c2 + 1) === x(c) || y(r2 + 1) === y(r)) return
-      const element = make('div', `xl-cell${cell ? ` k-${cell.kind}` : ''}${merge ? ' merged' : ''}${this.hitKeys.has(`${this.sheetIndex}:${r}:${c}`) ? ' hit' : ''}`)
-      const hit = this.hits[this.current]
-      if (hit && hit.sheet === this.sheetIndex && hit.row === r && hit.column === c) element.classList.add('current')
-      let span = x(c2 + 1) - x(c)
-      if (cell && !merge && !cell.fill && !cell.wrap && cell.kind === 's' && cell.text) span = this.overflow(r, c, c1 + 1, span, covered)
-      element.style.left = `${x(c)}px`; element.style.top = `${y(r)}px`; element.style.width = `${span}px`; element.style.height = `${y(r2 + 1) - y(r)}px`
-      if (span > x(c2 + 1) - x(c)) element.classList.add('runs')
-      if (cell?.fill) { element.style.background = cell.fill; const ink = inkOn(cell.fill); if (ink) element.style.color = ink }
-      else if (merge) element.classList.add('blank')
-      if (cell?.wrap) element.classList.add('wrap')
-      if (cell) {
-        // A cell has no room for more; the bar shows the whole text of the selected one.
-        const most = cell.wrap || merge ? 5000 : 1000
-        const text = make('span', 'xl-text', cell.missing ? '' : cell.text.length > most ? `${cell.text.slice(0, most)}…` : cell.text)
-        if (cell.link) { text.classList.add('inert-link'); text.title = `Link: ${cell.link} (não abre pela prévia)` }
-        element.append(text)
-        if (cell.missing) element.classList.add('no-value')
+      const merge = this.merges.get(key), { format, hidden } = looks.at(r, c), r2 = merge ? merge[2] : r
+      let c2 = merge ? merge[3] : c
+      // Centered across the empty cells beside it that ask for the same.
+      if (!merge && format.horizontal === 'centerContinuous') while (c2 + 1 < sheet.columns && c2 - c < REACH && empty(r, c2 + 1) && looks.at(r, c2 + 1).format.horizontal === 'centerContinuous') c2++
+      const own = x(c2 + 1) - x(c), tall = y(r2 + 1) - y(r)
+      if (!own || !tall) return
+      let from = c, to = c2 + 1
+      if (!merge && cell.kind === 's' && cell.text && !wraps(cell, format) && format.rotation === undefined && !format.shrink && format.horizontal !== 'fill') {
+        const want = textWidth(cell.text.slice(0, 1000), format, this.styles.normal, s) + (2 * PADDING + indentOf(format)) * s, side = sideOf(cell, format)
+        // The room missing at each side of the cell.
+        const lack = side === 'center' ? (want - own) / 2 : want - own
+        if (lack > 0 && side !== 'right') while (to < sheet.columns && to - c2 < REACH && x(to) - x(c2 + 1) < lack && empty(r, to)) to++
+        if (lack > 0 && side !== 'left') while (from > 0 && c - from < REACH && x(c) - x(from) < lack && empty(r, from - 1)) from--
+        // No grid line crosses the text.
+        if (sheet.gridLines) for (let at = from; at < to - 1; at++) if (!looks.at(r, at).format.fill && !looks.at(r, at + 1).format.fill) lined.append(place(make('div', 'xl-patch'), x(at + 1) - 1, y(r), 1, tall - 1))
       }
+      // A cell has no room for more; the bar shows the whole text of the selected one.
+      const element = place(cellText(cell, format, this.styles, s, { own, before: x(c) - x(from), after: x(to) - x(c2 + 1), most: format.wrap || merge ? 5000 : 1000, hidden: !!hidden }), x(from), y(r), x(to) - x(from), tall)
+      if (merge) element.classList.add('merged')
+      if (this.hitKeys.has(`${this.sheetIndex}:${key}`)) element.classList.add('hit')
+      if (hit && hit.sheet === this.sheetIndex && hit.row === r && hit.column === c) element.classList.add('current')
+      const text = element.firstElementChild as HTMLElement
+      if (cell.link) { text.classList.add('inert-link'); text.title = `Link: ${cell.link} (não abre pela prévia)` }
+      if (cell.missing) element.classList.add('no-value')
       cells.append(element)
     }
     for (const merge of merges) if (merge[1] <= c1 && merge[3] >= c0) box(merge[0], merge[1])
-    for (let r = r0; r <= r1; r++) {
-      if (y(r + 1) === y(r)) continue
+    for (const r of rows) {
       const row = sheet.data[r]
-      // Text running in from a cell left of the window is drawn from that cell.
-      if (row) for (let c = Math.max(0, c0 - 30); c < c0; c++) if (row[c]?.kind === 's' && !covered(r, c) && !this.merges.has(`${r}:${c}`)) box(r, c)
-      if (row) for (let c = c0; c <= c1; c++) if (row[c] && !covered(r, c)) box(r, c)
+      // Text running in from a cell beside the window is drawn from that cell.
+      if (row) for (let c = Math.max(0, c0 - REACH); c <= Math.min(sheet.columns - 1, c1 + REACH); c++) if (row[c] && (c >= c0 && c <= c1 || row[c].kind === 's' && !this.merges.has(`${r}:${c}`)) && !covered(r, c)) box(r, c)
+      for (const c of columns) {
+        const comment = this.comments.get(`${r}:${c}`), last = comment || this.filters.length ? this.merges.get(`${r}:${c}`)?.[3] ?? c : c
+        if (comment) { const mark = make('div', 'xl-comment'); mark.title = comment; mark.style.left = `${x(last + 1) - 8 * s}px`; mark.style.top = `${y(r)}px`; mark.style.borderWidth = `0 ${7 * s}px ${7 * s}px 0`; marks.append(mark) }
+        if (this.filters.some(([row, first, end]) => row === r && c >= first && c <= end)) { const size = Math.min(16 * s, y(r + 1) - y(r) - 2, x(last + 1) - x(c)), mark = place(make('div', 'xl-filter'), x(last + 1) - size - 2, y(r + 1) - size - 2, size, size); mark.title = 'Filtro do Excel (não filtra pela prévia)'; marks.append(mark) }
+      }
     }
-    const selection = this.selectionBox()
-    this.body.replaceChildren(lines, cells, ...this.objects.map(item => item.element), ...(selection ? [selection] : []))
-    // Headers follow the scroll.
-    const columnLabels = document.createDocumentFragment()
-    for (let c = c0; c <= c1; c++) {
-      const label = make('div', `xl-h${this.selected?.column === c ? ' on' : ''}`, cellName(0, c).replace(/\d+$/, ''))
-      label.style.left = `${x(c) - this.scroller.scrollLeft}px`; label.style.width = `${x(c + 1) - x(c)}px`
-      if (x(c + 1) === x(c)) label.hidden = true
-      columnLabels.append(label)
-    }
-    this.columnHead.replaceChildren(columnLabels)
-    const rowLabels = document.createDocumentFragment()
-    for (let r = r0; r <= r1; r++) {
-      if (y(r + 1) === y(r)) continue
-      const label = make('div', `xl-h${this.selected?.row === r ? ' on' : ''}`, String(r + 1))
-      label.style.top = `${y(r) - this.scroller.scrollTop}px`; label.style.height = `${y(r + 1) - y(r)}px`
-      rowLabels.append(label)
-    }
-    this.rowHead.replaceChildren(rowLabels)
-  }
-  // How far a left-aligned text may run: over the empty cells to its right, up to the window's edge and the text's width.
-  private overflow(r: number, c: number, limit: number, own: number, covered: (r: number, c: number) => boolean): number {
-    const row = this.sheet.data[r]!
-    const s = this.scale
-    const text = row[c]!.text, want = text.length * 7 * s + 6
-    if (want <= own) return own
-    let end = c + 1
-    while (end < Math.min(limit + 30, this.sheet.columns) && !row[end]?.text && !row[end]?.missing && !covered(r, end) && !this.merges.has(`${r}:${end}`) && this.columns[end] * s - this.columns[c] * s < want) end++
-    return Math.max(own, this.columns[end] * s - this.columns[c] * s)
+    out.append(lined, fills, borders, cells, marks)
+    return out
   }
   private selectionBox(): HTMLElement | null {
     if (!this.selected) return null
-    const { row, column } = this.selected, merge = this.merges.get(`${row}:${column}`)
-    const s = this.scale, element = make('div', 'xl-selection')
-    element.style.left = `${this.columns[column] * s - 1}px`; element.style.top = `${this.rows[row] * s - 1}px`
-    element.style.width = `${(this.columns[(merge ? merge[3] : column) + 1] - this.columns[column]) * s + 1}px`
-    element.style.height = `${(this.rows[(merge ? merge[2] : row) + 1] - this.rows[row]) * s + 1}px`
-    return element
+    const { row, column } = this.selected, merge = this.merges.get(`${row}:${column}`), s = this.scale
+    return place(make('div', 'xl-selection'), this.columns[column] * s - 1, this.rows[row] * s - 1, (this.columns[(merge ? merge[3] : column) + 1] - this.columns[column]) * s + 1, (this.rows[(merge ? merge[2] : row) + 1] - this.rows[row]) * s + 1)
   }
 
   // The merge a cell belongs to, as its top-left cell.
@@ -388,7 +492,9 @@ export class XlsxView implements DocumentView {
     event.preventDefault()
     this.scroller.focus({ preventScroll: true })
     const box = this.scroller.getBoundingClientRect(), s = this.scale
-    const left = (event.clientX - box.left + this.scroller.scrollLeft) / s, top = (event.clientY - box.top + this.scroller.scrollTop) / s
+    // Over a frozen pane the place does not depend on the scroll.
+    const at = (from: number, frozen: number, scroll: number) => (from < frozen * s ? from : from + scroll) / s
+    const left = at(event.clientX - box.left, this.columns[this.pinned.columns], this.scroller.scrollLeft), top = at(event.clientY - box.top, this.rows[this.pinned.rows], this.scroller.scrollTop)
     if (left > this.columns[this.columns.length - 1] || top > this.rows[this.rows.length - 1]) return
     this.select(this.anchorOf(indexAt(this.rows, top), indexAt(this.columns, left)))
   }
@@ -418,8 +524,10 @@ export class XlsxView implements DocumentView {
     const merge = at && this.merges.get(`${at.row}:${at.column}`)
     this.nameBox.textContent = at ? cellName(at.row, at.column) + (merge ? `:${cellName(merge[2], merge[3])}` : '') : ''
     this.content.replaceChildren(); this.saved.replaceChildren()
-    this.content.classList.remove('formula'); this.saved.className = 'xl-saved'
-    if (!at || !cell) return
+    this.content.classList.remove('formula'); this.saved.className = 'xl-saved'; this.saved.title = ''
+    const comment = at && this.comments.get(`${at.row}:${at.column}`)
+    const remark = () => { if (comment) { this.saved.textContent = `${this.saved.textContent ? `${this.saved.textContent} · ` : ''}Comentário: ${comment}`; this.saved.title = this.saved.textContent } }
+    if (!at || !cell) return remark()
     if (cell.formula !== undefined || cell.array) {
       this.content.classList.add('formula')
       const formula = cell.formula ? `=${cell.formula}` : '(fórmula de matriz)'
@@ -433,13 +541,15 @@ export class XlsxView implements DocumentView {
       if (cell.raw && cell.raw !== cell.text) this.saved.textContent = `Mostrado: ${cell.text}`
     }
     if (cell.link) this.saved.textContent = `${this.saved.textContent ? `${this.saved.textContent} · ` : ''}Link: ${cell.link} (não abre pela prévia)`
+    remark()
   }
   private reveal(row: number, column: number, center = false) {
     const s = this.scale
     const top = this.rows[row] * s, bottom = this.rows[row + 1] * s, left = this.columns[column] * s, right = this.columns[column + 1] * s
-    const view = this.scroller
-    if (center || top < view.scrollTop || bottom > view.scrollTop + view.clientHeight) view.scrollTop = Math.max(0, center ? top - view.clientHeight / 3 : top < view.scrollTop ? top : bottom - view.clientHeight)
-    if (center || left < view.scrollLeft || right > view.scrollLeft + view.clientWidth) view.scrollLeft = Math.max(0, center ? left - view.clientWidth / 3 : left < view.scrollLeft ? left : right - view.clientWidth)
+    const view = this.scroller, pin = this.pinned = this.pin(), high = this.rows[pin.rows] * s, wide = this.columns[pin.columns] * s
+    // A frozen cell is always in view; the others stay clear of the frozen ones.
+    if (row >= pin.rows && (center || top < view.scrollTop + high || bottom > view.scrollTop + view.clientHeight)) view.scrollTop = Math.max(0, center ? top - Math.max(high, view.clientHeight / 3) : top < view.scrollTop + high ? top - high : bottom - view.clientHeight)
+    if (column >= pin.columns && (center || left < view.scrollLeft + wide || right > view.scrollLeft + view.clientWidth)) view.scrollLeft = Math.max(0, center ? left - Math.max(wide, view.clientWidth / 3) : left < view.scrollLeft + wide ? left - wide : right - view.clientWidth)
     this.schedule()
   }
 

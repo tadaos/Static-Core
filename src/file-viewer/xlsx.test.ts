@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { read, utils, write, type WorkSheet } from 'xlsx'
-import { cellName, columnName, columnPx, escapeLiteral, parseCell, parseSheetCell, placeLabel, rowPx } from './xlsx-cells'
-import { buildBook, cleanMerges, MERGE_CAP, formatNumber, gridCell, READ_OPTIONS, relationships, sheetHead, wrapFormats } from './xlsx-model'
-import { indexAt, inkOn, mergesByRow, offsets } from './xlsx-view'
+import { cellName, columnName, columnPx, escapeLiteral, parseCell, parseSheetCell, placeLabel, rowPx, styleAt } from './xlsx-cells'
+import { buildBook, cleanMerges, MERGE_CAP, formatNumber, gridCell, READ_OPTIONS, relationships, sheetHead, tallFormats } from './xlsx-model'
+import { indexAt, mergesByRow, offsets } from './xlsx-view'
 import { DOMParser as XmlParser } from '@xmldom/xmldom'
 import type { GridSheet } from './xlsx-cells'
 import { readObjects } from './xlsx-drawings'
@@ -77,13 +77,13 @@ describe('XLSX workbook model (F6)', () => {
     expect(model.data[1]![2]).toMatchObject({ text: 'VERDADEIRO', kind: 'b' })
     expect(model.data[2]![2]).toMatchObject({ text: '4.500,00', raw: '4500' })
   })
-  it('reads a formula with no <v> as "sem valor salvo" (SheetJS gives a stub with a made-up 0) and keeps an empty filled cell', () => {
+  it('reads a formula with no <v> as "sem valor salvo" (SheetJS gives a stub with a made-up 0) and keeps nothing of an empty cell', () => {
     expect(gridCell({ t: 'z', f: 'A1*2', v: 0 } as never, () => undefined, false)).toEqual({ text: '', kind: 'n', formula: 'A1*2', missing: true })
     expect(gridCell({ t: 'z' } as never, () => undefined, false)).toBeNull()
     expect(READ_OPTIONS.sheetStubs).toBe(true)
     const book = { SheetNames: ['S'], Sheets: { S: { '!ref': 'A1:B1', '!data': [[{ t: 'z', s: { patternType: 'solid', fgColor: { rgb: '4A5C92' } } }, { t: 'z', f: 'A1*2', v: 0 }]] } }, Workbook: { Sheets: [{ Hidden: 0 }] } }
     const [sheet] = buildBook(book as never).sheets
-    expect(sheet.data[0]).toEqual({ 0: { text: '', kind: 's', fill: '#4A5C92' }, 1: { text: '', kind: 'n', formula: 'A1*2', missing: true } })
+    expect(sheet.data[0]).toEqual({ 1: { text: '', kind: 'n', formula: 'A1*2', missing: true } })
   })
   it('keeps sheet order and hidden state, merges, sizes and hidden rows', () => {
     const sheet = utils.aoa_to_sheet([['Título'], [1, 2], [3, 4]])
@@ -111,9 +111,12 @@ describe('XLSX workbook model (F6)', () => {
 
 describe('XLSX sheet parts read as text (F6)', () => {
   it('reads default sizes, grid lines and frozen panes from the sheet head', () => {
-    const head = '<worksheet><sheetViews><sheetView showGridLines="0" workbookViewId="0"><pane ySplit="1" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultColWidth="12.63" defaultRowHeight="15.75"/>'
-    expect(sheetHead(head)).toEqual({ defaultColumnPx: columnPx(12.63), defaultRowPx: 21, gridLines: false, frozen: true })
-    expect(sheetHead('<worksheet><sheetFormatPr defaultRowHeight="15"/>')).toEqual({ defaultColumnPx: 64, defaultRowPx: 20, gridLines: true, frozen: false })
+    const head = '<worksheet><sheetPr><tabColor theme="4" tint="-0.25"/></sheetPr><sheetViews><sheetView showGridLines="0" workbookViewId="0"><pane ySplit="1" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultColWidth="12.63" defaultRowHeight="15.75"/>'
+    expect(sheetHead(head)).toEqual({ defaultColumnPx: columnPx(12.63), defaultRowPx: 21, gridLines: false, frozen: { rows: 1, columns: 0 }, tab: { theme: '4', tint: '-0.25' } })
+    expect(sheetHead('<worksheet><sheetFormatPr defaultRowHeight="15"/>')).toEqual({ defaultColumnPx: 64, defaultRowPx: 20, gridLines: true })
+    // Frozen while scrolled to C5: the frozen area goes from the sheet's start to the split.
+    expect(sheetHead('<sheetView topLeftCell="C5"><pane xSplit="1" ySplit="2" state="frozen"/></sheetView>').frozen).toEqual({ rows: 6, columns: 3 })
+    expect(sheetHead('<sheetView><pane xSplit="1200" state="split"/></sheetView>').frozen).toBeUndefined()
   })
   it('resolves relationship targets against the part folder and marks external ones', () => {
     const rels = relationships('<Relationships><Relationship Id="rId1" Type="x/drawing" Target="../drawings/drawing1.xml"/><Relationship Target="https://a.b/" TargetMode="External" Id="rId2" Type="x/hyperlink"/></Relationships>', 'xl/worksheets')
@@ -123,7 +126,7 @@ describe('XLSX sheet parts read as text (F6)', () => {
 })
 
 describe('XLSX what the grid leaves out (F6)', () => {
-  it('names tables, conditional formats, validation lists and frozen panes of a sheet', () => {
+  it('names the validation lists and hands the conditional formats and the frozen rows to the page', () => {
     const rel = (id: string, type: string, target: string) => `<Relationship Id="${id}" Type="http://x/relationships/${type}" Target="${target}"/>`
     const files: Record<string, { content: string }> = {
       'xl/_rels/workbook.xml.rels': { content: `<Relationships>${rel('rId5', 'worksheet', 'worksheets/sheet1.xml')}</Relationships>` },
@@ -132,7 +135,9 @@ describe('XLSX what the grid leaves out (F6)', () => {
     }
     const book = { SheetNames: ['Página1'], Sheets: { Página1: { '!ref': 'A1', '!data': [[{ t: 's', v: 'x' }]] } }, Workbook: { Sheets: [{ name: 'Página1', id: 'rId5', Hidden: 0 }] }, files }
     const [sheet] = buildBook(book as never).sheets
-    expect(sheet.leftOut).toEqual(['1 tabela formatada (estilo e filtros)', 'formatação condicional', 'listas de validação', 'painéis congelados'])
+    expect(sheet.leftOut).toEqual(['listas de validação'])
+    expect(sheet.rules).toBe('<rules><conditionalFormatting sqref="A1"/></rules>')
+    expect(sheet.frozen).toEqual({ rows: 1, columns: 0 })
     expect(sheet.gridLines).toBe(false)
   })
   it('says when the workbook asks for a full recalculation and which sheet Excel opens on', () => {
@@ -173,18 +178,17 @@ describe('XLSX complete sheets (E2)', () => {
     expect(buildBook(book as never, 100, 0).sheets[0].cut).toBeNull()
   })
   it('wraps the cells whose format asks for it and makes room in rows with no saved height', () => {
-    const styles = '<styleSheet><cellStyleXfs><xf><alignment wrapText="1"/></xf></cellStyleXfs><cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="0"><alignment wrapText="1"/></xf><xf><alignment horizontal="center"/></xf></cellXfs></styleSheet>'
-    expect([...wrapFormats(styles)]).toEqual(['1'])
+    const styles = '<styleSheet><fonts><font><sz val="11"/></font><font><b/><sz val="22"/></font></fonts><cellStyleXfs><xf><alignment wrapText="1"/></xf></cellStyleXfs><cellXfs count="4"><xf numFmtId="0"/><xf numFmtId="0"><alignment wrapText="1"/></xf><xf><alignment horizontal="center"/></xf><xf fontId="1"/></cellXfs></styleSheet>'
+    expect([...tallFormats(styles)]).toEqual([[1, { wrap: true, size: 1 }], [3, { wrap: false, size: 2 }]])
     const files = {
       'xl/_rels/workbook.xml.rels': { content: '<Relationships><Relationship Id="r1" Type="x/worksheet" Target="worksheets/sheet1.xml"/></Relationships>' },
       'xl/styles.xml': { content: styles },
-      'xl/worksheets/sheet1.xml': { content: '<worksheet><cols/><sheetData><row r="1"><c r="A1" s="1" t="s"><v>0</v></c><c r="B1" s="2" t="s"><v>0</v></c></row></sheetData></worksheet>' }
+      'xl/worksheets/sheet1.xml': { content: '<worksheet><cols/><sheetData><row r="1"><c r="A1" s="1" t="s"><v>0</v></c><c r="B1" s="2" t="s"><v>0</v></c></row><row r="2"><c r="A2" s="3" t="s"><v>0</v></c></row></sheetData></worksheet>' }
     }
     const cell = { t: 's', v: 'uma\nduas\ntrês' }
-    const [sheet] = buildBook({ SheetNames: ['S'], Sheets: { S: { '!ref': 'A1:B1', '!data': [[cell, cell]] } }, Workbook: { Sheets: [{ id: 'r1', Hidden: 0 }] }, files } as never).sheets
-    expect(sheet.data[0]![0].wrap).toBe(true)
-    expect(sheet.data[0]![1].wrap).toBeUndefined()
-    expect(sheet.rowPx[0]).toBe(60)
+    const [sheet] = buildBook({ SheetNames: ['S'], Sheets: { S: { '!ref': 'A1:B2', '!data': [[cell, cell], [cell]] } }, Workbook: { Sheets: [{ id: 'r1', Hidden: 0 }] }, files } as never).sheets
+    expect(sheet.rowPx).toEqual({ 0: 60, 1: 40 })
+    expect([styleAt(sheet, 0, 0), styleAt(sheet, 0, 1), styleAt(sheet, 0, 2), styleAt(sheet, 1, 0), styleAt(sheet, 9, 0)]).toEqual([1, 2, 0, 3, 0])
   })
   it('reads pictures and text boxes with their place', async () => {
     const rel = (id: string, type: string, target: string) => `<Relationships><Relationship Id="${id}" Type="http://x/relationships/${type}" Target="${target}"/></Relationships>`
@@ -211,9 +215,5 @@ describe('XLSX grid geometry (F6)', () => {
     expect(indexAt(starts, 20)).toBe(2)
     expect(indexAt(starts, 69)).toBe(2)
     expect(indexAt(starts, 500)).toBe(3)
-  })
-  it('writes white over a dark fill only', () => {
-    expect(inkOn('#4A5C92')).toBe('#ffffff')
-    expect(inkOn('#EDECF4')).toBeUndefined()
   })
 })

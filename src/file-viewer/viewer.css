@@ -116,25 +116,37 @@ body{display:flex;flex-direction:column}
 .xl-body{position:relative}
 .xl-vline,.xl-hline{position:absolute;background:#e2e3e8;pointer-events:none}
 .xl-vline{width:1px}.xl-hline{height:1px}
-.no-lines .xl-vline,.no-lines .xl-hline{display:none}
-.xl-cell{position:absolute;box-sizing:border-box;display:flex;align-items:flex-end;padding:0 3px 1px;overflow:hidden;white-space:pre;line-height:1.25;z-index:1}
-.xl-cell.blank{background:#fff}
-.xl-cell.merged{justify-content:flex-start}
-.xl-cell.k-n{justify-content:flex-end}
-.xl-cell.k-b,.xl-cell.k-e{justify-content:center}
-.xl-cell.merged.k-n,.xl-cell.merged.k-b{justify-content:center}
-.xl-cell.runs{z-index:2;background:none}
-.xl-text{overflow:hidden;text-overflow:clip;min-width:0}
+.xl-patch,.xl-fill,.xl-databar,.xl-databar>div,.xl-line{position:absolute;box-sizing:border-box;pointer-events:none}
+.xl-patch{background:#fff}
+.xl-databar .xl-axis{border-left:1px dashed #55565e}
+/* Frozen panes: empty boxes at the sheet's origin that stick to the grid's edges; what they show is cut at theirs. */
+.xl-pane{position:sticky;width:0;height:0;z-index:4}
+.xl-pane.top{top:0}.xl-pane.left{left:0}.xl-pane.top.left{z-index:5}
+.xl-cut{position:absolute;overflow:hidden;background:#fff}
+.xl-shift{position:absolute;width:0;height:0}
+.xl-freeze{position:absolute;right:0;bottom:0;background:#8b8b94;pointer-events:none;z-index:3}
+.xl-freeze.across{left:0;height:1px}.xl-freeze.down{top:0;width:1px}
+.xl-h.pinned{background:#f3f3f6;z-index:1}
+.xl-h.pinned.on{background:#dfe3f1}
+.xl-cell{position:absolute;box-sizing:border-box;display:flex;padding-bottom:1px;overflow:hidden;white-space:pre;line-height:1.25;z-index:1}
+.xl-cell.runs{z-index:2}
+.xl-text{flex:0 0 auto}
 /* A number wider than its column shows whole, over the cell to its left (Excel shows ####). */
 .xl-cell.k-n{overflow:visible}
-.xl-cell.k-n .xl-text{flex-shrink:0}
 .xl-cell.wrap{white-space:pre-wrap;overflow-wrap:anywhere}
+.xl-cell.wrap .xl-text{flex:1 1 auto;min-width:0}
+/* "R$" at the left of the cell, the number at the right. */
+.xl-text.split{flex:1 0 auto;display:flex;justify-content:space-between}
+.xl-text.up{writing-mode:sideways-lr}.xl-text.down{writing-mode:vertical-rl}.xl-text.stacked{writing-mode:vertical-rl;text-orientation:upright;letter-spacing:-.1em}
+.xl-comment{position:absolute;width:0;height:0;border:0 solid transparent;border-right-color:#d22;z-index:2}
+.xl-filter{position:absolute;box-sizing:border-box;border:1px solid #ababb3;border-radius:2px;background:#f6f6f8;z-index:2}
+.xl-filter::after{content:'';position:absolute;left:25%;right:25%;top:36%;height:30%;background:#44454d;clip-path:polygon(0 0,100% 0,50% 100%)}
 .xl-object{position:absolute;overflow:hidden;pointer-events:none;z-index:2}
 .xl-object img{width:100%;height:100%;display:block}
 .xl-object .chart{pointer-events:none}
 .xl-chart{background:#fff;box-shadow:inset 0 0 0 1px #d0d0d6}
 .xl-object .shape-label{padding:4px;font-size:1em}
-.xl-cell.no-value::after{content:'sem valor salvo';font-size:.85em;font-style:italic;color:#9a5b00}
+.xl-cell.no-value::after{content:'sem valor salvo';font-size:.85em;font-style:italic;font-weight:400;color:#9a5b00;background:rgb(255 255 255/.88);padding:0 2px;border-radius:2px}
 .xl-cell.hit{box-shadow:inset 0 0 0 999px color-mix(in srgb,var(--sc-accent) 30%,transparent)}
 .xl-cell.current{box-shadow:inset 0 0 0 999px color-mix(in srgb,var(--sc-accent) 60%,transparent),inset 0 0 0 2px var(--sc-accent)}
 .xl-selection{position:absolute;border:2px solid #217346;box-sizing:border-box;pointer-events:none;z-index:2}

@@ -1,12 +1,14 @@
 // XLSX in the File card (F6): the workbook SheetJS read (in the page's worker) as the grid's model. Only saved values:
 // SheetJS never calculates and nothing here does; a formula keeps its text and the value the file saved, or says the
-// file saved none. Number formats are applied as saved and said in pt-BR (xlsx-cells.ts). Sizes, merges, fills and
-// what the grid leaves out come from the sheet's parts, read as text (a worker has no DOMParser).
+// file saved none. Number formats are applied as saved and said in pt-BR (xlsx-cells.ts). Sizes, merges, which format
+// each cell has (xlsx-scan.ts; the page reads the formats themselves, xlsx-styles.ts) and what the grid leaves out come
+// from the sheet's parts, read as text (a worker has no DOMParser).
 import { SSF, utils, type CellObject, type WorkBook, type WorkSheet } from 'xlsx'
 import {
-  BOOLEAN, DEFAULT_COLUMN_PX, DEFAULT_ROW_PX, MAX_COLUMNS, MAX_ROWS, columnPx, errorText, escapeLiteral, localFormat, parseCell, rowPx, swapSeparators,
+  BOOLEAN, DEFAULT_COLUMN_PX, DEFAULT_ROW_PX, MAX_COLUMNS, MAX_ROWS, columnPx, errorText, escapeLiteral, localFormat, numberInk, parseCell, rowPx, swapSeparators,
   type GridBook, type GridCell, type GridSheet
 } from './xlsx-cells'
+import { attribute, columnFormats, conditionalXml, encode, rawColor, scanCells } from './xlsx-scan'
 
 // What the first read takes, so a large workbook shows soon: rows per sheet, cells in all. The sheets it stops in are
 // read again whole in the background (xlsx-worker.ts), up to FULL_CELL_CAP cells, the memory the page can hold.
@@ -14,12 +16,12 @@ export const ROW_CAP = 100_000, CELL_CAP = 1_000_000, FULL_CELL_CAP = 3_000_000,
 // Margin of empty rows and columns after the used range, as a sheet looks in Excel.
 const MARGIN_ROWS = 20, MARGIN_COLUMNS = 5
 
-// The options the worker reads with: one workbook in memory, formulas and formats kept, sizes and fills, no macros,
+// The options the worker reads with: one workbook in memory, formulas and formats kept, sizes, no macros,
 // the parts kept to read what SheetJS does not say.
 export const READ_OPTIONS = {
   type: 'array', dense: true, cellFormula: true, cellNF: true, cellStyles: true, cellHTML: false, cellText: true, cellDates: false,
   // Stubs: without them SheetJS drops a cell that has a formula and no saved value (it comes as t:'z' with a made-up
-  // v:0), and the fill of an empty styled cell.
+  // v:0). cellStyles: the sizes of rows and columns.
   bookVBA: false, bookFiles: true, bookDeps: false, sheetStubs: true, sheetRows: ROW_CAP + 1, WTF: false
 } as const
 
@@ -50,6 +52,10 @@ function plain(cell: CellObject): string {
   if (cell.t === 'e') return errorText(cell.w ?? '#N/A')
   return String(cell.v ?? '')
 }
+// Marks where a format fills the cell's width ("* "), so the page can put each part at its side.
+const FILLED = '\ue000', FILL = /("[^"]*"|\\.|_.)|\*./g
+// The XML of a shared string's runs is kept up to this size; a longer one shows with the cell's format only.
+const RICH_CHARS = 20_000
 // One cell as the grid shows it; null for a cell with nothing to show.
 export function gridCell(cell: CellObject, origin: (range: string) => string | undefined, date1904: boolean): GridCell | null {
   const formula = typeof cell.f === 'string' && cell.f ? cell.f : undefined
@@ -59,13 +65,21 @@ export function gridCell(cell: CellObject, origin: (range: string) => string | u
   // A stub with a formula is a formula the file saved no value for (its v:0 is SheetJS's, not the file's).
   const missing = hasFormula && (cell.t === 'z' || cell.v === undefined)
   const kind = cell.t === 'z' ? 'n' : cell.t
-  let text = ''
+  let text = '', split = -1, ink: string | undefined
   if (!missing) {
-    if (cell.t === 'n') text = formatNumber(cell.v as number, cell.z === undefined ? undefined : String(cell.z), date1904)
-    else if (cell.t === 'd') text = cell.w ?? String(cell.v)
+    if (cell.t === 'n') {
+      const format = cell.z === undefined ? undefined : String(cell.z)
+      text = formatNumber(cell.v as number, format?.includes('*') ? format.replace(FILL, (_, kept?: string) => kept ?? `"${FILLED}"`) : format, date1904)
+      split = text.indexOf(FILLED)
+      if (split !== -1) text = text.replace(FILLED, '')
+      ink = format && numberInk(format, cell.v as number)
+    } else if (cell.t === 'd') text = cell.w ?? String(cell.v)
     else text = plain(cell)
   }
   const out: GridCell = { text: text.slice(0, TEXT_CAP), kind }
+  if (split > 0 && out.text.slice(0, split).trim()) out.split = split
+  if (ink) out.ink = ink
+  if (cell.t === 's' && typeof cell.r === 'string' && cell.r.length <= RICH_CHARS && /<rPr[ >]/.test(cell.r)) out.rich = cell.r
   if (hasFormula) {
     const own = formula ?? (array ? origin(array) : undefined)
     if (own) out.formula = own.slice(0, TEXT_CAP)
@@ -81,12 +95,6 @@ export function gridCell(cell: CellObject, origin: (range: string) => string | u
   if (typeof target === 'string' && target) out.link = target.slice(0, LINK_CAP)
   return out
 }
-// A solid fill's color, #rrggbb; theme colors and patterns are not drawn.
-export function fillColor(cell: CellObject): string | undefined {
-  const style = cell.s as { patternType?: string; fgColor?: { rgb?: string } } | undefined
-  const rgb = style?.patternType === 'solid' ? style.fgColor?.rgb : undefined
-  return rgb && /^(?:[0-9a-f]{2})?[0-9a-f]{6}$/i.test(rgb) ? `#${rgb.slice(-6).toUpperCase()}` : undefined
-}
 
 const decoder = new TextDecoder()
 type Part = { content?: Uint8Array | ArrayLike<number> | string }
@@ -99,12 +107,12 @@ function partText(book: WorkBook, path: string, head?: number): string {
   const bytes = content instanceof Uint8Array ? content : Uint8Array.from(content as ArrayLike<number>)
   return decoder.decode(head ? bytes.subarray(0, head) : bytes)
 }
+function partBytes(book: WorkBook, path: string): Uint8Array {
+  const content = (book as WorkBook & { files?: Record<string, Part> }).files?.[path]?.content ?? ''
+  return typeof content === 'string' ? encode(content) : content instanceof Uint8Array ? content : Uint8Array.from(content)
+}
 // Whether a part's bytes contain an ASCII tag, without decoding a large sheet.
-function partHas(book: WorkBook, path: string, needle: string): boolean {
-  const content = (book as WorkBook & { files?: Record<string, Part> }).files?.[path]?.content
-  if (content === undefined) return false
-  if (typeof content === 'string') return content.includes(needle)
-  const bytes = content instanceof Uint8Array ? content : Uint8Array.from(content as ArrayLike<number>)
+function bytesHave(bytes: Uint8Array, needle: string): boolean {
   const first = needle.charCodeAt(0)
   outer: for (let at = bytes.indexOf(first); at !== -1; at = bytes.indexOf(first, at + 1)) {
     for (let i = 1; i < needle.length; i++) if (bytes[at + i] !== needle.charCodeAt(i)) continue outer
@@ -112,7 +120,6 @@ function partHas(book: WorkBook, path: string, needle: string): boolean {
   }
   return false
 }
-const attribute = (tag: string, name: string) => new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1]
 // The relationships of a part: id → [type, target resolved against the part's folder].
 export function relationships(text: string, folder: string): Map<string, { type: string; target: string; external: boolean }> {
   const out = new Map<string, { type: string; target: string; external: boolean }>()
@@ -130,42 +137,32 @@ function resolve(folder: string, target: string): string {
   for (const part of parts) { if (part === '..') out.pop(); else if (part && part !== '.') out.push(part) }
   return out.join('/')
 }
-const relsOf = (path: string) => { const at = path.lastIndexOf('/'); return `${path.slice(0, at)}/_rels/${path.slice(at + 1)}.rels` }
-const folderOf = (path: string) => path.slice(0, path.lastIndexOf('/'))
 
-// What the sheet's own XML says that SheetJS does not: default sizes and the grid lines (sheetFormatPr, sheetView).
-export function sheetHead(head: string): { defaultColumnPx: number; defaultRowPx: number; gridLines: boolean; frozen: boolean } {
+// The rows and columns of frozen panes, counted from the sheet's start: a sheet scrolled when it was frozen keeps the
+// ones above its first visible cell out of reach in Excel; here they are part of the frozen area.
+function frozenPane(head: string, view: string): { rows: number; columns: number } | undefined {
+  const pane = /<(?:\w+:)?pane\b[^>]*>/.exec(head)?.[0] ?? ''
+  if (!/\sstate="frozen/.test(pane)) return undefined
+  const first = parseCell(attribute(view, 'topLeftCell') ?? '') ?? { row: 0, column: 0 }
+  const count = (name: string, from: number, most: number) => { const value = Math.trunc(Number(attribute(pane, name) ?? 0)); return value > 0 ? Math.min(most, from + value) : 0 }
+  const rows = count('ySplit', first.row, MAX_ROWS), columns = count('xSplit', first.column, MAX_COLUMNS)
+  return rows || columns ? { rows, columns } : undefined
+}
+// What the sheet's own XML says that SheetJS does not: default sizes, the grid lines, frozen panes and the tab's color
+// (sheetFormatPr, sheetView, sheetPr).
+export function sheetHead(head: string): Pick<GridSheet, 'defaultColumnPx' | 'defaultRowPx' | 'gridLines' | 'frozen' | 'tab'> {
   const format = /<(?:\w+:)?sheetFormatPr\b[^>]*>/.exec(head)?.[0] ?? ''
   const view = /<(?:\w+:)?sheetView\b[^>]*>/.exec(head)?.[0] ?? ''
   const width = Number(attribute(format, 'defaultColWidth')), base = Number(attribute(format, 'baseColWidth') ?? 8)
   const height = Number(attribute(format, 'defaultRowHeight'))
+  const frozen = frozenPane(head, view), tab = rawColor(/<(?:\w+:)?tabColor\b[^>]*>/.exec(head)?.[0])
   return {
     // Without a default width, Excel's is the base width (8 digits) plus padding, rounded up to 8 px: 64 px.
     defaultColumnPx: width > 0 ? columnPx(width) : base > 0 ? Math.ceil((base * 7 + 5) / 8) * 8 : DEFAULT_COLUMN_PX,
     defaultRowPx: height > 0 ? rowPx(height) : DEFAULT_ROW_PX,
     gridLines: attribute(view, 'showGridLines') !== '0' && attribute(view, 'showGridLines') !== 'false',
-    frozen: /<(?:\w+:)?pane\b[^>]*state="frozen/.test(head)
+    ...(frozen ? { frozen } : {}), ...(tab ? { tab } : {})
   }
-}
-
-const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
-// What the grid leaves out of a sheet: comments, conditional formats, validation lists, frozen panes. The charts shown as
-// text are known only when the sheet's drawings are read (chartsAsText, xlsx-view.ts).
-function leftOutOf(book: WorkBook, path: string, frozen: boolean): string[] {
-  const out: string[] = []
-  const rels = path ? relationships(partText(book, relsOf(path)), folderOf(path)) : new Map()
-  let tables = 0, comments = false
-  for (const rel of rels.values()) {
-    if (rel.external) continue
-    if (/\/comments$/.test(rel.type) || /\/threadedComment$/.test(rel.type)) comments = true
-    else if (/\/table$/.test(rel.type)) tables++
-  }
-  if (tables) out.push(`${plural(tables, 'tabela formatada', 'tabelas formatadas')} (estilo e filtros)`)
-  if (comments) out.push('comentários do Excel')
-  if (path && partHas(book, path, 'conditionalFormatting')) out.push('formatação condicional')
-  if (path && partHas(book, path, 'dataValidations')) out.push('listas de validação')
-  if (frozen) out.push('painéis congelados')
-  return out
 }
 
 // The path of each sheet's part, from the workbook's relationships (in the workbook's order).
@@ -174,37 +171,39 @@ function sheetPaths(book: WorkBook): string[] {
   return (book.Workbook?.Sheets ?? []).map(sheet => rels.get((sheet as { id?: string }).id ?? '')?.target ?? '')
 }
 
-// The cell formats (indexes in cellXfs) that wrap their text: SheetJS does not keep alignment.
-export function wrapFormats(styles: string): Set<string> {
-  const formats = /<(?:\w+:)?cellXfs\b[\s\S]*?<\/(?:\w+:)?cellXfs>/.exec(styles)?.[0] ?? '', out = new Set<string>()
+// The cell formats (indexes in cellXfs) that can make a row taller: the ones that wrap their text or whose font is
+// larger than the workbook's normal one, the first (`size` is how many times larger).
+export type Tall = { wrap: boolean; size: number }
+export function tallFormats(styles: string): Map<number, Tall> {
+  const block = (name: string) => new RegExp(`<(?:\\w+:)?${name}\\b[\\s\\S]*?</(?:\\w+:)?${name}>`).exec(styles)?.[0] ?? ''
+  const sizes = [...block('fonts').matchAll(/<(?:\w+:)?font\b(?:[^>]*\/>|[^>]*>([\s\S]*?)<\/(?:\w+:)?font>)/g)].map(([, body]) => Number(/<(?:\w+:)?sz\s[^>]*?val="([\d.]+)"/.exec(body ?? '')?.[1] ?? 11))
+  const out = new Map<number, Tall>()
   let index = 0
-  for (const [, body] of formats.matchAll(/<(?:\w+:)?xf\b(?:[^>]*\/>|[^>]*>([\s\S]*?)<\/(?:\w+:)?xf>)/g)) {
-    if (/\swrapText="(?:1|true)"/.test(body ?? '')) out.add(String(index))
+  for (const [tag, body] of block('cellXfs').matchAll(/<(?:\w+:)?xf\b(?:[^>]*\/>|[^>]*>([\s\S]*?)<\/(?:\w+:)?xf>)/g)) {
+    const wrap = /\swrapText="(?:1|true)"/.test(body ?? ''), size = Math.min(409, sizes[Number(attribute(tag, 'fontId') ?? 0)] || 11) / Math.max(1, sizes[0] || 11)
+    if (wrap || size > 1) out.set(index, { wrap, size: Math.max(1, size) })
     index++
   }
   return out
 }
-// Marks the text cells that wrap, and gives a row with no saved height the lines its longest one needs, as Excel does
-// on opening (a merged cell never makes its row taller).
-function wrapCells(xml: string, formats: Set<string>, sheet: GridSheet) {
-  const saved = new Set(Object.keys(sheet.rowPx).map(Number))
-  const merged = new Set(sheet.merges.map(([row, column]) => `${row}:${column}`))
-  for (const [tag] of xml.matchAll(/<(?:\w+:)?c\s[^>]*>/g)) {
-    if (!formats.has(attribute(tag, 's') ?? '')) continue
-    const at = parseCell(attribute(tag, 'r') ?? ''), cell = at && sheet.data[at.row]?.[at.column]
-    if (!cell || cell.kind !== 's' || !cell.text) continue
-    cell.wrap = true
-    if (saved.has(at.row) || merged.has(`${at.row}:${at.column}`)) continue
-    const room = Math.max(1, Math.floor(((sheet.columnPx[at.column] ?? sheet.defaultColumnPx) - 6) / 7))
-    const lines = cell.text.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / room)), 0)
-    if (lines > 1) sheet.rowPx[at.row] = Math.max(sheet.rowPx[at.row] ?? 0, Math.min(546, lines * sheet.defaultRowPx))
+// Gives a row with no saved height the room its tallest cell needs, as Excel does on opening: the lines of a text that
+// wraps, a larger font (a merged cell never makes its row taller).
+function growRow(sheet: GridSheet, row: number, column: number, { wrap, size }: Tall) {
+  const cell = sheet.data[row]?.[column]
+  if (!cell?.text) return
+  let lines = 1
+  if (wrap && cell.kind === 's') {
+    const room = Math.max(1, Math.floor(((sheet.columnPx[column] ?? sheet.defaultColumnPx) - 6) / (7 * size)))
+    lines = cell.text.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / room)), 0)
   }
+  const need = Math.min(546, Math.ceil(lines * sheet.defaultRowPx * size))
+  if (need > (sheet.rowPx[row] ?? sheet.defaultRowPx)) sheet.rowPx[row] = need
 }
 
 // All the text of the model: each cell carries its own copy to the page, and a small file can repeat one long shared
 // string in every cell.
 const BOOK_CHARS = 64_000_000
-const charsOf = (cell: GridCell) => cell.text.length + (cell.raw?.length ?? 0) + (cell.formula?.length ?? 0) + (cell.link?.length ?? 0)
+const charsOf = (cell: GridCell) => cell.text.length + (cell.raw?.length ?? 0) + (cell.formula?.length ?? 0) + (cell.link?.length ?? 0) + (cell.rich?.length ?? 0)
 
 // The merges in row order, without the ones that overlap an earlier one (never in a valid file; thousands of them on
 // the same cells would be drawn all at once), up to MERGE_CAP.
@@ -224,17 +223,20 @@ export function cleanMerges(merges: GridSheet['merges']): GridSheet['merges'] {
 // rowCap: the sheetRows the workbook was read with, 0 for all of them.
 export function buildBook(book: WorkBook, cellCap = CELL_CAP, rowCap = ROW_CAP + 1): GridBook {
   const date1904 = !!book.Workbook?.WBProps?.date1904
-  const paths = sheetPaths(book), wraps = wrapFormats(partText(book, 'xl/styles.xml'))
+  const paths = sheetPaths(book), tall = tallFormats(partText(book, 'xl/styles.xml'))
   const sheets: GridSheet[] = []
   let cells = 0, chars = 0, capped = false
   book.SheetNames.forEach((name, index) => {
     const sheet = book.Sheets[name] as WorkSheet | undefined
     const hidden = (book.Workbook?.Sheets?.[index]?.Hidden ?? 0) as 0 | 1 | 2
     const path = paths[index] ?? ''
-    const head = sheetHead(path ? partText(book, path, 16384) : '')
+    const bytes = path ? partBytes(book, path) : new Uint8Array(), rules = bytesHave(bytes, 'conditionalFormatting') ? conditionalXml(bytes) : null
+    // What the grid leaves out: validation lists here; the page adds the charts shown as text, the conditional formats
+    // it does not evaluate and the table styles it does not know (xlsx-view.ts).
     const model: GridSheet = {
-      name, path, hidden, rows: 0, columns: 0, cut: null, columnPx: {}, rowPx: {}, defaultColumnPx: head.defaultColumnPx, defaultRowPx: head.defaultRowPx,
-      data: [], merges: [], gridLines: head.gridLines, leftOut: leftOutOf(book, path, head.frozen)
+      name, path, hidden, rows: 0, columns: 0, cut: null, columnPx: {}, rowPx: {}, data: [], merges: [], ...sheetHead(path ? partText(book, path, 16384) : ''),
+      leftOut: [...(bytesHave(bytes, 'dataValidations') ? ['listas de validação'] : []), ...(rules?.cut ? ['parte da formatação condicional (limite da prévia)'] : [])],
+      ...(rules?.xml ? { rules: rules.xml } : {})
     }
     sheets.push(model)
     if (!sheet) return
@@ -252,11 +254,10 @@ export function buildBook(book: WorkBook, cellCap = CELL_CAP, rowCap = ROW_CAP +
         for (let c = range.s.c; c <= Math.min(range.e.c, row.length - 1); c++) {
           const cell = row[c]
           if (!cell) continue
-          const fill = fillColor(cell)
-          // An empty cell is kept only for its fill (a styled stub).
-          const shown = gridCell(cell, origin, date1904) ?? (fill ? { text: '', kind: 's' as const } : null)
+          const shown = gridCell(cell, origin, date1904)
           if (!shown) continue
-          ;(out ??= {})[c] = fill ? Object.assign(shown, { fill }) : shown
+          if (model.rules && cell.t === 'n' && !shown.missing) shown.v = cell.v as number
+          ;(out ??= {})[c] = shown
           cells++; chars += charsOf(shown)
           if (chars >= BOOK_CHARS) break
         }
@@ -285,7 +286,18 @@ export function buildBook(book: WorkBook, cellCap = CELL_CAP, rowCap = ROW_CAP +
       .map(merge => [merge.s.r, merge.s.c, Math.min(merge.e.r, model.rows - 1), Math.min(merge.e.c, model.columns - 1)])
     model.merges = cleanMerges(merges)
     if (merges.length > MERGE_CAP) model.leftOut.push('parte das células mescladas (limite da prévia)')
-    if (wraps.size && path) wrapCells(partText(book, path), wraps, model)
+    const filter = /^([A-Z]+\d+)(?::([A-Z]+\d+))?$/.exec(sheet['!autofilter']?.ref?.replaceAll('$', '') ?? ''), from = parseCell(filter?.[1] ?? ''), to = parseCell(filter?.[2] ?? '') ?? from
+    if (from && to) model.filter = [from.row, from.column, to.column]
+    if (!bytes.length) return
+    const saved = new Set(Object.keys(model.rowPx).map(Number)), merged = new Set(model.merges.map(([row, column]) => `${row}:${column}`))
+    const { styles, start, formatted } = scanCells(bytes, model.rows, (row, column, format) => {
+      const grows = tall.get(format)
+      if (grows && !saved.has(row) && !merged.has(`${row}:${column}`)) growRow(model, row, column, grows)
+    })
+    // The columns' formats come before the cells; a head larger than this is not Excel's.
+    const columns = columnFormats(decoder.decode(bytes.subarray(0, Math.min(4_000_000, Math.max(0, start)))))
+    if (columns.length) model.columnStyles = columns
+    if (styles && (formatted || columns.length)) model.styles = styles
   })
   const workbook = partText(book, 'xl/workbook.xml')
   const calc = /<(?:\w+:)?calcPr\b[^>]*>/.exec(workbook)?.[0] ?? ''
