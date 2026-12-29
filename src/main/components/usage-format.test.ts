@@ -5,7 +5,7 @@ import { ComponentManifest } from '../../../packages/protocol/components'
 
 // The factory component's pure rules (components/usage/format.js, a classic script that sets globalThis.UsageFormat).
 type Format = {
-  level(p: number): string; used(p: number): number; alert(p: unknown): string; ringLabel(w: unknown): string
+  level(p: number): string; remaining(p: number): number; alert(p: unknown): string; ringLabel(w: unknown): string
   reset(at: string | null, now: number): string; ago(at: string | null, now: number): string
   notice(p: unknown, now?: number): { tone: string; text: string } | null; latest(ps: unknown[]): string | null
   sparkPaths(points: unknown[]): string[]; bars(items: unknown[]): { absent: boolean; partial: boolean; height: number }[]
@@ -37,8 +37,8 @@ describe('components/usage', () => {
     expect([84, 85, 99, 100, 120].map(p => F.alert(provider({ windows: at(p) })))).toEqual(['', 'perto do limite', 'perto do limite', 'limite atingido', 'limite atingido'])
     expect(F.alert(provider({ windows: at(100), limitsApply: false }))).toBe('')
   })
-  it('the ring shows what was used, from 0 to 100', () => {
-    expect([-1, 0, 20.4, 100, 130].map(F.used)).toEqual([0, 0, 20, 100, 100])
+  it('the ring shows what is left, from 100 to 0', () => {
+    expect([-1, 0, 20.4, 100, 130].map(F.remaining)).toEqual([100, 100, 80, 0, 0])
   })
   it('ring labels say how long the window is, an extra one comes from the source', () => {
     const label = (kind: string, durationSeconds: number | null) => F.ringLabel({ kind, durationSeconds })

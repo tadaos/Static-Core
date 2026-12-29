@@ -4,7 +4,8 @@
   const DAYS = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb']
   // Thresholds of the SPEC: up to 59% support color, 60–84% main color, 85%+ error color and "perto do limite".
   const level = p => (p >= 85 ? 'hi' : p >= 60 ? 'mid' : '')
-  // The rings show what was used of the window, like the agent card's footer (the host's number may pass 100).
+  // The rings show what is left of the window; the host sends what was used (it may pass 100). Colors still go by use.
+  const remaining = p => 100 - used(p)
   const used = p => Math.min(100, Math.max(0, Math.round(p)))
   const full = w => used(w.usedPercent) >= 100
   // The header's warning, or ''.
@@ -99,5 +100,5 @@
   }
   const dayLabel = d => { const [, m, day] = d.date.split('-'); return day + '/' + m + (d.rise === null ? ': sem amostra' : ': +' + d.rise + '%' + (d.partial ? ' (parcial)' : '')) }
   const latest = providers => providers.reduce((best, p) => (p.sampledAt && (!best || p.sampledAt > best) ? p.sampledAt : best), null)
-  globalThis.UsageFormat = Object.freeze({ level, used, alert, ringLabel, reset, ago, notice, latest, clock, sparkPaths, bars, collecting, dayLabel })
+  globalThis.UsageFormat = Object.freeze({ level, remaining, alert, ringLabel, reset, ago, notice, latest, clock, sparkPaths, bars, collecting, dayLabel })
 })()
